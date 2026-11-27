@@ -90,15 +90,30 @@ const acpLogins = new AcpLogins((_provider, host) => void (host ? workspace.chec
 const keySource = (): 'env' | 'file' | null => (envOpenAiKey() ? 'env' : key ? 'file' : null);
 if (key) workspace.setOpenAi(openai, { source: keySource(), last4: key.slice(-4) });
 
-/** Applies the best available key: environment, then the one saved in Settings, then the key file. */
-function useBestKey(): void {
+/**
+ * Applies the best available key: environment, then the one saved in Settings, then the key file.
+ * Reading the saved key may wait for the OS keychain: it never blocks the main thread, a newer
+ * request supersedes an older one, and a failure is shown with a retry (the saved key is kept).
+ */
+let keyRevision = 0;
+async function useBestKey(): Promise<void> {
   if (process.env.AMW_NO_OPENAI === '1') return;
+  const revision = ++keyRevision;
   const env = envOpenAiKey();
-  if (env) return workspace.setOpenAi(new OpenAiClient(env), { source: 'env', last4: env.slice(-4) });
-  const saved = keyStore.load();
-  if (saved) return workspace.setOpenAi(new OpenAiClient(saved), { source: 'saved', last4: saved.slice(-4) });
-  const file = loadOpenAiKey(appRoot);
-  workspace.setOpenAi(file ? new OpenAiClient(file) : undefined, file ? { source: 'file', last4: file.slice(-4) } : { source: null });
+  if (env) {
+    workspace.setOpenAi(new OpenAiClient(env), { source: 'env', last4: env.slice(-4) });
+    return;
+  }
+  if (keyStore.hasSaved()) workspace.setOpenAi(undefined, { source: null, loading: true });
+  try {
+    const saved = await keyStore.load();
+    if (revision !== keyRevision) return;
+    const file = saved ? undefined : loadOpenAiKey(appRoot);
+    const selected = saved || file;
+    workspace.setOpenAi(selected ? new OpenAiClient(selected) : undefined, selected ? { source: saved ? 'saved' : 'file', last4: selected.slice(-4) } : { source: null });
+  } catch (error) {
+    if (revision === keyRevision) workspace.setOpenAi(undefined, { source: null, error: (error as Error).message });
+  }
 }
 
 let win: BrowserWindow | null = null;
@@ -320,14 +335,19 @@ const handlers: { [C in IpcChannel]: Handler } = {
     const k = i.key.trim();
     const problem = await checkOpenAiKey(k);
     if (problem) return { ok: false, error: problem };
-    keyStore.save(k);
-    useBestKey();
-    return { ok: true, overriddenByEnv: !!envOpenAiKey() };
+    const revision = ++keyRevision;
+    await keyStore.save(k);
+    if (revision !== keyRevision) return { ok: false, error: 'The credential request was superseded.' };
+    const env = envOpenAiKey();
+    workspace.setOpenAi(new OpenAiClient(env || k), { source: env ? 'env' : 'saved', last4: (env || k).slice(-4) });
+    return { ok: true, overriddenByEnv: !!env };
   },
-  'openai:clearKey': () => {
+  'openai:clearKey': async () => {
+    ++keyRevision;
     keyStore.clear();
-    useBestKey();
+    await useBestKey();
   },
+  'openai:retryKey': () => useBestKey(),
   'demo:seed': () => {
     if (!demoMode) throw new Error('Demo agents are only available in the demo entry (npm run demo).');
     return workspace.seedDemo(ensureDemoRepo());
@@ -448,7 +468,8 @@ function createWindow(): void {
 app.whenReady().then(() => {
   // From source the Dock would show Electron's icon; packaged builds carry their own.
   if (!app.isPackaged && process.platform === 'darwin') app.dock?.setIcon(join(appRoot, 'build', 'icon.png'));
-  useBestKey(); // safeStorage can decrypt the saved key only after 'ready'
+  // safeStorage can decrypt the saved key only after 'ready'; the keychain may wait for the OS.
+  void useBestKey();
   // Microphone only (no camera, no screen) and writing to the clipboard (Copy buttons;
   // never reading it), and only for our own window.
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
