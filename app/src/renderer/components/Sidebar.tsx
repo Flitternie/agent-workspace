@@ -1,3 +1,5 @@
+import { ArchivedConversations } from './ArchivedConversations';
+import { useConversationActions } from './ConversationActions';
 import { useState, type MouseEvent } from 'react';
 import { AGENT_DRAG } from './Attachments';
 import { needsYou, visibleOrder, type Team } from '../../shared/agent-order';
@@ -67,6 +69,7 @@ export function Sidebar({
   const menu = useContextMenu();
   // Forking from a row's menu (the dialog asks from where and on which CLI).
   const [forking, setForking] = useState<Task | null>(null);
+  const conversations = useConversationActions();
   const [editing, setEditing] = useState<{ taskId: string; field: AgentField; needs: boolean } | { projectId: string } | null>(null);
   const editingField = (t: Task, needs: boolean) => (editing && 'taskId' in editing && editing.taskId === t.taskId && editing.needs === needs ? editing.field : null);
   const editingProject = (id: string) => !!editing && 'projectId' in editing && editing.projectId === id;
@@ -183,7 +186,7 @@ export function Sidebar({
     const unfolded = !!subs?.length && subOpen.has(t.taskId);
     const field = editingField(t, !!opts.needs);
     const items = () =>
-      agentMenuItems(t, { onRename: (f) => setEditing({ taskId: t.taskId, field: f, needs: !!opts.needs }), setAside: true, onOpen: () => onSelect(t.taskId), onFork: canFork(snapshot, t) ? () => setForking(t) : undefined });
+      agentMenuItems(t, { onRename: (f) => setEditing({ taskId: t.taskId, field: f, needs: !!opts.needs }), setAside: true, onArchive: conversations.archive, onDelete: conversations.remove, onOpen: () => onSelect(t.taskId), onFork: canFork(snapshot, t) ? () => setForking(t) : undefined });
     const cls = `agent-row status-${t.status}${t.taskId === focusId ? ' active' : ''}${pending.length ? ' needs' : ''}${opts.needs ? ' compact' : ''}`;
     const inner = (
       <>
@@ -313,6 +316,7 @@ export function Sidebar({
       <nav className="agent-list" aria-label="Agents" onScroll={showScrollbarAWhile} data-testid="agent-list">
         {snapshot.tasks.length === 0 ? <div className="muted small pad-x">{tr('No agents yet.')}</div> : null}
         {live.map(renderTeam)}
+        <ArchivedConversations tasks={snapshot.tasks} projects={snapshot.projects} renderRow={row} />
         {archived.length ? (
           <div className="team-archive" data-testid="team-archive">
             <button className="team-head team-archive-head" onClick={() => setArchiveOpen(!archiveShown)} aria-expanded={archiveShown} data-testid="team-archive-head" title={tr('Nothing going on for 3 days; a project comes back when one of its agents is used.')}>
@@ -352,6 +356,7 @@ export function Sidebar({
       </div>
       {menu.element}
       {forking ? <ForkDialog snapshot={snapshot} task={forking} onClose={() => setForking(null)} onForked={(id) => onSelect(id)} /> : null}
+      {conversations.element}
     </aside>
   );
 }
