@@ -807,7 +807,7 @@ class AcpSession implements ProviderSession {
   /** The agent's own permission mode, when it has ones like the app's: then its policy decides, as Claude Code's and Codex's do. */
   private async applyPermissionMode(): Promise<void> {
     // The main agent asks for everything beyond its tools (and is refused): its policy never decides alone.
-    const mode = this.permModes?.[this.bridge ? 'ask' : (this.args.permissionMode ?? 'auto')];
+    const mode = this.permModes?.[this.bridge || this.args.noEdits ? 'ask' : (this.args.permissionMode ?? 'auto')];
     if (!mode || !this.conn || !this.sessionId) return;
     await this.conn.rpc('session/set_mode', { sessionId: this.sessionId, modeId: mode });
   }
@@ -1175,6 +1175,13 @@ class AcpSession implements ProviderSession {
       const ok = allow && this.mainAgentAllowed(tool);
       if (!ok && toolCallId) this.declined.add(toolCallId);
       return void this.conn?.reply(rpcId, { outcome: ok ? { outcome: 'selected', optionId: allow.optionId } : reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } });
+    }
+    // An agent that edits nothing (a research's lead): its edits refused, anything else allowed (as Claude Code without its editing tools).
+    if (this.args.noEdits) {
+      const editing = tool.kind === 'edit' || tool.kind === 'delete' || tool.kind === 'move';
+      const reject = options.find((o) => o.kind === 'reject_once') ?? options.find((o) => o.kind.startsWith('reject'));
+      const choice = editing ? reject : allow;
+      return void this.conn?.reply(rpcId, { outcome: choice ? { outcome: 'selected', optionId: choice.optionId } : { outcome: 'cancelled' } });
     }
     // Its research tools are the app's own: never put to the user.
     const ours = !!this.toolBridge && [tool.name, tool.title].some((n) => !!n && this.toolBridge!.owns(n));

@@ -786,6 +786,19 @@ export class Workspace {
     return n ? (n.type === 'aspect' ? 'aspect' : 'experiment') : 'none';
   }
 
+  /** What a session is told of its place (a new one connects again): the research, the role, a lead's leave to edit. */
+  private placeKey(task: Task, place: { id: string; role: string }): string {
+    return `${place.id}:${place.role}${place.role === 'lead' && task.handsOn ? ':hands-on' : ''}`;
+  }
+
+  /** A research's lead the user asked to do the work itself (or done with it): from its next message. */
+  researchHandsOn(taskId: string, on: boolean): string {
+    const t = this.task(taskId);
+    t.handsOn = on || undefined;
+    this.changed();
+    return on ? 'From your next message you can edit files. Turn it off when the work the user asked for is done.' : 'From your next message you edit no files again.';
+  }
+
   /** The agent's place in its project's research, if it has one: which research, and as what. */
   private researchPlace(task: Task): { id: string; role: 'lead' | 'aspect' | 'experiment' } | undefined {
     for (const r of this.researchSummaries()) {
@@ -1786,6 +1799,8 @@ export class Workspace {
         // In a project with a research, any agent may read the tree; what it may change is decided per call (its place in it).
         extraTools: inResearch ? researchTools(this, { kind: 'agent', taskId: task.taskId }) : undefined,
         ...(manages ? { disallowedTools: ['Agent', 'Task'] } : {}),
+        // A research's lead plans and hands work out; it edits files only when the user asked it to (research_hands_on).
+        ...(place?.role === 'lead' && !task.handsOn ? { noEdits: true } : {}),
         // The tree, notes and views are changed through the research tools, never by editing the files; and a
         // research's agents never write the CLI's own memory (kept by folder, read by every session there):
         // what holds for the research goes in its memory (research_memory).
@@ -1815,7 +1830,7 @@ export class Workspace {
         this.handleEvent(taskId, record.localId, event);
       },
     );
-    const live: LiveSession = { localId: record.localId, session, turnActive: false, lastUsed: Date.now(), ...(before ? { warm: { status: before.status } } : {}), ...(place ? { role: `${place.id}:${place.role}` } : {}) };
+    const live: LiveSession = { localId: record.localId, session, turnActive: false, lastUsed: Date.now(), ...(before ? { warm: { status: before.status } } : {}), ...(place ? { role: this.placeKey(task, place) } : {}) };
     this.live.set(taskId, live);
     try {
       await session.start();
@@ -2519,12 +2534,12 @@ export class Workspace {
     // A new message carries on from a failed turn by itself; no retry on top of it.
     this.cancelRetry(taskId);
     try {
-      // An earlier conversation given a place in a research since it connected (attached): it connects again to be
-      // told it. (One the research started was told in its brief.)
+      // Its place in a research changed since it connected (an earlier conversation attached, a lead let edit files):
+      // it connects again to be told it.
       const was = this.live.get(taskId);
-      if (was && !was.turnActive && !this.hasOpenNative(taskId) && task !== this.store.data.mainAgent && !task.researchAgent && !task.researchManager) {
+      if (was && !was.turnActive && !this.hasOpenNative(taskId) && task !== this.store.data.mainAgent) {
         const place = this.researchPlace(task);
-        if ((place ? `${place.id}:${place.role}` : undefined) !== was.role) {
+        if ((place ? this.placeKey(task, place) : undefined) !== was.role) {
           this.live.delete(taskId);
           await was.session.close().catch(() => {});
         }

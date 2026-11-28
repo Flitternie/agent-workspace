@@ -133,6 +133,8 @@ export interface StartArgs {
   denyEdit?: string[];
   /** Folders it also works in besides its own (a research's scratch space): edits there count as in its workspace. */
   additionalDirectories?: string[];
+  /** Edits no files (a research's lead, unless the user asked it to do the work): looks, runs, hands out. */
+  noEdits?: boolean;
   title: string;
 }
 

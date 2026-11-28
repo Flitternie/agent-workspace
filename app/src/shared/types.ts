@@ -74,6 +74,8 @@ export interface Task {
   /** SSH alias the agent runs on (its project's host); unset = this computer. */
   host?: string;
   worktree?: WorktreeInfo;
+  /** A research's lead the user asked to do the work itself: it may edit files (otherwise a lead plans and hands work out). */
+  handsOn?: boolean;
   /** Set when another task shares this writable directory, or when the task has no worktree (cwdNote). */
   sharedCwdWarning?: string;
   /** Why the task edits its folder directly (no worktree on an SSH host, or creating one failed). */

@@ -610,7 +610,7 @@ class CodexSession implements ProviderSession {
       ? { approvalPolicy: 'never', sandbox: 'read-only', config: MAIN_AGENT_CONFIG, dynamicTools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })) }
       : {
           ...codexPolicy(this.args.permissionMode ?? 'auto'),
-          ...workspaceSandbox(this.args.cwd, this.args.host, this.args.additionalDirectories),
+          ...(this.args.noEdits ? { sandbox: 'read-only' } : workspaceSandbox(this.args.cwd, this.args.host, this.args.additionalDirectories)),
           // A worker in a project with a research: those tools too (answered via item/tool/call).
           ...(this.args.extraTools?.length ? { dynamicTools: this.args.extraTools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })) } : {}),
         };

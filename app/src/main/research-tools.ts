@@ -47,6 +47,8 @@ export interface ResearchHost {
   /** Starts an agent for a node (an aspect's, or an experiment's in its own worktree), briefed, and links it. */
   researchStartAgent(projectId: string, nodeId: string, opts: { isolate: boolean; message?: string; provider?: CodingProvider }): Promise<Task>;
   findTaskById(taskId: string): Task | undefined;
+  /** A research's lead doing the work itself, when the user asked (it may edit files), or done with it. */
+  researchHandsOn(taskId: string, on: boolean): string;
   /** What each CLI account on the research's machine has left, and what its agents have used. */
   researchUsage(id: string): string;
   /** One of the research's agents goes on in another CLI (its conversation and its place in the tree). */
@@ -120,8 +122,8 @@ function rules(role: 'lead' | 'aspect', lang: 'en' | 'zh'): string {
       : '· Keep it current as you go, not at the end: before trying something new, put it on the tree (research_add); record a result as soon as there is one (research_record, with a one-line takeaway); when a conclusion changes, update its takeaway (research_update).',
     role === 'lead'
       ? zh
-        ? '· 你负责规划和协调，不亲自做实验、不亲自改实现：某个方面的工作用 research_tell 交给这个方面的 agent（这个方面还没有 agent 时会自动启动一个），一个方法的几个变体用 research_try 并行开出去。你可以自己读代码、数据和结果来判断下一步。只有用户明确要你亲自动手时才自己做。'
-        : '· You plan and coordinate; you do not run experiments or change the implementation yourself: hand an aspect’s work to that aspect’s agent with research_tell (one is started if the aspect has none), and start a method’s variants in parallel with research_try. You may read code, data and results yourself to decide what comes next. Do the work yourself only when the user explicitly asks you to.'
+        ? '· 你默认不能改文件（改文件的工具不可用）。用户明确要你亲自动手时，用 research_hands_on 打开（下一条消息起生效），做完关回去。你负责规划和协调，不亲自做实验、不亲自改实现：某个方面的工作用 research_tell 交给这个方面的 agent（这个方面还没有 agent 时会自动启动一个），一个方法的几个变体用 research_try 并行开出去。你可以自己读代码、数据和结果来判断下一步。只有用户明确要你亲自动手时才自己做。'
+        : '· You edit no files by default (the editing tools are not there). When the user explicitly asks you to do something yourself, turn that on with research_hands_on (from your next message) and off when done. You plan and coordinate; you do not run experiments or change the implementation yourself: hand an aspect’s work to that aspect’s agent with research_tell (one is started if the aspect has none), and start a method’s variants in parallel with research_try. You may read code, data and results yourself to decide what comes next. Do the work yourself only when the user explicitly asks you to.'
       : zh
         ? '· 一次具体的实验（要跑一段时间的运行、要相互比较的变体、对实现的改动）用 research_try 开出去，这样它在页面上有自己的节点和 agent，用户能看到、能管理；几分钟内的快速检查可以自己做。'
         : '· A concrete experiment (a run that takes a while, variants to compare, a change to the implementation) goes out with research_try, so it has its own node and agent on the page that the user can see and manage; a quick check of a few minutes you may do yourself.',
@@ -535,6 +537,16 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
         const r = addNode(next, { type: 'method', parent: where.id, title: String(a.title), status: 'idea', ...(a.design ? { design: String(a.design) } : {}), links: from.map((m) => ({ from: m.id, kind: a.kind as 'combine' | 'mutate' })) });
         save(projectId, r.doc);
         return `Made method [${r.node.id}] "${r.node.title}" in "${where.title}" (${a.kind} of ${from.map((m) => `"${m.title}"`).join(', ')}).`;
+      },
+    },
+    {
+      name: 'research_hands_on',
+      description: 'The lead only, and only when the user explicitly asks you to do the work yourself: lets you edit files from your next message (on), or stops it when that work is done (off). Otherwise hand the work out (research_tell, research_try).',
+      schema: z.object({ ...projectArg, on: z.boolean() }),
+      run: async (a) => {
+        const { doc } = await load(a.project);
+        if (caller.kind !== 'agent' || doc.leadTaskId !== caller.taskId) throw new Error('Only the research’s lead works hands-on, when the user asks.');
+        return host.researchHandsOn(caller.taskId, !!a.on);
       },
     },
     {

@@ -454,7 +454,9 @@ class ClaudeSession implements ProviderSession {
         ...(privateDeny.length || this.args.denyEdit?.length
           ? { settings: { permissions: { deny: [...privateDeny.map((dir) => `Read(/${dir}/**)`), ...(this.args.denyEdit ?? []).flatMap((g) => [`Edit(${g})`, `Write(${g})`])] } } }
           : {}),
-        ...(this.args.disallowedTools?.length && !this.args.tools?.length ? { disallowedTools: this.args.disallowedTools } : {}),
+        ...((this.args.disallowedTools?.length || this.args.noEdits) && !this.args.tools?.length
+          ? { disallowedTools: [...(this.args.disallowedTools ?? []), ...(this.args.noEdits ? ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] : [])] }
+          : {}),
         includePartialMessages: true,
         // The workspace skill library, as a local plugin (on a host: its copy there).
         ...(this.args.skills ? { plugins: [{ type: 'local' as const, path: this.args.skills.pluginDir }] } : {}),

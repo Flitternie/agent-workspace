@@ -451,6 +451,46 @@ describe('a research’s lead picking CLIs as it lays out the work', () => {
   });
 });
 
+describe('a research’s lead edits no files unless asked', () => {
+  it('starts without editing; hands-on when the user asks, from its next message; off again after', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-test-data-'));
+    const seen: Array<{ title: string; noEdits?: boolean }> = [];
+    class Watching extends MockAdapter {
+      override createSession(args: Parameters<MockAdapter['createSession']>[0], onEvent: Parameters<MockAdapter['createSession']>[1]) {
+        seen.push({ title: args.title, noEdits: args.noEdits });
+        return super.createSession(args, onEvent);
+      }
+    }
+    const ws = new Workspace({ dataDir, adapters: { mock: new Watching(join(dataDir, 'mock-sessions'), DELAY) } });
+    opened.push(ws);
+    const p = await ws.addProject(repo(), 'shop');
+    await ws.researchCreate(p.projectId, 'Tuning', '', false);
+    const lead = await ws.researchStartLead(p.projectId, 'Lay it out.');
+    const { researchTools } = await import('../../src/main/research-tools');
+    const main = Object.fromEntries(researchTools(ws, { kind: 'main' }).map((t) => [t.name, t]));
+    await main.research_add.run({ type: 'aspect', title: 'Data' });
+    const a = await ws.researchStartAgent(p.projectId, ws.researchGet(p.projectId)!.nodes[0].id, { isolate: false });
+    const last = (title: string) => seen.filter((x) => x.title === title).at(-1)!;
+    const leadTitle = ws.snapshot().tasks.find((t) => t.taskId === lead.taskId)!.title;
+    expect(last(leadTitle).noEdits).toBe(true);
+    expect(last(ws.snapshot().tasks.find((t) => t.taskId === a.taskId)!.title).noEdits).toBeUndefined();
+    const idle = (id: string) => until(() => !['running', 'starting'].includes(ws.snapshot().tasks.find((t) => t.taskId === id)!.status));
+    await idle(lead.taskId);
+    const asLead = Object.fromEntries(researchTools(ws, { kind: 'agent', taskId: lead.taskId }).map((t) => [t.name, t]));
+    const asA = Object.fromEntries(researchTools(ws, { kind: 'agent', taskId: a.taskId }).map((t) => [t.name, t]));
+    await expect(asA.research_hands_on.run({ on: true })).rejects.toThrow(/Only the research’s lead/);
+    expect(await asLead.research_hands_on.run({ on: true })).toMatch(/next message you can edit/);
+    const n = seen.length;
+    await ws.send(lead.taskId, 'Fix the config yourself.', 'text');
+    await until(() => seen.length > n);
+    expect(last(leadTitle).noEdits).toBeUndefined();
+    await idle(lead.taskId);
+    await asLead.research_hands_on.run({ on: false });
+    await ws.send(lead.taskId, 'Back to planning.', 'text');
+    await until(() => last(leadTitle).noEdits === true);
+  });
+});
+
 describe('moving a research’s agents into its folder', () => {
   it('agents started at the project root move with their conversation; the page counts them until then', async () => {
     const ws = open();
