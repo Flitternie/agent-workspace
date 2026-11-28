@@ -53,6 +53,8 @@ export interface ResearchNode {
   taskId?: string;
   /** Aspect: how it is validated (none: by judgement, pass / fail). */
   metric?: ResearchMetric;
+  /** Where an experiment's result came from, taken when it was recorded: the code it ran, and how. */
+  provenance?: ResearchProvenance;
   /** An aspect's CLI: its agent's and its experiments' (else the research's). */
   provider?: AgentProvider;
   /** Aspect: more metrics watched besides the main one (shown, not used to judge). */
@@ -105,6 +107,20 @@ export interface ResearchEvidence {
  *   collaborative: both
  */
 export type ResearchMode = 'auto' | 'direction' | 'review' | 'collaborative';
+export interface ResearchProvenance {
+  /** The commit its folder was at (short), its branch, and whether it had changes not committed. */
+  commit?: string;
+  branch?: string;
+  dirty?: boolean;
+  /** Its folder (on its host, if any). */
+  cwd?: string;
+  host?: string;
+  /** How it was produced and where its output is, as the agent said. */
+  command?: string;
+  log?: string;
+  at: string;
+}
+
 export interface ResearchPolicy {
   mode?: ResearchMode;
   /** Ask an aspect's agent for its notes when a batch of experiments has its results (default on). */

@@ -47,6 +47,8 @@ export interface ResearchHost {
   /** Starts an agent for a node (an aspect's, or an experiment's in its own worktree), briefed, and links it. */
   researchStartAgent(projectId: string, nodeId: string, opts: { isolate: boolean; message?: string; provider?: CodingProvider }): Promise<Task>;
   findTaskById(taskId: string): Task | undefined;
+  /** The code an agent's folder holds now (its commit, branch, uncommitted changes), for where a result came from. */
+  codeAt(taskId: string): Promise<{ commit?: string; branch?: string; dirty?: boolean; cwd: string; host?: string } | undefined>;
   /** A research's lead doing the work itself, when the user asked (it may edit files), or done with it. */
   researchHandsOn(taskId: string, on: boolean): string;
   /** What each CLI account on the research's machine has left, and what its agents have used. */
@@ -243,8 +245,8 @@ export function researchBrief(doc: ResearchDoc, node: ResearchNode, lang: 'en' |
             ? ''
             : L('Judge the result yourself (against the start, or by what you saw when there is no metric) and say why in the finding; do not ask the user to judge it.', '结果由你自己判断（和起点比；没有指标时按你看到的情况），在发现里写明理由；不要让用户来判断。'),
           L(
-            `When done, call research_record (mcp__research__research_record) with the result${m ? ` (${m.name})` : ' (works or not)'}, a one-line takeaway (what it comes to) and one finding worth keeping: that is how your aspect’s agent and the user learn of it. If you find something along the way that others should know now, or need a decision, tell them with research_tell (to "lead" or a node’s id). Do not edit the files in .research/. Then reply in a line or two.`,
-            `完成后调用 research_record（mcp__research__research_record）记录结果${m ? `（${m.name}）` : '（有效或无效）'}、一句话结论（takeaway）和一条值得留下的发现：所属方面的 agent 和用户就是这样得知结果的。中途发现别人现在就该知道的事，或需要别人拿主意，用 research_tell 告诉对方（发给 "lead" 或某个节点的 id）。不要直接改 .research/ 里的文件。然后用一两句话回复。`,
+            `When done, call research_record (mcp__research__research_record) with the result${m ? ` (${m.name})` : ' (works or not)'}, a one-line takeaway (what it comes to), one finding worth keeping, and how it was produced (command) and where its output is (log): that is how your aspect’s agent and the user learn of it. If you find something along the way that others should know now, or need a decision, tell them with research_tell (to "lead" or a node’s id). Do not edit the files in .research/. Then reply in a line or two.`,
+            `完成后调用 research_record（mcp__research__research_record）记录结果${m ? `（${m.name}）` : '（有效或无效）'}、一句话结论（takeaway）、一条值得留下的发现，以及产生结果的命令（command）和输出位置（log）：所属方面的 agent 和用户就是这样得知结果的。中途发现别人现在就该知道的事，或需要别人拿主意，用 research_tell 告诉对方（发给 "lead" 或某个节点的 id）。不要直接改 .research/ 里的文件。然后用一两句话回复。`,
           ),
         ];
   const tail = node.type === 'experiment'
@@ -474,6 +476,8 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
         no_result: z.boolean().optional().describe('It ran but produced no usable result.'),
         finding: z.string().max(2000).optional(),
         takeaway: z.string().max(200).optional().describe('What this experiment comes to, in one short line (shown on its node in the graph).'),
+        command: z.string().max(2000).optional().describe('How the result was produced (the command or script), so it can be run again.'),
+        log: z.string().max(2000).optional().describe('Where its output or log is (a path).'),
       }),
       run: async (a) => {
         const { projectId, doc } = await load(a.project);
@@ -499,6 +503,12 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
           next = updateNode(next, e.id, { results: [...kept, ...add], resultAt: at, ...(e.status === 'idea' || e.status === 'running' ? { status: 'unclear' as const } : {}) });
         }
         if (a.takeaway) next = updateNode(next, e.id, { takeaway: String(a.takeaway) });
+        // Where it came from: the code the recording agent's folder holds now, and how, as it says.
+        if (next !== doc) {
+          const code = caller.kind === 'agent' ? await host.codeAt(caller.taskId).catch(() => undefined) : undefined;
+          if (code || a.command || a.log)
+            next = updateNode(next, e.id, { provenance: { ...(code ?? {}), ...(a.command ? { command: String(a.command) } : {}), ...(a.log ? { log: String(a.log) } : {}), at } });
+        }
         if (a.finding) next = addFinding(next, e.id, String(a.finding), name(caller.kind === 'agent' ? caller.taskId : undefined) ?? (isMain ? 'main agent' : undefined));
         if (next === doc) throw new Error('Nothing to record: give value, runs, metrics, results, works, no_result or finding.');
         save(projectId, next);

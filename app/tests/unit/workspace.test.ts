@@ -491,6 +491,28 @@ describe('a research’s lead edits no files unless asked', () => {
   });
 });
 
+describe('where a recorded result came from', () => {
+  it('the commit its agent’s folder was at, uncommitted changes, and how it was made, as the agent says', async () => {
+    const ws = open();
+    const p = await ws.addProject(repo(), 'shop');
+    await ws.researchCreate(p.projectId, 'Tuning', '', false);
+    const { researchTools } = await import('../../src/main/research-tools');
+    const main = Object.fromEntries(researchTools(ws, { kind: 'main' }).map((t) => [t.name, t]));
+    await main.research_add.run({ type: 'aspect', title: 'Data', metric: 'acc' });
+    const aspect = ws.researchGet(p.projectId)!.nodes[0];
+    await main.research_add.run({ type: 'method', parent_id: aspect.id, title: 'Dedup' });
+    const method = ws.researchGet(p.projectId)!.nodes.find((n) => n.title === 'Dedup')!;
+    await main.research_try.run({ method_id: method.id, variants: [{ title: 'v1' }] });
+    const e = ws.researchGet(p.projectId)!.nodes.find((n) => n.title === 'v1')!;
+    const t = ws.snapshot().tasks.find((x) => x.taskId === e.taskId)!;
+    writeFileSync(join(t.cwd, 'README.md'), '# changed\n');
+    const asE = Object.fromEntries(researchTools(ws, { kind: 'agent', taskId: t.taskId }).map((x) => [x.name, x]));
+    await asE.research_record.run({ value: 0.8, command: 'python eval.py --split dev', log: 'out/eval.log' });
+    const head = execFileSync('git', ['-C', t.cwd, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim();
+    expect(ws.researchGet(p.projectId)!.nodes.find((n) => n.id === e.id)!.provenance).toMatchObject({ commit: head, dirty: true, cwd: t.cwd, command: 'python eval.py --split dev', log: 'out/eval.log' });
+  });
+});
+
 describe('moving a research’s agents into its folder', () => {
   it('agents started at the project root move with their conversation; the page counts them until then', async () => {
     const ws = open();

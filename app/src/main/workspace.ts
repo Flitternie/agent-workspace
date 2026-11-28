@@ -791,6 +791,18 @@ export class Workspace {
     return `${place.id}:${place.role}${place.role === 'lead' && task.handsOn ? ':hands-on' : ''}`;
   }
 
+  /** The code an agent's folder holds now: its commit, branch and whether it has uncommitted changes (here or on its host). */
+  async codeAt(taskId: string): Promise<{ commit?: string; branch?: string; dirty?: boolean; cwd: string; host?: string } | undefined> {
+    const t = this.findTask(taskId);
+    if (!t) return undefined;
+    const script = `cd ${shq(t.cwd)} 2>/dev/null || exit 3; git rev-parse --short HEAD 2>/dev/null || echo; git rev-parse --abbrev-ref HEAD 2>/dev/null || echo; git status --porcelain 2>/dev/null | head -n 1`;
+    const r = t.host ? await sshRun(t.host, `sh -c ${shq(script)}`, 20_000) : await run('sh', ['-c', script]);
+    const base = { cwd: t.cwd, ...(t.host ? { host: t.host } : {}) };
+    if (r.code !== 0) return base;
+    const [commit, branch, dirty] = r.stdout.split('\n');
+    return { ...base, ...(commit?.trim() ? { commit: commit.trim() } : {}), ...(branch?.trim() && branch.trim() !== 'HEAD' ? { branch: branch.trim() } : {}), ...(commit?.trim() ? { dirty: !!dirty?.trim() } : {}) };
+  }
+
   /** A research's lead the user asked to do the work itself (or done with it): from its next message. */
   researchHandsOn(taskId: string, on: boolean): string {
     const t = this.task(taskId);

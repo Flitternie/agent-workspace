@@ -8982,3 +8982,15 @@ code.nowrap {
   opacity: 0.55;
   cursor: default;
 }
+/* Where an experiment's result came from: its commit, then how it was made and where its output is. */
+.rs-provenance {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.rs-provenance code,
+.rs-provenance-line {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}

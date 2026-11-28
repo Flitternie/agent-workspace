@@ -1161,6 +1161,22 @@ function ResultBlock({ ctx, node }: { ctx: Ctx; node: ResearchNode }) {
           <span>{formatValue(undefined, r.value)}</span>
         </Fragment>
       ))}
+      {node.provenance ? (
+        <>
+          <span>{t('From')}</span>
+          <span className="rs-provenance" data-testid="research-provenance">
+            {node.provenance.commit ? (
+              <code>
+                {node.provenance.commit}
+                {node.provenance.branch ? ` · ${node.provenance.branch}` : ''}
+              </code>
+            ) : null}
+            {node.provenance.dirty ? <span className="muted"> {t('with uncommitted changes')}</span> : null}
+            {node.provenance.command ? <code className="rs-provenance-line">{node.provenance.command}</code> : null}
+            {node.provenance.log ? <span className="muted rs-provenance-line">{node.provenance.log}</span> : null}
+          </span>
+        </>
+      ) : null}
     </div>
   );
 }

@@ -1292,6 +1292,8 @@ export const zh: Record<string, string> = {
   'Take {alias} out of the research': '把{alias}移出研究',
   'Folder (optional)': '子目录（可选）',
   'Where it is kept': '研究放在哪个文件夹',
+  'From': '来源',
+  'with uncommitted changes': '有未提交的改动',
   'On {host} the conversation is carried over as it is now.': '在 {host} 上会把对话按现在的样子带过去。',
   'The project’s own folder': '项目根目录',
   'Reading the project’s folders…': '正在读取项目里的文件夹…',
