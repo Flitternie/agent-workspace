@@ -253,6 +253,28 @@ export function mentionedFiles(text: string, cwd: string): string[] {
 }
 
 /** A path the agent names lies inside the agent's folder. */
+/**
+ * Whether a path is one the agent may not write (denyEdit globs: "**" any folders, "*" within one, "~/" any home
+ * folder, as on a host the home is not known here). Relative paths are taken from its folder.
+ */
+export function deniedPath(path: string, globs: string[], cwd: string): boolean {
+  const abs = path.startsWith('/') || path.startsWith('~') ? path : `${cwd.replace(/\/+$/, '')}/${path}`;
+  const esc = (x: string) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+  return globs.some((g) => {
+    const home = g.startsWith('~/');
+    // "**/" is any folders, none included; "**" anything; "*" within one folder.
+    const body = (home ? g.slice(2) : g)
+      .replace(/\*\*\//g, '\u0001')
+      .replace(/\*\*/g, '\u0002')
+      .split('*')
+      .map(esc)
+      .join('[^/]*')
+      .replace(/\u0001/g, '(?:.*/)?')
+      .replace(/\u0002/g, '.*');
+    return new RegExp(`^${home ? '(?:~|/home/[^/]+|/Users/[^/]+|/root)/' : ''}${body}$`).test(abs);
+  });
+}
+
 function inside(path: string, cwd: string): boolean {
   const abs = isAbsolute(path) ? path : resolve(cwd, path);
   const rel = relative(cwd, abs);
@@ -1175,6 +1197,14 @@ class AcpSession implements ProviderSession {
       const ok = allow && this.mainAgentAllowed(tool);
       if (!ok && toolCallId) this.declined.add(toolCallId);
       return void this.conn?.reply(rpcId, { outcome: ok ? { outcome: 'selected', optionId: allow.optionId } : reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } });
+    }
+    // Files it may not write (a research's tree and notes, the CLIs' own memory): refused, whatever its mode.
+    if (this.args.denyEdit?.length && (tool.kind === 'edit' || tool.kind === 'delete' || tool.kind === 'move')) {
+      const paths = [...arr(tool.content).map(rec).filter((c) => c.type === 'diff').map((c) => str(c.path)), ...arr(tool.locations).map((l) => str(rec(l).path))].filter(Boolean);
+      if (paths.some((p) => deniedPath(p, this.args.denyEdit!, this.args.cwd))) {
+        const reject = options.find((o) => o.kind === 'reject_once') ?? options.find((o) => o.kind.startsWith('reject'));
+        return void this.conn?.reply(rpcId, { outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } });
+      }
     }
     // An agent that edits nothing (a research's lead): its edits refused, anything else allowed (as Claude Code without its editing tools).
     if (this.args.noEdits) {

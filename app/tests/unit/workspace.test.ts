@@ -644,7 +644,7 @@ describe('a research’s agents work through the research', () => {
       expect(s0.tools).toEqual(expect.arrayContaining(['research_overview', 'research_try', 'research_record', 'research_tell']));
       expect(s0.disallowed).toEqual(['Agent', 'Task']);
       // .research/ only through the tools; the CLI's own memory (shared by folder) not at all.
-      expect(s0.denyEdit).toEqual(['**/.research/**', '~/.claude/projects/**/memory/**', '~/.claude/**/CLAUDE.md', '~/.codex/**']);
+      expect(s0.denyEdit).toEqual(['**/.research/**', '~/.claude/projects/**/memory/**', '~/.claude/**/CLAUDE.md', '~/.codex/**', '~/.gemini/**', '~/.config/opencode/**']);
     }
     // How it works here: with its instructions (every connect), not in its first message.
     expect(started.filter((x) => x.title === 'Data (research)').at(-1)!.instructions).toMatch(/research_try[\s\S]*no built-in sub-agent tool[\s\S]*research_tell/);
