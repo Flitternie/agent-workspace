@@ -815,12 +815,13 @@ export class Workspace {
   }
 
   /** Starts an agent for a node (an aspect's, or an experiment's in its own worktree), briefed, and links it. */
-  async researchStartAgent(projectId: string, nodeId: string, opts: { isolate: boolean; message?: string }): Promise<Task> {
+  async researchStartAgent(projectId: string, nodeId: string, opts: { isolate: boolean; message?: string; provider?: AgentProvider }): Promise<Task> {
     await this.researchReady(projectId);
     const doc = this.researchGet(projectId);
     const node = doc?.nodes.find((n) => n.id === nodeId);
     if (!doc || !node) throw new Error('That node is not in the research.');
-    const provider = await this.researchProvider(projectId, nodeId);
+    // The CLI asked for (a variant meant for one), else its aspect's or the research's.
+    const provider = opts.provider && this.opts.adapters[opts.provider] ? opts.provider : await this.researchProvider(projectId, nodeId);
     const aspect = node.type === 'aspect' ? node : doc.nodes.find((n) => n.id === doc.nodes.find((m) => m.id === node.parent)?.parent);
     const zh = this.language() === 'zh';
     const task = await this.createTask({
@@ -3339,8 +3340,8 @@ export class Workspace {
     void this.send(
       lead,
       zh
-        ? `【额度用尽】${task.alias} 在 ${cli} 上因为额度用完停下了（${why}）。用 research_usage 看各 CLI 的余量，再决定：用 research_switch 把它换到有余量的 CLI 接着做、等额度重置，或者问用户。`
-        : `[Plan limit] ${task.alias} stopped on ${cli}: its plan's limit is reached (${why}). See what each CLI has left with research_usage, then move it to one with room (research_switch), wait for the reset, or ask the user.`,
+        ? `【额度用尽】${task.alias} 在 ${cli} 上因为额度用完停下了（${why}）。用 research_usage 看各 CLI 的余量，然后告诉用户，并建议怎么办（换到哪个还有余量的 CLI，或等额度重置）；用户同意后再用 research_switch 换。`
+        : `[Plan limit] ${task.alias} stopped on ${cli}: its plan's limit is reached (${why}). See what each CLI has left with research_usage, then tell the user and suggest what to do (a CLI with room, or waiting for the reset); move it with research_switch once they agree.`,
       'text',
       { keepAsks: true },
     ).catch(() => {});

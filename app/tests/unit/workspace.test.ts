@@ -424,6 +424,33 @@ describe('a research’s lead and its CLIs’ plan limits', () => {
   });
 });
 
+describe('a research’s lead picking CLIs as it lays out the work', () => {
+  it('an aspect it adds may name its CLI; each variant it starts may run on its own', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-test-data-'));
+    const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(join(dataDir, 'mock-sessions'), DELAY), codex: new MockAdapter(join(dataDir, 'other-sessions'), DELAY) } });
+    opened.push(ws);
+    const p = await ws.addProject(repo(), 'shop');
+    await ws.researchCreate(p.projectId, 'Paper', '', false);
+    await ws.researchSetProvider(p.projectId, undefined, 'mock');
+    const { researchTools } = await import('../../src/main/research-tools');
+    const main = Object.fromEntries(researchTools(ws, { kind: 'main' }).map((t) => [t.name, t]));
+    await main.research_add.run({ type: 'aspect', title: 'Writing', cli: 'codex' });
+    await main.research_add.run({ type: 'aspect', title: 'Coding' });
+    const [writing, coding] = ws.researchGet(p.projectId)!.nodes;
+    expect(writing.provider).toBe('codex');
+    expect(coding.provider).toBeUndefined();
+    await main.research_add.run({ type: 'method', parent_id: coding.id, title: 'Cache' });
+    const method = ws.researchGet(p.projectId)!.nodes.find((n) => n.title === 'Cache')!;
+    const out = await main.research_try.run({ method_id: method.id, variants: [{ title: 'on the default' }, { title: 'on codex', cli: 'codex' }] });
+    expect(out).toMatch(/on the default" → .* \(mock\)/);
+    expect(out).toMatch(/on codex" → .* \(codex\)/);
+    const exps = ws.researchGet(p.projectId)!.nodes.filter((n) => n.type === 'experiment');
+    const cli = (title: string) => ws.snapshot().tasks.find((t) => t.taskId === exps.find((e) => e.title === title)!.taskId)!.provider;
+    expect(cli('on the default')).toBe('mock');
+    expect(cli('on codex')).toBe('codex');
+  });
+});
+
 describe('moving a research’s agents into its folder', () => {
   it('agents started at the project root move with their conversation; the page counts them until then', async () => {
     const ws = open();

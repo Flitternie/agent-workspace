@@ -45,7 +45,7 @@ export interface ResearchHost {
   researchTell(fromTaskId: string | undefined, toTaskId: string, text: string): Promise<string>;
   researchCreate(projectId: string, title: string, goal: string, sample: boolean, dir?: string): Promise<ResearchDoc>;
   /** Starts an agent for a node (an aspect's, or an experiment's in its own worktree), briefed, and links it. */
-  researchStartAgent(projectId: string, nodeId: string, opts: { isolate: boolean; message?: string }): Promise<Task>;
+  researchStartAgent(projectId: string, nodeId: string, opts: { isolate: boolean; message?: string; provider?: CodingProvider }): Promise<Task>;
   findTaskById(taskId: string): Task | undefined;
   /** What each CLI account on the research's machine has left, and what its agents have used. */
   researchUsage(id: string): string;
@@ -133,8 +133,8 @@ function rules(role: 'lead' | 'aspect', lang: 'en' | 'zh'): string {
       : `· Keep this research’s decisions, rules and progress in the research, never in Claude Code’s or Codex’s own memory (shared by folder, read by other researches and the user’s own sessions; you cannot write it anyway). Rules and definitions the user sets go in the research’s memory (research_memory${role === 'lead' ? '' : ': tell the lead, who keeps it'}); progress goes in notes, the summary and takeaways.`,
     role === 'lead'
       ? zh
-        ? '· 开一批实验前用 research_usage 看各 CLI 的额度，把工作交给还有余量的 CLI（research_settings 的 cli）；某个 CLI 的额度超过八成时，新工作换别的 CLI 或先问用户。agent 因额度用完停下时你会收到通知，可以用 research_switch 把它换到别的 CLI 接着做。'
-        : '· Before starting a batch of experiments, see what each CLI has left with research_usage and give the work to one with room (research_settings cli); when a CLI is past about 80% of a window, put new work on another or ask the user. When an agent stops at its plan’s limit you are told; move it to another CLI with research_switch.'
+        ? '· 新 agent 默认用设置里的 CLI（方面的，或研究的）。只有用户明确要求时，才在 research_add（开方面）或 research_try（某个变体）里用 cli 指定别的 CLI，或用 research_settings 改设置、用 research_switch 换 CLI。research_usage 可以看各 CLI 的额度：额度快用完（超过八成）或有 agent 因额度停下时，告诉用户并给出建议（比如换到哪个还有余量的 CLI），由用户决定。'
+        : '· New agents start on the CLI the settings give (their aspect’s, or the research’s). Name another only when the user asks for it: cli in research_add (an aspect) or research_try (a variant), research_settings to change the settings, research_switch to move an agent. research_usage shows what each CLI has left: when one is close to its limit (past about 80%) or an agent stops at it, tell the user and suggest what to do (which CLI has room), and let them decide.'
       : '',
     zh
       ? '· agent 之间用 research_tell 通信：把别的部分需要知道的事告诉它的 agent 或负责人（会改变对方计划的发现、对方在等的结果），需要对方做事也用它。实验记录的结果会自动送到所属方面的 agent。'
@@ -390,13 +390,14 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
         baseline: z.number().optional().describe('An aspect: where its metric starts.'),
         noise: z.number().min(0).optional().describe('An aspect, if the user says how noisy one run is (a typical standard deviation): results closer than this to the start count as unclear.'),
         other_metrics: z.array(z.object({ name: z.string().max(200), higher_is_better: z.boolean().optional() })).max(10).optional().describe('An aspect: more metrics to watch besides the main one (shown, not used to judge).'),
+        cli: z.enum(CODING_PROVIDERS as [CodingProvider, ...CodingProvider[]]).optional().describe('An aspect: the CLI its agent and experiments start on, only when the user asks for one (else the research’s).'),
       }),
       run: async (a) => {
         const { projectId, doc } = await load(a.project);
         if (a.type === 'aspect') {
           if (!full(doc)) throw new Error('Only the research’s lead adds aspects.');
           const others = (a.other_metrics as Array<{ name: string; higher_is_better?: boolean }> | undefined)?.map((x) => ({ name: x.name, higherIsBetter: x.higher_is_better !== false }));
-          const r = addNode(doc, { type: 'aspect', parent: null, title: String(a.title), status: 'running', ...(a.metric ? { metric: { name: String(a.metric), higherIsBetter: a.higher_is_better !== false, ...(typeof a.baseline === 'number' ? { baseline: a.baseline } : {}), ...(typeof a.noise === 'number' ? { noise: a.noise } : {}) } } : {}), ...(others?.length ? { metrics: others } : {}) });
+          const r = addNode(doc, { type: 'aspect', parent: null, title: String(a.title), status: 'running', ...(a.metric ? { metric: { name: String(a.metric), higherIsBetter: a.higher_is_better !== false, ...(typeof a.baseline === 'number' ? { baseline: a.baseline } : {}), ...(typeof a.noise === 'number' ? { noise: a.noise } : {}) } } : {}), ...(others?.length ? { metrics: others } : {}), ...(a.cli ? { provider: a.cli as CodingProvider } : {}) });
           save(projectId, r.doc);
           return `Added aspect [${r.node.id}] "${r.node.title}". Its agent starts with the first thing told to it (research_tell, or the user on the research page).`;
         }
@@ -414,7 +415,16 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
       schema: z.object({
         ...projectArg,
         method_id: z.string(),
-        variants: z.array(z.object({ title: z.string().min(1).max(200), config: z.string().max(4000).optional().describe('What exactly this variant changes.') })).min(1).max(8),
+        variants: z
+          .array(
+            z.object({
+              title: z.string().min(1).max(200),
+              config: z.string().max(4000).optional().describe('What exactly this variant changes.'),
+              cli: z.enum(CODING_PROVIDERS as [CodingProvider, ...CodingProvider[]]).optional().describe('The CLI this variant runs on, only when the user asks for one (else the aspect’s or the research’s).'),
+            }),
+          )
+          .min(1)
+          .max(8),
         repeats: z.number().int().min(2).max(20).optional().describe('Only when the user asks for repeated runs: each variant runs this many times (different seeds) and records every value.'),
       }),
       run: async (a) => {
@@ -423,19 +433,21 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
         mayChange(doc, method);
         let next = doc;
         const made: ResearchNode[] = [];
-        for (const v of a.variants as Array<{ title: string; config?: string }>) {
+        const clis = new Map<string, CodingProvider>();
+        for (const v of a.variants as Array<{ title: string; config?: string; cli?: CodingProvider }>) {
           const config = [v.config, a.repeats ? `Run it ${a.repeats} times (different seeds) and record every value (research_record runs).` : ''].filter(Boolean).join('\n');
           const r = addNode(next, { type: 'experiment', parent: method.id, title: v.title, status: 'running', ...(config ? { config } : {}) });
           next = r.doc;
           made.push(r.node);
+          if (v.cli) clis.set(r.node.id, v.cli);
         }
         if (method.status === 'idea') next = updateNode(next, method.id, { status: 'running' });
         save(projectId, next);
         const started: string[] = [];
         for (const e of made) {
           try {
-            const t = await host.researchStartAgent(projectId, e.id, { isolate: true });
-            started.push(`[${e.id}] "${e.title}" → ${t.alias}`);
+            const t = await host.researchStartAgent(projectId, e.id, { isolate: true, ...(clis.get(e.id) ? { provider: clis.get(e.id) } : {}) });
+            started.push(`[${e.id}] "${e.title}" → ${t.alias} (${t.provider})`);
           } catch (error) {
             save(projectId, updateNode(host.researchGet(projectId)!, e.id, { status: 'idea' }));
             started.push(`[${e.id}] "${e.title}" not started: ${(error as Error).message}`);
@@ -530,7 +542,7 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
     },
     {
       name: 'research_usage',
-      description: 'What each CLI account on the research’s machine has left of its plan (5-hour and weekly windows, % used, when they reset; as each CLI last reported them) and what the research’s agents have used. Look before starting a batch of experiments, and to choose which CLI new work goes to.',
+      description: 'What each CLI account on the research’s machine has left of its plan (5-hour and weekly windows, % used, when they reset; as each CLI last reported them) and what the research’s agents have used. Look before starting a batch of experiments, and when the user asks.',
       schema: z.object({ ...projectArg }),
       run: async (a) => {
         const { projectId } = await load(a.project);
@@ -539,7 +551,7 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
     },
     {
       name: 'research_switch',
-      description: 'Moves one of the research’s agents to another CLI (the lead’s): a new agent there continues its conversation in the same folder and takes its place in the tree; the old one is set aside. For an agent stopped by its plan’s limit, or work better suited to another CLI. Not while it is working.',
+      description: 'Moves one of the research’s agents to another CLI (the lead’s), when the user asks: a new agent there continues its conversation in the same folder and takes its place in the tree; the old one is set aside. Not while it is working.',
       schema: z.object({ ...projectArg, agent: z.string().describe('The agent’s name.'), cli: z.enum(CODING_PROVIDERS as [CodingProvider, ...CodingProvider[]]) }),
       run: async (a) => {
         const { projectId, doc } = await load(a.project);
@@ -745,7 +757,7 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
         mode: z.enum(['auto', 'direction', 'review', 'collaborative']).optional(),
         auto_notes: z.boolean().optional(),
         summary_every_minutes: z.number().min(0).max(100_000).optional(),
-        cli: z.enum(CODING_PROVIDERS as [CodingProvider, ...CodingProvider[]]).optional().describe('The CLI new agents start on (when the user wants one): for the research, or with aspect_id for that aspect (its agent and its experiments).'),
+        cli: z.enum(CODING_PROVIDERS as [CodingProvider, ...CodingProvider[]]).optional().describe('The CLI new agents start on, when the user asks: for the research, or with aspect_id for that aspect (its agent and its experiments).'),
         aspect_id: z.string().optional(),
         approvals: z.enum(['user', 'lead']).optional().describe('Who decides the agents’ permission requests: the user, or the lead (you; your own still go to the user).'),
         extra_dirs: z.array(z.string().max(500)).max(10).optional().describe('Absolute folders the agents also work in besides their own (scratch space, data on another disk): edits there need no approval. [] clears.'),
