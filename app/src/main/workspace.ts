@@ -3340,8 +3340,8 @@ export class Workspace {
     void this.send(
       lead,
       zh
-        ? `【额度用尽】${task.alias} 在 ${cli} 上因为额度用完停下了（${why}）。用 research_usage 看各 CLI 的余量，然后告诉用户，并建议怎么办（换到哪个还有余量的 CLI，或等额度重置）；用户同意后再用 research_switch 换。`
-        : `[Plan limit] ${task.alias} stopped on ${cli}: its plan's limit is reached (${why}). See what each CLI has left with research_usage, then tell the user and suggest what to do (a CLI with room, or waiting for the reset); move it with research_switch once they agree.`,
+        ? `【额度用尽】${task.alias} 在 ${cli} 上因为额度用完停下了（${why}）。用 research_usage 看各 CLI 的余量，如果用户允许过你自己换（对话里说过，或研究约定里写着），就用 research_switch 换到还有余量的 CLI，再告诉用户；否则告诉用户并建议怎么办（换到哪个 CLI，或等额度重置），用户同意后再换。`
+        : `[Plan limit] ${task.alias} stopped on ${cli}: its plan's limit is reached (${why}). See what each CLI has left with research_usage, if the user has let you switch on your own (said so, or the research's memory says so), move it to a CLI with room with research_switch and tell them; otherwise tell them and suggest what to do (a CLI with room, or waiting for the reset), and move it once they agree.`,
       'text',
       { keepAsks: true },
     ).catch(() => {});
