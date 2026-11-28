@@ -828,16 +828,18 @@ export class Workspace {
       projectId: parseResearchId(projectId).projectId,
       provider,
       title: node.type === 'aspect' ? (zh ? `${node.title}（研究）` : `${node.title} (research)`) : `${aspect?.title ?? ''} · ${node.title}`,
-      instruction: `${this.researchWhere(projectId)}${researchBrief(doc, node, this.language(), opts.message, this.researchNotes(projectId))}`,
       isolate: opts.isolate,
       researchAgent: true,
       ...(node.type === 'aspect' ? { researchManager: true } : {}),
       ...(parseResearchId(projectId).dir ? { subdir: parseResearchId(projectId).dir } : {}),
       ...(provider === 'mock' ? { mockScript: 'work' } : {}),
     });
-    // Linked on the freshest copy: the tree may have changed while the agent started.
+    // Linked before its first message, so its session starts knowing its place (roleInstructions); on the freshest
+    // copy, as the tree may have changed while the agent was made.
     const fresh = this.researchGet(projectId)!;
     this.researchSave(projectId, updateNode(fresh, nodeId, { taskId: task.taskId, ...(node.status === 'idea' ? { status: 'running' as const } : {}) }));
+    const r = await this.send(task.taskId, `${this.researchWhere(projectId)}${researchBrief(doc, node, this.language(), opts.message, this.researchNotes(projectId))}`, 'initial');
+    if (!r.ok) throw new Error(r.error);
     return task;
   }
 
@@ -852,13 +854,15 @@ export class Workspace {
       projectId: parseResearchId(projectId).projectId,
       provider: leadProvider,
       title: zh ? `${doc.title}（研究负责人）` : `${doc.title} (research lead)`,
-      instruction: `${this.researchWhere(projectId)}${leadBrief(doc, this.language(), message, this.researchNotes(projectId))}`,
       isolate: false,
       researchManager: true,
       ...(parseResearchId(projectId).dir ? { subdir: parseResearchId(projectId).dir } : {}),
       ...(leadProvider === 'mock' ? { mockScript: 'work' } : {}),
     });
+    // The lead before its first message: its session starts knowing it leads (roleInstructions).
     this.researchSave(projectId, { ...this.researchGet(projectId)!, leadTaskId: task.taskId, updatedAt: new Date().toISOString() });
+    const r = await this.send(task.taskId, `${this.researchWhere(projectId)}${leadBrief(doc, this.language(), message, this.researchNotes(projectId))}`, 'initial');
+    if (!r.ok) throw new Error(r.error);
     return task;
   }
 

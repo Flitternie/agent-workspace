@@ -576,10 +576,10 @@ describe('starting and ending a research from the sidebar', () => {
 describe('a research’s agents work through the research', () => {
   it('get its tools; the lead and aspect agents go without hidden sub-agents and none edits .research/; results and takeaways travel up; agents tell each other', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'amw-test-data-'));
-    const started: Array<{ title: string; tools: string[]; disallowed?: string[]; denyEdit?: string[] }> = [];
+    const started: Array<{ title: string; tools: string[]; disallowed?: string[]; denyEdit?: string[]; instructions?: string }> = [];
     class Spy extends MockAdapter {
       override createSession(args: Parameters<MockAdapter['createSession']>[0], onEvent: Parameters<MockAdapter['createSession']>[1]) {
-        started.push({ title: args.title, tools: (args.extraTools ?? []).map((t) => t.name), disallowed: args.disallowedTools, denyEdit: args.denyEdit });
+        started.push({ title: args.title, tools: (args.extraTools ?? []).map((t) => t.name), disallowed: args.disallowedTools, denyEdit: args.denyEdit, instructions: args.developerInstructions ?? '' });
         return super.createSession(args, onEvent);
       }
     }
@@ -606,7 +606,8 @@ describe('a research’s agents work through the research', () => {
       // .research/ only through the tools; the CLI's own memory (shared by folder) not at all.
       expect(s0.denyEdit).toEqual(['**/.research/**', '~/.claude/projects/**/memory/**', '~/.claude/**/CLAUDE.md', '~/.codex/**']);
     }
-    expect(said(aspect.taskId)[0]).toMatch(/research_try[\s\S]*no built-in sub-agent tool[\s\S]*research_tell/);
+    // How it works here: with its instructions (every connect), not in its first message.
+    expect(started.filter((x) => x.title === 'Data (research)').at(-1)!.instructions).toMatch(/research_try[\s\S]*no built-in sub-agent tool[\s\S]*research_tell/);
     await idle(lead.taskId);
     await idle(aspect.taskId);
 
@@ -758,7 +759,10 @@ describe('research managed by talking', () => {
     expect(await data.research_memory.run({})).toMatch(/E2 means/);
     await main.research_add.run({ type: 'aspect', title: 'Fresh' });
     const fresh = await ws.researchMessage(p.projectId, [node('Fresh').id], 'Start.');
-    expect(ws.transcript(fresh.taskId).find((i) => i.role === 'user')!.text).toMatch(/This research's own memory \(follow it\):\n- E2 means a different line of reasoning/);
+    // (With its instructions, every connect; not repeated in its first message.)
+    const { roleInstructions } = await import('../../src/main/research-tools');
+    expect(roleInstructions(ws.researchGet(p.projectId)!, 'aspect', fresh.taskId, 'en', ws.researchNotes(p.projectId))).toMatch(/This research's own memory \(follow it\):\n- E2 means a different line of reasoning/);
+    expect(ws.transcript(fresh.taskId).find((i) => i.role === 'user')!.text).not.toMatch(/own memory/);
     await until(() => ws.snapshot().tasks.find((t) => t.taskId === fresh.taskId)!.status !== 'running');
     // The page's own settings: the lead's, kept in .research/ui.json, each change undoable; what is not understood is said.
     expect(await main.research_ui.run({ set: { labels: { aspect: 'Question' }, header: [{ label: 'Spent', metric: 'cost', how: 'sum', unit: '$' }] } })).toMatch(/Applied[\s\S]*Question/);
