@@ -22,6 +22,8 @@ import {
   routeFor,
   runStats,
   DEFAULT_MODE,
+  asksTo,
+  type AsksTo,
   type ResearchMode,
   updateNode,
   type ResearchDoc,
@@ -178,16 +180,20 @@ export function roleInstructions(doc: ResearchDoc, role: 'lead' | 'aspect' | 'ex
     zh ? '## 你在研究里的角色（由 Agent Workspace 提供）' : '## Your place in a research (provided by Agent Workspace)',
     who,
     role === 'experiment' ? '' : rules(role, lang),
-    role === 'lead' && (doc.policy?.approvals ?? 'lead') === 'lead'
+    role === 'lead' && asksTo(doc) !== 'user'
       ? zh
         ? '这个研究里各 agent 的权限请求由你决定（会以「【权限请求 …】」发给你）：在研究范围内、可恢复的操作用 research_approve 批准；不合理的拒绝并说明理由；有风险、不可逆、超出研究范围或要花钱的交给用户（ask_user）。尽快处理，对方在等。'
         : 'You decide this research’s agents’ permission requests (they reach you as "[Permission request …]"): allow what is within the research and can be undone, with research_approve; deny what makes no sense, saying why; pass to the user (ask_user) what is risky, irreversible, outside the research or spends money. Decide promptly: the agent waits.'
       : '',
-    role === 'lead'
+    role === 'lead' && asksTo(doc) === 'lead'
+      ? zh
+        ? '这个研究里各 agent 的提问会交给你（以「【提问 …】」发给你）：能答就用 research_tell 回复那个 agent；需要用户来定的，用 research_approve（decision ask_user）交给用户，同一件事几个 agent 都问时合起来问一次；其实不是提问的用 not_a_question 关掉。用户只和你沟通。要用户定的事别让别人干等：先给一个默认做法，能撤回的工作照常推进。'
+        : 'Questions from this research’s agents come to you (as "[Question …]"): answer with research_tell to that agent; pass what is the user’s to decide to the user with research_approve (decision ask_user), once for an ask several agents share; close a report that only looked like a question with not_a_question. The user talks to you. Do not leave others blocked on the user: give a default and let reversible work go on meanwhile.'
+      : role === 'lead' && asksTo(doc) === 'tree'
       ? zh
         ? '这个研究里各方面 agent 的提问会交给你（以「【提问 …】」发给你；实验 agent 的先交给它所在方面的 agent，答不了才到你这里）：能答就用 research_tell 回复那个 agent；需要用户来定的，用 research_approve（decision ask_user）交给用户，同一件事几个 agent 都问时合起来问一次；其实不是提问的用 not_a_question 关掉。用户只和你沟通。要用户定的事别让别人干等：先给一个默认做法，能撤回的工作照常推进。'
         : 'Questions from this research’s aspect agents come to you (as "[Question …]"; an experiment’s agent asks its aspect’s agent first, which passes on what it cannot settle): answer with research_tell to that agent; pass what is the user’s to decide to the user with research_approve (decision ask_user), once for an ask several agents share; close a report that only looked like a question with not_a_question. The user talks to you. Do not leave others blocked on the user: give a default and let reversible work go on meanwhile.'
-      : role === 'aspect'
+      : role === 'aspect' && asksTo(doc) === 'tree'
         ? zh
           ? '这个方面里实验 agent 的提问和权限请求会先交给你（以「【提问 …】」「【权限请求 …】」发给你）：本方面内的事你直接定，用 research_tell 回复或 research_approve 批准、拒绝；超出这个方面、或者要用户来定的，用 research_approve（decision ask_user）交给负责人；其实不是提问的用 not_a_question 关掉。'
           : 'Questions and permission requests from this aspect’s experiment agents come to you first (as "[Question …]", "[Permission request …]"): settle what is within this aspect yourself, with research_tell or research_approve; pass what goes beyond it, or is the user’s to decide, to the lead with research_approve (decision ask_user); close a report that only looked like a question with not_a_question.'
@@ -787,7 +793,7 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
         summary_every_minutes: z.number().min(0).max(100_000).optional(),
         cli: z.enum(CODING_PROVIDERS as [CodingProvider, ...CodingProvider[]]).optional().describe('The CLI new agents start on, when the user asks: for the research, or with aspect_id for that aspect (its agent and its experiments).'),
         aspect_id: z.string().optional(),
-        approvals: z.enum(['user', 'lead']).optional().describe('Who decides the agents’ permission requests: the user, or the lead (you; your own still go to the user).'),
+        approvals: z.enum(['tree', 'lead', 'user']).optional().describe('Where the agents’ questions and permission requests go: up the research (an experiment’s to its aspect’s agent, then you, then the user), to you (the lead; your own still go to the user), or to the user.'),
         extra_dirs: z.array(z.string().max(500)).max(10).optional().describe('Absolute folders the agents also work in besides their own (scratch space, data on another disk): edits there need no approval. [] clears.'),
       }),
       run: async (a) => {
@@ -799,7 +805,7 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
           if (!asp) throw new Error(`No aspect [${String(a.aspect_id)}].`);
           doc = updateNode(doc, asp.id, { provider: a.cli as CodingProvider });
         }
-        const policy = { ...doc.policy, ...(a.mode ? { mode: a.mode as ResearchMode } : {}), ...(typeof a.auto_notes === 'boolean' ? { autoNotes: a.auto_notes } : {}), ...(typeof a.summary_every_minutes === 'number' ? { summaryEvery: a.summary_every_minutes } : {}), ...(a.cli && !a.aspect_id ? { provider: a.cli as CodingProvider } : {}), ...(a.approvals ? { approvals: a.approvals as 'user' | 'lead' } : {}), ...(Array.isArray(a.extra_dirs) ? { extraDirs: (a.extra_dirs as string[]).map((d) => d.trim()).filter((d) => d.startsWith('/') || d.startsWith('~/')) } : {}) };
+        const policy = { ...doc.policy, ...(a.mode ? { mode: a.mode as ResearchMode } : {}), ...(typeof a.auto_notes === 'boolean' ? { autoNotes: a.auto_notes } : {}), ...(typeof a.summary_every_minutes === 'number' ? { summaryEvery: a.summary_every_minutes } : {}), ...(a.cli && !a.aspect_id ? { provider: a.cli as CodingProvider } : {}), ...(a.approvals ? { approvals: a.approvals as AsksTo } : {}), ...(Array.isArray(a.extra_dirs) ? { extraDirs: (a.extra_dirs as string[]).map((d) => d.trim()).filter((d) => d.startsWith('/') || d.startsWith('~/')) } : {}) };
         save(projectId, { ...doc, policy, updatedAt: new Date().toISOString() });
         // A change of mode reaches the agents already at work (their briefs said the old one).
         if (a.mode && a.mode !== (doc.policy?.mode ?? DEFAULT_MODE)) {
@@ -808,7 +814,7 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
             await host.researchTell(caller.kind === 'agent' ? caller.taskId : undefined, n.taskId!, `${zh ? '研究方式改了。' : 'How this research runs has changed. '}${modeText(policy.mode, host.language(), { lead: !!doc.leadTaskId })}`).catch(() => {});
           }
         }
-        return `Settings: mode ${policy.mode ?? DEFAULT_MODE}, notes reminders ${policy.autoNotes === false ? 'off' : 'on'}, summary every ${policy.summaryEvery ?? 30} min${policy.summaryEvery === 0 ? ' (never)' : ''}, permission requests to the ${policy.approvals ?? 'user'}${policy.extraDirs?.length ? `, also working in ${policy.extraDirs.join(', ')} (from each agent's next start)` : ''}.`;
+        return `Settings: mode ${policy.mode ?? DEFAULT_MODE}, notes reminders ${policy.autoNotes === false ? 'off' : 'on'}, summary every ${policy.summaryEvery ?? 30} min${policy.summaryEvery === 0 ? ' (never)' : ''}, questions and permission requests ${{ tree: 'up the research', lead: 'to the lead', user: 'to the user' }[policy.approvals ?? 'tree']}${policy.extraDirs?.length ? `, also working in ${policy.extraDirs.join(', ')} (from each agent's next start)` : ''}.`;
       },
     },
   );

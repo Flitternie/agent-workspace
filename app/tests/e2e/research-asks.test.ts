@@ -30,10 +30,11 @@ it('sets where an agent’s questions go, marks it, and the goal’s menu sets t
     const title = await aspect.getAttribute('data-title');
     const ticked = (id: string) => page.getByTestId(id).getAttribute('aria-checked');
 
-    // Nothing set apart: the goal ticks "the research lead" (the default).
+    // Nothing set apart: the goal ticks "up the research" (the default).
     await page.locator('[data-testid="research-node"][data-kind="goal"]').click({ button: 'right' });
     await page.getByTestId('menu-approvals').hover();
-    await expect.poll(() => ticked('menu-approvals-lead')).toBe('true');
+    await expect.poll(() => ticked('menu-approvals-tree')).toBe('true');
+    expect(await ticked('menu-approvals-lead')).toBe('false');
     await page.keyboard.press('Escape');
 
     // One agent to the user: its node is marked, and the goal ticks neither.
@@ -44,12 +45,21 @@ it('sets where an agent’s questions go, marks it, and the goal’s menu sets t
     await expect.poll(() => aspect.getByTestId('research-asks').count()).toBe(1);
     await page.locator('[data-testid="research-node"][data-kind="goal"]').click({ button: 'right' });
     await page.getByTestId('menu-approvals').hover();
-    await expect.poll(() => ticked('menu-approvals-lead')).toBe('false');
+    await expect.poll(() => ticked('menu-approvals-tree')).toBe('false');
+    expect(await ticked('menu-approvals-lead')).toBe('false');
     expect(await ticked('menu-approvals-user')).toBe('false');
     // Picking the lead there sets them all: the agent's own setting goes, and so does its mark.
     await page.getByTestId('menu-approvals-lead').click();
+    await expect.poll(async () => (await doc()).policy?.approvals).toBe('lead');
     await expect.poll(async () => (await doc()).nodes.some((n) => n.asks)).toBe(false);
     await expect.poll(() => page.getByTestId('research-asks').count()).toBe(0);
+    // An agent set back to going up the research is marked apart from that.
+    await aspect.click({ button: 'right' });
+    await page.getByTestId('menu-asks').hover();
+    await expect.poll(() => ticked('menu-asks-lead')).toBe('true');
+    await page.getByTestId('menu-asks-tree').click();
+    await expect.poll(async () => (await doc()).nodes.find((n) => n.title === title)?.asks).toBe('tree');
+    await expect.poll(() => aspect.getByTestId('research-asks').count()).toBe(1);
   } finally {
     await app.close();
   }

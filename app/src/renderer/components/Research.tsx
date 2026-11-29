@@ -4,6 +4,7 @@ import type { AgentProvider, Task, TranscriptItem, WorkspaceSnapshot } from '../
 import type { MenuItem } from './ContextMenu';
 import {
   asksTo,
+  type AsksTo,
   aspectOf,
   bestExperiment,
   childrenOf,
@@ -238,12 +239,13 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
     if (!n) {
       const now = asksTo(doc);
       const apart = doc.nodes.some((x) => x.asks && x.asks !== now);
-      const set = (v: 'user' | 'lead') => void call('research:save', { researchId, doc: { ...doc, policy: { ...doc.policy, approvals: v }, nodes: doc.nodes.map(({ asks: _asks, ...x }) => x), updatedAt: new Date().toISOString() } }).catch((err) => setError(errorText(err)));
+      const set = (v: AsksTo) => void call('research:save', { researchId, doc: { ...doc, policy: { ...doc.policy, approvals: v }, nodes: doc.nodes.map(({ asks: _asks, ...x }) => x), updatedAt: new Date().toISOString() } }).catch((err) => setError(errorText(err)));
       items.push({
         id: 'approvals',
         label: t('Questions and requests go to'),
         items: [
-          { id: 'approvals-lead', label: t('Up the research'), checked: !apart && now === 'lead', onSelect: () => set('lead') },
+          { id: 'approvals-tree', label: t('Up the research'), checked: !apart && now === 'tree', onSelect: () => set('tree') },
+          { id: 'approvals-lead', label: t('The research lead'), checked: !apart && now === 'lead', onSelect: () => set('lead') },
           { id: 'approvals-user', label: t('Me'), checked: !apart && now === 'user', onSelect: () => set('user') },
         ],
       });
@@ -251,13 +253,14 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
     // On an agent's node: where its questions and permission requests go (the research's way, its lead, or the user).
     if (n && (n.type === 'aspect' || n.type === 'experiment')) {
       // The same as the research's is no setting of its own.
-      const set = (v: 'lead' | 'user') => void call('research:save', { researchId, doc: { ...doc, nodes: doc.nodes.map((x) => (x.id === n.id ? { ...x, asks: v === asksTo(doc) ? undefined : v } : x)), updatedAt: new Date().toISOString() } }).catch((err) => setError(errorText(err)));
+      const set = (v: AsksTo) => void call('research:save', { researchId, doc: { ...doc, nodes: doc.nodes.map((x) => (x.id === n.id ? { ...x, asks: v === asksTo(doc) ? undefined : v } : x)), updatedAt: new Date().toISOString() } }).catch((err) => setError(errorText(err)));
       const mine = asksTo(doc, n);
       items.push({
         id: 'asks',
         label: t('Questions and requests go to'),
         items: [
-          { id: 'asks-lead', label: t('Up the research'), checked: mine === 'lead', onSelect: () => set('lead') },
+          { id: 'asks-tree', label: t('Up the research'), checked: mine === 'tree', onSelect: () => set('tree') },
+          { id: 'asks-lead', label: t('The research lead'), checked: mine === 'lead', onSelect: () => set('lead') },
           { id: 'asks-user', label: t('Me'), checked: mine === 'user', onSelect: () => set('user') },
         ],
       });
@@ -664,7 +667,7 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
   const apart = (n: ResearchNode) =>
     n.asks && n.asks !== asksTo(doc) ? (
       <g transform="translate(3,3)" className={`rg-asks to-${n.asks}`} data-testid="research-asks">
-        <title>{n.asks === 'user' ? t('Its questions and requests come to you') : t('Its questions and requests go up the research')}</title>
+        <title>{n.asks === 'user' ? t('Its questions and requests come to you') : n.asks === 'lead' ? t('Its questions and requests go to the research lead') : t('Its questions and requests go up the research')}</title>
         <circle r={9} />
         <svg x={-6} y={-6} width={12} height={12} viewBox="0 0 24 24">
           <path d={iconPath('approve')} />

@@ -108,6 +108,23 @@ describe('questions go up a research’s tree', () => {
     expect(heard(lead.taskId)[0].text).toMatch(/the user’s to decide/);
   });
 
+  it('set to the research lead, an experiment’s agent asks the lead, not its aspect’s agent', async () => {
+    const { ws, p, lead, aspect, exp, question, shown, heard, askNow } = await setup('Should I lower the threshold to 0.8?');
+    const doc = ws.researchGet(p.projectId)!;
+    ws.researchSave(p.projectId, { ...doc, policy: { ...doc.policy, approvals: 'lead' } });
+    await askNow();
+    expect(question()).toMatchObject({ state: 'open', delegatedTo: lead.taskId });
+    expect(heard(aspect!.taskId)).toEqual([]);
+    expect(shown()).toEqual([]);
+    await ws.researchTell(lead.taskId, exp.taskId, 'Yes, try 0.8.');
+    expect(question()!.state).toBe('resolved');
+    // One agent set back to going up the research asks its aspect's agent again.
+    const d = ws.researchGet(p.projectId)!;
+    ws.researchSave(p.projectId, { ...d, nodes: d.nodes.map((n) => (n.id === 'e1' ? { ...n, asks: 'tree' as const } : n)) });
+    (ws as unknown as { addAttention(a: Record<string, unknown>): unknown }).addAttention({ taskId: exp.taskId, kind: 'question', headline: 'Should I try 0.75 too?', details: 'Should I try 0.75 too?' });
+    expect(question()!.delegatedTo).toBe(aspect!.taskId);
+  });
+
   it('with no agent on the aspect, the lead; a report that only looked like a question can be closed', async () => {
     const { lead, question, shown, as, askNow } = await setup('Should I lower the threshold to 0.8?', { aspectAgent: false });
     await askNow();

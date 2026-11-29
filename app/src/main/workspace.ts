@@ -3928,13 +3928,14 @@ export class Workspace {
     const place = this.researchPlace(task);
     if (!place) return undefined;
     const doc = this.researchGet(place.id);
-    if (!doc || asksTo(doc, doc.nodes.find((n) => n.taskId === task.taskId)) !== 'lead') return undefined;
+    const way = doc ? asksTo(doc, doc.nodes.find((n) => n.taskId === task.taskId)) : 'user';
+    if (!doc || way === 'user') return undefined;
     const usable = (t?: Task) => (t && t !== task && t.status !== 'failed' ? t : undefined);
     const lead = usable(doc.leadTaskId ? this.findTask(doc.leadTaskId) : undefined);
     const holder = from ?? task;
     const holderPlace = holder === task ? place : this.researchPlace(holder);
     if (!holderPlace || holderPlace.role === 'lead') return undefined;
-    if (holderPlace.role === 'aspect') return lead;
+    if (holderPlace.role === 'aspect' || way === 'lead') return lead;
     const node = doc.nodes.find((n) => n.taskId === task.taskId);
     const aspect = node ? aspectOf(doc, node) : undefined;
     return usable(aspect?.taskId ? this.findTask(aspect.taskId) : undefined) ?? lead;
