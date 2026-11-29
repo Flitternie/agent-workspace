@@ -59,11 +59,14 @@ export function ConfirmDialog({
   danger,
   onConfirm,
   onClose,
+  children,
 }: {
   title: string;
   message?: ReactNode;
   confirmLabel: string;
   danger?: boolean;
+  /** Below the message: options that change what is confirmed. */
+  children?: ReactNode;
   onConfirm: () => void;
   onClose: () => void;
 }) {
@@ -71,6 +74,7 @@ export function ConfirmDialog({
     <Modal title={title} onClose={onClose}>
       <div className="confirm" data-testid="confirm-dialog">
         {message ? <p className="confirm-message">{message}</p> : null}
+        {children}
         <div className="modal-foot">
           <button className="btn" onClick={onClose} data-testid="confirm-cancel">
             {t('Cancel')}

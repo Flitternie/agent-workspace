@@ -5,7 +5,7 @@ import { call } from '../api';
 import { t } from '../i18n';
 import { InlineEdit, type MenuItem } from './ContextMenu';
 import { ConfirmDialog } from './Dialogs';
-import { AgentName, displayName, isMainAgent, labelOf } from './bits';
+import { AgentName, isMainAgent, labelOf } from './bits';
 
 /** Which of an agent's names is being edited in place. */
 export type AgentField = 'alias' | 'name';
@@ -73,26 +73,23 @@ export function RemoveAgentDialog({ task, snapshot, onClose }: { task: Task; sna
   const lost = info ? [info.changes ? t('{n} uncommitted changes', { n: info.changes }) : '', info.commits ? t('{n} commits not in its base', { n: info.commits }) : ''].filter(Boolean) : [];
   return (
     <ConfirmDialog
-      title={t('Remove {name}?', { name: displayName(task) })}
-      message={
-        <>
-          {purge ? t('Stops the agent and deletes it. This cannot be undone.') : canContinue ? t('Stops the agent and removes it from the workspace. Bring it back any time with Continue a session.') : t('Stops the agent and removes it from the workspace.')}
-          {info?.canDelete ? (
-            <label className="confirm-option" data-testid="remove-purge">
-              <input type="checkbox" checked={purge} onChange={(e) => setPurge(e.target.checked)} />
-              <span>
-                {task.worktree ? t('Also delete its worktree and saved conversation') : t('Also delete its saved conversation')}
-                {purge && lost.length ? <span className="confirm-warn">{t('Its worktree has {what}; they are deleted too.', { what: lost.join(t(' and ')) })}</span> : null}
-              </span>
-            </label>
-          ) : null}
-        </>
-      }
+      title={purge ? t('Delete {name}?', { name: task.alias }) : t('Remove {name}?', { name: task.alias })}
+      message={purge ? t('Stops the agent and deletes it. This cannot be undone.') : canContinue ? t('Stops the agent and removes it from the workspace. Bring it back any time with Continue a session.') : t('Stops the agent and removes it from the workspace.')}
       confirmLabel={purge ? t('Delete') : t('Remove')}
       danger={purge}
       onConfirm={() => void call('task:remove', { taskId: task.taskId, ...(purge ? { purge: true } : {}) }).catch(() => {})}
       onClose={onClose}
-    />
+    >
+      {info?.canDelete ? (
+        <label className={`confirm-option${purge ? ' on' : ''}`} data-testid="remove-purge">
+          <input type="checkbox" checked={purge} onChange={(e) => setPurge(e.target.checked)} />
+          <span className="confirm-option-text">
+            <span>{task.worktree ? t('Also delete its worktree and saved conversation') : t('Also delete its saved conversation')}</span>
+            {purge && lost.length ? <span className="confirm-warn">{t('Its worktree has {what}; they are deleted too.', { what: lost.join(t(' and ')) })}</span> : null}
+          </span>
+        </label>
+      ) : null}
+    </ConfirmDialog>
   );
 }
 

@@ -4701,22 +4701,51 @@ button.subtask-row:hover {
   color: var(--text-2);
   line-height: 1.5;
 }
+.confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-top: 2px;
+}
+.confirm .confirm-message {
+  margin: 0;
+}
+.confirm .modal-foot {
+  margin-top: 4px;
+}
+/* An option that changes what is confirmed: a quiet box, red-edged once it makes the action destructive. */
 .confirm-option {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  margin-top: 12px;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel-2);
   color: var(--text);
+  line-height: 1.45;
   cursor: pointer;
+}
+.confirm-option:hover {
+  border-color: var(--border-strong);
+}
+.confirm-option.on {
+  border-color: color-mix(in srgb, var(--risk) 45%, transparent);
+  background: color-mix(in srgb, var(--risk) 6%, var(--panel));
 }
 .confirm-option input {
   margin: 3px 0 0;
   flex: none;
+  accent-color: var(--risk);
+}
+.confirm-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 .confirm-warn {
-  display: block;
-  margin-top: 2px;
   color: var(--risk);
+  font-size: 12.5px;
 }
 .btn-danger {
   background: var(--risk);
