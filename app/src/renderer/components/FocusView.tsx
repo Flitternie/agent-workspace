@@ -2,13 +2,13 @@ import { Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef
 import { createPortal } from 'react-dom';
 import { SideSlot } from '../side-slot';
 import { accountKey } from '../../shared/types';
-import type { AttentionItem, MemoryRecord, PermissionMode, Task, TranscriptItem, WorkspaceSnapshot, BtwEntry } from '../../shared/types';
+import type { AttentionItem, MemoryRecord, PermissionMode, Task, TranscriptItem, WorkspaceSnapshot, BtwEntry, ImageRef } from '../../shared/types';
 import { PERMISSION_MODES } from './Settings';
 import { call, errorText } from '../api';
 import { AttentionView } from './AttentionView';
 import { foldsTurn, OPEN_TURNS, groupTranscript, PlanChecklist, PreviewContext, splitTurns, ToolCallRow, ToolGroup, turnSummary } from './Content';
 import { FilePreviewPanel } from './FilePreview';
-import { AgentName, Alias, displayName, Icon, isMainAgent, Kbd, PROVIDER_LABEL, ProviderTag, StatusDot, systemText, warningText } from './bits';
+import { AgentName, Alias, attentionHeadline, displayName, Icon, isMainAgent, Kbd, PROVIDER_LABEL, ProviderTag, StatusDot, systemText, warningText } from './bits';
 import { Markdown } from './Markdown';
 import { ModelPicker } from './ModelPicker';
 import { AgentMemoryPanel, MemoryChip, RememberButton, RememberDialog } from './SessionMemory';
@@ -630,8 +630,8 @@ function restored(taskId: string): ShownPreview | null {
   return saved ? { ...saved, nonce: 1, again: false } : null;
 }
 
-/** The bar between the conversation and the preview: drag to resize, double-click for the default width. */
-function PanelResizer({ width, room, onChange }: { width: number; room: number; onChange: (w: number) => void }) {
+/** The bar between the conversation and the preview: drag to resize, double-click for the default width. Other pages' side columns use it too. */
+export function PanelResizer({ width, room, onChange, reset, min = PREVIEW_MIN }: { width: number; room: number; onChange: (w: number) => void; reset?: number; min?: number }) {
   // A drag in progress ends with the bar too: if the panel goes while dragging, the pointer is not left as a resize cursor.
   const stop = useRef<(() => void) | null>(null);
   useEffect(() => () => stop.current?.(), []);
@@ -643,7 +643,7 @@ function PanelResizer({ width, room, onChange }: { width: number; room: number; 
       aria-label={t('Resize the side column')}
       title={t('Drag to resize; double-click to reset')}
       data-testid="panel-resizer"
-      onDoubleClick={() => onChange(room ? room * PREVIEW_SHARE : PREVIEW_WIDTH)}
+      onDoubleClick={() => onChange(reset ?? (room ? room * PREVIEW_SHARE : PREVIEW_WIDTH))}
       onPointerDown={(e) => {
         e.preventDefault();
         const startX = e.clientX;
@@ -652,7 +652,7 @@ function PanelResizer({ width, room, onChange }: { width: number; room: number; 
         // On the window, so a fast drag that outruns the thin bar (or outlives it) still ends.
         const move = (ev: PointerEvent) => {
           // Room for the conversation stays; the preview never gets too narrow to read.
-          onChange(Math.min(previewMaxWidth(room), Math.max(PREVIEW_MIN, startW + (startX - ev.clientX))));
+          onChange(Math.min(previewMaxWidth(room), Math.max(min, startW + (startX - ev.clientX))));
         };
         const up = () => {
           window.removeEventListener('pointermove', move);
@@ -683,6 +683,7 @@ export function WaitingOnYou({
   limit,
   bar,
   onPick,
+  only,
 }: {
   snapshot: WorkspaceSnapshot;
   now: number;
@@ -692,12 +693,14 @@ export function WaitingOnYou({
   bar?: boolean;
   /** The row the user unfolded themselves (not one opened by itself), or null. */
   onPick?: (attentionId: string | null) => void;
+  /** Only these agents' requests (the research page: its agents). */
+  only?: (taskId: string) => boolean;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [unfolded, setUnfolded] = useState(false);
   // The bar's open row: undefined = automatic (the only one, when there is one), null = none.
   const [picked, setPicked] = useState<string | null | undefined>(undefined);
-  const open = snapshot.attention.filter((a) => a.state === 'open' && a.kind !== 'completion' && snapshot.tasks.some((t) => t.taskId === a.taskId));
+  const open = snapshot.attention.filter((a) => a.state === 'open' && a.kind !== 'completion' && snapshot.tasks.some((t) => t.taskId === a.taskId) && (!only || only(a.taskId)));
   // Folds again once everything is answered, so the next request arrives as one line.
   useEffect(() => {
     if (!open.length) setUnfolded(false);
@@ -717,7 +720,7 @@ export function WaitingOnYou({
             <span className="waiting-row-name">
               <AgentName task={worker} />
             </span>
-            <span className="waiting-row-text">{a.headline}</span>
+            <span className="waiting-row-text">{attentionHeadline(a)}</span>
           </button>
           {onOpen ? (
             <button className="link small" onClick={() => onOpen(worker.taskId)}>
@@ -772,7 +775,7 @@ export function WaitingOnYou({
                 <Alias key={w.taskId} alias={w.alias} size="sm" />
               ))}
             </span>
-            {!unfolded ? <span className="waiting-bar-peek">{open[0].headline}</span> : <span className="waiting-bar-peek" />}
+            {!unfolded ? <span className="waiting-bar-peek">{attentionHeadline(open[0])}</span> : <span className="waiting-bar-peek" />}
             <span className="waiting-bar-chevron" aria-hidden>
               <Icon name="chevron" size={12} />
             </span>
@@ -805,7 +808,7 @@ export function WaitingOnYou({
 }
 
 /** Short kind tags for the bar's rows. */
-const KIND_TAG: Record<AttentionItem['kind'], string> = { approval: 'Permission', question: 'Question', error: 'Error', review: 'Review', completion: 'Report' };
+const KIND_TAG: Record<AttentionItem['kind'], string> = { approval: 'Permission', question: 'Question', error: 'Error', review: 'Review', completion: 'Report', signin: 'Sign-in' };
 
 /** The decisions a permission request can take right on its row: allow (once, if offered) and deny. */
 function quickOptions(item: AttentionItem): NonNullable<AttentionItem['options']> {
@@ -847,13 +850,18 @@ function WaitingBarRow({ item, task, now, open, onToggle, onOpen }: { item: Atte
           </span>
           <span className="wb-kind">{t(KIND_TAG[item.kind])}</span>
           {item.highRisk ? <span className="wb-risk">{t('high risk')}</span> : null}
-          <span className="wb-text">{item.headline}</span>
+          <span className="wb-text">{attentionHeadline(item)}</span>
         </button>
         {quick.map((o) => (
           <button key={o.id} className={`btn btn-sm${rejects(o) ? '' : ' btn-primary'}`} disabled={busy} title={o.description} onClick={() => respond(o.id)}>
             {t(o.label)}
           </button>
         ))}
+        {item.kind === 'signin' && item.signIn ? (
+          <button className="btn btn-sm btn-primary" disabled={busy} data-testid="signin-open-quick" onClick={() => void call('attention:openLink', { attentionId: item.id }).catch((e) => setError(errorText(e)))}>
+            {t('Open in browser')}
+          </button>
+        ) : null}
         {!quick.length && item.kind === 'question' && item.providerRequestId && !open ? (
           <button className="btn btn-sm btn-primary" onClick={onToggle}>
             {t('Answer')}
@@ -1153,8 +1161,25 @@ function NoticeGroup({ notices }: { notices: TranscriptItem[] }) {
   );
 }
 
-function Composer({
+/**
+ * Where a box sends when it is not an agent's own (the research page): who it goes to, what to show,
+ * and how to send. The box is the same; what only fits one agent's conversation (commands, side
+ * questions, suggestions, stop and send) is left out.
+ */
+export interface ComposerTarget {
+  label: ReactNode;
+  placeholder: string;
+  send: (text: string, images: ImageRef[]) => Promise<{ ok: boolean; error?: string }>;
+  disabled?: boolean;
+  /** A chip above the box: what the message is about, with a way to take it back. */
+  about?: { label: string; text: string; clearLabel: string; onClear: () => void };
+  /** Questions that fit here, offered while the box is empty: a click puts one in the box (to edit or send). */
+  chips?: string[];
+}
+
+export function Composer({
   task,
+  target,
   onBtw,
   btwCount = 0,
   inject,
@@ -1163,8 +1188,13 @@ function Composer({
   side,
   under,
   isAgent,
+  voiceKey,
 }: {
-  task: Task;
+  /** The agent the box is for (on the research page: the one a message would reach, if it exists yet). */
+  /** Whose spoken drafts this box shows (default: its agent's; the research page names its own box). */
+  voiceKey?: string;
+  task?: Task;
+  target?: ComposerTarget;
   /** Beside the box, outside it on the right, level with its bottom (the context used). */
   side?: ReactNode;
   /** Shown under the box, on the right (the account's limits, when close). */
@@ -1180,7 +1210,9 @@ function Composer({
 }) {
   // The unsent message is the agent's, not the box's: it is still there after the Overview or another
   // agent, and the agent's Overview tile shows the same text.
-  const [draft, setDraft] = useDraft(task.taskId);
+  // (On the research page the box may have no agent yet: its draft is the page's.)
+  const draftKey = task?.taskId ?? 'research';
+  const [draft, setDraft] = useDraft(draftKey);
   const box = useRef<HTMLTextAreaElement>(null);
   // Back to a message left half-written: ready to go on where it ended.
   useLayoutEffect(() => {
@@ -1215,7 +1247,7 @@ function Composer({
     const join = (a: string, b: string) => (a.trim() && b ? `${a.trimEnd()} ${b}` : a || b);
     const onDraft = (ev: Event) => {
       const { taskId, text, phase } = (ev as CustomEvent<{ taskId: string; text: string; phase: 'listening' | 'keep' | 'drop' }>).detail;
-      if (taskId !== task.taskId) return;
+      if (taskId !== (voiceKey ?? task?.taskId)) return;
       // A new spoken draft starts after whatever is in the box now.
       if (voiceRef.current === null) base.current = draftRef.current;
       if (phase === 'listening') {
@@ -1230,37 +1262,37 @@ function Composer({
     };
     window.addEventListener('amw:voice-draft', onDraft);
     return () => window.removeEventListener('amw:voice-draft', onDraft);
-  }, [task.taskId]);
+  }, [task?.taskId, voiceKey]);
   /** Typing into, or sending, a box that holds a spoken draft takes it over: it is not sent again. */
   const takeVoice = () => {
     if (voiceRef.current === null) return;
     setVoice(null);
-    window.dispatchEvent(new CustomEvent('amw:voice-taken', { detail: { taskId: task.taskId } }));
+    window.dispatchEvent(new CustomEvent('amw:voice-taken', { detail: { taskId: voiceKey ?? task?.taskId } }));
   };
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
   // Images pasted, dropped or picked go with the next message (the main agent passes them on when the work is about them).
   // @ lists the files in the agent's folder (the main agent has none: only @~/ and @/ browse there).
-  const mention = useMentions(task.taskId, box, draft, setDraft, { browseOnly: isMainAgent(task), isAgent });
+  const mention = useMentions(task?.taskId, box, draft, setDraft, { browseOnly: !task || isMainAgent(task), isAgent });
   // The "/" menu: the CLI's own commands (it runs them), plus /btw where side questions work.
   const commandList = useMemo(() => composerCommands(task.commands, { btw: !!onBtw }), [task.commands, onBtw]);
   const command = useCommandMenu(commandList, box, draft, setDraft, commandsHint(task.provider, task.commands));
   // Other files dropped here are mentioned with @, as if picked from the list.
   const attach = useAttachments(async (files) => {
-    const text = await dropMentions(task.taskId, files);
+    const text = task ? await dropMentions(task.taskId, files) : '';
     if (text) mention.insert(text);
     box.current?.focus();
-  }, task.taskId, async (other) => {
+  }, draftKey, task ? async (other) => {
     // Another agent dragged from the sidebar: the file its conversation is in, for this agent to read.
     mention.insert(await agentMention(task.taskId, other));
     box.current?.focus();
-  });
+  } : undefined);
   // While the agent works, Enter adds to what it is doing (read at its next step);
   // ⌘Enter stops the current turn and starts over with this message.
-  const working = task.status === 'running' || task.status === 'starting';
+  const working = !target && !!task && (task.status === 'running' || task.status === 'starting');
   // `!command` runs a command in the agent's folder, as in the CLIs.
-  const shell = draft.trimStart().startsWith('!') && !isMainAgent(task);
-  const suggestion = !draft && task.suggestion ? task.suggestion : '';
+  const shell = !target && !!task && draft.trimStart().startsWith('!') && !isMainAgent(task);
+  const suggestion = !target && !draft && task?.suggestion ? task.suggestion : '';
   /**
    * A side question ("btw"): the same box, another way to send (⌥↵, the bubble button, or a message
    * starting /btw). It goes to the side column, never into the conversation, and interrupts nothing.
@@ -1282,7 +1314,7 @@ function Composer({
   const send = async (interrupt = false) => {
     const text = draft.trim();
     const images = shell ? [] : attach.refs;
-    if ((!text && !images.length) || sending || attach.busy) return;
+    if ((!text && !images.length) || sending || attach.busy || target?.disabled) return;
     takeVoice();
     if (onBtw && /^\/btw\b/i.test(text)) return btw();
     setSending(true);
@@ -1293,9 +1325,13 @@ function Composer({
       // A command can run for a while (its row shows it running): the box is free at once, and
       // gets the command back if it could not run.
       if (shell) setDraft('');
-      const r = shell
-        ? await call('task:shell', { taskId: task.taskId, command })
-        : await call('task:send', { taskId: task.taskId, text, via: 'text', interrupt, ...(images.length ? { images } : {}), ...(about ? { about: about.id } : {}) });
+      const r = target
+        ? await target.send(text, images)
+        : !task
+          ? { ok: false, error: t('Not delivered') }
+          : shell
+            ? await call('task:shell', { taskId: task.taskId, command })
+            : await call('task:send', { taskId: task.taskId, text, via: 'text', interrupt, ...(images.length ? { images } : {}), ...(about ? { about: about.id } : {}) });
       if (r.ok) {
         if (!shell) {
           setDraft('');
@@ -1314,6 +1350,15 @@ function Composer({
   };
   return (
     <div className="composer">
+      {target?.about ? (
+        <div className="composer-about" data-testid="composer-about">
+          <span className="composer-about-label">{target.about.label}</span>
+          <span className="composer-about-text">{target.about.text}</span>
+          <button className="composer-about-clear" onClick={target.about.onClear} aria-label={target.about.clearLabel} title={target.about.clearLabel} data-testid="composer-about-clear">
+            <Icon name="x" size={11} />
+          </button>
+        </div>
+      ) : null}
       {about ? (
         <div className="composer-about" data-testid="composer-about">
           <span className="composer-about-label">{t('About {name}’s request', { name: about.alias })}</span>
@@ -1321,6 +1366,22 @@ function Composer({
           <button className="composer-about-clear" onClick={onClearAbout} aria-label={t('Not about this request')} title={t('Not about this request')} data-testid="composer-about-clear">
             <Icon name="x" size={11} />
           </button>
+        </div>
+      ) : null}
+      {target?.chips?.length && !draft.trim() && !target.disabled ? (
+        <div className="composer-chips" data-testid="composer-chips">
+          {target.chips.map((c) => (
+            <button
+              key={c}
+              className="composer-chip"
+              onClick={() => {
+                setDraft(c);
+                box.current?.focus();
+              }}
+            >
+              {c}
+            </button>
+          ))}
         </div>
       ) : null}
       <MentionMenu m={mention} />
@@ -1338,9 +1399,10 @@ function Composer({
           className="composer-input"
           rows={3}
           // A new agent with nothing asked yet: ready for its first message.
-          autoFocus={!task.title.trim()}
+          autoFocus={!!task && !target && !task.title.trim()}
           value={draft}
-          placeholder={btwHint ? t('Type a side question, then ⌥↵') : suggestion || t('Message {alias}…', { alias: isMainAgent(task) ? t('Main agent') : task.alias })}
+          disabled={target?.disabled}
+          placeholder={target ? target.placeholder : btwHint ? t('Type a side question, then ⌥↵') : suggestion || t('Message {alias}…', { alias: task && isMainAgent(task) ? t('Main agent') : (task?.alias ?? '') })}
           onChange={(e) => {
             takeVoice();
             setDraft(e.target.value);
@@ -1384,7 +1446,7 @@ function Composer({
               </>
             ) : (
               <>
-                {t('To: {alias}', { alias: isMainAgent(task) ? t('Main agent') : task.alias })} · {PROVIDER_LABEL[task.provider]}
+                {target ? target.label : task ? `${t('To: {alias}', { alias: isMainAgent(task) ? t('Main agent') : task.alias })} · ${PROVIDER_LABEL[task.provider]}` : null}
               </>
             )}
           </span>
@@ -1414,7 +1476,7 @@ function Composer({
               <Icon name="btw" />
             </button>
           ) : null}
-          <button className="send-btn" aria-label={t('Send')} disabled={(!draft.trim() && !(attach.items.length && !shell)) || sending || attach.busy} onClick={() => void send()}>
+          <button className="send-btn" aria-label={t('Send')} disabled={(!draft.trim() && !(attach.items.length && !shell)) || sending || attach.busy || !!target?.disabled} onClick={() => void send()} data-testid="composer-send">
             <Icon name="send" />
           </button>
         </div>

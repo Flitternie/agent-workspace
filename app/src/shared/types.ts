@@ -1,6 +1,7 @@
 // Normalized application types shared by the main process and the renderer.
 // These are NOT provider wire formats; provider ids are carried alongside.
 import type { PermissionKind, PlanInfo, ToolCallInfo, ToolContent } from './content';
+import type { ResearchSummary } from './research';
 import { ACP_IDS, type AcpProvider } from './acp-agents';
 
 export type { DiffHunk, FileDiff, PermissionKind, PlanEntry, PlanInfo, ToolCallInfo, ToolContent, ToolKind } from './content';
@@ -18,7 +19,7 @@ export type AgentStatus =
   | 'done'
   | 'failed'
   | 'disconnected';
-export type AttentionKind = 'question' | 'approval' | 'review' | 'completion' | 'error';
+export type AttentionKind = 'question' | 'approval' | 'review' | 'completion' | 'error' | 'signin';
 export type AttentionState = 'open' | 'resolved' | 'dismissed' | 'expired';
 export type IntegrationMode = 'managed' | 'resumed' | 'external_readonly' | 'live_attached';
 
@@ -37,6 +38,8 @@ export interface WorktreeInfo {
   branch: string;
   baseRef: string;
   parentRepo: string;
+  /** On this SSH host (made and removed there). */
+  host?: string;
 }
 
 export interface Task {
@@ -71,6 +74,8 @@ export interface Task {
   /** SSH alias the agent runs on (its project's host); unset = this computer. */
   host?: string;
   worktree?: WorktreeInfo;
+  /** A research's lead the user asked to do the work itself: it may edit files (otherwise a lead plans and hands work out). */
+  handsOn?: boolean;
   /** Set when another task shares this writable directory, or when the task has no worktree (cwdNote). */
   sharedCwdWarning?: string;
   /** Why the task edits its folder directly (no worktree on an SSH host, or creating one failed). */
@@ -88,6 +93,10 @@ export interface Task {
   memorySeen?: Record<string, { at: string; body: string }>;
   /** Mock-provider script name; ignored by native providers. */
   mockScript?: string;
+  /** Started as a research's lead or an aspect's agent: it hands work out through the research (no hidden sub-agents). */
+  researchManager?: boolean;
+  /** Started by a research (its lead, an aspect's or an experiment's agent): it does not write the CLI's own memory. */
+  researchAgent?: boolean;
   /** Slash commands the native CLI says this session accepts (latest list it sent); for the composer's "/" menu. */
   commands?: SlashCommand[];
   /** Overrides settings.permissionMode for this agent. */
@@ -254,9 +263,28 @@ export interface AttentionItem {
   retryable?: boolean;
   /** It failed because the model was busy (at capacity, overloaded, rate limited). */
   transient?: TransientKind;
+  /** kind 'signin': a command waits on a browser sign-in (link, one-time code). */
+  signIn?: SignInLink;
+  /**
+   * One item for several agents' session troubles (Workspace.trouble): a research's agents (one item per research,
+   * as they are not each in the sidebar), or the agents on a host whose connection was lost.
+   */
+  group?: string;
+  /** A research agent's permission request its lead decides (the lead's taskId): not shown to the user meanwhile. */
+  delegatedTo?: string;
+  /** Who is in it, and what happened to each (lost: its host's connection, it carries on when it is back). */
+  members?: Array<{ taskId: string; why: 'lost' | 'failed'; reason: string; host?: string }>;
   createdAt: string;
   resolvedAt?: string;
   resolution?: string;
+}
+
+export interface SignInLink {
+  /** http(s) only; opened in the user's browser by the main process. */
+  url: string;
+  code?: string;
+  /** Seen while its tool call was running: resolved when that call ends. Else from a finished read of another process's output. */
+  running?: boolean;
 }
 
 export type TranscriptRole = 'user' | 'assistant' | 'tool' | 'system' | 'thought' | 'plan';
@@ -562,6 +590,23 @@ export interface LocalModelState {
  */
 export type PermissionMode = 'auto' | 'edits' | 'ask';
 
+/** Updating the app from inside it (main/updater.ts). */
+export interface UpdateState {
+  current: string;
+  status: 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'ready' | 'installing' | 'error';
+  /** The latest release's version, once looked up. */
+  latest?: string;
+  /** Its release notes (Markdown) and page. */
+  notes?: string;
+  url?: string;
+  /** 0–1 while downloading. */
+  progress?: number;
+  /** It cannot be installed from inside the app here: the release page instead. */
+  manual?: boolean;
+  error?: string;
+  checkedAt?: string;
+}
+
 /** A slash command a native CLI accepts as message text ("/name args"); the CLI itself runs it. */
 export interface SlashCommand {
   /** Without the leading "/". */
@@ -595,6 +640,8 @@ export function slashCommands(items: Array<{ name?: unknown; description?: unkno
 export interface WorkspaceSnapshot {
   /** Demo entry: mock agents are offered and seeded. */
   demo: boolean;
+  /** Projects with a research (.research/ in their repo), and the agents working in it. */
+  research: ResearchSummary[];
   /** The main agent the user talks to by default (not one of `tasks`). */
   main?: Task;
   projects: Project[];
@@ -638,6 +685,8 @@ export interface WorkspaceSnapshot {
   /** Per provider: its account's usage limits as last seen (Claude Code: after a turn; Codex: also at start). */
   /** Usage limits per account, keyed by `accountKey` (a provider on a machine: accounts differ between machines). */
   limits: Record<string, ProviderLimits>;
+  /** Updating the app (packaged builds only). */
+  update?: UpdateState;
 }
 
 export interface DispatchResult {
@@ -646,6 +695,8 @@ export interface DispatchResult {
   error?: string;
   /** turn: started work; steer: added to the running turn; interrupt: stopped it and started over. */
   delivery?: 'turn' | 'steer' | 'interrupt';
+  /** Its host could not be reached: a research message waits and goes out when it answers. */
+  queued?: boolean;
 }
 
 /** A model an agent's CLI offers (Claude Code's supportedModels, Codex's model/list). */

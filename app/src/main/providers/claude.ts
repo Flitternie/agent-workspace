@@ -16,7 +16,7 @@ import { transientKind } from '../retry';
 import { childEnv, findExecutable, run } from '../util/exec';
 import { sshError, sshRun } from '../util/ssh';
 import { privateFolders } from '../private-folders';
-import { checkRemoteStart, entrypointOf, isSubAgentEntrypoint, remoteExitError, remoteSessionStore, remoteSpawn, scanRemoteSessions, type RemoteExit } from './claude-remote';
+import { checkRemoteStart, entrypointOf, remoteRealpath, isSubAgentEntrypoint, remoteExitError, remoteSessionStore, remoteSpawn, scanRemoteSessions, type RemoteExit } from './claude-remote';
 import { ClaudePlanTracker, claudeToolCall, claudeToolResult } from './claude-content';
 import { ClaudeSubtasks } from './subtasks';
 import { findSessionFile } from './session-file';
@@ -60,9 +60,9 @@ function toolResultText(content: unknown): string {
  * app), pre-approved, and nothing else — no built-in tools (files, shell, web,
  * sub-agents) and none of the user's own MCP servers. It coordinates; agents do the work.
  */
-function mainAgentOptions(sdk: Awaited<ReturnType<typeof loadSdk>>, tools: WorkspaceTool[]) {
-  const server = sdk.createSdkMcpServer({
-    name: 'workspace',
+function toolServer(sdk: Awaited<ReturnType<typeof loadSdk>>, name: string, tools: WorkspaceTool[]) {
+  return sdk.createSdkMcpServer({
+    name,
     version: '1.0.0',
     tools: tools.map((t) =>
       sdk.tool(t.name, t.description, t.schema.shape, async (args: Record<string, unknown>) => {
@@ -74,6 +74,10 @@ function mainAgentOptions(sdk: Awaited<ReturnType<typeof loadSdk>>, tools: Works
       }),
     ),
   });
+}
+
+function mainAgentOptions(sdk: Awaited<ReturnType<typeof loadSdk>>, tools: WorkspaceTool[]) {
+  const server = toolServer(sdk, 'workspace', tools);
   return {
     tools: [],
     mcpServers: { workspace: server },
@@ -313,7 +317,8 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   async readHistory(nativeSessionId: string, cwd: string, host?: string): Promise<ProviderEvent[]> {
     const events: ProviderEvent[] = [];
-    await new ClaudeSession({ cwd, host, title: '' }, (e) => events.push(e)).replayHistory(nativeSessionId);
+    // On a host, under the folder's real path (where the CLI there keeps it), as a resume looks it up.
+    await new ClaudeSession({ cwd, host, title: '' }, (e) => events.push(e)).replayHistory(nativeSessionId, host ? await remoteRealpath(host, cwd) : undefined);
     return events;
   }
 
@@ -397,11 +402,14 @@ class ClaudeSession implements ProviderSession {
   }
 
   /** Emits the saved conversation as history items (read-only; no process is started). */
-  async replayHistory(sessionId: string): Promise<void> {
+  async replayHistory(sessionId: string, dir?: string): Promise<void> {
     const sdk = await loadSdk();
-    const history = await sdk.getSessionMessages(sessionId, { dir: this.args.cwd, ...this.store() });
+    const history = await sdk.getSessionMessages(sessionId, { dir: dir ?? this.sessionDir ?? this.args.cwd, ...this.store() });
     for (const m of history) this.receive(m, true);
   }
+
+  /** On a host, the folder's real path, where the CLI there keeps its sessions (locally the SDK resolves it). */
+  private sessionDir?: string;
 
   /** On an SSH host, transcripts are read from there. */
   private store() {
@@ -414,11 +422,11 @@ class ClaudeSession implements ProviderSession {
     // On a host the SDK only needs some path here; the host's own `claude` runs.
     const executable = findExecutable('claude') ?? (host ? process.execPath : null);
     if (!executable) throw new Error('Claude Code CLI not found on PATH.');
-    if (host) await checkRemoteStart(host, this.args.cwd);
+    if (host) this.sessionDir = await checkRemoteStart(host, this.args.cwd);
     const resumeId = this.args.resumeNativeSessionId;
     let resume = false;
     if (resumeId) {
-      const info = await sdk.getSessionInfo(resumeId, { dir: this.args.cwd, ...this.store() });
+      const info = await sdk.getSessionInfo(resumeId, { dir: this.sessionDir ?? this.args.cwd, ...this.store() });
       if (!info) throw new Error(`Claude session ${resumeId} was not found for ${this.args.cwd}${host ? ` on ${host}` : ''}.`);
       resume = true;
       await this.replayHistory(resumeId);
@@ -444,7 +452,12 @@ class ClaudeSession implements ProviderSession {
         // Load the user's own settings, CLAUDE.md and permission rules as the CLI would.
         settingSources: ['user', 'project', 'local'],
         // Plus: no reading the private folders (Read rules also keep Grep and Glob out of them).
-        ...(privateDeny.length ? { settings: { permissions: { deny: privateDeny.map((dir) => `Read(/${dir}/**)`) } } } : {}),
+        ...(privateDeny.length || this.args.denyEdit?.length
+          ? { settings: { permissions: { deny: [...privateDeny.map((dir) => `Read(/${dir}/**)`), ...(this.args.denyEdit ?? []).flatMap((g) => [`Edit(${g})`, `Write(${g})`])] } } }
+          : {}),
+        ...((this.args.disallowedTools?.length || this.args.noEdits) && !this.args.tools?.length
+          ? { disallowedTools: [...(this.args.disallowedTools ?? []), ...(this.args.noEdits ? ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] : [])] }
+          : {}),
         includePartialMessages: true,
         // The workspace skill library, as a local plugin (on a host: its copy there).
         ...(this.args.skills ? { plugins: [{ type: 'local' as const, path: this.args.skills.pluginDir }] } : {}),
@@ -453,11 +466,16 @@ class ClaudeSession implements ProviderSession {
         // Never bypass. 'auto' is Claude Code's own classifier (as in the CLI); whatever it
         // will not approve, and everything in 'default', reaches canUseTool → the tile.
         permissionMode: CLAUDE_MODE[this.args.permissionMode ?? 'auto'],
+        ...(this.args.additionalDirectories?.length ? { additionalDirectories: this.args.additionalDirectories } : {}),
         ...(this.args.model ? { model: this.args.model } : {}),
         // Claude in Chrome, as `claude --chrome`: its browser tools (deferred until used) drive the user's Chrome.
         ...(this.args.chrome ? { extraArgs: { chrome: null } } : {}),
         canUseTool: this.canUseTool,
         ...(this.args.tools?.length ? mainAgentOptions(sdk, this.args.tools) : {}),
+        // A worker in a project with a research: its tools, as one more MCP server, pre-approved; the rest is as the CLI has it.
+        ...(this.args.extraTools?.length && !this.args.tools?.length
+          ? { mcpServers: { research: toolServer(sdk, 'research', this.args.extraTools) }, allowedTools: this.args.extraTools.map((t) => `mcp__research__${t.name}`) }
+          : {}),
         stderr: () => {
           /* diagnostics may contain private tool arguments; never forwarded */
         },
