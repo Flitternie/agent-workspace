@@ -114,7 +114,8 @@ if os.path.exists(db):
     for table in ['conversation_summaries', 'conversation_parents', 'conversations_fts']:
         try: con.execute('DELETE FROM %s WHERE conversation_id = ?' % table, (cid,))
         except sqlite3.OperationalError as e:
-            if 'no such table' not in str(e): raise
+            # A table missing, or the full-text index where this sqlite has no FTS5: the rest still goes.
+            if 'no such table' not in str(e) and 'no such module' not in str(e): raise
     con.commit()
     con.close()
 def rewrite(path, change):

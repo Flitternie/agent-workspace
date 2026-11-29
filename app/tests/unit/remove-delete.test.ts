@@ -140,7 +140,17 @@ describe("deleting a CLI's saved conversation", () => {
     const kept = ['conversations/other.db'];
     for (const f of [...gone, ...kept]) writeFileSync(join(base, f), 'x');
     const db = join(base, 'conversation_summaries.db');
-    execFileSync('sqlite3', [db, `CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, title text); CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL); CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, body); INSERT INTO conversation_summaries VALUES ('${ID}', 'gone'), ('other', 'kept'); INSERT INTO conversation_parents VALUES ('${ID}', 'p'); INSERT INTO conversations_fts VALUES ('${ID}', 'hello'), ('other', 'hi');`]);
+    // Antigravity's full-text index is an FTS5 table; where this machine's sqlite3 has no FTS5 (CI runners), a plain one.
+    const fts5 = (() => {
+      try {
+        execFileSync('sqlite3', [':memory:', 'CREATE VIRTUAL TABLE t USING fts5(x);'], { stdio: 'ignore' });
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    const ftsTable = fts5 ? 'CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, body)' : 'CREATE TABLE conversations_fts (conversation_id TEXT, body TEXT)';
+    execFileSync('sqlite3', [db, `CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, title text); CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL); ${ftsTable}; INSERT INTO conversation_summaries VALUES ('${ID}', 'gone'), ('other', 'kept'); INSERT INTO conversation_parents VALUES ('${ID}', 'p'); INSERT INTO conversations_fts VALUES ('${ID}', 'hello'), ('other', 'hi');`]);
     // The summaries' backup: a map of id to summary (field 1 entries of {1: id, 2: summary}).
     const entry = (id: string, body: string) => {
       const inner = Buffer.concat([Buffer.from([0x0a, id.length]), Buffer.from(id), Buffer.from([0x12, body.length]), Buffer.from(body)]);
