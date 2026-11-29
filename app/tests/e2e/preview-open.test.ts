@@ -202,6 +202,16 @@ describe('preview and open with…', () => {
     await remove();
     await expect.poll(() => page.getByTestId('confirm-dialog').count()).toBe(1);
     await page.screenshot({ path: join(shots, 'open-in-04-remove-confirm.png') });
+    // Ticking "also delete" turns Remove into a red Delete; unticked again, back to Remove.
+    const confirm = page.getByTestId('confirm-ok');
+    await expect.poll(() => page.getByTestId('remove-purge').count()).toBe(1);
+    expect(await confirm.innerText()).toBe('Remove');
+    await page.getByTestId('remove-purge').locator('input').check();
+    expect(await confirm.innerText()).toBe('Delete');
+    expect(await confirm.getAttribute('class')).toContain('btn-danger');
+    await page.screenshot({ path: join(shots, 'open-in-04b-delete-confirm.png') });
+    await page.getByTestId('remove-purge').locator('input').uncheck();
+    expect(await confirm.innerText()).toBe('Remove');
     await page.getByTestId('confirm-cancel').click();
     expect(await page.getByTestId('confirm-dialog').count()).toBe(0);
     expect((await invoke<{ tasks: Task[] }>(page, 'workspace:snapshot', {})).tasks.some((t) => t.taskId === b.taskId)).toBe(true);

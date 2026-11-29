@@ -2,7 +2,7 @@ import { claudeContext, claudeLimits, claudeResultUsage } from './usage';
 import { randomUUID } from 'node:crypto';
 import { open, readFile, readdir } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type {
   CanUseTool,
   PermissionResult,
@@ -18,7 +18,7 @@ import { privateFolders } from '../private-folders';
 import { checkRemoteStart, entrypointOf, remoteRealpath, isSubAgentEntrypoint, remoteExitError, remoteSessionStore, remoteSpawn, scanRemoteSessions, type RemoteExit } from './claude-remote';
 import { ClaudePlanTracker, claudeToolCall, claudeToolResult } from './claude-content';
 import { ClaudeSubtasks } from './subtasks';
-import { findSessionFile } from './session-file';
+import { findSessionFile, removeIfNoFiles, removePaths, SAFE_ID } from './session-file';
 import { leaveRun, type RunHandle } from '../util/detached';
 import { cleanUserText } from './user-text';
 import type { WorkspaceTool } from '../main-agent';
@@ -206,6 +206,20 @@ export class ClaudeAdapter implements ProviderAdapter {
   async sessionFile(nativeSessionId: string, host?: string): Promise<string | undefined> {
     const local = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects');
     return findSessionFile(local, '~/.claude/projects', nativeSessionId, 2, host);
+  }
+
+  /**
+   * The session file and its folder of sub-agent transcripts (what the SDK's deleteSession removes), and what Claude
+   * Code keeps beside them by session id: the file checkpoints for rewinding, and its shell environment. The files
+   * those checkpoints were taken of are the user's and stay.
+   */
+  async deleteSession(nativeSessionId: string, _cwd: string, host?: string): Promise<void> {
+    if (!SAFE_ID.test(nativeSessionId)) throw new Error('Not a Claude Code session id.');
+    const file = await this.sessionFile(nativeSessionId, host);
+    const base = host ? '~/.claude' : process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
+    await removePaths([...(file ? [file, file.replace(/\.jsonl$/, '')] : []), `${base}/file-history/${nativeSessionId}`, `${base}/session-env/${nativeSessionId}`], host);
+    // Its folder's last session: the folder Claude Code kept for it (holding only empty folders now) goes too.
+    if (file) await removeIfNoFiles(dirname(file), host);
   }
 
   async discoverSessions(filter: { cwd?: string; limit?: number; host?: string }): Promise<NativeSessionInfo[]> {

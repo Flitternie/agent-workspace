@@ -11,7 +11,8 @@ import type { AgentProvider, AttentionQuestion, ForkPoint, ModelOption, Permissi
 import { transientKind } from '../retry';
 import { detachedSpawn, leaveRun, type RemoteRunner, type RunHandle } from '../util/detached';
 import { childEnv, findExecutable, needsShell, run } from '../util/exec';
-import { realpathFrom, shq, sshError, sshRunner } from '../util/ssh';
+import { realpathFrom, shq, sshError, sshRun, sshRunner } from '../util/ssh';
+import { SAFE_ID } from './session-file';
 import type { WorkspaceTool } from '../main-agent';
 import { MCP_TOOLS_NOTE, RESEARCH_TOOLS_NOTE, startMcpBridge, startRemoteBridge, type McpBridge } from './acp-mcp';
 import { AcpLimitsReader, planOf } from './acp-limits';
@@ -44,6 +45,8 @@ const PERMISSION_KINDS: PermissionKind[] = ['allow_once', 'allow_always', 'rejec
 const CHILD_UPDATES = 'opencode/child-session-updates';
 /** OpenCode 2.x: a model request failed and is retried (`{ attempt, nextRetryAt, error }`), or no more (null). */
 const RETRY_META = 'opencode/retry';
+/** A CLI's delete command saying the session is not there (OpenCode: "Session not found: …"). */
+const GONE = /not found/i;
 /** Updates by which the agent speaks or acts (a round of its own when no prompt is under way). */
 const ACTIVE = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan']);
 /** An account limit rather than a passing failure (Antigravity: RESOURCE_EXHAUSTED). */
@@ -586,6 +589,29 @@ export class AcpAdapter implements ProviderAdapter {
       else if (!native) points.push({ upToMessageId: `said:${p.index}`, prompt: p.text });
     }
     return points;
+  }
+
+  async deleteSession(nativeSessionId: string, cwd: string, host?: string): Promise<void> {
+    const how = this.spec.deleteSession;
+    if (!how || !SAFE_ID.test(nativeSessionId)) throw new Error(`${this.spec.label} conversations cannot be deleted from here.`);
+    if ('script' in how) {
+      const r = host
+        ? await sshRun(host, `python3 - ${shq(nativeSessionId)} <<'AMW_PY'\n${how.script}\nAMW_PY`, 60_000)
+        : await run('python3', ['-c', how.script, nativeSessionId], { timeoutMs: 60_000 });
+      if (r.code !== 0) throw new Error(r.stderr.trim().split('\n').pop() || `${this.spec.label}: could not delete the conversation`);
+      return;
+    }
+    const args = how.command(nativeSessionId);
+    if (host) {
+      const r = await sshRun(host, `cd ${shq(cwd)} 2>/dev/null; ${shq(this.spec.command)} ${args.map(shq).join(' ')}`, 60_000);
+      if (r.code !== 0 && !GONE.test(r.stdout + r.stderr)) throw new Error(r.stderr.trim() || `${this.spec.label} exited with ${r.code} on ${host}`);
+      return;
+    }
+    const exe = this.executable();
+    if (!exe) throw new Error(`${this.spec.label} is not installed here.`);
+    const r = await run(exe, args, { timeoutMs: 60_000, cwd: existsSync(cwd) ? cwd : undefined });
+    // Already gone is deleted.
+    if (r.code !== 0 && !GONE.test(r.stdout + r.stderr)) throw new Error(r.stderr.trim() || `${this.spec.label} exited with ${r.code}`);
   }
 
   private forkApi?: Promise<boolean>;

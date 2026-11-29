@@ -1,10 +1,11 @@
+import { useEffect, useState } from 'react';
 import { ALIAS_PROBLEM_TEXT, aliasProblem } from '../../shared/agent-name';
 import type { Task, WorkspaceSnapshot } from '../../shared/types';
 import { call } from '../api';
 import { t } from '../i18n';
 import { InlineEdit, type MenuItem } from './ContextMenu';
 import { ConfirmDialog } from './Dialogs';
-import { AgentName, displayName, isMainAgent, labelOf, PROVIDER_LABEL } from './bits';
+import { AgentName, isMainAgent, labelOf } from './bits';
 
 /** Which of an agent's names is being edited in place. */
 export type AgentField = 'alias' | 'name';
@@ -58,22 +59,37 @@ export function agentMenuItems(
   return items;
 }
 
-/** "Remove this agent?": stops it and takes it out of the workspace; its conversation (and worktree) stay. */
+/**
+ * "Remove this agent?": stops it and takes it out of the workspace, to be continued later. Ticked, it is
+ * deleted instead: its worktree and its saved conversation in the CLI go too.
+ */
 export function RemoveAgentDialog({ task, snapshot, onClose }: { task: Task; snapshot: Pick<WorkspaceSnapshot, 'capabilities'>; onClose: () => void }) {
-  const provider = PROVIDER_LABEL[task.provider] ?? task.provider;
-  const message =
-    snapshot.capabilities.find((c) => c.provider === task.provider)?.importHistory === false
-      ? t('Stops the agent and removes it from the workspace. Its conversation stays in {provider}.', { provider })
-      : t('Stops the agent and removes it from the workspace. Its conversation stays in {provider}: bring it back any time with Continue a session… (the history button next to + in the sidebar)', { provider });
+  const [purge, setPurge] = useState(false);
+  const [info, setInfo] = useState<{ canDelete: boolean; changes: number; commits: number } | null>(null);
+  useEffect(() => {
+    void call('task:removeInfo', { taskId: task.taskId }).then(setInfo, () => setInfo(null));
+  }, [task.taskId]);
+  const canContinue = snapshot.capabilities.find((c) => c.provider === task.provider)?.importHistory !== false;
+  const lost = info ? [info.changes ? t('{n} uncommitted changes', { n: info.changes }) : '', info.commits ? t('{n} commits not in its base', { n: info.commits }) : ''].filter(Boolean) : [];
   return (
     <ConfirmDialog
-      title={t('Remove {name}?', { name: displayName(task) })}
-      message={task.worktree ? `${message} ${t('Its worktree stays on disk.')}` : message}
-      confirmLabel={t('Remove')}
-      danger
-      onConfirm={() => void call('task:remove', { taskId: task.taskId }).catch(() => {})}
+      title={purge ? t('Delete {name}?', { name: task.alias }) : t('Remove {name}?', { name: task.alias })}
+      message={purge ? t('Stops the agent and deletes it. This cannot be undone.') : canContinue ? t('Stops the agent and removes it from the workspace. Bring it back any time with Continue a session.') : t('Stops the agent and removes it from the workspace.')}
+      confirmLabel={purge ? t('Delete') : t('Remove')}
+      danger={purge}
+      onConfirm={() => void call('task:remove', { taskId: task.taskId, ...(purge ? { purge: true } : {}) }).catch(() => {})}
       onClose={onClose}
-    />
+    >
+      {info?.canDelete ? (
+        <label className={`confirm-option${purge ? ' on' : ''}`} data-testid="remove-purge">
+          <input type="checkbox" checked={purge} onChange={(e) => setPurge(e.target.checked)} />
+          <span className="confirm-option-text">
+            <span>{task.worktree ? t('Also delete its worktree and saved conversation') : t('Also delete its saved conversation')}</span>
+            {purge && lost.length ? <span className="confirm-warn">{t('Its worktree has {what}; they are deleted too.', { what: lost.join(t(' and ')) })}</span> : null}
+          </span>
+        </label>
+      ) : null}
+    </ConfirmDialog>
   );
 }
 

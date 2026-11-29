@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
   AttentionItem,
@@ -102,6 +102,13 @@ export class JsonStore {
   setTranscript(taskId: string, items: TranscriptItem[]): void {
     this.transcripts.set(taskId, items);
     this.touchTranscript(taskId);
+  }
+
+  /** Forgets a task's transcript cache, on disk too. */
+  dropTranscript(taskId: string): void {
+    this.transcripts.delete(taskId);
+    this.dirtyTranscripts.delete(taskId);
+    rmSync(this.transcriptFile(taskId), { force: true });
   }
 
   touchTranscript(taskId: string): void {

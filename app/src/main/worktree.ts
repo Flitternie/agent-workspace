@@ -129,6 +129,21 @@ export class WorktreeService {
     return null;
   }
 
+  /** What removing the worktree would lose: files with uncommitted changes, and commits not in its base. */
+  async pending(info: WorktreeInfo): Promise<{ changes: number; commits: number }> {
+    const status = await git(info.host, info.path, ['status', '--porcelain']);
+    const ahead = await git(info.host, info.path, ['rev-list', '--count', `${info.baseRef}..HEAD`]);
+    return { changes: status.code === 0 ? status.stdout.split('\n').filter((l) => l.trim()).length : 0, commits: ahead.code === 0 ? Number(ahead.stdout.trim()) || 0 : 0 };
+  }
+
+  /** Removes the worktree and its branch, changes and all (the user chose to delete them). */
+  async removeForce(info: WorktreeInfo): Promise<void> {
+    const r = await git(info.host, info.parentRepo, ['worktree', 'remove', '--force', '--force', info.path]);
+    // Already gone from disk: forget it.
+    if (r.code !== 0) await git(info.host, info.parentRepo, ['worktree', 'prune']);
+    await git(info.host, info.parentRepo, ['branch', '-D', info.branch]);
+  }
+
   /** Removes only a clean worktree with no new commits; never forces. */
   async removeIfClean(info: WorktreeInfo): Promise<{ removed: boolean; reason?: string }> {
     const reason = await this.keepReason(info);

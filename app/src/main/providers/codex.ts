@@ -14,7 +14,7 @@ import { z } from 'zod';
 import { privateFolders } from '../private-folders';
 import { codexFileDiffs, codexItem, codexPlan } from './codex-content';
 import { CodexSubtasks } from './subtasks';
-import { findSessionFile } from './session-file';
+import { findSessionFile, removePaths } from './session-file';
 import type { ApprovalResponse, Delivery, ForkSessionOpts, ImageInput, ProviderAdapter, ProviderEvent, ProviderSession, StartArgs } from './types';
 import { cleanUserText } from './user-text';
 
@@ -413,6 +413,24 @@ export class CodexAdapter implements ProviderAdapter {
   async sessionFile(nativeSessionId: string, host?: string): Promise<string | undefined> {
     const local = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions');
     return findSessionFile(local, '"${CODEX_HOME:-$HOME/.codex}/sessions"', nativeSessionId, 4, host);
+  }
+
+  /**
+   * Codex's own thread/delete, which clears its records (its thread database as well as the rollout), run where
+   * the thread is. An older Codex without it, or one that no longer knows the thread: its rollout file.
+   */
+  async deleteSession(nativeSessionId: string, cwd: string, host?: string): Promise<void> {
+    const server = AppServer.spawn(host || existsSync(cwd) ? cwd : homedir(), host);
+    try {
+      await server.initialize();
+      await server.rpc('thread/delete', { threadId: nativeSessionId });
+    } catch {
+      /* the file below */
+    } finally {
+      await server.stop();
+    }
+    const file = await this.sessionFile(nativeSessionId, host);
+    if (file) await removePaths([file], host);
   }
 
   async discoverSessions(filter: { cwd?: string; limit?: number; host?: string }): Promise<NativeSessionInfo[]> {

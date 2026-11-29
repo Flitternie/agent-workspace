@@ -104,6 +104,7 @@ export interface Outputs {
   'task:viewed': void;
   'task:setPermissionMode': void;
   'task:remove': string;
+  'task:removeInfo': { canDelete: boolean; changes: number; commits: number };
   'sessions:discover': NativeSessionInfo[];
   'sessions:discoverAll': NativeSessionInfo[];
   'session:map': MapGrouping | null;

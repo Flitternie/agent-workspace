@@ -297,7 +297,8 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'task:renameAgent': (i: { taskId: string; alias: string }) => workspace.renameAgent(i.taskId, i.alias),
   'task:viewed': (i: { taskId: string }) => workspace.markViewed(i.taskId),
   'task:setPermissionMode': (i: { taskId: string; mode: PermissionMode }) => workspace.setPermissionMode(i.taskId, i.mode),
-  'task:remove': (i: { taskId: string }) => workspace.remove(i.taskId),
+  'task:remove': (i: { taskId: string; purge?: boolean }) => workspace.remove(i.taskId, { purge: i.purge }),
+  'task:removeInfo': (i: { taskId: string }) => workspace.removeInfo(i.taskId),
   'sessions:discover': (i: { projectId: string; provider: CodingProvider }) => workspace.discoverSessions(i.projectId, i.provider),
   'sessions:discoverAll': () => workspace.discoverAllSessions(),
   // Side questions ("btw"): never part of the agent's conversation.
