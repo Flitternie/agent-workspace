@@ -114,6 +114,16 @@ export function VoiceDock({
     const el = composeTo ? document.getElementById('composer-voice') : null;
     if (el !== voiceSlot) setVoiceSlot(el);
   });
+  // A box that comes, or is made again, after this renders (the research page's, once its tree is read, and as the
+  // selection changes): kept track of while there is one to speak into.
+  useEffect(() => {
+    if (!composeTo) return;
+    const timer = setInterval(() => {
+      const el = document.getElementById('composer-voice');
+      setVoiceSlot((cur) => (cur === el ? cur : el));
+    }, 150);
+    return () => clearInterval(timer);
+  }, [composeTo]);
   const snapRef = useRef(snapshot);
   snapRef.current = snapshot;
   const tasks = snapshot.tasks;
@@ -194,6 +204,14 @@ export function VoiceDock({
       // Push to talk (any mode but "always on"): what was said waits in the box, to check and
       // send with Enter. Always on (a meeting): it goes once the pause ends, as before.
       const manual = entry.source === 'voice' && modeRef.current !== 'open';
+      // The research page's box: there it waits, to check and send to the agent over the selection.
+      if (entry.inBox && composeRef.current?.startsWith('research:')) {
+        if (kept.current.has(entry.id)) return;
+        kept.current.add(entry.id);
+        voiceToBox(composeRef.current, entry.text, 'keep');
+        setEntries((list) => list.filter((x) => x.id !== entry.id));
+        return;
+      }
       if (entry.inBox && !composeRef.current) {
         if (kept.current.has(entry.id)) return;
         if (manual) {

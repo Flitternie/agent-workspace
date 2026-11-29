@@ -1662,10 +1662,13 @@ function ResearchComposer({ ctx, selected, onClear, onSent }: { ctx: Ctx; select
       {/* What the research's agents wait on, answerable here: the agent page's own bar, for this research's agents. */}
       <WaitingOnYou snapshot={snapshot} now={Date.now()} onOpen={ctx.onOpenAgent} bar only={(id) => ids.has(id)} onPick={setReplyId} />
       {/* The same box as on an agent's page (attachments, @ files of the agent it reaches), sending through the research. */}
-      <Composer task={replying ? replyTask : routed} target={replying ?? target} />
+      <Composer task={replying ? replyTask : routed} target={replying ?? target} voiceKey={researchVoiceKey(ctx.research)} />
     </div>
   );
 }
+
+/** The research page's box, as the voice dock names it: what is said there goes into it. */
+export const researchVoiceKey = (id: string) => `research:${id}`;
 
 // ------------------------------------------------------------------ starting one
 
