@@ -9,7 +9,7 @@ import type { CodexRemoteControl, ForkPoint, ModelOption, AttentionQuestion, Nat
 import { transientKind } from '../retry';
 import { childEnv, findExecutable, needsShell, run } from '../util/exec';
 import { shq, sshError, sshRun, sshRunner } from '../util/ssh';
-import { detachedSpawn } from '../util/detached';
+import { detachedSpawn, leaveRun, type RunHandle } from '../util/detached';
 import { z } from 'zod';
 import { privateFolders } from '../private-folders';
 import { codexFileDiffs, codexItem, codexPlan } from './codex-content';
@@ -39,6 +39,8 @@ class AppServer {
   onNotification: (method: string, params: Rec) => void = () => {};
   onRequest: (id: string | number, method: string, params: Rec) => void = () => {};
   onExit: (reason: string) => void = () => {};
+  /** Lets go of a CLI running on a host without stopping it (detached runs only). */
+  leave: () => RunHandle | undefined;
 
   private stderrTail = '';
 
@@ -46,6 +48,11 @@ class AppServer {
     private proc: ChildProcessWithoutNullStreams,
     private host?: string,
   ) {
+    this.leave = () => {
+      const run = leaveRun(proc);
+      if (run) this.closed = true;
+      return run;
+    };
     const lines = createInterface({ input: proc.stdout });
     lines.on('line', (line) => {
       if (!line.trim()) return;
@@ -514,8 +521,11 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /** Before each of the user's prompts after the first: the fork keeps the turns before it (fork point id = the previous turn's id). */
-  async forkPoints(nativeSessionId: string, cwd: string): Promise<ForkPoint[]> {
-    const server = AppServer.spawn(existsSync(cwd) ? cwd : homedir());
+  /** thread/fork runs in the host's own app-server, so a session there forks natively. */
+  readonly forkOnHost = true;
+
+  async forkPoints(nativeSessionId: string, cwd: string, host?: string): Promise<ForkPoint[]> {
+    const server = AppServer.spawn(host || existsSync(cwd) ? cwd : homedir(), host);
     try {
       await server.initialize();
       const thread = rec(rec(await server.rpc('thread/read', { threadId: nativeSessionId, includeTurns: true })).thread);
@@ -532,7 +542,7 @@ export class CodexAdapter implements ProviderAdapter {
    */
   async forkSession(nativeSessionId: string, opts: ForkSessionOpts): Promise<string> {
     const cwd = opts.targetCwd ?? opts.cwd;
-    const server = AppServer.spawn(existsSync(cwd) ? cwd : homedir());
+    const server = AppServer.spawn(opts.host || existsSync(cwd) ? cwd : homedir(), opts.host);
     try {
       await server.initialize();
       const result = rec(
@@ -889,6 +899,12 @@ class CodexSession implements ProviderSession {
 
   private emitRemote(): void {
     this.emit({ type: 'remoteControl', state: this.remote ? { ...this.remote.state } : undefined });
+  }
+
+  leave(): RunHandle | undefined {
+    const run = this.server?.leave();
+    if (run) this.stopRemotePoll();
+    return run;
   }
 
   async close(): Promise<void> {

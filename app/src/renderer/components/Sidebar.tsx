@@ -11,7 +11,7 @@ import { call, errorText } from '../api';
 import { RESEARCH_COLORS, researchColor, type ResearchDoc, type ResearchSummary } from '../../shared/research';
 import { Modal } from './Dialogs';
 import { InlineEdit, menuAt, menuKey, useContextMenu, type MenuItem } from './ContextMenu';
-import { agentMenuItems, canFork, EditableAgentName, type AgentField } from './AgentMenu';
+import { agentMenuItems, canFork, EditableAgentName, type AgentField, RemoveAgentDialog } from './AgentMenu';
 import { ForkDialog } from './Dialogs';
 import { UpdateNotice } from './Update';
 import { ResearchFolderField } from './ResearchFolderField';
@@ -22,7 +22,7 @@ import { ResearchFolderField } from './ResearchFolderField';
  */
 /**
  * The row's dot: green only for a result you have not looked at (grey once seen; it stays listed),
- * hollow for an agent you set aside, as for one that is stopped.
+ * hollow for an agent you archived, as for one that is stopped.
  */
 function dotStatus(t: Task): string {
   if (t.setAside && (t.status === 'done' || t.status === 'idle')) return 'idle';
@@ -70,7 +70,7 @@ export function Sidebar({
   const signedOut = snapshot.capabilities.filter((c) => c.provider !== 'mock' && c.available && c.auth?.loggedIn === false);
   const openAll = snapshot.attention.filter((a) => a.state === 'open');
   const open = openAll.filter((a) => a.kind !== 'completion');
-  // Agents set aside are not counted: whatever they were waiting on is hidden with them.
+  // Archived agents are not counted: whatever they were waiting on is hidden with them.
   const asideIds = new Set(snapshot.tasks.filter((t) => t.setAside).map((t) => t.taskId));
   const needYou = new Set(open.filter((a) => !asideIds.has(a.taskId)).map((a) => a.taskId)).size;
   const [showIdle, setShowIdle] = useState<Record<string, boolean>>({});
@@ -78,6 +78,7 @@ export function Sidebar({
   const menu = useContextMenu();
   // Forking from a row's menu (the dialog asks from where and on which CLI).
   const [forking, setForking] = useState<Task | null>(null);
+  const [removing, setRemoving] = useState<Task | null>(null);
   const [editing, setEditing] = useState<{ taskId: string; field: AgentField; needs: boolean } | { projectId: string } | null>(null);
   const editingField = (t: Task, needs: boolean) => (editing && 'taskId' in editing && editing.taskId === t.taskId && editing.needs === needs ? editing.field : null);
   const editingProject = (id: string) => !!editing && 'projectId' in editing && editing.projectId === id;
@@ -145,7 +146,7 @@ export function Sidebar({
   const projectName = (id: string) => snapshot.projects.find((p) => p.projectId === id)?.name ?? '';
   // ⌘1–9 numbers, as App assigns them.
   const number = new Map(visibleOrder(teamList, expanded).slice(0, 9).map((t, i) => [t.taskId, i + 1]));
-  // Projects where nothing is going on (every agent idle for days or set aside) fold into one
+  // Projects where nothing is going on (every agent idle for days or archived) fold into the
   // "Archived" row at the end, so the list does not grow with every project ever used. A project
   // comes back by itself as soon as one of its agents does something, or is opened or messaged.
   // A research is one row in its project's team (its agents are on its page), above the members; a
@@ -183,14 +184,18 @@ export function Sidebar({
   // A project whose agents are all in its research has no team of its own: its research still shows.
   const teamless = [...new Set(snapshot.research.map((r) => r.projectId))].filter((id) => !teamList.some((team) => team.project.projectId === id) && snapshot.projects.some((p) => p.projectId === id));
   const live = teamList.filter((team) => team.active);
-  const archived = teamList.filter((team) => !team.active);
+  // The Archived section, by project: projects with nothing going on (all their agents), and the agents
+  // archived one by one from projects still in use.
+  const archived = teamList.filter((team) => !team.active || team.archived.length);
+  const archivedAgents = (team: Team) => (team.active ? team.archived : [...team.members, ...team.idle, ...team.archived]);
+  const archivedCount = archived.reduce((n, team) => n + archivedAgents(team).length, 0);
   const [archiveOpen, setArchiveOpenState] = useState(() => localStorage.getItem('amw.archiveOpen') === '1');
   const setArchiveOpen = (on: boolean) => {
     localStorage.setItem('amw.archiveOpen', on ? '1' : '0');
     setArchiveOpenState(on);
   };
   // The agent on screen is always visible in the list.
-  const archiveShown = archiveOpen || archived.some((team) => snapshot.tasks.some((t) => t.taskId === focusId && t.projectId === team.project.projectId));
+  const archiveShown = archiveOpen || archived.some((team) => archivedAgents(team).some((t) => t.taskId === focusId));
   const renderTeam = (team: Team) => {
           const open_ = expanded(team);
           const idleShown = showIdle[team.project.projectId];
@@ -243,10 +248,10 @@ export function Sidebar({
             </div>
           );
           };
-  // In the archive every agent is idle: no second fold per project, nor an idle row; each project is a
-  // label over all its agents, so opening the archive shows them.
+  // In the archive no second fold per project, nor an idle row; each project is a label over its
+  // archived agents, so opening the archive shows them.
   const renderArchived = (team: Team) => {
-    const agents = [...team.members, ...team.idle];
+    const agents = archivedAgents(team);
     return (
       <div key={team.project.projectId} className="team archived open" data-testid="team" data-project={team.project.name}>
         <div className="team-head archived-head" data-testid="team-head" onContextMenu={(e) => projectMenu(e, team.project.projectId)}>
@@ -266,7 +271,7 @@ export function Sidebar({
     const unfolded = !!subs?.length && subOpen.has(t.taskId);
     const field = editingField(t, !!opts.needs);
     const items = () => [
-      ...agentMenuItems(t, { onRename: (f) => setEditing({ taskId: t.taskId, field: f, needs: !!opts.needs }), setAside: true, onOpen: () => onSelect(t.taskId), onFork: canFork(snapshot, t) ? () => setForking(t) : undefined }),
+      ...agentMenuItems(t, { onRename: (f) => setEditing({ taskId: t.taskId, field: f, needs: !!opts.needs }), onOpen: () => onSelect(t.taskId), onFork: canFork(snapshot, t) ? () => setForking(t) : undefined, onRemove: () => setRemoving(t) }),
       ...researchItems(t),
     ];
     const cls = `agent-row status-${t.status}${t.taskId === focusId ? ' active' : ''}${pending.length ? ' needs' : ''}${opts.needs ? ' compact' : ''}${picked.has(t.taskId) ? ' picked' : ''}`;
@@ -442,12 +447,12 @@ export function Sidebar({
         ))}
         {archived.length ? (
           <div className="team-archive" data-testid="team-archive">
-            <button className="team-head team-archive-head" onClick={() => setArchiveOpen(!archiveShown)} aria-expanded={archiveShown} data-testid="team-archive-head" title={tr('Nothing going on for 3 days; a project comes back when one of its agents is used.')}>
+            <button className="team-head team-archive-head" onClick={() => setArchiveOpen(!archiveShown)} aria-expanded={archiveShown} data-testid="team-archive-head" title={tr('Agents you archived, and projects with nothing going on for 3 days. They come back when they need you or you message them.')}>
               <span className="team-chevron" aria-hidden>
                 <Icon name="chevron" size={12} />
               </span>
               <span className="team-name truncate">{tr('Archived')}</span>
-              <span className="team-count idle">{tr('{n} projects', { n: archived.length })}</span>
+              <span className="team-count idle">{archivedCount === 1 ? tr('1 agent') : tr('{n} agents', { n: archivedCount })}</span>
             </button>
             {archiveShown ? archived.map(renderArchived) : null}
           </div>
@@ -493,6 +498,7 @@ export function Sidebar({
         />
       ) : null}
       {forking ? <ForkDialog snapshot={snapshot} task={forking} onClose={() => setForking(null)} onForked={(id) => onSelect(id)} /> : null}
+      {removing ? <RemoveAgentDialog task={removing} snapshot={snapshot} onClose={() => setRemoving(null)} /> : null}
     </aside>
   );
 }

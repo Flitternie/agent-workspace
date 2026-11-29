@@ -42,7 +42,7 @@ import { STT_MODEL, ROUTER_MODEL } from './openai';
 import type { HistoryImage, ProviderAdapter, ProviderEvent, ProviderSession } from './providers/types';
 import { AttachmentStore, MAX_IMAGES } from './attachments';
 import { planLimited } from './retry';
-import { CONTINUE_PROMPT, DEFAULT_RETRY, RECONNECT_PROMPT, RETRY_LABEL, RETRY_PROMPT, retryDelayMs, type RetryPolicy } from './retry';
+import { AWAY_PROMPT, CONTINUE_PROMPT, DEFAULT_RETRY, RECONNECT_PROMPT, RETRY_LABEL, RETRY_PROMPT, retryDelayMs, type RetryPolicy } from './retry';
 import { decideDeterministic, decideRoute, type RouteContext } from './router';
 import { aliasFor, JsonStore } from './store';
 import { ALIAS_PROBLEM_TEXT, aliasProblem, normalizeAlias } from '../shared/agent-name';
@@ -56,6 +56,8 @@ import { DISTILL_SYSTEM, distillPrompt, parseDistill } from './memory-distill';
 import { chapterDue, chapterStart, IDLE_NEW } from '../shared/chapters';
 import { browsePath, matchFiles, mentionText, splitMentions, type FileMatch } from '../shared/file-match';
 import { agentRefName, findAgentIn } from '../shared/agent-ref';
+import { peekRun, stopRun, writeRun, type RemoteRunner } from './util/detached';
+import { protocolOf, readLine, readOutput } from './away-run';
 import { MemoryWriteback, notesFor, ownerOf, plan as planWriteback, renderNotes, type BackupEntry, type TargetKind, type TargetState, type WriteResult } from './memory-writeback';
 import { parseRemoteScan, remoteScanScript, scanLocal, SkillLibrary, type FoundSkill } from './skills';
 import { readResearch, sampleResearch, writeResearch, writeSampleNotes } from './research';
@@ -63,7 +65,7 @@ import { ResearchFiles } from './research-files';
 import { aboutPrefix, leadBrief, researchBrief, researchTools, roleInstructions } from './research-tools';
 import { moveClaudeSession } from './research-move';
 import { aspectOf, childrenOf, formatValue, isResearchDir, nextResearchColor, parseResearchId, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, updateNode, type ResearchDoc, type ResearchNotes, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
-import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, unlockKeys, type SshHostEntry } from './util/ssh';
+import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, sshRunner, unlockKeys, type SshHostEntry } from './util/ssh';
 import { settleStops } from './util/detached';
 
 /** Words that clearly approve (zh / en). */
@@ -94,8 +96,19 @@ interface LiveSession {
   resumeNote?: string;
   /** Its place in a research when it connected (research:role); a new place means connecting again (roleInstructions). */
   role?: string;
+  /** Started with its project's research tools. Without them while the project has a research (its tree had not
+   *  arrived from the host yet), it connects again with its next message to get them. */
+  researchTools?: boolean;
   /** When it was last connected to or sent to (ms): a research agent idle for long is disconnected. */
   lastUsed?: number;
+}
+
+/** How long an agent starting on an SSH host waits for its project's research tree before starting without its tools. */
+const RESEARCH_FETCH_MS = 20_000;
+
+/** Resolves with `p`, or rejects after `ms`. */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([p, new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timed out')), ms))]);
 }
 
 /** A `!command` the user typed is stopped after this long. */
@@ -130,6 +143,10 @@ export interface WorkspaceOptions {
   researchIdleMs?: number;
   /** A permission request left to a research's lead goes to the user if not decided in this long. */
   delegateMs?: number;
+  /** How commands reach an SSH host for runs left there (tests: a local shell). Default: ssh. */
+  remoteRunner?: (host: string) => RemoteRunner;
+  /** How often a run left on a host is read while the app is back (ms). */
+  awayPollMs?: number;
   /** Home folder whose native memory files this computer's scan reads (tests); default $HOME. */
   home?: string;
   /** Replaces the CLIs' one-shot answers for background jobs (tests). */
@@ -188,6 +205,8 @@ export class Workspace {
     this.retryPolicy = { ...DEFAULT_RETRY, ...opts.retry };
     this.applyModels();
     this.recoverAfterRestart();
+    // Agents left working on their hosts when the app last quit: their runs are read again.
+    for (const t of this.store.data.tasks) if (t.awayRun) setTimeout(() => void this.watchAway(t.taskId), 0);
     this.migrateLabels();
     this.refreshSharedFolders();
     // Relabelling waits for the CLIs to be detected (refreshCapabilities), so the user's own Claude Code
@@ -332,6 +351,10 @@ export class Workspace {
     return this.opts.openai;
   }
 
+  openAiInfo(): WorkspaceSnapshot['voice']['openaiKey'] {
+    return this.keyInfo;
+  }
+
   /** The on-device model in use, if one is selected and downloaded. */
   private localModelId(): string | undefined {
     const m = /^local:(.+)$/.exec(this.store.data.settings.sttModel ?? '')?.[1];
@@ -377,6 +400,12 @@ export class Workspace {
     for (const t of [...d.tasks, ...(d.mainAgent ? [d.mainAgent] : [])]) {
       this.handBackRetry(t);
       this.endSubtasks(t, 'The app restarted.');
+      if (t.awayRun) {
+        // Its CLI kept working on the host: watched when the app is up (watchAway), its requests asked again.
+        for (const a of d.attention) if (a.taskId === t.taskId && a.state === 'open' && a.providerRequestId?.startsWith('away:')) Object.assign(a, { state: 'expired', resolvedAt: now(), resolution: 'Asked again.' });
+        t.status = 'running';
+        continue;
+      }
       if (['running', 'starting'].includes(t.status) || (t.status === 'waiting_for_user' && this.hasOpenNative(t.taskId))) {
         t.status = 'disconnected';
         t.summary = t.summary ? `${t.summary} (app restarted — resume to continue)` : 'App restarted — resume to continue';
@@ -541,12 +570,165 @@ export class Workspace {
     clearInterval(this.idleSweep);
     for (const r of this.reconnects.values()) clearTimeout(r.timer);
     this.reconnects.clear();
-    const sessions = [...this.live.values()];
+    for (const t of this.awayTimers.values()) clearTimeout(t);
+    this.awayTimers.clear();
+    const sessions = [...this.live.entries()];
     this.live.clear();
-    for (const l of sessions) await l.session.close().catch(() => {});
+    for (const [taskId, l] of sessions) {
+      // An agent at work on an SSH host keeps working there: its run is left, and picked up when the app is back.
+      if (this.leaveRunning(taskId, l)) continue;
+      await l.session.close().catch(() => {});
+    }
     // CLIs on hosts run detached from their connection: their stops have to reach the host before we go.
     await settleStops();
     this.store.flush();
+  }
+
+  // ---------------------------------------------------------------- agents left working on their hosts
+
+  /** Runs left on hosts being read, by task. */
+  private awayTimers = new Map<string, NodeJS.Timeout>();
+
+  private runnerFor(host: string): RemoteRunner {
+    return this.opts.remoteRunner ? this.opts.remoteRunner(host) : sshRunner(host);
+  }
+
+  /**
+   * The app quits: an agent working on an SSH host (a turn under way, or a request it waits on) is left
+   * running there instead of being stopped. Returns whether it was.
+   */
+  private leaveRunning(taskId: string, l: LiveSession): boolean {
+    const task = this.findTask(taskId);
+    if (!task?.host || task === this.store.data.mainAgent || !(l.turnActive || this.hasOpenNative(taskId)) || !l.session.leave) return false;
+    const protocol = protocolOf(task.provider);
+    if (!protocol) return false;
+    const run = l.session.leave();
+    if (!run) return false;
+    // What it waits on now (a request on its card): asked again from the run when the app is back.
+    const pending: Array<{ key: string; line: string }> = [];
+    for (const line of run.recent) {
+      const ev = readLine(protocol, line);
+      if (ev?.kind === 'request' && !run.answered.includes(ev.request.key.slice(ev.request.key.indexOf(':') + 1)) && !pending.some((x) => x.key === ev.request.key)) pending.push({ key: ev.request.key, line });
+    }
+    task.awayRun = { host: task.host, runId: run.runId, offset: run.offset, protocol, since: now(), ...(pending.length ? { pending } : {}) };
+    task.status = 'running';
+    task.summary = `Working on ${task.host} while the app is closed.`;
+    // Its requests were for this session; they are asked again from the run when the app is back.
+    for (const a of this.store.data.attention) if (a.taskId === taskId && a.state === 'open' && a.providerRequestId) Object.assign(a, { state: 'expired', resolvedAt: now(), resolution: 'Asked again when the app is back.' });
+    this.appendSystem(taskId, `The app was closed; ${task.alias} kept working on ${task.host}.`);
+    this.store.save();
+    return true;
+  }
+
+  /** Reads an agent's run left on its host: what it did, what it asks, and whether its turn ended. */
+  private async watchAway(taskId: string): Promise<void> {
+    this.awayTimers.delete(taskId);
+    const task = this.findTask(taskId);
+    const away = task?.awayRun;
+    if (!task || !away) return;
+    const again = (ms: number) => void this.awayTimers.set(taskId, setTimeout(() => void this.watchAway(taskId), ms));
+    let state;
+    try {
+      state = await peekRun(this.runnerFor(away.host), away.runId, away.offset);
+    } catch (error) {
+      task.summary = `Working on ${away.host}; not reachable now (${clip((error as Error).message, 80)}).`;
+      this.changed();
+      return again(Math.max(this.opts.awayPollMs ?? 10_000, 30_000));
+    }
+    if (task.awayRun !== away) return;
+    if (state.gone) return void this.finishAway(taskId, 'gone');
+    const text = (away.carry ?? '') + state.output;
+    const read = readOutput(away.protocol, away.carry ?? '', state.output);
+    away.offset = state.offset;
+    away.carry = read.carry;
+    // Requests are kept as their lines, to be asked again after another restart.
+    for (const line of text.split('\n').slice(0, -1)) {
+      const ev = line.trim() ? readLine(away.protocol, line) : undefined;
+      if (ev?.kind === 'request' && !(away.pending ?? []).some((x) => x.key === ev.request.key)) (away.pending ??= []).push({ key: ev.request.key, line });
+    }
+    for (const e of read.events) {
+      if (e.kind === 'activity') task.summary = `On ${away.host}: ${e.text}`;
+      else if (e.kind === 'blocked') return void this.finishAway(taskId, 'blocked', e.what);
+      else if (e.kind === 'done') return void this.finishAway(taskId, e.ok ? 'done' : 'failed', e.text);
+    }
+    this.askAway(task);
+    if (state.exit !== null) return void this.finishAway(taskId, 'exited', `exit ${state.exit}`);
+    this.store.save();
+    this.changed();
+    again(this.opts.awayPollMs ?? 10_000);
+  }
+
+  /** Each request a left run waits on, on the agent's card (once). */
+  private askAway(task: Task): void {
+    const away = task.awayRun;
+    if (!away) return;
+    for (const p of away.pending ?? []) {
+      const id = `away:${p.key}`;
+      if (this.store.data.attention.some((a) => a.taskId === task.taskId && a.providerRequestId === id && a.state === 'open')) continue;
+      const ev = readLine(away.protocol, p.line);
+      if (ev?.kind !== 'request') continue;
+      this.addAttention({ taskId: task.taskId, sessionLocalId: 'away', providerRequestId: id, kind: 'approval', headline: clip(ev.request.headline, 200), details: ev.request.details, options: ev.request.options, highRisk: ev.request.highRisk });
+      task.status = 'waiting_for_user';
+      task.summary = `On ${away.host}, waiting for your approval: ${clip(ev.request.headline, 120)}`;
+    }
+  }
+
+  /** An answer to a request of a run left on its host: written to the run in its protocol. */
+  private async answerAway(task: Task, providerRequestId: string, decision: string): Promise<void> {
+    const away = task.awayRun;
+    const key = providerRequestId.slice('away:'.length);
+    const slot = away?.pending?.find((x) => x.key === key);
+    const ev = slot && away ? readLine(away.protocol, slot.line) : undefined;
+    if (!away || !slot || ev?.kind !== 'request') throw new Error('That request is no longer waiting.');
+    await writeRun(this.runnerFor(away.host), away.runId, ev.request.answer(decision));
+    away.pending = (away.pending ?? []).filter((x) => x !== slot);
+    task.status = 'running';
+    task.summary = `Working on ${away.host}.`;
+    this.store.save();
+  }
+
+  /**
+   * A run left on its host is over for the app (its turn ended, it stopped at something only the app could
+   * answer, the user interrupted it): it is stopped there, and the agent connected again as usual, which brings
+   * what it did into the conversation. Messages sent meanwhile go then.
+   */
+  private async finishAway(taskId: string, why: 'done' | 'failed' | 'blocked' | 'exited' | 'gone' | 'interrupted', detail?: string): Promise<void> {
+    const task = this.findTask(taskId);
+    const away = task?.awayRun;
+    if (!task || !away) return;
+    const timer = this.awayTimers.get(taskId);
+    if (timer) clearTimeout(timer);
+    this.awayTimers.delete(taskId);
+    task.awayRun = undefined;
+    for (const a of this.store.data.attention) if (a.taskId === taskId && a.state === 'open' && a.providerRequestId?.startsWith('away:')) this.closeAttention(a, 'expired', 'The run on the host ended.');
+    await stopRun(this.runnerFor(away.host), away.runId);
+    const note: Record<typeof why, string> = {
+      done: `${task.alias} finished on ${away.host} while the app was closed.`,
+      failed: `${task.alias}'s turn on ${away.host} ended with an error while the app was closed${detail ? `: ${clip(detail, 200)}` : ''}.`,
+      blocked: `${task.alias} stopped on ${away.host} at ${detail ?? 'something only the app could answer'} while the app was closed; it goes on now.`,
+      exited: `${task.alias}'s CLI on ${away.host} ended (${detail ?? 'exited'}).`,
+      gone: `${task.alias}'s run on ${away.host} is gone (the host was restarted or it was cleaned up).`,
+      interrupted: `Stopped ${task.alias}'s work on ${away.host}.`,
+    };
+    task.status = why === 'done' ? 'done' : why === 'failed' ? 'failed' : 'disconnected';
+    task.summary = note[why];
+    task.updatedAt = now();
+    this.changed();
+    // Connected again in the background: its conversation, with what it did on the host, comes back into view
+    // (the native history replaces what is shown, so the note follows it).
+    await this.connect(taskId, true).catch((error) => this.log('reconnect after away run failed', taskId, error));
+    this.appendSystem(taskId, note[why]);
+    this.changed();
+    // Stopped only for the app's own tools: it goes on by itself (unless the user has said something meanwhile).
+    if (why === 'blocked' && !away.queued?.length) {
+      const live = this.live.get(taskId);
+      if (live) {
+        this.claim(taskId, live);
+        task.summary = 'Carrying on with the turn it was doing on the host.';
+        await live.session.send(AWAY_PROMPT).catch((error) => this.turnFailed(task, (error as Error).message, undefined, 1));
+      }
+    }
+    for (const q of away.queued ?? []) await this.send(taskId, q.text, q.via);
   }
 
   onChange(cb: () => void): () => void {
@@ -629,7 +811,7 @@ export class Workspace {
     const n = this.researchFiles.notes(id);
     const notesAt = [n.summary?.updatedAt, n.ui?.updatedAt, n.memory?.updatedAt, ...Object.values(n.aspects).map((x) => x.updatedAt), ...Object.values(n.views ?? {}).map((x) => x.updatedAt)].filter((x): x is string => !!x).sort().at(-1);
     const { projectId, dir } = parseResearchId(id);
-    return { id, projectId, ...(dir ? { dir } : {}), ...(doc.color != null ? { color: doc.color } : {}), title: doc.title, taskIds: taskIdsOf(doc), updatedAt: doc.updatedAt, notesAt };
+    return { id, projectId, ...(dir ? { dir } : {}), ...(doc.color != null ? { color: doc.color } : {}), title: doc.title, taskIds: taskIdsOf(this.localize(doc)), updatedAt: doc.updatedAt, notesAt };
   }
 
   private researchSummaries(): ResearchSummary[] {
@@ -660,7 +842,38 @@ export class Workspace {
   }
 
   researchGet(projectId: string): ResearchDoc | null {
-    return this.researchFiles.doc(projectId);
+    const doc = this.researchFiles.doc(projectId);
+    return doc ? this.localize(doc) : null;
+  }
+
+  /**
+   * The tree with its agents as this app knows them. Its files name each agent by the id of the app that wrote them
+   * last; another app (another computer, the test window beside the installed one) has its own agent on the same
+   * conversation: a node whose agent is not known here gets the agent here on its noted conversation. Read only:
+   * nothing is written for it, so two apps on one research do not keep rewriting each other's ids.
+   */
+  private localize(doc: ResearchDoc): ResearchDoc {
+    let bySession: Map<string, string> | undefined;
+    const local = (taskId: string | undefined, ref: ResearchSessionRef | undefined): string | undefined => {
+      if (!taskId || !ref || this.findTask(taskId)) return undefined;
+      bySession ??= new Map(
+        this.store.data.tasks.flatMap((t) => {
+          const id = this.currentSession(t)?.nativeSessionId;
+          return id ? [[`${t.provider}|${t.host ?? ''}|${id}`, t.taskId] as const] : [];
+        }),
+      );
+      return bySession.get(`${ref.provider}|${ref.host ?? ''}|${ref.id}`);
+    };
+    // (Not stamped: the tree has not changed.)
+    const lead = local(doc.leadTaskId, doc.leadSession);
+    let changed = !!lead;
+    const nodes = doc.nodes.map((n) => {
+      const t = local(n.taskId, n.session);
+      if (!t) return n;
+      changed = true;
+      return { ...n, taskId: t };
+    });
+    return changed ? { ...doc, ...(lead ? { leadTaskId: lead } : {}), nodes } : doc;
   }
 
   /** For the page: once ready (an SSH host's research is fetched first). */
@@ -747,10 +960,22 @@ export class Workspace {
         this.researchSave(id, doc);
         this.changed();
       }
+      // Its agents' conversations shown before they are resumed (as a continued session's are): those taken up
+      // here, and any not shown yet. Once each per run; read on their machine, in the background.
+      for (const taskId of taskIdsOf(doc)) {
+        const t = this.findTask(taskId);
+        const native = t ? this.currentSession(t)?.nativeSessionId : undefined;
+        if (!t || !native || this.previewed.has(taskId) || this.live.has(taskId) || this.store.transcript(taskId).length) continue;
+        this.previewed.add(taskId);
+        void this.previewHistory(t, t.provider, native);
+      }
     } finally {
       this.sessionsBusy.delete(id);
     }
   }
+
+  /** Research agents whose conversation has been read for showing in this run. */
+  private previewed = new Set<string>();
 
   /** An agent of a research started a conversation (or a new one): noted in the research, where any app can find it. */
   private noteSession(task: Task): void {
@@ -769,7 +994,7 @@ export class Workspace {
   }
 
   researchSave(projectId: string, doc: ResearchDoc, by?: string): ResearchDoc {
-    const before = this.researchFiles.doc(projectId);
+    const before = this.researchGet(projectId);
     this.researchFiles.saveDoc(projectId, doc);
     this.indexResearch(projectId, doc);
     if (before) this.reportUp(before, doc, by);
@@ -1711,10 +1936,13 @@ export class Workspace {
     this.store.save();
   }
 
-  /** The user did something with this agent: it moves up in the sidebar (and is no longer set aside). */
-  private touched(t: Task): void {
+  /**
+   * The user did something with this agent: it moves up in the sidebar, and (unless it was only renamed)
+   * comes out of the archive.
+   */
+  private touched(t: Task, unarchive = true): void {
     t.lastUserActivityAt = now();
-    t.setAside = undefined;
+    if (unarchive) t.setAside = undefined;
     // An old role name: label the work now that it is in use again.
     if (t.labelStale) this.relabelFromHistory(t);
   }
@@ -1724,12 +1952,13 @@ export class Workspace {
    * (a click must not reshuffle the list under the pointer); an old name is relabelled now, though.
    */
   /**
-   * Set aside (or back): out of the Overview and folded into its team's idle row until it works,
-   * asks, fails or is messaged. Nothing is stopped; it is about what the user is paying attention to.
+   * Archive (or unarchive): out of the project's list and the Overview, into the sidebar's Archived
+   * section, until it asks, fails or is messaged. Nothing is stopped; it is about what the user is
+   * paying attention to. (Stored as `setAside`.)
    */
   setAside(taskId: string, on: boolean): void {
     const t = this.task(taskId);
-    if (this.store.data.mainAgent?.taskId === taskId) throw new Error('The main agent cannot be set aside.');
+    if (this.store.data.mainAgent?.taskId === taskId) throw new Error('The main agent cannot be archived.');
     t.setAside = on || undefined;
     this.changed();
   }
@@ -1746,7 +1975,7 @@ export class Workspace {
 
   rename(taskId: string, name: string): void {
     const t = this.task(taskId);
-    this.touched(t);
+    this.touched(t, false);
     t.name = name.trim() || t.alias;
     // Cleared, the name is the app's to choose again.
     t.nameSource = name.trim() ? 'user' : 'auto';
@@ -1772,7 +2001,7 @@ export class Workspace {
     t.alias = next;
     // Forks name where they came from by the name it has now.
     for (const o of this.store.data.tasks) if (o.forkedFrom?.taskId === taskId) o.forkedFrom = { ...o.forkedFrom, alias: next };
-    this.touched(t);
+    this.touched(t, false);
     t.updatedAt = now();
     this.changed();
   }
@@ -1790,11 +2019,8 @@ export class Workspace {
   async remove(taskId: string): Promise<string> {
     const t = this.task(taskId);
     await this.stop(taskId);
-    let note = 'Task removed.';
-    if (t.worktree) {
-      const r = await this.worktrees.removeIfClean(t.worktree);
-      note = r.removed ? 'Task removed; its clean worktree was deleted.' : `Task removed; worktree kept at ${t.worktree.path} because ${r.reason}.`;
-    }
+    // Its worktree stays (clean or not): the conversation is still in its CLI, and continuing it needs its folder.
+    const note = t.worktree ? `Task removed; its worktree is kept at ${t.worktree.path}.` : 'Task removed.';
     const d = this.store.data;
     d.tasks = d.tasks.filter((x) => x.taskId !== taskId);
     this.refreshSharedFolders();
@@ -1863,6 +2089,8 @@ export class Workspace {
 
   private async doConnect(taskId: string, background = false): Promise<LiveSession> {
     const task = this.task(taskId);
+    // Still working on its host from before the app was closed: connected again once that turn is over.
+    if (task.awayRun) throw new Error(`${task.alias} is still working on ${task.awayRun.host}; it connects again when that turn is over.`);
     const adapter = this.opts.adapters[task.provider];
     if (!adapter) throw new Error(`Provider ${task.provider} is not available.`);
     const prev = this.currentSession(task);
@@ -1891,8 +2119,12 @@ export class Workspace {
 
     const isMain = task === this.store.data.mainAgent;
     const skills = isMain ? undefined : await this.skillsFor(task);
-    // Its project's researches are known before it starts (a host's are listed first), so it gets their tools.
-    if (!isMain) await this.researchFiles.listed(task.projectId).catch(() => {});
+    // Its project's researches are known before it starts, so it gets their tools: a host's are listed, then
+    // their trees fetched (right after the app starts, none is in memory yet, and the agent would start without).
+    if (!isMain) {
+      await this.researchFiles.listed(task.projectId).catch(() => {});
+      await Promise.all(this.researchFiles.ids(task.projectId).map((id) => withTimeout(this.researchFiles.ready(id), RESEARCH_FETCH_MS).catch(() => {})));
+    }
     const inResearch = !isMain && this.researchSummaries().some((r) => r.projectId === task.projectId);
     // A research's lead and aspect agents hand work out through the research (research_try: agents the page shows
     // and the user can talk to), so they go without the CLI's own hidden sub-agents.
@@ -1950,7 +2182,7 @@ export class Workspace {
         this.handleEvent(taskId, record.localId, event);
       },
     );
-    const live: LiveSession = { localId: record.localId, session, turnActive: false, lastUsed: Date.now(), ...(before ? { warm: { status: before.status } } : {}), ...(place ? { role: this.placeKey(task, place) } : {}) };
+    const live: LiveSession = { localId: record.localId, session, turnActive: false, lastUsed: Date.now(), researchTools: inResearch, ...(before ? { warm: { status: before.status } } : {}), ...(place ? { role: this.placeKey(task, place) } : {}) };
     this.live.set(taskId, live);
     try {
       await session.start();
@@ -2030,6 +2262,7 @@ export class Workspace {
   }
 
   async stop(taskId: string): Promise<void> {
+    if (this.findTask(taskId)?.awayRun) return this.finishAway(taskId, 'interrupted');
     this.cancelRetry(taskId);
     this.dropReconnect(taskId);
     const l = this.live.get(taskId);
@@ -2046,6 +2279,7 @@ export class Workspace {
   }
 
   async interrupt(taskId: string): Promise<void> {
+    if (this.findTask(taskId)?.awayRun) return this.finishAway(taskId, 'interrupted');
     const l = this.live.get(taskId);
     if (!l) throw new Error('This task is not connected.');
     if (this.cancelRetry(taskId)) {
@@ -2419,14 +2653,15 @@ export class Workspace {
     if (task === this.store.data.mainAgent) throw new Error('The main agent cannot be forked.');
     const adapter = this.opts.adapters[task.provider];
     const elsewhere = !!onto && onto !== task.provider;
-    if (!adapter?.forkPoints || !(elsewhere ? adapter.readHistory : adapter.forkSession))
+    // Onto another CLI, or on a host where the CLI cannot copy a session there, the conversation is read and
+    // passed on as text (to the same CLI, or the other one).
+    const asText = elsewhere || (!!task.host && !adapter?.forkOnHost);
+    if (!adapter?.forkPoints || !(asText ? adapter.readHistory : adapter.forkSession))
       throw new Error(`${providerName(task.provider)} conversations cannot be forked${elsewhere ? ' onto another CLI' : ''} yet.`);
     if (elsewhere && !this.opts.adapters[onto]) throw new Error(`${providerName(onto)} is not available here.`);
-    // Onto another CLI the conversation is read and passed on as text, which works on a host too.
-    if (task.host && !elsewhere) throw new Error('Conversations on SSH hosts can be forked onto another CLI only.');
     const nativeSessionId = this.currentSession(task)?.nativeSessionId;
     if (!nativeSessionId) throw new Error(`${task.alias} has no saved conversation to fork yet.`);
-    return { task, adapter: adapter as Required<Pick<typeof adapter, 'forkPoints'>> & typeof adapter, nativeSessionId };
+    return { task, adapter: adapter as Required<Pick<typeof adapter, 'forkPoints'>> & typeof adapter, nativeSessionId, asText };
   }
 
   /**
@@ -2449,7 +2684,7 @@ export class Workspace {
       else items[i] = item;
     }
     if (upToMessageId) {
-      const points = await adapter.forkPoints!(nativeSessionId, src.cwd);
+      const points = await adapter.forkPoints!(nativeSessionId, src.cwd, src.host);
       const cut = forkCut(items, points, upToMessageId);
       if (cut === undefined) throw new Error('That point of the conversation was not found; fork it as it is now instead.');
       items = items.slice(0, cut);
@@ -2468,10 +2703,8 @@ export class Workspace {
 
   /** Where the task's conversation can be forked: before each of the user's earlier prompts, oldest first. */
   async forkPoints(taskId: string): Promise<ForkPoint[]> {
-    // On a host a conversation is carried over as it is now (onto another CLI): no earlier points.
-    if (this.task(taskId).host) return [];
     const { task, adapter, nativeSessionId } = this.forkSource(taskId);
-    return adapter.forkPoints(nativeSessionId, task.cwd);
+    return adapter.forkPoints(nativeSessionId, task.cwd, task.host);
   }
 
   /**
@@ -2484,8 +2717,9 @@ export class Workspace {
     taskId: string,
     opts: { upToMessageId?: string; isolate: boolean; instruction?: string; name?: string; permissionMode?: PermissionMode; provider?: AgentProvider },
   ): Promise<Task> {
-    const { task: src, adapter, nativeSessionId } = this.forkSource(taskId, opts.provider);
-    // Onto another CLI: a new agent there, given the conversation as text with its first message.
+    const { task: src, adapter, nativeSessionId, asText } = this.forkSource(taskId, opts.provider);
+    // Onto another CLI: a new agent there, given the conversation as text with its first message (so too on a
+    // host whose CLI cannot copy a session there: the same CLI, given the conversation as text).
     const onto = opts.provider && opts.provider !== src.provider ? opts.provider : undefined;
     if (src.host && onto) this.requireOnHost(onto, src.host);
     // Mid-turn, the saved conversation can end on a tool call with no result yet.
@@ -2509,8 +2743,8 @@ export class Workspace {
     let forkId = '';
     let carried: { items: TranscriptItem[]; lines: SaidLine[] } | undefined;
     try {
-      if (onto) carried = await this.carryOver(src, adapter, nativeSessionId, opts.upToMessageId);
-      else forkId = await adapter.forkSession!(nativeSessionId, { cwd: src.cwd, targetCwd: cwd, upToMessageId: opts.upToMessageId, title });
+      if (asText) carried = await this.carryOver(src, adapter, nativeSessionId, opts.upToMessageId);
+      else forkId = await adapter.forkSession!(nativeSessionId, { cwd: src.cwd, targetCwd: cwd, upToMessageId: opts.upToMessageId, title, ...(src.host ? { host: src.host } : {}) });
     } catch (error) {
       if (worktree) await this.worktrees.removeIfClean(worktree);
       throw error;
@@ -2532,9 +2766,9 @@ export class Workspace {
       name: opts.name?.trim() || (src.name === src.alias ? alias : this.forkName(src.name, labelLang(alias))),
       nameSource: 'auto',
       title,
-      status: onto ? 'idle' : 'disconnected',
+      status: asText ? 'idle' : 'disconnected',
       summary: `Forked from ${src.alias}'s conversation ${point}${on}. Send a message to continue.`,
-      session: onto ? undefined : { nativeSessionId: forkId, integrationMode: 'resumed' },
+      session: asText ? undefined : { nativeSessionId: forkId, integrationMode: 'resumed' },
       permissionMode: 'permissionMode' in opts ? opts.permissionMode : src.permissionMode,
       forkedFrom: { taskId: src.taskId, alias: src.alias },
       mockScript: src.mockScript,
@@ -2557,7 +2791,7 @@ export class Workspace {
       if (last) task.summary = summaryFor(last.text);
     }
     this.changed();
-    if (!onto && src.provider !== 'mock') void this.previewHistory(task, src.provider, forkId);
+    if (!asText && src.provider !== 'mock') void this.previewHistory(task, src.provider, forkId);
     const instruction = opts.instruction?.trim();
     // A fork with its own instruction is new work: label that work, not the original's.
     if (instruction && !opts.name?.trim()) void this.refineLabel(task, `${instruction}\n(branched off: ${src.name})`);
@@ -2657,6 +2891,18 @@ export class Workspace {
   /** `keepAsks`: not the user's reply (a research's own message between its agents): what the agent asked the user stays open. */
   async send(taskId: string, text: string, via: TranscriptItem['via'], opts: { interrupt?: boolean; images?: ImageRef[]; openRequest?: string; keepAsks?: boolean } = {}): Promise<DispatchResult> {
     const task = this.task(taskId);
+    // Still working on its host from before the app was closed: ⌘↵ stops that and sends now; otherwise the
+    // message waits and goes as soon as that turn is over.
+    if (task.awayRun) {
+      if (opts.interrupt) await this.finishAway(taskId, 'interrupted');
+      else {
+        (task.awayRun.queued ??= []).push({ text, via });
+        this.appendSystem(taskId, `Will be sent when ${task.alias} finishes on ${task.awayRun.host}: ${clip(text, 200)}`);
+        this.store.save();
+        this.changed();
+        return { ok: true, taskId, delivery: 'steer' };
+      }
+    }
     const images = opts.images?.length ? opts.images.slice(0, MAX_IMAGES) : undefined;
     const missing = images?.find((r) => !this.attachments.has(r.id));
     if (missing) return { ok: false, taskId, error: `Image ${missing.name ?? missing.id} is no longer stored; add it again.` };
@@ -2671,12 +2917,13 @@ export class Workspace {
     // A new message carries on from a failed turn by itself; no retry on top of it.
     this.cancelRetry(taskId);
     try {
-      // Its place in a research changed since it connected (an earlier conversation attached, a lead let edit files):
-      // it connects again to be told it.
+      // Its place in a research changed since it connected (an earlier conversation attached, a lead let edit files),
+      // or it started without its project's research tools (the tree had not arrived): it connects again.
       const was = this.live.get(taskId);
       if (was && !was.turnActive && !this.hasOpenNative(taskId) && task !== this.store.data.mainAgent) {
         const place = this.researchPlace(task);
-        if ((place ? this.placeKey(task, place) : undefined) !== was.role) {
+        const missingTools = !was.researchTools && this.researchSummaries().some((r) => r.projectId === task.projectId);
+        if ((place ? this.placeKey(task, place) : undefined) !== was.role || missingTools) {
           this.live.delete(taskId);
           await was.session.close().catch(() => {});
         }
@@ -3121,8 +3368,7 @@ export class Workspace {
         return this.changedThrottled();
       }
       case 'turnStarted':
-        // Working again: back among the active.
-        task.setAside = undefined;
+        // (Working stays archived if archived: it comes back when it needs the user, or is messaged.)
         task.suggestion = undefined;
         live.turnActive = true;
         if (!this.hasOpenNative(taskId)) task.status = 'running';
@@ -3679,7 +3925,7 @@ export class Workspace {
     const item: AttentionItem = { ...a, id: `a-${randomUUID().slice(0, 8)}`, state: 'open', createdAt: now() };
     this.store.data.attention.push(item);
     if (item.kind === 'approval' && this.delegateToLead(item)) return item;
-    // Anything but a finished report needs the user: an agent they set aside comes back.
+    // Anything but a finished report needs the user: an agent they archived comes back.
     const target = this.findTask(a.taskId);
     if (target && a.kind !== 'completion') target.setAside = undefined;
     // The main agent's conversation lists what workers need from the user (a note, not a model turn).
@@ -3724,6 +3970,16 @@ export class Workspace {
     if (answered) this.touched(answered);
     if (a.state !== 'open') throw new Error(`This request is already ${a.state}.`);
     if (!a.providerRequestId) throw new Error('This report is answered by replying to the agent.');
+    // A request of a run left on its host while the app was closed: answered in that run.
+    if (a.providerRequestId.startsWith('away:') && answered?.awayRun) {
+      if (!a.options?.some((o) => o.id === decision)) throw new Error('Choose one of the provider-offered decisions.');
+      await this.answerAway(answered, a.providerRequestId, decision!);
+      const label = a.options.find((o) => o.id === decision)?.label ?? decision;
+      this.closeAttention(a, 'resolved', String(label));
+      this.appendSystem(a.taskId, `Approval decision sent to ${providerName(answered.provider)} on ${answered.awayRun.host}: ${label}`, { decision: { kind: 'approval', label: clip(String(label), 200), about: clip(a.headline, 200) } });
+      this.changed();
+      return;
+    }
     const live = this.live.get(a.taskId);
     if (!live || live.localId !== a.sessionLocalId) {
       this.closeAttention(a, 'expired', 'The session that asked this is no longer connected.');

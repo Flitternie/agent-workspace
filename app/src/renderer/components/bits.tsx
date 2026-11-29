@@ -209,6 +209,7 @@ const ICONS = {
   copy: 'M9 9h11v11H9z M5 15H4V4h11v1',
   diff: 'M6 3h9l4 4v14H6z M9 10h6 M12 7v6 M9 17h6',
   moon: 'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z',
+  archive: 'M3 4h18v4H3z M5 8v12h14V8 M10 12h4',
   shield: 'M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z',
   btw: 'M4 5h16v11H9l-5 4z M8 9h8 M8 12h5',
   agent: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z M4 20a8 8 0 0 1 16 0',

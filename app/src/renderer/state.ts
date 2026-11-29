@@ -43,9 +43,14 @@ export function useTranscripts(): {
       }),
     [],
   );
+  // A conversation is fetched once: pushed items and resets (which reload it) keep it current after
+  // that, so opening it again costs nothing. A full transcript can be many megabytes.
   const load = useCallback((taskId: string) => {
+    if (loaded.current.has(taskId)) return;
     loaded.current.add(taskId);
-    void call('transcript:get', { taskId }).then((items) => setTranscripts((prev) => ({ ...prev, [taskId]: items })));
+    void call('transcript:get', { taskId })
+      .then((items) => setTranscripts((prev) => ({ ...prev, [taskId]: items })))
+      .catch(() => loaded.current.delete(taskId)); // a failed fetch is tried again on the next open
   }, []);
   return { transcripts, load };
 }
