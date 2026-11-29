@@ -2,6 +2,13 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.18.2](https://github.com/Flitternie/agent-workspace/compare/v0.18.1...v0.18.2) (2026-11-29)
+
+
+### Features
+
+* **research:** speak into the research page's box ([#108](https://github.com/Flitternie/agent-workspace/issues/108)) ([c67d9ae](https://github.com/Flitternie/agent-workspace/commit/c67d9aef7a9a9d7cf03030565fb60b08e769af73))
+
 ## [0.18.1](https://github.com/Flitternie/agent-workspace/compare/v0.18.0...v0.18.1) (2026-11-29)
 
 
