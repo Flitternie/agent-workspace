@@ -965,6 +965,7 @@ const SECTIONS: Array<{ id: string; group: string; title: string; keywords: stri
   { id: 'agents', group: 'Connect', title: 'Coding agents', keywords: ['Claude Code', 'Codex', 'Signed in', 'login', 'Recheck', 'CLI'] },
   { id: 'remote', group: 'Connect', title: 'Remote machines (SSH)', keywords: ['SSH', 'server', 'remote', 'host', '~/.ssh/config', 'password', 'key', 'Claude Code', 'Codex'] },
   { id: 'main', group: 'How agents work', title: 'Main agent', keywords: ['Claude Code', 'Codex', 'Off', 'coordinator', 'dispatch', 'routing'] },
+  { id: 'peers', group: 'How agents work', title: 'Agents working together', keywords: ['Agents can call each other', 'Agents can start helper agents', 'message', 'ask', 'dispatch', 'worker'] },
   { id: 'permissions', group: 'How agents work', title: 'Permissions', keywords: ['Decide automatically', 'Allow file edits', 'Ask every time', 'auto', 'approval'] },
   { id: 'memory', group: 'Memory and skills', title: 'Memory', keywords: ['User memory', 'Project memory', 'Keep user memory in sync', 'Import…', 'CLAUDE.md', 'AGENTS.md', 'notes'] },
   { id: 'skills', group: 'Memory and skills', title: 'Skills', keywords: ['skill', 'SKILL.md', 'library', 'import', 'Claude Code', 'Codex', '~/.claude/skills', '~/.codex/skills'] },
@@ -1178,6 +1179,12 @@ export function SettingsPage({ snapshot, section, onClose }: { snapshot: Workspa
         </div>
         {snapshot.main ? (
           <SettingSwitch checked={s.mainChapters !== 'off'} onChange={(on) => update({ mainChapters: on ? 'auto' : 'off' })} label={t('Start a new chapter by itself')} hint={t('after a night away, or a long stretch')} testId="setting-main-chapters" />
+        ) : null}
+      </Section>
+      <Section id="peers" query={query}>
+        <SettingSwitch checked={s.peerAgents === 'on'} onChange={(on) => update({ peerAgents: on ? 'on' : 'off' })} label={t('Agents can call each other')} hint={t('list, read, message and ask the other agents (Claude Code and Codex)')} testId="setting-peer-agents" />
+        {s.peerAgents === 'on' ? (
+          <SettingSwitch checked={s.agentDispatch === 'on'} onChange={(on) => update({ agentDispatch: on ? 'on' : 'off' })} label={t('Agents can start helper agents')} hint={t('in their own project folder; helpers inherit the permission mode')} testId="setting-agent-dispatch" />
         ) : null}
       </Section>
       <Section id="permissions" query={query}>

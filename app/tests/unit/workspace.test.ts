@@ -1359,6 +1359,91 @@ describe('worktrees', () => {
   });
 });
 
+describe('peer tools', () => {
+  it('let a working agent message, ask and hear back from another agent, never itself or the main agent', async () => {
+    const ws = open();
+    const project = await ws.addProject(repo(), 'lab');
+    const A = await ws.createTask({ projectId: project.projectId, provider: 'mock', name: 'Analysis agent · Lab', title: 'Plans', isolate: true, instruction: 'Draft the plan.' });
+    const B = await ws.createTask({ projectId: project.projectId, provider: 'mock', name: 'Execution agent · Lab', title: 'Runs', isolate: true, mockScript: 'work', instruction: 'Set up.' });
+    const idle = (id: string) => () => ['done', 'idle', 'waiting_for_user'].includes(ws.snapshot().tasks.find((t) => t.taskId === id)!.status);
+    await until(() => idle(A.taskId)() && idle(B.taskId)());
+    const { peerTools } = await import('../../src/main/peer-tools');
+    const tools = Object.fromEntries(peerTools(ws, ws.snapshot().tasks.find((t) => t.taskId === A.taskId)!).map((t) => [t.name, t]));
+
+    const list = await tools.list_workspace_agents.run({});
+    expect(list).toContain('Execution agent · Lab');
+    expect(list).not.toContain('Analysis agent · Lab —');
+    await expect(tools.send_to_agent.run({ agent: 'Analysis agent · Lab', message: 'hi' })).rejects.toThrow(/That is you/);
+
+    // ask_agent waits for the reply and returns it.
+    const answer = await tools.ask_agent.run({ agent: 'Execution agent · Lab', message: 'Run the plan in design/plan.md.', wait_minutes: 1 });
+    expect(answer).toMatch(/Execution agent · Lab replied:/);
+    const asked = ws.transcript(B.taskId).find((i) => i.role === 'user' && i.text.includes('Run the plan in design/plan.md.'));
+    expect(asked?.via).toBe('main');
+    expect(asked?.text).toContain('Message from agent "Analysis agent · Lab"');
+
+    // report_back: the target's next finished turn comes back to the caller as a message, once.
+    expect(await tools.send_to_agent.run({ agent: 'Execution agent · Lab', message: 'Start the full run.', report_back: true })).toMatch(/come back to you/);
+    await until(() => ws.transcript(A.taskId).some((i) => i.role === 'user' && i.text.startsWith('[Report from agent "Execution agent · Lab"]')));
+    await until(idle(B.taskId));
+    await ws.send(B.taskId, 'Anything else?', 'text');
+    await until(idle(B.taskId));
+    await settle(50);
+    expect(ws.transcript(A.taskId).filter((i) => i.text.startsWith('[Report from agent')).length).toBe(1);
+  });
+});
+
+describe('dispatch', () => {
+  it('turns peer tools and helper agents on for every working agent from the workspace settings', async () => {
+    const ws = open();
+    const project = await ws.addProject(repo(), 'lab');
+    const a = await ws.createTask({ projectId: project.projectId, provider: 'mock', name: 'A', title: 'A', isolate: false });
+    const task = () => ws.snapshot().tasks.find((t) => t.taskId === a.taskId)!;
+    expect(ws.peersFor(task())).toBe(false);
+    expect(ws.canDispatch(task())).toBe(false);
+    ws.updateSettings({ peerAgents: 'on' });
+    expect(ws.peersFor(task())).toBe(true);
+    expect(ws.canDispatch(task())).toBe(false);
+    ws.updateSettings({ agentDispatch: 'on' });
+    expect(ws.canDispatch(task())).toBe(true);
+    // A worker never dispatches further, and an embedding app's per-agent choice wins over the setting.
+    expect(ws.canDispatch({ ...task(), dispatchedBy: 'lead' })).toBe(false);
+    expect(ws.peersFor({ ...task(), peers: false })).toBe(false);
+  });
+
+  it('lets a lead agent start a worker in its own folder, reuse it by name, and hear back; others cannot dispatch', async () => {
+    const ws = open();
+    const project = await ws.addProject(repo(), 'lab');
+    const lead = await ws.createTask({ projectId: project.projectId, provider: 'mock', name: 'Main agent · Lab', title: 'Lead', isolate: false, instruction: 'Hi.' });
+    const idle = (id: string) => () => ['done', 'idle', 'waiting_for_user'].includes(ws.snapshot().tasks.find((t) => t.taskId === id)!.status);
+    await until(idle(lead.taskId));
+    const plain = await import('../../src/main/peer-tools');
+    const leadTask = ws.snapshot().tasks.find((t) => t.taskId === lead.taskId)!;
+    expect(plain.peerTools(ws, leadTask).map((t) => t.name)).not.toContain('start_agent');
+    leadTask.canDispatch = true;
+    ws.updateSettings({ permissionMode: 'edits' });
+    leadTask.permissionMode = 'auto';
+    // The mock CLI stands in for an available provider.
+    vi.spyOn(ws, 'availableProviders').mockReturnValue(['mock'] as never);
+    const tools = Object.fromEntries(plain.peerTools(ws, leadTask).map((t) => [t.name, t]));
+    expect(await tools.start_agent.run({ name: 'Execution · exp-1', instruction: 'Implement design/experiments/exp-1.md.', provider: 'mock' })).toMatch(/Started Execution · exp-1 \(mock\)/);
+    const worker = ws.snapshot().tasks.find((t) => t.name === 'Execution · exp-1')!;
+    expect(worker.dispatchedBy).toBe(lead.taskId);
+    expect(worker.cwd).toBe(leadTask.cwd);
+    // The worker inherits the lead's permission mode (not the workspace default).
+    expect(worker.permissionMode).toBe('auto');
+    await until(() => ws.transcript(lead.taskId).some((i) => i.text.startsWith('[Report from agent "Execution · exp-1"]')));
+    await until(idle(worker.taskId));
+    // The same name reuses the worker, which follows the lead's current mode.
+    await ws.setPermissionMode(lead.taskId, 'ask');
+    expect(await tools.start_agent.run({ name: 'Execution · exp-1', instruction: 'Now run it.' })).toMatch(/Reused Execution · exp-1/);
+    expect(ws.snapshot().tasks.find((t) => t.taskId === worker.taskId)!.permissionMode).toBe('ask');
+    expect(ws.snapshot().tasks.filter((t) => t.name === 'Execution · exp-1')).toHaveLength(1);
+    // A worker cannot dispatch further.
+    await expect(ws.createFromPeer(worker.taskId, { name: 'x', provider: 'mock' })).rejects.toThrow(/may not start/);
+  });
+});
+
 describe('main agent tools', () => {
   it('see every agent, find them by name or role, and message them on the user’s behalf', async () => {
     const ws = open();

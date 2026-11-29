@@ -87,6 +87,27 @@ function mainAgentOptions(sdk: Awaited<ReturnType<typeof loadSdk>>, tools: Works
   };
 }
 
+/**
+ * A working agent's peer tools (peer-tools.ts): an extra in-process MCP server next to the CLI's own
+ * tools. Not pre-approved: each call goes through the session's permission mode like any other tool.
+ */
+function peerToolOptions(sdk: Awaited<ReturnType<typeof loadSdk>>, tools: WorkspaceTool[]) {
+  const server = sdk.createSdkMcpServer({
+    name: 'agents',
+    version: '1.0.0',
+    tools: tools.map((t) =>
+      sdk.tool(t.name, t.description, t.schema.shape, async (args: Record<string, unknown>) => {
+        try {
+          return { content: [{ type: 'text' as const, text: await t.run(args) }] };
+        } catch (error) {
+          return { content: [{ type: 'text' as const, text: (error as Error).message }], isError: true };
+        }
+      }),
+    ),
+  });
+  return { mcpServers: { agents: server } };
+}
+
 /** Entrypoints of saved sessions on this computer, from the first lines of each transcript. */
 async function localEntrypoints(ids: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
@@ -475,9 +496,16 @@ class ClaudeSession implements ProviderSession {
         ...(this.args.chrome ? { extraArgs: { chrome: null } } : {}),
         canUseTool: this.canUseTool,
         ...(this.args.tools?.length ? mainAgentOptions(sdk, this.args.tools) : {}),
-        // A worker in a project with a research: its tools, as one more MCP server, pre-approved; the rest is as the CLI has it.
-        ...(this.args.extraTools?.length && !this.args.tools?.length
-          ? { mcpServers: { research: toolServer(sdk, 'research', this.args.extraTools) }, allowedTools: this.args.extraTools.map((t) => `mcp__research__${t.name}`) }
+        // Tools added next to the agent's own: its project's research tools (pre-approved) and the
+        // peer tools for calling other agents (following the session's permission mode).
+        ...(!this.args.tools?.length && (this.args.extraTools?.length || this.args.peerTools?.length)
+          ? {
+              mcpServers: {
+                ...(this.args.extraTools?.length ? { research: toolServer(sdk, 'research', this.args.extraTools) } : {}),
+                ...(this.args.peerTools?.length ? peerToolOptions(sdk, this.args.peerTools).mcpServers : {}),
+              },
+              ...(this.args.extraTools?.length ? { allowedTools: this.args.extraTools.map((t) => `mcp__research__${t.name}`) } : {}),
+            }
           : {}),
         stderr: () => {
           /* diagnostics may contain private tool arguments; never forwarded */

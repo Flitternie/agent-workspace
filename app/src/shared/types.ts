@@ -64,6 +64,12 @@ export interface Task {
   statusSince?: string;
   /** Sub-agents of the latest turn, kept after it ends; replaced when the next turn starts. */
   subtasks?: SubtaskInfo[];
+  /** May call other agents (list, read, message, ask and wait) with the peer tools; set by the embedding app. */
+  peers?: boolean;
+  /** May also start agents in its own project folder (start_agent): a lead agent that dispatches work. */
+  canDispatch?: boolean;
+  /** The agent that started this one with start_agent (its taskId). */
+  dispatchedBy?: string;
   projectId: string;
   title: string;
   provider: AgentProvider;
@@ -523,6 +529,10 @@ export interface Settings {
   /** Which CLI runs the main agent; unset = the first one installed and signed in. */
   /** The main agent's CLI (any coding provider), or off. */
   mainAgent?: CodingProvider | 'off';
+  /** Working agents get tools to list, read, message and ask the other agents (default off). */
+  peerAgents?: 'on' | 'off';
+  /** With peerAgents on, agents may also start worker agents in their own project folder (default off). */
+  agentDispatch?: 'on' | 'off';
   /** Start a new chapter of the main agent's conversation by itself after a long pause or a long chapter (default on). */
   mainChapters?: 'auto' | 'off';
   /** Speech-to-text model (OpenAI id). */
