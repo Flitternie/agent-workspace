@@ -80,6 +80,11 @@ export interface Task {
   handsOn?: boolean;
   /** Set when another task shares this writable directory, or when the task has no worktree (cwdNote). */
   sharedCwdWarning?: string;
+  /**
+   * Left working on its SSH host when the app quit (its CLI kept going there): the run to read when the app is
+   * back, until its turn ends and it is connected again as usual.
+   */
+  awayRun?: AwayRun;
   /** Why the task edits its folder directly (no worktree on an SSH host, or creating one failed). */
   cwdNote?: string;
   /** An imported session that kept the folder it was started in. */
@@ -296,6 +301,22 @@ export interface ImageRef {
   mediaType: string;
   /** The file's name, when it came from one. */
   name?: string;
+}
+
+/** A CLI left running on an SSH host when the app quit (main/away-run.ts). */
+export interface AwayRun {
+  host: string;
+  runId: string;
+  /** Bytes of its output read so far, and an unfinished last line. */
+  offset: number;
+  carry?: string;
+  protocol: 'claude' | 'codex' | 'acp';
+  /** When the app left it. */
+  since: string;
+  /** Requests it waits on (their protocol lines), put to the user on its card. */
+  pending?: Array<{ key: string; line: string }>;
+  /** Messages the user sent meanwhile: sent once it is connected again. */
+  queued?: Array<{ text: string; via: TranscriptItem['via'] }>;
 }
 
 export interface TranscriptItem {
@@ -638,7 +659,7 @@ export interface WorkspaceSnapshot {
     cloudAvailable: boolean;
     localModels: LocalModelState[];
     /** Where the OpenAI key comes from; the key itself never reaches the renderer. */
-    openaiKey: { source: 'env' | 'saved' | 'file' | null; last4?: string };
+    openaiKey: { source: 'env' | 'saved' | 'file' | null; last4?: string; loading?: boolean; error?: string };
   };
   dataDir: string;
   /** Tasks with a live provider session right now (others resume on demand). */

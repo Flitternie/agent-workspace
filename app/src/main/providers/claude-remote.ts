@@ -1,5 +1,5 @@
 import type { SessionStore, SessionStoreEntry, SpawnedProcess, SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
-import { shq, sshError, sshRun, sshRunner, sshSpawn } from '../util/ssh';
+import { realpathFrom, shq, sshError, sshRun, sshRunner, sshSpawn } from '../util/ssh';
 import { detachedSpawn } from '../util/detached';
 
 // Claude Code on an SSH host: the SDK runs the `claude` installed there through
@@ -97,7 +97,7 @@ export interface RemoteExit {
 }
 
 /** Runs the SDK's CLI command line with the host's own `claude`, in `cwd` there. */
-export function remoteSpawn(host: string, cwd: string, localEnv: Record<string, string>, onExit?: (exit: RemoteExit) => void, opts: { detached?: boolean } = {}): (o: SpawnOptions) => SpawnedProcess {
+export function remoteSpawn(host: string, cwd: string, localEnv: Record<string, string>, onExit?: (exit: RemoteExit) => void, opts: { detached?: boolean; onSpawn?: (proc: unknown) => void } = {}): (o: SpawnOptions) => SpawnedProcess {
   return (o) => {
     // Only what the SDK itself adds for the CLI crosses over; the user's environment stays here.
     const added = Object.entries(o.env).filter(([k, v]) => typeof v === 'string' && localEnv[k] !== v && /^CLAUDE_[A-Z0-9_]+$/.test(k));
@@ -106,6 +106,7 @@ export function remoteSpawn(host: string, cwd: string, localEnv: Record<string, 
     // A session's CLI outlives its connection (the laptop asleep, a network change) and is picked up again;
     // a quick one-off query just uses the connection.
     const proc = opts.detached === false ? sshSpawn(host, command) : detachedSpawn(sshRunner(host), command, { onLink: (s) => console.warn(`[ssh] ${host}: connection ${s}`) });
+    opts.onSpawn?.(proc);
     // Only the tail is kept, and only to explain an exit (as the SDK does for a local CLI).
     let stderr = '';
     proc.stderr.on('data', (d: Buffer) => (stderr = (stderr + d.toString()).slice(-STDERR_TAIL)));
@@ -140,7 +141,7 @@ export function remoteExitError(host: string, exit: RemoteExit, fallback: string
 /** A folder's real path on `host` (a link: where it points), where the CLI there keeps its sessions; the folder itself if that fails. */
 export async function remoteRealpath(host: string, cwd: string): Promise<string> {
   const r = await sshRun(host, `cd ${shq(cwd)} 2>/dev/null && pwd -P`).catch(() => undefined);
-  return (r?.code === 0 && r.stdout.trim().split('\n').pop()) || cwd;
+  return realpathFrom(r) ?? cwd;
 }
 
 /**

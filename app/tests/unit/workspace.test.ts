@@ -547,12 +547,23 @@ describe('a research opened in another app', () => {
     expect(leadB.researchManager).toBe(true);
     expect(agentB.name).toBe(agent.name);
     expect(b.snapshot().sessions.find((x) => x.localId === agentB.sessionLocalId)!.nativeSessionId).toBe(noted.nodes[0].session!.id);
+    // Its conversation shows before it is resumed, as a continued session's does.
+    await until(() => b.transcript(agentB.taskId).some((i) => i.role === 'user'));
     // Once: opened again, nothing more is made.
     await b.researchLoad(pb.projectId);
     expect(b.snapshot().tasks).toHaveLength(2);
     // It goes on with its conversation.
     await b.send(agentB.taskId, 'Go on.', 'text');
     await until(() => b.transcript(agentB.taskId).some((i) => i.role === 'assistant' && /Request 2 in this session/.test(i.text)));
+    // The first app, opened again beside it: its own agents are the research's there (by their conversations), and
+    // nothing is written back, so the two do not keep rewriting each other's ids.
+    const file = readFileSync(join(root, '.research', 'research.json'), 'utf8');
+    const docA = (await a.researchLoad(pa.projectId))!;
+    expect(docA.leadTaskId).toBe(lead.taskId);
+    expect(docA.nodes[0].taskId).toBe(agent.taskId);
+    expect(a.snapshot().research[0].taskIds.sort()).toEqual([lead.taskId, agent.taskId].sort());
+    expect(readFileSync(join(root, '.research', 'research.json'), 'utf8')).toBe(file);
+    expect(a.snapshot().tasks).toHaveLength(2);
   });
 });
 

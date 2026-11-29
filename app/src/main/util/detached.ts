@@ -27,10 +27,10 @@ export interface RemoteRunner {
 export interface DetachedOptions {
   /** Waits between attempts to connect again (ms); the last one repeats. */
   backoff?: number[];
-  /** Gives up (exit 255) after trying to connect again for this long. */
+  /** Gives up (exit 255) after trying to connect again for this long (73 h by default, just over the lease). */
   giveUpMs?: number;
-  /** Minutes without a connection after which the host stops the CLI itself. Shorter than giving up (24 h by
-   *  default): a run given up on is gone from the host before a new one starts in its place. */
+  /** Minutes without a connection after which the host stops the CLI itself (three days by default: the app may be
+   *  closed over a weekend while the CLI works; a run it looks after again is touched, so it is not stopped). */
   leaseMin?: number;
   /** Told when the connection goes and comes back (for a status line). */
   onLink?: (state: 'lost' | 'back') => void;
@@ -47,6 +47,32 @@ const BASE = '"$HOME/.cache/agent-workspace/run"';
 
 /** Stops sent to hosts and not answered yet: the app waits for them before it quits. */
 const stopping = new Set<Promise<unknown>>();
+
+/** A detached run on a host, as the app left it (its run folder, and how much of its output was read). */
+export interface RunHandle {
+  runId: string;
+  /** Bytes of its output received so far. */
+  offset: number;
+  /** Its last lines of output, and the ids of the requests answered from here (to find what it still waits on). */
+  recent: string[];
+  answered: string[];
+}
+
+/** The runs this app started, by the process object handed to the caller. */
+const runs = new WeakMap<object, { info: () => RunHandle; leave: () => void }>();
+
+/**
+ * Lets go of a detached run without stopping it (the app quits while its CLI is working): the connection
+ * closes, the CLI keeps going on the host, and nothing the caller does afterwards (closing, killing) reaches it.
+ * Undefined for a process that is not a detached run.
+ */
+export function leaveRun(proc: unknown): RunHandle | undefined {
+  const r = proc && typeof proc === 'object' ? runs.get(proc) : undefined;
+  if (!r) return undefined;
+  const info = r.info();
+  r.leave();
+  return info;
+}
 
 /** Waits (up to `ms`) for the stops sent to hosts, so quitting does not leave CLIs running there. */
 export async function settleStops(ms = 5000): Promise<void> {
@@ -75,8 +101,9 @@ function startScript(id: string, command: string, leaseMin: number): string {
   ].join('\n');
   return [
     `B=${BASE}; D="$B/${id}"`,
-    // Runs nobody came back for (the app gone for good): cleared after a few days.
-    'mkdir -p "$B" && find "$B" -mindepth 1 -maxdepth 1 -mtime +3 -exec rm -rf {} + 2>/dev/null',
+    // Runs nobody came back for (the app gone for good): cleared once nothing has connected for four days, judged by
+    // their "alive" file (touched while connected or looked after), never by the folder's age: a run may go on for days.
+    'mkdir -p "$B" && for r in "$B"/*/; do [ -d "$r" ] || continue; if [ ! -e "$r/alive" ] || [ -n "$(find "$r/alive" -mmin +5760 2>/dev/null)" ]; then kill "$(cat "$r/pid" 2>/dev/null)" "$(cat "$r/keeper" 2>/dev/null)" 2>/dev/null; rm -rf "$r"; fi; done 2>/dev/null',
     'mkdir "$D" && mkfifo "$D/in" && : > "$D/out" && touch "$D/alive" || exit 70',
     `cat > "$D/run.sh" <<'AMW_RUN_EOF'\n${run}\nAMW_RUN_EOF`,
     'nohup sh "$D/run.sh" "$D" </dev/null >/dev/null 2>&1 &',
@@ -118,7 +145,8 @@ function attachScript(id: string, offset: number, input: boolean): string {
  */
 export function detachedSpawn(runner: RemoteRunner, command: string, opts: DetachedOptions = {}): ChildProcessWithoutNullStreams {
   const backoff = opts.backoff ?? [1000, 2000, 5000, 10_000, 30_000];
-  const giveUpMs = opts.giveUpMs ?? 24 * 3600_000;
+  // Longer than the host's lease (three days): a run given up on here has stopped there before another takes its place.
+  const giveUpMs = opts.giveUpMs ?? 73 * 3600_000;
   const id = randomUUID();
   const proc = new EventEmitter() as EventEmitter & {
     stdin: PassThrough;
@@ -136,6 +164,8 @@ export function detachedSpawn(runner: RemoteRunner, command: string, opts: Detac
   Object.assign(proc, { stdin, stdout, stderr, killed: false, exitCode: null, signalCode: null });
 
   let received = 0;
+  /** Sees each piece of output passed on (set below). */
+  let noteOut: (d: Buffer | string) => void = () => {};
   let attachment: ChildProcessWithoutNullStreams | null = null;
   /** Input while no connection is up: sent when one is. */
   let queue: Buffer[] = [];
@@ -168,6 +198,7 @@ export function detachedSpawn(runner: RemoteRunner, command: string, opts: Detac
     attachment = a;
     a.stdout.on('data', (d: Buffer) => {
       received += d.length;
+      noteOut(d);
       stdout.write(d);
     });
     // Kept, not streamed: ssh's notices about a connection we will open again, or the CLI's last words.
@@ -197,7 +228,10 @@ export function detachedSpawn(runner: RemoteRunner, command: string, opts: Detac
         void runner
           .run(`cd ${BASE}/${id} 2>/dev/null && tail -c +${received + 1} out && cd / && rm -rf ${BASE}/${id}`, 60_000)
           .then((r) => {
-            if (r.stdout) stdout.write(r.stdout);
+            if (r.stdout) {
+              noteOut(r.stdout);
+              stdout.write(r.stdout);
+            }
           })
           .catch(() => {})
           .finally(() => finish(cli, null));
@@ -225,18 +259,61 @@ export function detachedSpawn(runner: RemoteRunner, command: string, opts: Detac
   };
 
   stdin.on('data', (d: Buffer) => {
+    if (left) return;
+    noteAnswer(d);
     if (attachment && attachment.stdin.writable) attachment.stdin.write(d);
     else queue.push(d);
   });
   // The caller is done with it (end of input): the keeper lets go, the CLI reads EOF and ends on its own.
   // Every writer has to let go of the pipe for the CLI to see EOF: the keeper, and the connection's cat.
   stdin.on('end', () => {
+    if (left) return;
     inputEnded = true;
     reattachNow = !!attachment;
     void track(runner.run(`cd ${BASE}/${id} 2>/dev/null && kill $(cat keeper) $(cat conn 2>/dev/null) 2>/dev/null; true`, 15_000)).catch(() => {});
   });
 
+  /** Left running on the host: what the caller does from now on stays here. */
+  let left = false;
+  // Its recent lines, and the requests answered from here (a request open when the app quits is asked again).
+  const recent: string[] = [];
+  const answered = new Set<string>();
+  let outPart = '';
+  let inPart = '';
+  // Read from what is passed on (not a listener of our own, which would start the stream before the caller reads).
+  noteOut = (d: Buffer | string) => {
+    const lines = (outPart + d.toString()).split('\n');
+    outPart = lines.pop() ?? '';
+    for (const l of lines) if (l.trim()) recent.push(l);
+    if (recent.length > 300) recent.splice(0, recent.length - 300);
+  };
+  const noteAnswer = (d: Buffer) => {
+    const lines = (inPart + d.toString()).split('\n');
+    inPart = lines.pop() ?? '';
+    for (const l of lines) {
+      try {
+        const m = JSON.parse(l) as Record<string, unknown>;
+        const r = (m.response ?? {}) as Record<string, unknown>;
+        if (m.type === 'control_response' && typeof r.request_id === 'string') answered.add(r.request_id);
+        else if ((typeof m.id === 'string' || typeof m.id === 'number') && !m.method && ('result' in m || 'error' in m)) answered.add(String(m.id));
+      } catch {
+        // Not a protocol line.
+      }
+    }
+  };
+  runs.set(proc, {
+    info: () => ({ runId: id, offset: received, recent: [...recent], answered: [...answered] }),
+    leave: () => {
+      left = true;
+      ended = true;
+      if (retry) clearTimeout(retry);
+      queue = [];
+      attachment?.kill('SIGTERM');
+    },
+  });
+
   proc.kill = (signal: NodeJS.Signals = 'SIGTERM') => {
+    if (left) return false;
     if (ended || proc.killed) return false;
     proc.killed = true;
     const sig = signal.replace(/^SIG/, '');
@@ -249,7 +326,7 @@ export function detachedSpawn(runner: RemoteRunner, command: string, opts: Detac
   };
 
   void runner
-    .run(startScript(id, command, opts.leaseMin ?? 23 * 60), 60_000)
+    .run(startScript(id, command, opts.leaseMin ?? 3 * 24 * 60), 60_000)
     .then((r) => {
       if (ended) return;
       if (r.code !== 0 || !r.stdout.includes('started')) {
@@ -264,4 +341,47 @@ export function detachedSpawn(runner: RemoteRunner, command: string, opts: Detac
     });
 
   return proc as unknown as ChildProcessWithoutNullStreams;
+}
+
+// ---------------------------------------------------------------- runs left on a host (the app quit meanwhile)
+
+/** What a left run has done since it was left: its output from `offset` (at most `max` bytes), and whether it ended. */
+export interface RunState {
+  /** The run's folder is gone (cleaned up, or the host was reset). */
+  gone: boolean;
+  /** Its exit code once it ended; null while it runs. */
+  exit: number | null;
+  /** New output, from the byte after `offset`. */
+  output: string;
+  /** Bytes of output now read in all. */
+  offset: number;
+}
+
+/** Reads what a left run wrote since `offset`, and keeps it from being stopped by the lease (it is looked after). */
+export async function peekRun(runner: RemoteRunner, runId: string, offset: number, max = 2_000_000): Promise<RunState> {
+  if (!/^[0-9a-f-]{36}$/.test(runId)) throw new Error('Not a run id.');
+  const r = await runner.run(
+    [`D=${BASE}/${runId}`, 'cd "$D" 2>/dev/null || { echo GONE; exit 0; }', 'touch alive', 'if [ -f exit ]; then echo "EXIT $(cat exit)"; elif [ -f pid ] && ! kill -0 "$(cat pid)" 2>/dev/null; then echo "EXIT 255"; else echo RUNNING; fi', `tail -c +${offset + 1} out | head -c ${max}`].join('\n'),
+    30_000,
+  );
+  if (r.code !== 0) throw new Error(r.stderr.trim() || `Could not read the run (exit ${r.code}).`);
+  const nl = r.stdout.indexOf('\n');
+  const head = nl === -1 ? r.stdout : r.stdout.slice(0, nl);
+  const output = nl === -1 ? '' : r.stdout.slice(nl + 1);
+  if (head === 'GONE') return { gone: true, exit: null, output: '', offset };
+  const m = /^EXIT (\d+)/.exec(head);
+  return { gone: false, exit: m ? Number(m[1]) : null, output, offset: offset + Buffer.byteLength(output) };
+}
+
+/** Writes one line into a left run's input (an answer to a request it is waiting on). */
+export async function writeRun(runner: RemoteRunner, runId: string, line: string): Promise<void> {
+  if (!/^[0-9a-f-]{36}$/.test(runId)) throw new Error('Not a run id.');
+  const r = await runner.run(`D=${BASE}/${runId}; [ -p "$D/in" ] || exit 3; cat > "$D/in" <<'AMW_LINE_EOF'\n${line}\nAMW_LINE_EOF`, 30_000);
+  if (r.code !== 0) throw new Error(r.code === 3 ? 'The run has ended.' : r.stderr.trim() || 'Could not answer the run.');
+}
+
+/** Stops a left run and removes its folder. */
+export async function stopRun(runner: RemoteRunner, runId: string): Promise<void> {
+  if (!/^[0-9a-f-]{36}$/.test(runId)) return;
+  await runner.run(`D=${BASE}/${runId}; kill "$(cat "$D/pid" 2>/dev/null)" 2>/dev/null; kill "$(cat "$D/keeper" 2>/dev/null)" 2>/dev/null; sleep 1; rm -rf "$D"; true`, 30_000).catch(() => undefined);
 }
