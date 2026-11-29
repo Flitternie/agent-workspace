@@ -63,6 +63,15 @@ export function sshHosts(): string[] {
   return sshHostEntries().map((e) => e.host);
 }
 
+/**
+ * A folder's real path from `cd <folder> && pwd -P` run on a host: the output's last line (a login shell
+ * may print a banner first). Undefined when the command failed.
+ */
+export function realpathFrom(r?: { code: number; stdout: string }): string | undefined {
+  const last = r?.code === 0 ? r.stdout.trim().split('\n').pop()?.trim() : undefined;
+  return last?.startsWith('/') ? last : undefined;
+}
+
 /** POSIX single-quoting for one word of a remote shell command. */
 export function shq(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;

@@ -353,7 +353,9 @@ async function handle(msg) {
     }
     case 'session/load': {
       const s = session(p.sessionId);
-      if (!s) return fail(-32002, `Session not found: ${p.sessionId}`);
+      // FAKE_ACP_LOAD=hang: never answers; =strict: only in the folder the session was saved in.
+      if (process.env.FAKE_ACP_LOAD === 'hang') return;
+      if (!s || (process.env.FAKE_ACP_LOAD === 'strict' && p.cwd !== s.cwd)) return fail(-32002, `Session not found: ${p.sessionId}`);
       s.mcpServers = p.mcpServers ?? [];
       for (const u of s.history) update(s, u, false);
       return reply(config(s));

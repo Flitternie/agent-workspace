@@ -1,5 +1,5 @@
 import type { SessionStore, SessionStoreEntry, SpawnedProcess, SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
-import { shq, sshError, sshRun, sshRunner, sshSpawn } from '../util/ssh';
+import { realpathFrom, shq, sshError, sshRun, sshRunner, sshSpawn } from '../util/ssh';
 import { detachedSpawn } from '../util/detached';
 
 // Claude Code on an SSH host: the SDK runs the `claude` installed there through
@@ -140,7 +140,7 @@ export function remoteExitError(host: string, exit: RemoteExit, fallback: string
 /** A folder's real path on `host` (a link: where it points), where the CLI there keeps its sessions; the folder itself if that fails. */
 export async function remoteRealpath(host: string, cwd: string): Promise<string> {
   const r = await sshRun(host, `cd ${shq(cwd)} 2>/dev/null && pwd -P`).catch(() => undefined);
-  return (r?.code === 0 && r.stdout.trim().split('\n').pop()) || cwd;
+  return realpathFrom(r) ?? cwd;
 }
 
 /**
