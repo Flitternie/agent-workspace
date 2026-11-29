@@ -2,6 +2,15 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.20.1](https://github.com/Flitternie/agent-workspace/compare/v0.20.0...v0.20.1) (2026-11-29)
+
+### Features
+- **Fork from a message.** Right-click any of your messages and choose *Fork from here…*: the fork dialog opens at the point just before it. Agents on SSH hosts can now be forked from any earlier point too, onto the same CLI or another one installed there. ([#122](https://github.com/Flitternie/agent-workspace/pull/122))
+- **Archive a conversation.** *Archive* in an agent's menu moves it out of its project's list and the Overview into the sidebar's Archived section, under its project's name. It comes back by itself when it asks you something, needs a permission or hits an error, or when you message it. Removing an agent now keeps its worktree, so its conversation can still be continued; Archive and Remove live in the agent's menu (sidebar row, Overview tile, or right-click the chat title). ([#113](https://github.com/Flitternie/agent-workspace/pull/113))
+
+### Improvements
+- **Faster switching between conversations.** A conversation's history is loaded once, so going back to one you already opened is instant, even for long ones. ([#119](https://github.com/Flitternie/agent-workspace/pull/119))
+
 ## [0.20.0](https://github.com/Flitternie/agent-workspace/compare/v0.19.0...v0.20.0) (2026-11-29)
 
 ### Features
