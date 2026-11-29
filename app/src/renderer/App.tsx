@@ -212,8 +212,8 @@ export function App() {
   const layout = snapshot?.settings.overviewSlots ?? 0;
   const candidates = snapshot ? overviewCandidates(snapshot.tasks, openAll, now) : [];
   const exists = new Set(snapshot?.tasks.map((t) => t.taskId) ?? []);
-  // (Held still under the pointer, an agent still leaves at once when it is removed or set aside.)
-  const asideIds = new Set(snapshot?.tasks.filter((t) => t.setAside || t.archivedAt).map((t) => t.taskId) ?? []);
+  // (Held still under the pointer, an agent still leaves at once when it is removed or archived.)
+  const asideIds = new Set(snapshot?.tasks.filter((t) => t.setAside).map((t) => t.taskId) ?? []);
   const shownIds = hovering ? slotsRef.current.filter((id) => exists.has(id) && !asideIds.has(id)) : fillSlots(slotsRef.current, candidates, openAll, slotsFor(layout, candidates.length), selectedId);
   slotsRef.current = shownIds;
   const shown = shownIds.map((id) => snapshot!.tasks.find((t) => t.taskId === id)!).filter(Boolean);
@@ -487,7 +487,6 @@ export function App() {
                     activity={(transcripts[t.taskId] ?? []).filter((x) => x.role !== 'system' && x.tool?.name !== 'ToolSearch').slice(-5)}
                     connected={snapshot.connectedTaskIds.includes(t.taskId)}
                     tasks={snapshot.tasks}
-                    research={snapshot.research}
                     flash={flash === t.taskId}
                     selected={selectedId === t.taskId}
                     onSelect={() => setSelectedId((cur) => (cur === t.taskId ? null : t.taskId))}
@@ -498,6 +497,7 @@ export function App() {
                     }}
                     onOpenSubtask={(taskId, subtaskId) => setSubView({ taskId, subtaskId })}
                     now={now}
+                    snapshot={snapshot}
                   />
                 ))}
               </div>

@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import { SideSlot } from '../side-slot';
 import { accountKey } from '../../shared/types';
 import type { AttentionItem, MemoryRecord, PermissionMode, Task, TranscriptItem, WorkspaceSnapshot, BtwEntry, ImageRef } from '../../shared/types';
-import type { ResearchSummary } from '../../shared/research';
 import { PERMISSION_MODES } from './Settings';
 import { call, errorText } from '../api';
 import { AttentionView } from './AttentionView';
@@ -14,8 +13,7 @@ import { Markdown } from './Markdown';
 import { ModelPicker } from './ModelPicker';
 import { AgentMemoryPanel, MemoryChip, RememberButton, RememberDialog } from './SessionMemory';
 import { menuAt, useContextMenu } from './ContextMenu';
-import { agentMenuItems, canFork, EditableAgentName, type AgentField } from './AgentMenu';
-import { conversationItems, useConversationActions } from './ConversationActions';
+import { agentMenuItems, canFork, EditableAgentName, RemoveAgentDialog, type AgentField } from './AgentMenu';
 import { RetryNotice } from './Retry';
 import { UsageChips } from './SessionUsage';
 import { FindBar } from './FindBar';
@@ -286,7 +284,6 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   const shownWidth = Math.min(Math.max(previewShare !== null && bodyW ? previewShare * bodyW : PREVIEW_WIDTH, PREVIEW_MIN), previewMaxWidth(bodyW));
   const [forking, setForking] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [removing, setRemoving] = useState(false);
   // Conversations on this computer can be forked once saved, when their provider supports it.
   const forkable = canFork(snapshot, task);
   const [error, setError] = useState('');
@@ -368,7 +365,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
           )}
           <div className="focus-ident">
             <div className="focus-name">
-              <TaskName task={task} tasks={snapshot.tasks} research={snapshot.research} /> <SessionTag provider={task.provider} id={session?.nativeSessionId} mode={session?.integrationMode} /> <ModelPicker task={task} /> <StatusDot status={task.status} connected={connected} />
+              <TaskName task={task} tasks={snapshot.tasks} snapshot={snapshot} /> <SessionTag provider={task.provider} id={session?.nativeSessionId} mode={session?.integrationMode} /> <ModelPicker task={task} /> <StatusDot status={task.status} connected={connected} />
             </div>
             <div className="focus-meta mono">
               <MemoryChip
@@ -486,32 +483,6 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 <Icon name="plus" />
               </button>
             ) : null}
-            {/* Set aside: out of the Overview, folded into its team's idle row, until it works, asks or is messaged. */}
-            {isMainAgent(task) ? null : (
-              <button
-                className={`btn btn-icon${task.setAside ? ' btn-pressed' : ''}`}
-                aria-pressed={!!task.setAside}
-                aria-label={task.setAside ? t('Set aside (click to bring back)') : t('Set aside')}
-                data-tip={task.setAside ? t('Bring back') : t('Set aside')}
-                data-testid="set-aside"
-                onClick={() => run(() => call('task:setAside', { taskId: task.taskId, on: !task.setAside }))}
-              >
-                <Icon name="moon" />
-              </button>
-            )}
-            {isMainAgent(task) ? null : (
-            <button
-              className="btn btn-icon"
-              data-testid="remove-task"
-              aria-label={t('Remove')}
-              data-tip={t('Remove')}
-              onClick={() => {
-                setRemoving(true);
-              }}
-            >
-              <Icon name="trash" />
-            </button>
-            )}
           </div>
         </header>
         {task.sharedCwdWarning ? (
@@ -520,22 +491,6 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
           </div>
         ) : null}
         {error ? <div className="error-text pad">{error}</div> : null}
-        {removing ? (
-          <ConfirmDialog
-            title={t('Remove {name}?', { name: displayName(task) })}
-            message={
-              task.worktree
-                ? t('Stops the agent and removes it from the workspace. Its worktree is deleted if nothing in it is uncommitted, and then its conversation cannot be continued; otherwise the worktree is kept on disk.')
-                : snapshot.capabilities.find((c) => c.provider === task.provider)?.importHistory === false
-                  ? t('Stops the agent and removes it from the workspace. Its conversation stays in {provider}.', { provider: PROVIDER_LABEL[task.provider] ?? task.provider })
-                  : t('Stops the agent and removes it from the workspace. Its conversation stays in {provider}: bring it back any time with Continue a session… (the history button next to + in the sidebar)', { provider: PROVIDER_LABEL[task.provider] ?? task.provider })
-            }
-            confirmLabel={t('Remove')}
-            danger
-            onConfirm={() => run(() => call('task:remove', { taskId: task.taskId }))}
-            onClose={() => setRemoving(false)}
-          />
-        ) : null}
         {forking ? <ForkDialog snapshot={snapshot} task={task} onClose={() => setForking(false)} onForked={(id) => onOpen?.(id)} /> : null}
 
         <div className="focus-body" ref={bodyRef}>
@@ -888,9 +843,9 @@ function WaitingBarRow({ item, task, now, open, onToggle, onOpen }: { item: Atte
 }
 
 /** The agent's label and name in its header: double-click renames the label; right-click offers both. */
-function TaskName({ task, tasks, research }: { task: Task; tasks: Task[]; research: ResearchSummary[] }) {
-  const conversations = useConversationActions();
+function TaskName({ task, tasks, snapshot }: { task: Task; tasks: Task[]; snapshot: WorkspaceSnapshot }) {
   const [editing, setEditing] = useState<AgentField | null>(null);
+  const [removing, setRemoving] = useState(false);
   const menu = useContextMenu();
   if (isMainAgent(task))
     return (
@@ -903,12 +858,12 @@ function TaskName({ task, tasks, research }: { task: Task; tasks: Task[]; resear
       className={`task-name${editing ? ' editing' : ''}`}
       data-testid="focus-title"
       onDoubleClick={() => editing || setEditing('name')}
-      onContextMenu={(e) => editing || menu.open(menuAt(e, agentMenuItems(task, { onRename: setEditing, ...conversationItems(conversations, task, research) })))}
+      onContextMenu={(e) => editing || menu.open(menuAt(e, agentMenuItems(task, { onRename: setEditing, onRemove: () => setRemoving(true) })))}
       title={editing ? undefined : t('Double-click to rename')}
     >
       <EditableAgentName task={task} tasks={tasks} editing={editing} onDone={() => setEditing(null)} />
       {menu.element}
-      {conversations.element}
+      {removing ? <RemoveAgentDialog task={task} snapshot={snapshot} onClose={() => setRemoving(false)} /> : null}
     </span>
   );
 }

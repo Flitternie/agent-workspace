@@ -30,9 +30,9 @@ export function activeAt(t: Task): number {
 }
 
 /**
- * Set aside by the user. Whatever was already waiting when they did (a closing question, a report)
- * stays hidden with it; anything new clears the flag in the main process (a new request or error,
- * a new turn, a message from the user), which brings the agent back.
+ * Archived by the user (the `setAside` flag). Whatever was already waiting when they did (a closing
+ * question, a report) stays hidden with it; anything new that needs them clears the flag in the main
+ * process (a new request or error, a message from the user), which brings the agent back.
  */
 export function isSetAside(t: Task, _open?: AttentionItem[]): boolean {
   return !!t.setAside;
@@ -99,7 +99,7 @@ export function rank(tasks: Task[], open: AttentionItem[]): Task[] {
   });
 }
 
-/** Agents waiting on the user, across every team: the sidebar's "Needs you" strip (an archived one too: it is asking). */
+/** Agents waiting on the user, across every team: the sidebar's "Needs you" strip. */
 export function needsYou(tasks: Task[], open: AttentionItem[]): Task[] {
   return rank(tasks, open).filter((t) => tierOf(t, open) === 0 && !isSetAside(t));
 }
@@ -110,6 +110,8 @@ export interface Team {
   members: Task[];
   /** Members folded into "N idle". */
   idle: Task[];
+  /** Members the user archived: in the sidebar's Archived section, under the project's name. */
+  archived: Task[];
   counts: { waiting: number; running: number; failed: number };
   /** Expanded unless the user says otherwise: something is going on, or it was used recently. */
   active: boolean;
@@ -130,20 +132,22 @@ export function teams(tasks: Task[], projects: Array<Pick<Project, 'projectId' |
   const out: Array<Team & { lead: { g: Group; at: number } }> = [];
   for (const project of projects) {
     const all = rank(
-      tasks.filter((t) => !t.archivedAt && t.projectId === project.projectId),
+      tasks.filter((t) => t.projectId === project.projectId),
       open,
     );
     if (!all.length) continue;
-    const busy = (t: Task) => !isSetAside(t, open) && (tierOf(t, open) <= 2 || now - activeAt(t) < idleAfterMs);
-    const members = all.filter(busy);
+    const kept = all.filter((t) => !isSetAside(t, open));
+    const busy = (t: Task) => tierOf(t, open) <= 2 || now - activeAt(t) < idleAfterMs;
+    const members = kept.filter(busy);
     out.push({
       project,
       members,
-      idle: all.filter((t) => !busy(t)),
+      idle: kept.filter((t) => !busy(t)),
+      archived: all.filter((t) => isSetAside(t, open)),
       counts: {
-        waiting: all.filter((t) => tierOf(t, open) === 0 && !isSetAside(t)).length,
-        running: all.filter((t) => t.status === 'running' || t.status === 'starting').length,
-        failed: all.filter((t) => t.status === 'failed').length,
+        waiting: kept.filter((t) => tierOf(t, open) === 0).length,
+        running: kept.filter((t) => t.status === 'running' || t.status === 'starting').length,
+        failed: kept.filter((t) => t.status === 'failed').length,
       },
       active: members.length > 0,
       lead: leadKey(members[0] ?? all[0], open),
@@ -161,7 +165,7 @@ export function visibleOrder(list: Team[], expanded: (team: Team) => boolean): T
 
 /** Agents the Overview may show: waiting, working, unread or failed, or active within RECENT_MS; most urgent first. */
 export function overviewCandidates(tasks: Task[], open: AttentionItem[], now: number): Task[] {
-  return rank(tasks, open).filter((t) => !t.archivedAt && !isSetAside(t, open) && (tierOf(t, open) <= 2 || now - activeAt(t) < RECENT_MS));
+  return rank(tasks, open).filter((t) => !isSetAside(t, open) && (tierOf(t, open) <= 2 || now - activeAt(t) < RECENT_MS));
 }
 
 /**
