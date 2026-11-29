@@ -12,7 +12,8 @@ import { transientKind } from '../retry';
 import { detachedSpawn, type RemoteRunner } from '../util/detached';
 import { childEnv, findExecutable, needsShell, run } from '../util/exec';
 import { shq, sshError, sshRunner } from '../util/ssh';
-import { MCP_TOOLS_NOTE, startMcpBridge, type McpBridge } from './acp-mcp';
+import type { WorkspaceTool } from '../main-agent';
+import { MCP_TOOLS_NOTE, RESEARCH_TOOLS_NOTE, startMcpBridge, startRemoteBridge, type McpBridge } from './acp-mcp';
 import { AcpLimitsReader, planOf } from './acp-limits';
 import { authScript, parseAuth, readAuth, splitAuthScript } from './acp-auth';
 import { acpNative, mergeEnv } from './acp-native';
@@ -252,6 +253,28 @@ export function mentionedFiles(text: string, cwd: string): string[] {
 }
 
 /** A path the agent names lies inside the agent's folder. */
+/**
+ * Whether a path is one the agent may not write (denyEdit globs: "**" any folders, "*" within one, "~/" any home
+ * folder, as on a host the home is not known here). Relative paths are taken from its folder.
+ */
+export function deniedPath(path: string, globs: string[], cwd: string): boolean {
+  const abs = path.startsWith('/') || path.startsWith('~') ? path : `${cwd.replace(/\/+$/, '')}/${path}`;
+  const esc = (x: string) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+  return globs.some((g) => {
+    const home = g.startsWith('~/');
+    // "**/" is any folders, none included; "**" anything; "*" within one folder.
+    const body = (home ? g.slice(2) : g)
+      .replace(/\*\*\//g, '\u0001')
+      .replace(/\*\*/g, '\u0002')
+      .split('*')
+      .map(esc)
+      .join('[^/]*')
+      .replace(/\u0001/g, '(?:.*/)?')
+      .replace(/\u0002/g, '.*');
+    return new RegExp(`^${home ? '(?:~|/home/[^/]+|/Users/[^/]+|/root)/' : ''}${body}$`).test(abs);
+  });
+}
+
 function inside(path: string, cwd: string): boolean {
   const abs = isAbsolute(path) ? path : resolve(cwd, path);
   const rel = relative(cwd, abs);
@@ -454,6 +477,11 @@ export class AcpAdapter implements ProviderAdapter {
   }
 
   /** A folder for sessions that are not about the agent's folder (side questions without session/fork). */
+  /** A research's tools for an agent of this CLI: here, or on its host through a tunnel back. */
+  researchBridge(tools: WorkspaceTool[], host?: string): Promise<McpBridge> {
+    return host ? startRemoteBridge(host, tools, 'research') : startMcpBridge(tools, { name: 'research' });
+  }
+
   scratchDir(host?: string): string {
     if (host) return '/tmp';
     const dir = join(tmpdir(), 'amw-acp-side');
@@ -674,6 +702,8 @@ class AcpSession implements ProviderSession {
   private permModes?: Partial<Record<PermissionMode, string>>;
   /** Main agent: the bridge serving its workspace tools. */
   private bridge?: McpBridge;
+  /** A research's agent: its research tools (served here, on its host through a tunnel). */
+  private toolBridge?: McpBridge;
   private lastCost?: number;
   /** The account's plan, as the CLI named it at the start (Antigravity's tier). */
   private plan?: string;
@@ -752,7 +782,9 @@ class AcpSession implements ProviderSession {
       const sessionCaps = rec(this.agentCaps.sessionCapabilities);
       // Main agent: the workspace tools, as an MCP server this app serves (acp-mcp.ts), and where to find them.
       if (this.args.tools?.length && !this.args.host) this.bridge = await startMcpBridge(this.args.tools);
-      const instructions = [this.args.developerInstructions?.trim(), this.bridge ? MCP_TOOLS_NOTE : '', native.instructions].filter(Boolean).join('\n\n') || undefined;
+      // A research's agent: its research tools, the same way (on its host, through a tunnel back here).
+      if (this.args.extraTools?.length && !this.bridge) this.toolBridge = await this.adapter.researchBridge(this.args.extraTools, this.args.host);
+      const instructions = [this.args.developerInstructions?.trim(), this.bridge ? MCP_TOOLS_NOTE : '', this.toolBridge ? RESEARCH_TOOLS_NOTE : '', native.instructions].filter(Boolean).join('\n\n') || undefined;
       // System prompts: ACP's own field, or Antigravity's `_meta.antigravity.systemPrompt.append`; else with the first prompt.
       const agyAppend = rec(rec(rec(this.agentCaps._meta).antigravity).systemPrompt).append === true;
       const systemPrompt = !instructions
@@ -762,10 +794,11 @@ class AcpSession implements ProviderSession {
           : agyAppend
             ? { _meta: { antigravity: { systemPrompt: { append: instructions } } } }
             : {};
-      const dirs = sessionCaps.additionalDirectories && native.additionalDirectories.length ? { additionalDirectories: native.additionalDirectories } : {};
+      const extra = [...native.additionalDirectories, ...(this.args.additionalDirectories ?? [])];
+      const dirs = sessionCaps.additionalDirectories && extra.length ? { additionalDirectories: [...new Set(extra)] } : {};
       const cwd = await this.adapter.physicalCwd(this.args.cwd, this.args.host);
       this.realCwd = cwd;
-      const base = { cwd, mcpServers: this.bridge ? [this.bridge.server] : [], ...systemPrompt, ...dirs };
+      const base = { cwd, mcpServers: [this.bridge?.server, this.toolBridge?.server].filter((x): x is NonNullable<typeof x> => !!x), ...systemPrompt, ...dirs };
       const resumeId = this.args.resumeNativeSessionId;
       let result: Rec | undefined;
       let resumed = false;
@@ -818,6 +851,7 @@ class AcpSession implements ProviderSession {
     } catch (error) {
       conn.kill();
       this.bridge?.close();
+      this.toolBridge?.close();
       throw new Error(this.errorText(error));
     }
   }
@@ -846,7 +880,7 @@ class AcpSession implements ProviderSession {
   /** The agent's own permission mode, when it has ones like the app's: then its policy decides, as Claude Code's and Codex's do. */
   private async applyPermissionMode(): Promise<void> {
     // The main agent asks for everything beyond its tools (and is refused): its policy never decides alone.
-    const mode = this.permModes?.[this.bridge ? 'ask' : (this.args.permissionMode ?? 'auto')];
+    const mode = this.permModes?.[this.bridge || this.args.noEdits ? 'ask' : (this.args.permissionMode ?? 'auto')];
     if (!mode || !this.conn || !this.sessionId) return;
     await this.conn.rpc('session/set_mode', { sessionId: this.sessionId, modeId: mode });
   }
@@ -1176,6 +1210,7 @@ class AcpSession implements ProviderSession {
     this.stopTimers();
     this.conn?.kill();
     this.bridge?.close();
+    this.toolBridge?.close();
   }
 
   // ---------------------------------------------------------------- the agent's requests
@@ -1214,7 +1249,24 @@ class AcpSession implements ProviderSession {
       if (!ok && toolCallId) this.declined.add(toolCallId);
       return void this.conn?.reply(rpcId, { outcome: ok ? { outcome: 'selected', optionId: allow.optionId } : reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } });
     }
-    if (allow && this.autoAllowed(tool)) return void this.conn?.reply(rpcId, { outcome: { outcome: 'selected', optionId: allow.optionId } });
+    // Files it may not write (a research's tree and notes, the CLIs' own memory): refused, whatever its mode.
+    if (this.args.denyEdit?.length && (tool.kind === 'edit' || tool.kind === 'delete' || tool.kind === 'move')) {
+      const paths = [...arr(tool.content).map(rec).filter((c) => c.type === 'diff').map((c) => str(c.path)), ...arr(tool.locations).map((l) => str(rec(l).path))].filter(Boolean);
+      if (paths.some((p) => deniedPath(p, this.args.denyEdit!, this.args.cwd))) {
+        const reject = options.find((o) => o.kind === 'reject_once') ?? options.find((o) => o.kind.startsWith('reject'));
+        return void this.conn?.reply(rpcId, { outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } });
+      }
+    }
+    // An agent that edits nothing (a research's lead): its edits refused, anything else allowed (as Claude Code without its editing tools).
+    if (this.args.noEdits) {
+      const editing = tool.kind === 'edit' || tool.kind === 'delete' || tool.kind === 'move';
+      const reject = options.find((o) => o.kind === 'reject_once') ?? options.find((o) => o.kind.startsWith('reject'));
+      const choice = editing ? reject : allow;
+      return void this.conn?.reply(rpcId, { outcome: choice ? { outcome: 'selected', optionId: choice.optionId } : { outcome: 'cancelled' } });
+    }
+    // Its research tools are the app's own: never put to the user.
+    const ours = !!this.toolBridge && [tool.name, tool.title].some((n) => !!n && this.toolBridge!.owns(n));
+    if (allow && (ours || this.autoAllowed(tool))) return void this.conn?.reply(rpcId, { outcome: { outcome: 'selected', optionId: allow.optionId } });
     const requestId = `acp-${String(rpcId)}-${toolCallId ?? randomUUID().slice(0, 6)}`;
     this.requests.set(requestId, { rpcId, options, toolCallId });
     const info = acpToolInfo(tool, this.workdir);

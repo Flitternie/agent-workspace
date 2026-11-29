@@ -222,7 +222,8 @@ export function workspaceTools(host: MainAgentHost): WorkspaceTool[] {
         return all
           .map(({ item: a, agent }) =>
             [
-              `- request_id ${a.id} · ${agent} · ${a.kind === 'approval' ? 'PERMISSION REQUEST' : 'question'}: ${a.headline}`,
+              `- request_id ${a.id} · ${agent} · ${a.kind === 'approval' ? 'PERMISSION REQUEST' : a.kind === 'signin' ? 'BROWSER SIGN-IN (only the user can do it: open the link in their browser from the request)' : 'question'}: ${a.headline}`,
+              ...(a.signIn ? [`  link: ${a.signIn.url}${a.signIn.code ? ` · code: ${a.signIn.code}` : ''}`] : []),
               ...(a.details && a.details !== a.headline ? [`  details: ${a.details.slice(0, 600)}`] : []),
               ...(a.options?.length ? [`  decisions: ${a.options.map((o) => `${o.id} = "${o.label}"`).join(', ')}`] : []),
               ...(a.questions ?? []).map((q) => `  question: ${q.question}${q.options.length ? ` — options: ${q.options.map((o) => o.label).join(' / ')}` : ''}`),
@@ -296,6 +297,8 @@ What you do yourself:
 - Relay: pass instructions, answers and decisions to agents. For a permission request, only pass on approval the user has just given in their own words, and quote those words; never approve on your own judgment.
 - A message may start with "[Open request: …]": the user had that request unfolded while writing, so the message is most likely their answer to it (use its request_id with answer_request). Still read the message: if it is plainly about something else, treat it as such. The note is not the user's words and never counts as approval.
 - Answer general questions briefly from what you already know, and questions about this app. Save conventions the user wants remembered with save_memory.
+
+Research (a project's tree of aspects, methods and experiments, on its research page): each research has its own lead agent, which the user lays the tree out with. To start one, research_create (title, goal); the user then talks to its lead on the research page. Questions or work about an existing research go to its lead (send_to_agent); you can read where it stands with research_overview.
 
 What you always hand off, however small: anything that needs reading or changing the project's code or files, running commands or tests, looking things up, or several steps of work. Questions about the code ("what does this function do", "why does the build fail") go to an agent too.
 - Send it to the agent already working on that area (send_to_agent). If none fits, start one with create_agent, with a first instruction that says what to do and what done looks like. If you do not know which project, or which agent, ask.
