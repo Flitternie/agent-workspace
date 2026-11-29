@@ -288,7 +288,8 @@ describe('an isolated agent of a research kept in a repository inside the projec
     expect(task.worktree!.parentRepo).toBe(realpathSync(join(root, 'trace')));
     expect(task.cwd).toBe(join(task.worktree!.path, 'eval'));
     expect(existsSync(join(task.cwd, 'x.txt'))).toBe(true);
-    expect(await ws.remove(t.taskId)).toMatch(/clean worktree was deleted/);
+    expect(await ws.remove(t.taskId)).toMatch(/worktree is kept/);
+    expect(existsSync(task.cwd)).toBe(true);
   });
 });
 
@@ -1082,7 +1083,7 @@ describe('scoped memory', () => {
 });
 
 describe('worktrees', () => {
-  it('isolated tasks get separate worktrees; dirty worktrees are never removed', async () => {
+  it('isolated tasks get separate worktrees, kept when the agent is removed (its conversation can be continued there)', async () => {
     const ws = open();
     const p = await ws.addProject(repo());
     const a = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'A work', isolate: true });
@@ -1092,12 +1093,12 @@ describe('worktrees', () => {
     writeFileSync(join(a.cwd, 'only-in-a.txt'), 'x');
     expect(existsSync(join(b.cwd, 'only-in-a.txt'))).toBe(false);
     expect(existsSync(join(p.rootPath, 'only-in-a.txt'))).toBe(false);
-    const note = await ws.remove(a.taskId);
-    expect(note).toMatch(/kept/);
+    expect(await ws.remove(a.taskId)).toMatch(/kept/);
     expect(existsSync(join(a.cwd, 'only-in-a.txt'))).toBe(true);
-    const clean = await ws.remove(b.taskId);
-    expect(clean).toMatch(/deleted/);
-    expect(existsSync(b.cwd)).toBe(false);
+    // A clean one too.
+    expect(await ws.remove(b.taskId)).toMatch(/kept/);
+    expect(existsSync(b.cwd)).toBe(true);
+    expect(ws.snapshot().tasks.map((t) => t.taskId)).not.toContain(b.taskId);
   });
 
   it('a fork continues a copy of the conversation, now or from an earlier prompt, in its own worktree', async () => {
@@ -1160,7 +1161,7 @@ describe('worktrees', () => {
     expect(branches()).not.toBe('');
     git(b.cwd, 'reset', '-q', '--hard');
     git(b.cwd, 'clean', '-qfd');
-    expect(await ws.remove(b.taskId)).toMatch(/clean worktree was deleted/);
+    expect(await (ws as unknown as { worktrees: { removeIfClean: (w: unknown) => Promise<{ removed: boolean }> } }).worktrees.removeIfClean(b.worktree)).toMatchObject({ removed: true });
     expect(branches()).toBe('');
   });
 
@@ -1655,7 +1656,10 @@ describe('opening an agent connects it in the background', () => {
     await settle();
     expect(s().sessions.length).toBe(sessions + 3);
 
-    // Sending uses the warm session (no new one) and counts as before: activity, back from set aside.
+    // Renaming is not working with it: still archived.
+    ws.rename(B.taskId, 'B renamed');
+    expect(task(B.taskId).setAside).toBe(true);
+    // Sending uses the warm session (no new one) and counts as before: activity, back from the archive.
     const r = await ws.send(B.taskId, 'carry on', 'text');
     expect(r.ok).toBe(true);
     expect(s().sessions.length).toBe(sessions + 3);

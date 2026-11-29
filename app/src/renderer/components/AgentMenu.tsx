@@ -3,7 +3,8 @@ import type { Task, WorkspaceSnapshot } from '../../shared/types';
 import { call } from '../api';
 import { t } from '../i18n';
 import { InlineEdit, type MenuItem } from './ContextMenu';
-import { AgentName, isMainAgent, labelOf } from './bits';
+import { ConfirmDialog } from './Dialogs';
+import { AgentName, displayName, isMainAgent, labelOf, PROVIDER_LABEL } from './bits';
 
 /** Which of an agent's names is being edited in place. */
 export type AgentField = 'alias' | 'name';
@@ -30,10 +31,13 @@ export function canFork(snapshot: WorkspaceSnapshot, task: Task): boolean {
   return !!(c?.fork || c?.forkElsewhere) && there.some((x) => x.available && x.auth?.loggedIn !== false);
 }
 
-/** The same items wherever an agent is right-clicked (sidebar row, Overview tile, its header). */
+/**
+ * The same items wherever an agent is right-clicked (sidebar row, Overview tile, its header).
+ * `onRemove`: open the confirmation (RemoveAgentDialog).
+ */
 export function agentMenuItems(
   task: Task,
-  opts: { onRename: (field: AgentField) => void; onOpen?: () => void; setAside?: boolean; onFork?: () => void },
+  opts: { onRename: (field: AgentField) => void; onOpen?: () => void; onFork?: () => void; onRemove?: () => void },
 ): Array<MenuItem | '-'> {
   if (isMainAgent(task)) return opts.onOpen ? [{ id: 'open', label: t('Open'), icon: 'expand', onSelect: opts.onOpen }] : [];
   const items: Array<MenuItem | '-'> = [
@@ -42,16 +46,35 @@ export function agentMenuItems(
   ];
   // Fork, here or onto another CLI (the dialog asks which); after the turn under way.
   if (opts.onFork) items.push({ id: 'fork', label: t('Fork…'), icon: 'branch', onSelect: opts.onFork, disabled: task.status === 'running' || task.status === 'starting' });
-  if (opts.setAside || opts.onOpen) items.push('-');
-  if (opts.setAside)
-    items.push({
-      id: 'set-aside',
-      label: task.setAside ? t('Bring back') : t('Set aside'),
-      icon: 'moon',
-      onSelect: () => void call('task:setAside', { taskId: task.taskId, on: !task.setAside }).catch(() => {}),
-    });
   if (opts.onOpen) items.push({ id: 'open', label: t('Open'), icon: 'expand', onSelect: opts.onOpen });
+  // Archived: in the sidebar's Archived section (under its project) until it needs you or is messaged.
+  items.push('-', {
+    id: 'archive',
+    label: task.setAside ? t('Unarchive') : t('Archive'),
+    icon: 'archive',
+    onSelect: () => void call('task:setAside', { taskId: task.taskId, on: !task.setAside }).catch(() => {}),
+  });
+  if (opts.onRemove) items.push({ id: 'remove', label: t('Remove…'), icon: 'trash', danger: true, onSelect: opts.onRemove });
   return items;
+}
+
+/** "Remove this agent?": stops it and takes it out of the workspace; its conversation (and worktree) stay. */
+export function RemoveAgentDialog({ task, snapshot, onClose }: { task: Task; snapshot: Pick<WorkspaceSnapshot, 'capabilities'>; onClose: () => void }) {
+  const provider = PROVIDER_LABEL[task.provider] ?? task.provider;
+  const message =
+    snapshot.capabilities.find((c) => c.provider === task.provider)?.importHistory === false
+      ? t('Stops the agent and removes it from the workspace. Its conversation stays in {provider}.', { provider })
+      : t('Stops the agent and removes it from the workspace. Its conversation stays in {provider}: bring it back any time with Continue a session… (the history button next to + in the sidebar)', { provider });
+  return (
+    <ConfirmDialog
+      title={t('Remove {name}?', { name: displayName(task) })}
+      message={task.worktree ? `${message} ${t('Its worktree stays on disk.')}` : message}
+      confirmLabel={t('Remove')}
+      danger
+      onConfirm={() => void call('task:remove', { taskId: task.taskId }).catch(() => {})}
+      onClose={onClose}
+    />
+  );
 }
 
 /**
