@@ -26,9 +26,9 @@ export function canFork(snapshot: WorkspaceSnapshot, task: Task): boolean {
   const c = snapshot.capabilities.find((x) => x.provider === task.provider);
   if (!snapshot.sessions.find((s) => s.localId === task.sessionLocalId)?.nativeSessionId) return false;
   if (!task.host) return !!(c?.fork || c?.forkElsewhere);
-  // On a host: onto another CLI installed and signed in there.
+  // On a host: onto a CLI installed and signed in there (its own, or another).
   const there = snapshot.remoteHosts.find((h) => h.host === task.host)?.capabilities ?? [];
-  return !!c?.forkElsewhere && there.some((x) => x.provider !== task.provider && x.available && x.auth?.loggedIn !== false);
+  return !!(c?.fork || c?.forkElsewhere) && there.some((x) => x.available && x.auth?.loggedIn !== false);
 }
 
 /**

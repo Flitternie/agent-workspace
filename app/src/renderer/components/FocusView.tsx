@@ -1,4 +1,4 @@
-import { Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { SideSlot } from '../side-slot';
 import { accountKey } from '../../shared/types';
@@ -282,10 +282,12 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   // while the full map is open in the side column.
   const mapRoom = mapBeside ? MAP_ROOM : miniFits && !(showMap && !preview) ? MINI_ROOM : 0;
   const shownWidth = Math.min(Math.max(previewShare !== null && bodyW ? previewShare * bodyW : PREVIEW_WIDTH, PREVIEW_MIN), previewMaxWidth(bodyW));
-  const [forking, setForking] = useState(false);
+  // The fork dialog: open, and the message it was opened from (its context menu), if any.
+  const [forking, setForking] = useState<false | { fromPrompt?: string }>(false);
   const [syncing, setSyncing] = useState(false);
   // Conversations on this computer can be forked once saved, when their provider supports it.
   const forkable = canFork(snapshot, task);
+  const forkFrom = useCallback((prompt: string) => setForking({ fromPrompt: prompt }), []);
   const [error, setError] = useState('');
   const run = (fn: () => Promise<unknown>) => {
     setError('');
@@ -467,7 +469,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 aria-label={t('Fork')}
                 data-testid="fork-task"
                 disabled={task.status === 'running' || task.status === 'starting'}
-                onClick={() => setForking(true)}
+                onClick={() => setForking({})}
                 data-tip={task.status === 'running' || task.status === 'starting' ? t('Fork after this turn') : t('Fork')}
               >
                 <Icon name="branch" />
@@ -491,7 +493,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
           </div>
         ) : null}
         {error ? <div className="error-text pad">{error}</div> : null}
-        {forking ? <ForkDialog snapshot={snapshot} task={task} onClose={() => setForking(false)} onForked={(id) => onOpen?.(id)} /> : null}
+        {forking ? <ForkDialog snapshot={snapshot} task={task} fromPrompt={forking.fromPrompt} onClose={() => setForking(false)} onForked={(id) => onOpen?.(id)} /> : null}
 
         <div className="focus-body" ref={bodyRef}>
           {/* Kept mounted while the preview is maximized, so the conversation keeps its place. */}
@@ -513,7 +515,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
               )
             ) : null}
             <PreviewContext.Provider value={{ preview: setPreview, openExternal, agentFor, agentNamed, openAgent }}>
-              <Transcript items={transcript} main={isMainAgent(task)} task={task} snapshot={snapshot} />
+              <Transcript items={transcript} main={isMainAgent(task)} task={task} snapshot={snapshot} onForkFrom={forkable ? forkFrom : undefined} />
             </PreviewContext.Provider>
             {/* Requests wait at the end of the conversation, where the agent asked, above the reply box. */}
             {items.length || task.retry ? (
@@ -870,7 +872,9 @@ function TaskName({ task, tasks, snapshot }: { task: Task; tasks: Task[]; snapsh
 
 // Memoized: resizing the window (or the side column) re-renders the view on every frame; the
 // conversation itself only when what it shows changes.
-const Transcript = memo(function Transcript({ items, main, task, snapshot }: { items: TranscriptItem[]; main?: boolean; task: Task; snapshot: WorkspaceSnapshot }) {
+const Transcript = memo(function Transcript({ items, main, task, snapshot, onForkFrom }: { items: TranscriptItem[]; main?: boolean; task: Task; snapshot: WorkspaceSnapshot; onForkFrom?: (prompt: string) => void }) {
+  // A fork starts before one of the user's prompts after the first (the first is a new agent).
+  const firstPrompt = items.find((x) => x.role === 'user')?.id;
   const ref = useRef<HTMLDivElement>(null);
   // "Keep as memory" on one of the user's messages: the dialog, and the right-click menu that opens it.
   const [remember, setRemember] = useState<string | null>(null);
@@ -984,6 +988,7 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot }: { i
                           [
                             item.role === 'user' && item.via !== 'main' && { id: 'remember', label: t('Keep as memory…'), icon: 'remember' as const, onSelect: () => setRemember(item.id) },
                             !!text.trim() && { id: 'copy', label: picked ? t('Copy selection') : t('Copy'), icon: 'copy' as const, onSelect: () => void navigator.clipboard.writeText(text).catch(() => {}) },
+                            item.role === 'user' && item.id !== firstPrompt && !!onForkFrom && !!item.text.trim() && { id: 'fork-from', label: t('Fork from here…'), icon: 'branch' as const, onSelect: () => onForkFrom(item.text) },
                           ],
                           'message-menu',
                         ),

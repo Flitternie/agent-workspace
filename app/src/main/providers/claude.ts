@@ -293,9 +293,10 @@ export class ClaudeAdapter implements ProviderAdapter {
     }
   }
 
-  async forkPoints(nativeSessionId: string, cwd: string): Promise<ForkPoint[]> {
+  async forkPoints(nativeSessionId: string, cwd: string, host?: string): Promise<ForkPoint[]> {
     const sdk = await loadSdk();
-    const messages = await sdk.getSessionMessages(nativeSessionId, { dir: cwd });
+    // On a host: read there, under the folder's real path (where the CLI keeps it).
+    const messages = await sdk.getSessionMessages(nativeSessionId, host ? { dir: await remoteRealpath(host, cwd), sessionStore: remoteSessionStore(host) } : { dir: cwd });
     const points: ForkPoint[] = [];
     messages.forEach((m, i) => {
       if (i === 0 || m.type !== 'user' || m.parent_tool_use_id) return;

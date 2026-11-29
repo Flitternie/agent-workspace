@@ -521,8 +521,11 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /** Before each of the user's prompts after the first: the fork keeps the turns before it (fork point id = the previous turn's id). */
-  async forkPoints(nativeSessionId: string, cwd: string): Promise<ForkPoint[]> {
-    const server = AppServer.spawn(existsSync(cwd) ? cwd : homedir());
+  /** thread/fork runs in the host's own app-server, so a session there forks natively. */
+  readonly forkOnHost = true;
+
+  async forkPoints(nativeSessionId: string, cwd: string, host?: string): Promise<ForkPoint[]> {
+    const server = AppServer.spawn(host || existsSync(cwd) ? cwd : homedir(), host);
     try {
       await server.initialize();
       const thread = rec(rec(await server.rpc('thread/read', { threadId: nativeSessionId, includeTurns: true })).thread);
@@ -539,7 +542,7 @@ export class CodexAdapter implements ProviderAdapter {
    */
   async forkSession(nativeSessionId: string, opts: ForkSessionOpts): Promise<string> {
     const cwd = opts.targetCwd ?? opts.cwd;
-    const server = AppServer.spawn(existsSync(cwd) ? cwd : homedir());
+    const server = AppServer.spawn(opts.host || existsSync(cwd) ? cwd : homedir(), opts.host);
     try {
       await server.initialize();
       const result = rec(

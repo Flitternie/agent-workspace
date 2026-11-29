@@ -409,12 +409,13 @@ function shortPath(p: string): string {
 }
 
 /** Fork an agent's conversation, as it is now or from just before one of the user's earlier prompts. */
-export function ForkDialog({ snapshot, task, onClose, onForked }: { snapshot: WorkspaceSnapshot; task: Task; onClose: () => void; onForked: (taskId: string) => void }) {
+/** `fromPrompt`: forking from a message (its context menu): the point just before it is chosen. */
+export function ForkDialog({ snapshot, task, onClose, onForked, fromPrompt }: { snapshot: WorkspaceSnapshot; task: Task; onClose: () => void; onForked: (taskId: string) => void; fromPrompt?: string }) {
   const project = snapshot.projects.find((p) => p.projectId === task.projectId);
   const [points, setPoints] = useState<ForkPoint[] | null>(null);
   /** '' = the whole conversation as it is now. */
   const [upTo, setUpTo] = useState('');
-  // On a host the conversation goes onto another CLI there, as it is now.
+  // On a host: the CLIs installed there.
   const remote = !!task.host;
   // A worktree of the repository its folder is in (the project's, or one inside it, as on a host's project of several repositories).
   const [isolate, setIsolate] = useState(!!project?.isGitRepo || remote);
@@ -423,17 +424,21 @@ export function ForkDialog({ snapshot, task, onClose, onForked }: { snapshot: Wo
   // Which CLI continues it: its own, or another one installed here (given the conversation as text).
   const hostCaps = remote ? (snapshot.remoteHosts.find((h) => h.host === task.host)?.capabilities ?? []) : null;
   const capOf = (p: AgentProvider) => (hostCaps ?? snapshot.capabilities).find((c) => c.provider === p);
-  const usable = (p: AgentProvider) => (p === task.provider ? !remote && capOf(p)?.fork !== false : !!capOf(p)?.available && capOf(p)?.auth?.loggedIn !== false);
+  const usable = (p: AgentProvider) => (p === task.provider ? (remote ? !!capOf(p)?.available : capOf(p)?.fork !== false) : !!capOf(p)?.available && capOf(p)?.auth?.loggedIn !== false);
   const ontoChoices: AgentProvider[] = snapshot.capabilities.find((c) => c.provider === task.provider)?.forkElsewhere
     ? remote
-      ? (hostCaps ?? []).filter((c) => c.provider !== task.provider && c.available).map((c) => c.provider)
+      ? [...new Set<AgentProvider>([task.provider, ...(hostCaps ?? []).filter((c) => c.available).map((c) => c.provider)])]
       : [...new Set<AgentProvider>([...CODING_PROVIDERS.filter((p) => !isAcpProvider(p) || !!capOf(p)?.available), ...(snapshot.demo ? (['mock'] as const) : []), task.provider])]
     : [];
-  const [onto, setOnto] = useState<AgentProvider>(() => (remote ? (ontoChoices.find(usable) ?? task.provider) : task.provider));
+  const [onto, setOnto] = useState<AgentProvider>(task.provider);
   useEffect(() => {
-    if (remote) return setPoints([]);
     call('task:forkPoints', { taskId: task.taskId })
-      .then((p) => setPoints([...p].reverse()))
+      .then((p) => {
+        setPoints([...p].reverse());
+        // From a message: the point just before it (the latest one with its words, if they repeat).
+        const at = fromPrompt?.trim() ? [...p].reverse().find((x) => x.prompt.trim() === fromPrompt.trim()) : undefined;
+        if (at) setUpTo(at.upToMessageId);
+      })
       .catch((e) => {
         setPoints([]);
         setError(errorText(e));
@@ -459,7 +464,7 @@ export function ForkDialog({ snapshot, task, onClose, onForked }: { snapshot: Wo
   return (
     <Modal title={t('Fork {name}', { name: task.alias })} onClose={onClose}>
       <div className="muted small">{t('A new agent continues from a copy; {name} stays as it is.', { name: task.alias })}</div>
-      {ontoChoices.length > 1 || remote ? (
+      {ontoChoices.length > 1 ? (
         <div className="field">
           <label>{t('Continue in')}</label>
           <ProviderPicker providers={ontoChoices} value={onto} onChange={setOnto} capOf={capOf} usable={usable} name="fork-onto" testId="fork-onto" />
@@ -479,7 +484,7 @@ export function ForkDialog({ snapshot, task, onClose, onForked }: { snapshot: Wo
             </label>
           ))}
         </div>
-        <div className="muted small">{remote ? t('On {host} the conversation is carried over as it is now.', { host: task.host ?? '' }) : t('Only the conversation goes back; files stay as they are now.')}</div>
+        <div className="muted small">{t('Only the conversation goes back; files stay as they are now.')}</div>
       </div>
       <label className="check">
         <input type="checkbox" checked={isolate} onChange={(e) => setIsolate(e.target.checked)} data-testid="fork-isolate" />
