@@ -2,6 +2,18 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.20.2](https://github.com/Flitternie/agent-workspace/compare/v0.20.1...v0.20.2) (2026-11-29)
+
+
+### Features
+
+* **sidebar:** delete an agent with its worktree and saved conversation ([#126](https://github.com/Flitternie/agent-workspace/issues/126)) ([0d37c05](https://github.com/Flitternie/agent-workspace/commit/0d37c0519c6d1f090f7a25fcffbfcb6fc2d6615f))
+
+
+### Bug Fixes
+
+* **attention:** stop questions nobody needs to answer from piling up ([#127](https://github.com/Flitternie/agent-workspace/issues/127)) ([df93029](https://github.com/Flitternie/agent-workspace/commit/df930293184e55e866b379dea00e8c01611f2283))
+
 ## [0.20.1](https://github.com/Flitternie/agent-workspace/compare/v0.20.0...v0.20.1) (2026-11-29)
 
 ### Features
