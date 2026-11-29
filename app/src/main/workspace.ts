@@ -2465,14 +2465,15 @@ export class Workspace {
     if (task === this.store.data.mainAgent) throw new Error('The main agent cannot be forked.');
     const adapter = this.opts.adapters[task.provider];
     const elsewhere = !!onto && onto !== task.provider;
-    if (!adapter?.forkPoints || !(elsewhere ? adapter.readHistory : adapter.forkSession))
+    // Onto another CLI, or on a host where the CLI cannot copy a session there, the conversation is read and
+    // passed on as text (to the same CLI, or the other one).
+    const asText = elsewhere || (!!task.host && !adapter?.forkOnHost);
+    if (!adapter?.forkPoints || !(asText ? adapter.readHistory : adapter.forkSession))
       throw new Error(`${providerName(task.provider)} conversations cannot be forked${elsewhere ? ' onto another CLI' : ''} yet.`);
     if (elsewhere && !this.opts.adapters[onto]) throw new Error(`${providerName(onto)} is not available here.`);
-    // Onto another CLI the conversation is read and passed on as text, which works on a host too.
-    if (task.host && !elsewhere) throw new Error('Conversations on SSH hosts can be forked onto another CLI only.');
     const nativeSessionId = this.currentSession(task)?.nativeSessionId;
     if (!nativeSessionId) throw new Error(`${task.alias} has no saved conversation to fork yet.`);
-    return { task, adapter: adapter as Required<Pick<typeof adapter, 'forkPoints'>> & typeof adapter, nativeSessionId };
+    return { task, adapter: adapter as Required<Pick<typeof adapter, 'forkPoints'>> & typeof adapter, nativeSessionId, asText };
   }
 
   /**
@@ -2495,7 +2496,7 @@ export class Workspace {
       else items[i] = item;
     }
     if (upToMessageId) {
-      const points = await adapter.forkPoints!(nativeSessionId, src.cwd);
+      const points = await adapter.forkPoints!(nativeSessionId, src.cwd, src.host);
       const cut = forkCut(items, points, upToMessageId);
       if (cut === undefined) throw new Error('That point of the conversation was not found; fork it as it is now instead.');
       items = items.slice(0, cut);
@@ -2514,10 +2515,8 @@ export class Workspace {
 
   /** Where the task's conversation can be forked: before each of the user's earlier prompts, oldest first. */
   async forkPoints(taskId: string): Promise<ForkPoint[]> {
-    // On a host a conversation is carried over as it is now (onto another CLI): no earlier points.
-    if (this.task(taskId).host) return [];
     const { task, adapter, nativeSessionId } = this.forkSource(taskId);
-    return adapter.forkPoints(nativeSessionId, task.cwd);
+    return adapter.forkPoints(nativeSessionId, task.cwd, task.host);
   }
 
   /**
@@ -2530,8 +2529,9 @@ export class Workspace {
     taskId: string,
     opts: { upToMessageId?: string; isolate: boolean; instruction?: string; name?: string; permissionMode?: PermissionMode; provider?: AgentProvider },
   ): Promise<Task> {
-    const { task: src, adapter, nativeSessionId } = this.forkSource(taskId, opts.provider);
-    // Onto another CLI: a new agent there, given the conversation as text with its first message.
+    const { task: src, adapter, nativeSessionId, asText } = this.forkSource(taskId, opts.provider);
+    // Onto another CLI: a new agent there, given the conversation as text with its first message (so too on a
+    // host whose CLI cannot copy a session there: the same CLI, given the conversation as text).
     const onto = opts.provider && opts.provider !== src.provider ? opts.provider : undefined;
     if (src.host && onto) this.requireOnHost(onto, src.host);
     // Mid-turn, the saved conversation can end on a tool call with no result yet.
@@ -2555,8 +2555,8 @@ export class Workspace {
     let forkId = '';
     let carried: { items: TranscriptItem[]; lines: SaidLine[] } | undefined;
     try {
-      if (onto) carried = await this.carryOver(src, adapter, nativeSessionId, opts.upToMessageId);
-      else forkId = await adapter.forkSession!(nativeSessionId, { cwd: src.cwd, targetCwd: cwd, upToMessageId: opts.upToMessageId, title });
+      if (asText) carried = await this.carryOver(src, adapter, nativeSessionId, opts.upToMessageId);
+      else forkId = await adapter.forkSession!(nativeSessionId, { cwd: src.cwd, targetCwd: cwd, upToMessageId: opts.upToMessageId, title, ...(src.host ? { host: src.host } : {}) });
     } catch (error) {
       if (worktree) await this.worktrees.removeIfClean(worktree);
       throw error;
@@ -2578,9 +2578,9 @@ export class Workspace {
       name: opts.name?.trim() || (src.name === src.alias ? alias : this.forkName(src.name, labelLang(alias))),
       nameSource: 'auto',
       title,
-      status: onto ? 'idle' : 'disconnected',
+      status: asText ? 'idle' : 'disconnected',
       summary: `Forked from ${src.alias}'s conversation ${point}${on}. Send a message to continue.`,
-      session: onto ? undefined : { nativeSessionId: forkId, integrationMode: 'resumed' },
+      session: asText ? undefined : { nativeSessionId: forkId, integrationMode: 'resumed' },
       permissionMode: 'permissionMode' in opts ? opts.permissionMode : src.permissionMode,
       forkedFrom: { taskId: src.taskId, alias: src.alias },
       mockScript: src.mockScript,
@@ -2603,7 +2603,7 @@ export class Workspace {
       if (last) task.summary = summaryFor(last.text);
     }
     this.changed();
-    if (!onto && src.provider !== 'mock') void this.previewHistory(task, src.provider, forkId);
+    if (!asText && src.provider !== 'mock') void this.previewHistory(task, src.provider, forkId);
     const instruction = opts.instruction?.trim();
     // A fork with its own instruction is new work: label that work, not the original's.
     if (instruction && !opts.name?.trim()) void this.refineLabel(task, `${instruction}\n(branched off: ${src.name})`);

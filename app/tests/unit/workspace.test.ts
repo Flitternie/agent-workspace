@@ -1250,6 +1250,28 @@ describe('worktrees', () => {
     expect(third).toBe('Third.');
   });
 
+  it('a conversation on a host forks from an earlier message onto the same CLI, carried over as text', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-test-data-'));
+    const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(join(dataDir, 'mock-sessions'), DELAY) } });
+    opened.push(ws);
+    const p = await ws.addProject(repo());
+    const a = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'API', isolate: false, mockScript: 'work', instruction: 'First request.' });
+    const idle = (id: string) => () => ['done', 'idle', 'waiting_for_user'].includes(ws.snapshot().tasks.find((t) => t.taskId === id)!.status);
+    await until(idle(a.taskId));
+    await ws.send(a.taskId, 'Second request.', 'text');
+    await until(idle(a.taskId));
+    // As if it ran on a host (the mock CLI cannot copy a session there).
+    (ws as unknown as { task(id: string): { host?: string } }).task(a.taskId).host = 'gpu-box';
+    const points = await ws.forkPoints(a.taskId);
+    expect(points.map((x) => x.prompt)).toEqual(['Second request.']);
+    const b = await ws.forkTask(a.taskId, { upToMessageId: points[0].upToMessageId, isolate: false });
+    expect(b.provider).toBe('mock');
+    expect(b.host).toBe('gpu-box');
+    // No native copy: the conversation up to that message is shown, and goes with its first message.
+    expect(ws.snapshot().sessions.some((x) => x.taskId === b.taskId)).toBe(false);
+    expect(ws.transcript(b.taskId).filter((i) => i.role === 'user').map((i) => i.text)).toEqual(['First request.']);
+  });
+
   it('a fork waits for the current turn to end', async () => {
     const ws = open();
     const p = await ws.addProject(repo());

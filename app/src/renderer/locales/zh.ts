@@ -69,6 +69,7 @@ export const zh: Record<string, string> = {
   // An agent's memory (chip, Remember)
   'Keep as memory… (or right-click the message)': '存为记忆…（也可以在消息上右键）',
   'Keep as memory…': '存为记忆…',
+  'Fork from here…': '从这里分叉…',
   'Keep as memory': '存为记忆',
   'Reading your message and the conversation around it…': '正在结合上下文，整理这条消息…',
   'This looks like a one-off instruction for this task, not something to keep:': '这条看起来只是针对当前任务的一次性指令，不一定需要长期记住：',

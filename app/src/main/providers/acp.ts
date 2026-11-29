@@ -569,9 +569,10 @@ export class AcpAdapter implements ProviderAdapter {
    * Where a saved conversation can be forked: before each of the user's prompts. OpenCode 2.x by
    * message (its own fork API); a CLI without session/fork by copying the conversation up to there.
    */
-  async forkPoints(nativeSessionId: string, cwd: string): Promise<ForkPoint[]> {
-    const saved = await this.readSaved(nativeSessionId, cwd);
-    const native = this.spec.forkBefore && (await this.forkApiWorks());
+  async forkPoints(nativeSessionId: string, cwd: string, host?: string): Promise<ForkPoint[]> {
+    const saved = await this.readSaved(nativeSessionId, cwd, host);
+    // (On a host the copy as text: the CLI's own fork-before command is run here.)
+    const native = !host && this.spec.forkBefore && (await this.forkApiWorks());
     const points: ForkPoint[] = [];
     for (const p of saved.prompts.slice(1)) {
       if (native && p.messageId) points.push({ upToMessageId: `before:${p.messageId}`, prompt: p.text });
