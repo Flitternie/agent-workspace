@@ -1,9 +1,6 @@
 // Simplified Chinese UI strings, keyed by the English text used at the call site.
 // Provider names (Claude Code, Codex), agent names and agent output stay as-is.
 export const zh: Record<string, string> = {
-  'Unlocking secure storage…': '正在访问安全存储…',
-  'Retry access': '重试访问',
-  'macOS secure storage did not respond or could not unlock the saved API key. Your saved key is unchanged. Retry access in Settings > OpenAI.': 'macOS 安全存储未响应或无法解锁已保存的 API 密钥。密钥保持不变。请在设置 > OpenAI 中重试访问。',
   // Time
   'just now': '刚刚',
   '{n}m ago': '{n} 分钟前',
@@ -233,6 +230,12 @@ export const zh: Record<string, string> = {
   'Using OPENAI_API_KEY from the environment': '正在使用环境变量 OPENAI_API_KEY',
   'Saved on this computer, encrypted': '已加密保存在本机',
   'Read from an openai.key file': '来自 openai.key 文件',
+  'Unlocking secure storage…': '正在访问安全存储…',
+  'Retry access': '重试访问',
+  'The macOS Keychain did not respond or could not unlock the saved API key. Your saved key is unchanged. Retry access in Settings > OpenAI.':
+    'macOS 钥匙串未响应或无法解锁已保存的 API Key。已保存的 Key 没有变动。请在“设置 > OpenAI”中重试访问。',
+  'The system keyring or credential store did not respond or could not unlock the saved API key. Your saved key is unchanged. Retry access in Settings > OpenAI.':
+    '系统密钥环或凭据存储未响应或无法解锁已保存的 API Key。已保存的 Key 没有变动。请在“设置 > OpenAI”中重试访问。',
   'Paste a new key to replace it': '粘贴新的 Key 来替换',
   'Save key': '保存 Key',
   'The key was not saved.': 'Key 未保存。',
