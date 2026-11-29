@@ -193,18 +193,22 @@ describe('preview and open with…', () => {
     await expect.poll(() => page.locator('[data-testid="stage-side"] > .memory').count()).toBe(1);
     await page.screenshot({ path: join(shots, 'open-in-06-memory.png') });
 
-    // Remove asks in the app's own dialog (not the system's): Cancel keeps the agent, Remove removes it.
+    // Remove (the agent's menu) asks in the app's own dialog (not the system's): Cancel keeps the agent, Remove removes it.
     await row('Orders').click();
-    await page.getByTestId('remove-task').click();
+    const remove = async () => {
+      await page.getByTestId('focus-title').click({ button: 'right' });
+      await page.getByTestId('menu-remove').click();
+    };
+    await remove();
     await expect.poll(() => page.getByTestId('confirm-dialog').count()).toBe(1);
     await page.screenshot({ path: join(shots, 'open-in-04-remove-confirm.png') });
     await page.getByTestId('confirm-cancel').click();
     expect(await page.getByTestId('confirm-dialog').count()).toBe(0);
     expect((await invoke<{ tasks: Task[] }>(page, 'workspace:snapshot', {})).tasks.some((t) => t.taskId === b.taskId)).toBe(true);
-    await page.getByTestId('remove-task').click();
+    await remove();
     await page.keyboard.press('Escape');
     expect(await page.getByTestId('confirm-dialog').count()).toBe(0);
-    await page.getByTestId('remove-task').click();
+    await remove();
     await page.getByTestId('confirm-ok').click();
     await expect.poll(async () => (await invoke<{ tasks: Task[] }>(page, 'workspace:snapshot', {})).tasks.some((t) => t.taskId === b.taskId)).toBe(false);
     void a;

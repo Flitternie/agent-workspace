@@ -288,7 +288,8 @@ describe('an isolated agent of a research kept in a repository inside the projec
     expect(task.worktree!.parentRepo).toBe(realpathSync(join(root, 'trace')));
     expect(task.cwd).toBe(join(task.worktree!.path, 'eval'));
     expect(existsSync(join(task.cwd, 'x.txt'))).toBe(true);
-    expect(await ws.remove(t.taskId)).toMatch(/clean worktree was deleted/);
+    expect(await ws.remove(t.taskId)).toMatch(/worktree is kept/);
+    expect(existsSync(task.cwd)).toBe(true);
   });
 });
 
@@ -547,12 +548,23 @@ describe('a research opened in another app', () => {
     expect(leadB.researchManager).toBe(true);
     expect(agentB.name).toBe(agent.name);
     expect(b.snapshot().sessions.find((x) => x.localId === agentB.sessionLocalId)!.nativeSessionId).toBe(noted.nodes[0].session!.id);
+    // Its conversation shows before it is resumed, as a continued session's does.
+    await until(() => b.transcript(agentB.taskId).some((i) => i.role === 'user'));
     // Once: opened again, nothing more is made.
     await b.researchLoad(pb.projectId);
     expect(b.snapshot().tasks).toHaveLength(2);
     // It goes on with its conversation.
     await b.send(agentB.taskId, 'Go on.', 'text');
     await until(() => b.transcript(agentB.taskId).some((i) => i.role === 'assistant' && /Request 2 in this session/.test(i.text)));
+    // The first app, opened again beside it: its own agents are the research's there (by their conversations), and
+    // nothing is written back, so the two do not keep rewriting each other's ids.
+    const file = readFileSync(join(root, '.research', 'research.json'), 'utf8');
+    const docA = (await a.researchLoad(pa.projectId))!;
+    expect(docA.leadTaskId).toBe(lead.taskId);
+    expect(docA.nodes[0].taskId).toBe(agent.taskId);
+    expect(a.snapshot().research[0].taskIds.sort()).toEqual([lead.taskId, agent.taskId].sort());
+    expect(readFileSync(join(root, '.research', 'research.json'), 'utf8')).toBe(file);
+    expect(a.snapshot().tasks).toHaveLength(2);
   });
 });
 
@@ -1071,7 +1083,7 @@ describe('scoped memory', () => {
 });
 
 describe('worktrees', () => {
-  it('isolated tasks get separate worktrees; dirty worktrees are never removed', async () => {
+  it('isolated tasks get separate worktrees, kept when the agent is removed (its conversation can be continued there)', async () => {
     const ws = open();
     const p = await ws.addProject(repo());
     const a = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'A work', isolate: true });
@@ -1081,12 +1093,12 @@ describe('worktrees', () => {
     writeFileSync(join(a.cwd, 'only-in-a.txt'), 'x');
     expect(existsSync(join(b.cwd, 'only-in-a.txt'))).toBe(false);
     expect(existsSync(join(p.rootPath, 'only-in-a.txt'))).toBe(false);
-    const note = await ws.remove(a.taskId);
-    expect(note).toMatch(/kept/);
+    expect(await ws.remove(a.taskId)).toMatch(/kept/);
     expect(existsSync(join(a.cwd, 'only-in-a.txt'))).toBe(true);
-    const clean = await ws.remove(b.taskId);
-    expect(clean).toMatch(/deleted/);
-    expect(existsSync(b.cwd)).toBe(false);
+    // A clean one too.
+    expect(await ws.remove(b.taskId)).toMatch(/kept/);
+    expect(existsSync(b.cwd)).toBe(true);
+    expect(ws.snapshot().tasks.map((t) => t.taskId)).not.toContain(b.taskId);
   });
 
   it('a fork continues a copy of the conversation, now or from an earlier prompt, in its own worktree', async () => {
@@ -1149,7 +1161,7 @@ describe('worktrees', () => {
     expect(branches()).not.toBe('');
     git(b.cwd, 'reset', '-q', '--hard');
     git(b.cwd, 'clean', '-qfd');
-    expect(await ws.remove(b.taskId)).toMatch(/clean worktree was deleted/);
+    expect(await (ws as unknown as { worktrees: { removeIfClean: (w: unknown) => Promise<{ removed: boolean }> } }).worktrees.removeIfClean(b.worktree)).toMatchObject({ removed: true });
     expect(branches()).toBe('');
   });
 
@@ -1237,6 +1249,28 @@ describe('worktrees', () => {
     await until(idle(b.taskId));
     const third = JSON.parse(readFileSync(join(other, files[0]), 'utf8')).messages.filter((m: { role: string }) => m.role === 'user').at(-1).text as string;
     expect(third).toBe('Third.');
+  });
+
+  it('a conversation on a host forks from an earlier message onto the same CLI, carried over as text', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-test-data-'));
+    const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(join(dataDir, 'mock-sessions'), DELAY) } });
+    opened.push(ws);
+    const p = await ws.addProject(repo());
+    const a = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'API', isolate: false, mockScript: 'work', instruction: 'First request.' });
+    const idle = (id: string) => () => ['done', 'idle', 'waiting_for_user'].includes(ws.snapshot().tasks.find((t) => t.taskId === id)!.status);
+    await until(idle(a.taskId));
+    await ws.send(a.taskId, 'Second request.', 'text');
+    await until(idle(a.taskId));
+    // As if it ran on a host (the mock CLI cannot copy a session there).
+    (ws as unknown as { task(id: string): { host?: string } }).task(a.taskId).host = 'gpu-box';
+    const points = await ws.forkPoints(a.taskId);
+    expect(points.map((x) => x.prompt)).toEqual(['Second request.']);
+    const b = await ws.forkTask(a.taskId, { upToMessageId: points[0].upToMessageId, isolate: false });
+    expect(b.provider).toBe('mock');
+    expect(b.host).toBe('gpu-box');
+    // No native copy: the conversation up to that message is shown, and goes with its first message.
+    expect(ws.snapshot().sessions.some((x) => x.taskId === b.taskId)).toBe(false);
+    expect(ws.transcript(b.taskId).filter((i) => i.role === 'user').map((i) => i.text)).toEqual(['First request.']);
   });
 
   it('a fork waits for the current turn to end', async () => {
@@ -1622,7 +1656,10 @@ describe('opening an agent connects it in the background', () => {
     await settle();
     expect(s().sessions.length).toBe(sessions + 3);
 
-    // Sending uses the warm session (no new one) and counts as before: activity, back from set aside.
+    // Renaming is not working with it: still archived.
+    ws.rename(B.taskId, 'B renamed');
+    expect(task(B.taskId).setAside).toBe(true);
+    // Sending uses the warm session (no new one) and counts as before: activity, back from the archive.
     const r = await ws.send(B.taskId, 'carry on', 'text');
     expect(r.ok).toBe(true);
     expect(s().sessions.length).toBe(sessions + 3);

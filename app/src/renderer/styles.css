@@ -4680,10 +4680,6 @@ button.subtask-row:hover {
   padding: 0;
   justify-content: center;
 }
-.btn.btn-icon[data-testid="remove-task"]:hover {
-  color: var(--risk);
-  border-color: currentColor;
-}
 .focus-head .open-in {
   height: 30px;
   border-color: var(--border-strong);
@@ -5536,6 +5532,9 @@ button.subtask-row:hover {
 .context-menu button.active {
   background: var(--accent);
   color: #fff;
+}
+.context-menu button.danger {
+  color: var(--risk);
 }
 .context-menu button:disabled {
   color: var(--text-3);

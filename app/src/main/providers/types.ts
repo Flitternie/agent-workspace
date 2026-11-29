@@ -1,3 +1,4 @@
+import type { RunHandle } from '../util/detached';
 import type {
   CodexRemoteControl,
   ForkPoint,
@@ -188,6 +189,11 @@ export interface ProviderSession {
    */
   askSide?(question: string, history: Array<{ question: string; response: string }>): Promise<string>;
   close(): Promise<void>;
+  /**
+   * The app quits while this session's CLI works on an SSH host: lets go of it without stopping it, and
+   * says which run it is (picked up when the app is back). Undefined when it cannot be left running.
+   */
+  leave?(): RunHandle | undefined;
 }
 
 export interface ForkSessionOpts {
@@ -198,6 +204,8 @@ export interface ForkSessionOpts {
   /** Last message (fork point id from forkPoints) kept in the fork; unset = the whole session. */
   upToMessageId?: string;
   title?: string;
+  /** The SSH host the session is on (only for adapters with forkOnHost). */
+  host?: string;
 }
 
 export interface ProviderAdapter {
@@ -221,7 +229,9 @@ export interface ProviderAdapter {
    */
   oneShot?(system: string, prompt: string): Promise<string>;
   /** The user's earlier prompts in a saved session, oldest first: the session can be forked just before each. */
-  forkPoints?(nativeSessionId: string, cwd: string): Promise<ForkPoint[]>;
+  forkPoints?(nativeSessionId: string, cwd: string, host?: string): Promise<ForkPoint[]>;
+  /** forkSession works for a session on an SSH host too (else a fork there carries the conversation over as text). */
+  readonly forkOnHost?: boolean;
   /** The file the CLI keeps a saved conversation in (on `host`, as a path there), for another agent to read. */
   sessionFile?(nativeSessionId: string, host?: string): Promise<string | undefined>;
   /**

@@ -19,6 +19,7 @@ import { checkRemoteStart, entrypointOf, remoteRealpath, isSubAgentEntrypoint, r
 import { ClaudePlanTracker, claudeToolCall, claudeToolResult } from './claude-content';
 import { ClaudeSubtasks } from './subtasks';
 import { findSessionFile } from './session-file';
+import { leaveRun, type RunHandle } from '../util/detached';
 import { cleanUserText } from './user-text';
 import type { WorkspaceTool } from '../main-agent';
 import type { ApprovalResponse, Delivery, ForkSessionOpts, HistoryImage, ImageInput, ProviderAdapter, ProviderEvent, ProviderSession, StartArgs } from './types';
@@ -292,9 +293,10 @@ export class ClaudeAdapter implements ProviderAdapter {
     }
   }
 
-  async forkPoints(nativeSessionId: string, cwd: string): Promise<ForkPoint[]> {
+  async forkPoints(nativeSessionId: string, cwd: string, host?: string): Promise<ForkPoint[]> {
     const sdk = await loadSdk();
-    const messages = await sdk.getSessionMessages(nativeSessionId, { dir: cwd });
+    // On a host: read there, under the folder's real path (where the CLI keeps it).
+    const messages = await sdk.getSessionMessages(nativeSessionId, host ? { dir: await remoteRealpath(host, cwd), sessionStore: remoteSessionStore(host) } : { dir: cwd });
     const points: ForkPoint[] = [];
     messages.forEach((m, i) => {
       if (i === 0 || m.type !== 'user' || m.parent_tool_use_id) return;
@@ -371,6 +373,8 @@ class ClaudeSession implements ProviderSession {
   private closed = false;
   /** On an SSH host: how its CLI process last ended, to explain a failure. */
   private remoteExit?: RemoteExit;
+  /** The CLI's process on its host (a detached run). */
+  private remoteProc?: unknown;
   /** User turns sent but not yet answered by a result message. */
   /** A turn is running. Messages sent meanwhile are folded into it by Claude Code. */
   private active = false;
@@ -441,7 +445,7 @@ class ClaudeSession implements ProviderSession {
         cwd: this.args.cwd,
         env,
         pathToClaudeCodeExecutable: executable,
-        ...(host ? { spawnClaudeCodeProcess: remoteSpawn(host, this.args.cwd, env, (exit) => (this.remoteExit = exit)) } : {}),
+        ...(host ? { spawnClaudeCodeProcess: remoteSpawn(host, this.args.cwd, env, (exit) => (this.remoteExit = exit), { onSpawn: (p) => (this.remoteProc = p) }) } : {}),
         ...(resume ? { resume: this.sessionId } : { sessionId: this.sessionId }),
         systemPrompt: {
           type: 'preset',
@@ -591,6 +595,14 @@ class ClaudeSession implements ProviderSession {
 
   async reloadSkills(): Promise<void> {
     await this.query?.reloadPlugins().catch((e: Error) => console.warn('[claude] skills', e.message));
+  }
+
+  leave(): RunHandle | undefined {
+    const run = leaveRun(this.remoteProc);
+    if (!run) return undefined;
+    // Gone from here: what the SDK does as the app quits stays here, and nothing is answered for the CLI.
+    this.closed = true;
+    return run;
   }
 
   async close(): Promise<void> {

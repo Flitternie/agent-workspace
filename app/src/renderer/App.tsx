@@ -215,7 +215,7 @@ export function App() {
   const layout = snapshot?.settings.overviewSlots ?? 0;
   const candidates = snapshot ? overviewCandidates(snapshot.tasks, openAll, now) : [];
   const exists = new Set(snapshot?.tasks.map((t) => t.taskId) ?? []);
-  // (Held still under the pointer, an agent still leaves at once when it is removed or set aside.)
+  // (Held still under the pointer, an agent still leaves at once when it is removed or archived.)
   const asideIds = new Set(snapshot?.tasks.filter((t) => t.setAside).map((t) => t.taskId) ?? []);
   const shownIds = hovering ? slotsRef.current.filter((id) => exists.has(id) && !asideIds.has(id)) : fillSlots(slotsRef.current, candidates, openAll, slotsFor(layout, candidates.length), selectedId);
   slotsRef.current = shownIds;
@@ -500,6 +500,7 @@ export function App() {
                     }}
                     onOpenSubtask={(taskId, subtaskId) => setSubView({ taskId, subtaskId })}
                     now={now}
+                    snapshot={snapshot}
                   />
                 ))}
               </div>
