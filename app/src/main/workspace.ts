@@ -332,6 +332,10 @@ export class Workspace {
     return this.opts.openai;
   }
 
+  openAiInfo(): WorkspaceSnapshot['voice']['openaiKey'] {
+    return this.keyInfo;
+  }
+
   /** The on-device model in use, if one is selected and downloaded. */
   private localModelId(): string | undefined {
     const m = /^local:(.+)$/.exec(this.store.data.settings.sttModel ?? '')?.[1];

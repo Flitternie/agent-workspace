@@ -103,8 +103,9 @@ if (key) workspace.setOpenAi(openai, { source: keySource(), last4: key.slice(-4)
 
 /**
  * Applies the best available key: environment, then the one saved in Settings, then the key file.
- * Reading the saved key may wait for the OS keychain: it never blocks the main thread, a newer
- * request supersedes an older one, and a failure is shown with a retry (the saved key is kept).
+ * Reading the saved key may wait for the OS keychain (and a person answering its prompt): it never
+ * blocks the main thread, the key already in use keeps working meanwhile, a newer request
+ * supersedes an older one, and a failure is shown with a retry (the saved key is kept).
  */
 let keyRevision = 0;
 async function useBestKey(): Promise<void> {
@@ -115,15 +116,18 @@ async function useBestKey(): Promise<void> {
     workspace.setOpenAi(new OpenAiClient(env), { source: 'env', last4: env.slice(-4) });
     return;
   }
-  if (keyStore.hasSaved()) workspace.setOpenAi(undefined, { source: null, loading: true });
-  try {
-    const saved = await keyStore.load();
-    if (revision !== keyRevision) return;
+  const current = () => ({ source: workspace.openAiInfo().source, last4: workspace.openAiInfo().last4 });
+  if (keyStore.hasSaved()) workspace.setOpenAi(workspace.openAi(), { ...current(), loading: true });
+  const apply = (saved: string | undefined) => {
     const file = saved ? undefined : loadOpenAiKey(appRoot);
     const selected = saved || file;
     workspace.setOpenAi(selected ? new OpenAiClient(selected) : undefined, selected ? { source: saved ? 'saved' : 'file', last4: selected.slice(-4) } : { source: null });
+  };
+  try {
+    const saved = await keyStore.load((late) => { if (revision === keyRevision) apply(late); });
+    if (revision === keyRevision) apply(saved);
   } catch (error) {
-    if (revision === keyRevision) workspace.setOpenAi(undefined, { source: null, error: (error as Error).message });
+    if (revision === keyRevision) workspace.setOpenAi(workspace.openAi(), { ...current(), error: (error as Error).message });
   }
 }
 
@@ -396,9 +400,8 @@ const handlers: { [C in IpcChannel]: Handler } = {
     const k = i.key.trim();
     const problem = await checkOpenAiKey(k);
     if (problem) return { ok: false, error: problem };
-    const revision = ++keyRevision;
-    await keyStore.save(k);
-    if (revision !== keyRevision) return { ok: false, error: 'The credential request was superseded.' };
+    await keyStore.save(k); // rejects when a newer save or a clear won, so the key is on disk now
+    ++keyRevision; // a read that started before this save must not apply the old key
     const env = envOpenAiKey();
     workspace.setOpenAi(new OpenAiClient(env || k), { source: env ? 'env' : 'saved', last4: (env || k).slice(-4) });
     return { ok: true, overriddenByEnv: !!env };
