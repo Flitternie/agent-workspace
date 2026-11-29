@@ -2,6 +2,15 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.18.1](https://github.com/Flitternie/agent-workspace/compare/v0.18.0...v0.18.1) (2026-11-29)
+
+
+### Features
+
+* carry tool results when forking onto another CLI ([#98](https://github.com/Flitternie/agent-workspace/issues/98)) ([ed2c71a](https://github.com/Flitternie/agent-workspace/commit/ed2c71afdcd9eb63f41779a595ec57905028efe2))
+* show browser sign-ins a command waits on as a request with an Open button ([#90](https://github.com/Flitternie/agent-workspace/issues/90)) ([5c19907](https://github.com/Flitternie/agent-workspace/commit/5c19907d76476b99378ba7728cf2da7b42a4ec9f))
+* update the app from inside it ([#105](https://github.com/Flitternie/agent-workspace/issues/105)) ([47c8f31](https://github.com/Flitternie/agent-workspace/commit/47c8f31d05e7284ca82fa3ac5b0b6e44fc12cf0a))
+
 ## [0.18.0](https://github.com/Flitternie/agent-workspace/compare/v0.17.0...v0.18.0) (2026-11-29)
 
 
