@@ -145,6 +145,11 @@ class MockSession implements ProviderSession {
       this.save();
     }
     this.emit({ type: 'sessionStarted', nativeSessionId: this.history.id, resumed: !!resumeId });
+    // Like Claude Code and ACP agents: the slash commands this session accepts, for the composer's "/" menu.
+    this.emit({ type: 'commands', commands: [
+      { name: 'compact', description: 'Summarize the conversation so far' },
+      { name: 'review', description: 'Review the current changes', hint: '[focus]' },
+    ] });
   }
 
   async send(text: string, opts?: { interrupt?: boolean; images?: ImageInput[] }): Promise<Delivery> {

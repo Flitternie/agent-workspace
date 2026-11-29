@@ -33,6 +33,8 @@ import { OpenInApp } from './OpenInApp';
 import { AttachButton, AttachmentStrip, MessageImages, useAttachments } from './Attachments';
 import { findAgentIn } from '../../shared/agent-ref';
 import { agentMention, dropMentions, MentionHighlight, MentionMenu, useMentions } from './Mentions';
+import { CommandMenu, useCommandMenu } from './CommandMenu';
+import { commandsHint, composerCommands } from '../../shared/commandMenu';
 import { savedPreview, savePreview, type PreviewState } from '../preview-store';
 import { useDraft } from '../drafts';
 
@@ -1240,6 +1242,9 @@ function Composer({
   // Images pasted, dropped or picked go with the next message (the main agent passes them on when the work is about them).
   // @ lists the files in the agent's folder (the main agent has none: only @~/ and @/ browse there).
   const mention = useMentions(task.taskId, box, draft, setDraft, { browseOnly: isMainAgent(task), isAgent });
+  // The "/" menu: the CLI's own commands (it runs them), plus /btw where side questions work.
+  const commandList = useMemo(() => composerCommands(task.commands, { btw: !!onBtw }), [task.commands, onBtw]);
+  const command = useCommandMenu(commandList, box, draft, setDraft, commandsHint(task.provider, task.commands));
   // Other files dropped here are mentioned with @, as if picked from the list.
   const attach = useAttachments(async (files) => {
     const text = await dropMentions(task.taskId, files);
@@ -1319,6 +1324,7 @@ function Composer({
         </div>
       ) : null}
       <MentionMenu m={mention} />
+      <CommandMenu m={command} />
       <div
         className={`composer-box${shell ? ' shell-mode' : ''}${suggestion ? ' has-suggestion' : ''}${voice !== null ? ' voice-live' : ''}${attach.dragging ? ' dropping' : ''}`}
         data-voice={voice !== null || undefined}
@@ -1344,7 +1350,7 @@ function Composer({
           onPaste={attach.onPaste}
           onSelect={mention.update}
           onKeyDown={(e) => {
-            if (mention.onKeyDown(e) || mention.onBackspace(e)) return;
+            if (command.onKeyDown(e) || mention.onKeyDown(e) || mention.onBackspace(e)) return;
             // → or Tab takes the suggested reply into the box (edit it, or Enter to send).
             if (suggestion && (e.key === 'ArrowRight' || e.key === 'Tab') && !e.shiftKey && !e.metaKey && !e.altKey && !e.ctrlKey) {
               e.preventDefault();

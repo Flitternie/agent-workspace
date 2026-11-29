@@ -26,8 +26,8 @@ import type { ModelOption,
   ToolCallInfo,
   TranscriptItem,
   TransientKind,
-  WorkspaceSnapshot, BtwEntry, ImageRef, AgentStatus, TaskUsage, ProviderLimits, LimitWindow } from '../shared/types';
-import { accountKey, CODING_PROVIDERS, type CodingProvider } from '../shared/types';
+  WorkspaceSnapshot, SlashCommand, BtwEntry, ImageRef, AgentStatus, TaskUsage, ProviderLimits, LimitWindow } from '../shared/types';
+import { accountKey, CODING_PROVIDERS, isSlashCommand, type CodingProvider } from '../shared/types';
 import { acpAgent, isAcpProvider } from '../shared/acp-agents';
 import { clipOutput } from '../shared/content';
 import { CARRY_NOTE, conversationCopy, parseCopy, type SaidLine } from '../shared/conversation-copy';
@@ -539,7 +539,7 @@ export class Workspace {
     const d = this.store.data;
     return {
       projects: d.projects,
-      tasks: d.tasks,
+      tasks: withKnownCommands(d.tasks, d.commandsByAccount),
       sessions: d.sessions,
       attention: d.attention,
       memory: d.memory,
@@ -1919,10 +1919,13 @@ export class Workspace {
     try {
       const live = await this.connect(taskId);
       const busy = live.turnActive;
+      // A slash command ("/goal …") must reach the CLI as the whole message, or it is read as plain text:
+      // memory updates, `!` output, hand-overs and carried history wait for the next ordinary message.
+      const slash = isSlashCommand(text) && !images && task !== this.store.data.mainAgent;
       // Memory saved, changed or removed since the session was given its notes reaches it with this message.
       const given = this.memoryGiven(task);
       const delta = memoryDelta(given, task.memorySeen ?? seenOf(given.filter((m) => task.injectedMemoryIds?.includes(m.id))));
-      const update = deltaSize(delta) ? memoryUpdateText(delta) : '';
+      const update = !slash && deltaSize(delta) ? memoryUpdateText(delta) : '';
       if (update) this.appendSystem(taskId, `Memory sent with this message: ${deltaSize(delta)}`, { memoryUpdate: [...delta.added.map((m) => m.body), ...delta.changed.map((m) => m.body), ...delta.removed.map((b) => `✕ ${b}`)] });
       const item: TranscriptItem = { id: `u-${randomUUID()}`, taskId, role: 'user', text, ...(images ? { images } : {}), via, createdAt: now(), ...(busy ? { delivery: opts.interrupt ? 'interrupt' : 'steer' } : {}) };
       this.upsertTranscript(taskId, item);
@@ -1931,22 +1934,22 @@ export class Workspace {
       // Not on every turn start: Claude Code starts turns of its own to report background sub-agents.
       if (!busy && task.subtasks) task.subtasks = task.subtasks.filter((s) => s.status === 'running').length ? task.subtasks.filter((s) => s.status === 'running') : undefined;
       // Commands the user ran with `!` since the last message reach the agent with this one.
-      const ran = this.shellOutput.get(taskId) ?? [];
+      const ran = slash ? [] : this.shellOutput.get(taskId) ?? [];
       // The first message of a new chapter carries the hand-over (what is going on now) to the fresh session;
       // then any memory update, the commands run with `!`, and the message itself.
       const handover = task === this.store.data.mainAgent ? this.pendingHandover : undefined;
       this.pendingHandover = task === this.store.data.mainAgent ? undefined : this.pendingHandover;
-      const openNote = this.openRequestNote(task, opts.openRequest);
+      const openNote = slash ? undefined : this.openRequestNote(task, opts.openRequest);
       // An agent continuing a conversation from another CLI gets it with its first message.
-      const carried = this.store.data.carried?.[taskId];
+      const carried = slash ? undefined : this.store.data.carried?.[taskId];
       // An agent mentioned by name (@结账页方案, dropped from the sidebar) reaches the CLI as the file its
       // conversation is in, to read; the conversation here keeps the short name.
-      const message = [handover, update, ...ran, openNote, await this.expandAgentMentions(task, text)].filter(Boolean).join('\n\n');
+      const message = slash ? text.trim() : [handover, update, ...ran, openNote, await this.expandAgentMentions(task, text)].filter(Boolean).join('\n\n');
       const delivery = await live.session.send(carried ? conversationCopy(carried, `${CARRY_NOTE}\n\n${message}`) : message, {
         interrupt: opts.interrupt,
         ...(images ? { images: images.map((r) => ({ path: this.attachments.path(r.id), mediaType: r.mediaType })) } : {}),
       });
-      this.shellOutput.delete(taskId);
+      if (!slash) this.shellOutput.delete(taskId);
       if (carried) delete this.store.data.carried![taskId];
       if (update) {
         task.memorySeen = seenOf(given);
@@ -2274,8 +2277,8 @@ export class Workspace {
         if (task.status === 'idle') task.status = live.warm.status;
         return this.changed();
       }
-      // Its start-up (the model, its id, history) is not activity; anything else (a turn of its own) is.
-      quiet = event.type === 'sessionStarted' || event.type === 'model' || (event.type === 'transcriptItem' && !!event.history);
+      // Its start-up (the model, its id, its slash commands, history) is not activity; anything else (a turn of its own) is.
+      quiet = event.type === 'sessionStarted' || event.type === 'model' || event.type === 'commands' || (event.type === 'transcriptItem' && !!event.history);
       if (!quiet) this.claim(taskId, live);
     }
     if (!quiet) task.updatedAt = now();
@@ -2317,6 +2320,10 @@ export class Workspace {
       case 'model':
         task.activeModel = event.model;
         break;
+      case 'commands':
+        task.commands = event.commands.length ? event.commands : undefined;
+        if (event.commands.length) (this.store.data.commandsByAccount ??= {})[accountKey(task)] = event.commands;
+        return this.changedThrottled();
       case 'suggestion':
         task.suggestion = clip(event.text, 500);
         break;
@@ -3663,4 +3670,15 @@ export function forkCut(items: Pick<TranscriptItem, 'role' | 'text'>[], points: 
   const nth = points.slice(0, at).filter((p) => same(p.prompt, prompt)).length;
   const users = items.flatMap((i, n) => (i.role === 'user' ? [n] : []));
   return users.slice(1).filter((n) => same(items[n].text, prompt))[nth];
+}
+
+/**
+ * A CLI reports its "/" commands only once a session runs, so idle and resumed tasks would list none.
+ * Such a task shows the latest list its provider reported on the same machine (skills differ by host);
+ * older data without a cache is seeded from any task that has a live list.
+ */
+export function withKnownCommands(tasks: Task[], cache: Record<string, SlashCommand[]> | undefined): Task[] {
+  const known: Record<string, SlashCommand[]> = { ...cache };
+  for (const t of tasks) if (t.commands?.length && !known[accountKey(t)]) known[accountKey(t)] = t.commands;
+  return tasks.map((t) => (t.commands?.length || !known[accountKey(t)] ? t : { ...t, commands: known[accountKey(t)] }));
 }
