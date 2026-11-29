@@ -1,3 +1,4 @@
+import { useChatAppearance } from './components/ChatAppearanceSettings';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { CODING_PROVIDERS } from '../shared/types';
 import { isAcpProvider } from '../shared/acp-agents';
@@ -142,6 +143,8 @@ export function App() {
   const [newResearchIn, setNewResearchIn] = useState<string | null>(null);
   // Settings is a page in the main area, like VS Code, not a dialog.
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // The chat style (a theme on this interface) and the user's imported CSS.
+  useChatAppearance(snapshot?.settings, settingsOpen, focusId, 'claude');
   // Opened from elsewhere (e.g. an agent's memory chip) at a given section.
   const [settingsSection, setSettingsSection] = useState<string | undefined>();
   useEffect(() => {

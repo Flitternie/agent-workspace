@@ -1,6 +1,16 @@
 // Simplified Chinese UI strings, keyed by the English text used at the call site.
 // Provider names (Claude Code, Codex), agent names and agent output stay as-is.
 export const zh: Record<string, string> = {
+  // Chat style
+  'Chat style': '聊天样式',
+  'Standard': '标准',
+  'Custom style': '自定义样式',
+  'Enable custom style': '启用自定义样式',
+  'Enabled': '已启用',
+  'Import CSS…': '导入 CSS…',
+  'Import Chat style file': '导入聊天样式文件',
+  'Replace CSS…': '替换 CSS…',
+  'Changes apply immediately. Custom CSS applies only to conversations; Settings keeps its standard appearance.': '更改会立即生效。自定义 CSS 只作用于对话；设置页面保持标准外观。',
   // Time
   'just now': '刚刚',
   '{n}m ago': '{n} 分钟前',

@@ -1,0 +1,897 @@
+/* ChatGPT chat style: applied to the standard interface when Settings › Chat style is ChatGPT.
+ * Generated from the former ChatGPT interface's stylesheet (only what differs), then kept by hand. */
+:root[data-chat-style="chatgpt"] {
+  --chat-w: min(900px, 100cqw);
+  --bg: #f7f7f7;
+  --sidebar: #f7f7f7;
+  --panel-2: #f7f7f7;
+  --hover: #eeeeee;
+  --selected: #e9e9e9;
+  --border: #e6e6e6;
+  --border-strong: #d6d6d6;
+  --text: #232323;
+  --text-2: #4d4d4d;
+  --text-3: #686868;
+  --accent: #2b2b2b;
+  --accent-soft: #eeeeee;
+  --user-surface: #f1f1f1;
+  --ink: #232323;
+  --font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --chart-1: #59616b;
+  --chart-2: #4d6e95;
+  --chart-3: #775b8e;
+  --chart-4: #8b622c;
+  --chart-5: #95576d;
+  --chart-6: #5c7446;
+  --chart-7: #a15543;
+  --chart-8: #5967a0;
+  --chart-9: #337386;
+  --chart-10: #776a46;
+  --chart-11: #7b5767;
+  --chart-12: #5e626f;
+}
+:root[data-chat-style="chatgpt"] body {
+  font: 13px/1.45 var(--font);
+}
+:root[data-chat-style="chatgpt"] .sidebar {
+  padding: 0 10px 10px;
+  padding-inline: 12px;
+  min-width: 0;
+  font-size: 14px;
+}
+:root[data-chat-style="chatgpt"] .nav-item {
+  height: 34px;
+  padding: 0 10px;
+}
+:root[data-chat-style="chatgpt"] .nav-item.active {
+  background: var(--selected);
+  box-shadow: none;
+}
+:root[data-chat-style="chatgpt"] .sidebar-section {
+  margin: 18px 0 6px;
+  font-size: 12px;
+  letter-spacing: normal;
+  text-transform: none;
+  padding-inline: 10px;
+  margin-block: 16px 4px;
+}
+:root[data-chat-style="chatgpt"] .agent-list {
+  gap: 10px;
+}
+:root[data-chat-style="chatgpt"] .agent-row {
+  position: relative;
+  gap: 9px;
+  padding: 9px 10px;
+  transition: background 140ms var(--ease), box-shadow 140ms var(--ease);
+}
+:root[data-chat-style="chatgpt"] .agent-row.active {
+  background: var(--selected);
+  box-shadow: none;
+}
+:root[data-chat-style="chatgpt"] .sidebar .main-row {
+  margin-top: 0;
+}
+:root[data-chat-style="chatgpt"] .agent-row-name {
+  font-size: 13px;
+  font-weight: 400;
+}
+:root[data-chat-style="chatgpt"] .agent-row-name > .truncate {
+  flex: 1;
+}
+:root[data-chat-style="chatgpt"] .agent-row-name > .status {
+  flex: none;
+}
+:root[data-chat-style="chatgpt"] .agent-row-sub {
+  margin-top: 3px;
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+:root[data-chat-style="chatgpt"] .row-alias {
+  flex: none;
+  color: var(--text-2);
+  font-size: 10.5px;
+}
+:root[data-chat-style="chatgpt"] .row-alias:has(~ .row-summary:not(:empty))::after {
+  content: '·';
+  margin-left: 5px;
+  color: var(--text-3);
+}
+:root[data-chat-style="chatgpt"] .row-summary:empty {
+  display: none;
+}
+:root[data-chat-style="chatgpt"] .agent-row.needs .row-alias {
+  color: inherit;
+}
+:root[data-chat-style="chatgpt"] .sidebar-foot {
+  gap: 5px;
+}
+:root[data-chat-style="chatgpt"] .tips {
+  font-size: 10px;
+}
+:root[data-chat-style="chatgpt"] .stage {
+  --chat-header-height: 48px;
+}
+:root[data-chat-style="chatgpt"] .stage-side .preview-top {
+  min-height: var(--chat-header-height);
+  padding-block: 6px;
+}
+:root[data-chat-style="chatgpt"] .focus-head {
+  min-height: var(--chat-header-height);
+  padding: 8px 16px 8px 20px;
+  border-bottom: 1px solid transparent;
+}
+:root[data-chat-style="chatgpt"] .focus-ident {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+:root[data-chat-style="chatgpt"] .focus-name {
+  flex: 1;
+  font-size: 16px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+:root[data-chat-style="chatgpt"] .focus-meta {
+  flex: 0 1 auto;
+  max-width: 35%;
+  margin-top: 0;
+}
+:root[data-chat-style="chatgpt"] .focus-actions {
+  flex: none;
+  flex-wrap: nowrap;
+}
+:root[data-chat-style="chatgpt"] .transcript-inner {
+  padding: 24px 24px 44px;
+  gap: 22px;
+}
+:root[data-chat-style="chatgpt"] .msg {
+  min-width: 0;
+}
+:root[data-chat-style="chatgpt"] .msg.assistant {
+  align-self: stretch;
+  padding: 4px 0 10px;
+}
+:root[data-chat-style="chatgpt"] .msg.assistant > .md {
+  font-size: 14px;
+  line-height: 1.75;
+}
+:root[data-chat-style="chatgpt"] .msg.user {
+  position: relative;
+  align-self: flex-end;
+  width: fit-content;
+  max-width: 82%;
+  margin: 10px 0 4px;
+  background: var(--user-surface);
+  border: 0;
+  border-radius: 20px;
+  padding: 11px 17px;
+}
+:root[data-chat-style="chatgpt"] .msg.user.from-main {
+  align-self: flex-start;
+  background: var(--panel-2);
+  border-color: var(--border);
+  border-radius: 5px 16px 16px;
+}
+:root[data-chat-style="chatgpt"] .msg.user > .md {
+  font-size: 14px;
+  line-height: 1.65;
+}
+:root[data-chat-style="chatgpt"] .msg.user + .msg.user {
+  margin-top: 0;
+}
+:root[data-chat-style="chatgpt"] .msg.tool {
+  padding: 7px 10px;
+  margin-left: 0;
+  border: 0;
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+:root[data-chat-style="chatgpt"] .tool-label {
+  color: var(--text-2);
+}
+:root[data-chat-style="chatgpt"] .composer-box {
+  border: 1px solid transparent;
+  border-radius: 24px;
+  background: var(--user-surface);
+  box-shadow: none;
+  padding: 12px 14px 10px 16px;
+}
+:root[data-chat-style="chatgpt"] .composer-box:focus-within {
+  border-color: var(--border-strong);
+  box-shadow: none;
+}
+:root[data-chat-style="chatgpt"] .preview-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+:root[data-chat-style="chatgpt"] .preview-zoom {
+  width: auto;
+  padding-block: 3px;
+  font-size: 12px;
+}
+:root[data-chat-style="chatgpt"] .preview-doc,
+:root[data-chat-style="chatgpt"] .preview-text,
+:root[data-chat-style="chatgpt"] .preview-frame,
+:root[data-chat-style="chatgpt"] .preview-html {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+:root[data-chat-style="chatgpt"] .preview-frame {
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: block;
+}
+:root[data-chat-style="chatgpt"] .preview-embedded {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+:root[data-chat-style="chatgpt"] .preview-html {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+:root[data-chat-style="chatgpt"] .preview-html > .preview-frame {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: top left;
+  border: 0;
+  border-radius: 0;
+}
+:root[data-chat-style="chatgpt"] .tool-group-items > .msg.tool {
+  margin-left: 0;
+  padding: 5px 0;
+  border: 0;
+  background: transparent;
+}
+:root[data-chat-style="chatgpt"] .team-head {
+  padding: 8px 8px 6px;
+  color: var(--text-3);
+  font-size: 11px;
+}
+:root[data-chat-style="chatgpt"] .team .agent-row {
+  padding-left: 10px;
+}
+:root[data-chat-style="chatgpt"] .agent-list:hover .kbd-hint,
+:root[data-chat-style="chatgpt"] .agent-row:focus-visible .kbd-hint {
+  opacity: 1;
+}
+:root[data-chat-style="chatgpt"] .model-menu {
+  bottom: calc(100% + 6px);
+  width: min(320px, 100cqw);
+  max-height: min(380px, 50vh);
+}
+:root[data-chat-style="chatgpt"] .usage-ring-track {
+  stroke: var(--border-strong);
+}
+:root[data-chat-style="chatgpt"] .usage-ring-fill {
+  stroke: var(--chart-1);
+}
+:root[data-chat-style="chatgpt"] .usage-pop {
+  gap: 7px;
+}
+:root[data-chat-style="chatgpt"] .usage-big {
+  font-size: 17px;
+}
+:root[data-chat-style="chatgpt"] .usage-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--hover);
+}
+:root[data-chat-style="chatgpt"] .usage-bar > span {
+  border-radius: inherit;
+  background: var(--chart-1);
+}
+:root[data-chat-style="chatgpt"] .turn-fold {
+  margin: -2px 0 0;
+}
+:root[data-chat-style="chatgpt"] .turn-fold > summary {
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  border-radius: 8px;
+}
+:root[data-chat-style="chatgpt"] .turn-steps {
+  gap: 12px;
+}
+:root[data-chat-style="chatgpt"] .map-task::before {
+  width: 1.5px;
+}
+:root[data-chat-style="chatgpt"] .map-title {
+  font-weight: 400;
+}
+:root[data-chat-style="chatgpt"] .map-task.current .map-title {
+  font-weight: 600;
+}
+:root[data-chat-style="chatgpt"] .map-diamond {
+  background: var(--chart-4);
+}
+:root[data-chat-style="chatgpt"] .map-decision.kind-approval .map-diamond,
+:root[data-chat-style="chatgpt"] .map-decision.kind-answer .map-diamond {
+  background: var(--chart-4);
+}
+:root[data-chat-style="chatgpt"] .lanes-alias {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--text);
+}
+:root[data-chat-style="chatgpt"] .lim-bar {
+  background: var(--border-strong);
+}
+:root[data-chat-style="chatgpt"] .lim-bar i {
+  background: var(--chart-1);
+}
+:root[data-chat-style="chatgpt"] .sidebar-shell {
+  --rail-width: 44px;
+  display: grid;
+  grid-template-columns: var(--rail-width) minmax(0, 1fr);
+  min-height: 0;
+  background: var(--sidebar);
+}
+:root[data-chat-style="chatgpt"] .workspace-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  min-height: 0;
+  padding: 52px 4px 12px;
+  border-right: 1px solid var(--border);
+  background: #f2f2f2;
+}
+:root[data-chat-style="chatgpt"] .rail-button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border: 0;
+  border-radius: 10px;
+  padding: 0;
+  color: var(--text-2);
+  background: transparent;
+}
+:root[data-chat-style="chatgpt"] .rail-button:is(:hover,
+:root[data-chat-style="chatgpt"] [aria-current],
+:root[data-chat-style="chatgpt"] [aria-expanded='true']) {
+  background: var(--selected);
+  color: var(--text);
+}
+:root[data-chat-style="chatgpt"] .rail-button.hot {
+  color: var(--needs);
+}
+:root[data-chat-style="chatgpt"] .workspace-rail-footer {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  margin-top: auto;
+}
+:root[data-chat-style="chatgpt"] .rail-badge {
+  position: absolute;
+  right: 2px;
+  top: 0;
+  min-width: 13px;
+  padding-inline: 2px;
+  border-radius: 999px;
+  background: var(--chart-2);
+  color: white;
+  font-size: 9px;
+}
+:root[data-chat-style="chatgpt"] .rail-limits {
+  position: relative;
+  margin-bottom: 0;
+}
+:root[data-chat-style="chatgpt"] .rail-limits-pop {
+  position: absolute;
+  z-index: 32;
+  bottom: 0;
+  left: calc(100% + 6px);
+  width: 268px;
+  max-height: calc(100dvh - 76px);
+  overflow: auto;
+  padding: 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-2);
+}
+:root[data-chat-style="chatgpt"] .rail-limits-pop h2 {
+  margin: 0 6px 6px;
+  font-size: 13px;
+}
+:root[data-chat-style="chatgpt"] .rail-limits-pop .usage-chip {
+  width: 100%;
+}
+:root[data-chat-style="chatgpt"] .sidebar-shell .sidebar-top {
+  padding-left: 40px;
+}
+:root[data-chat-style="chatgpt"] .sidebar .brand {
+  font-size: 13px;
+  letter-spacing: -0.015em;
+}
+:root[data-chat-style="chatgpt"] .sidebar-tools {
+  display: grid;
+  gap: 2px;
+  flex: none;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+:root[data-chat-style="chatgpt"] .sidebar-tools .account-limits-head {
+  min-height: 34px;
+  padding-inline: 10px;
+  gap: 8px;
+  color: var(--text-2);
+  font: inherit;
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+}
+:root[data-chat-style="chatgpt"] .sidebar-tools .account-limits-head.hot {
+  color: var(--needs);
+}
+:root[data-chat-style="chatgpt"] .sidebar-section [data-testid='add-project'] {
+  flex: none;
+}
+:root[data-chat-style="chatgpt"] .sidebar-foot:empty {
+  display: none;
+}
+:root[data-chat-style="chatgpt"] .project-heading:hover,
+:root[data-chat-style="chatgpt"] .project-heading:focus-within {
+  background: var(--hover);
+}
+:root[data-chat-style="chatgpt"] .sidebar .team-head {
+  min-height: 34px;
+  padding: 6px 10px;
+  gap: 8px;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+}
+:root[data-chat-style="chatgpt"] .project-heading .team-head {
+  min-width: 0;
+}
+:root[data-chat-style="chatgpt"] .team.open .project-heading .team-chevron {
+  transform: none;
+  color: var(--accent);
+}
+:root[data-chat-style="chatgpt"] .team .agent-row,
+:root[data-chat-style="chatgpt"] .team .team-idle {
+  padding-inline-start: 34px;
+}
+:root[data-chat-style="chatgpt"] .sidebar .agent-row-name {
+  font-size: 14px;
+}
+:root[data-chat-style="chatgpt"] .sidebar .team-idle {
+  font-size: 13px;
+}
+:root[data-chat-style="chatgpt"] .workspace-chat {
+  --chat-w: min(800px, calc(100cqw - 32px));
+  --chat-inset: clamp(16px, 4cqw, 28px);
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .focus-head {
+  border-bottom-color: var(--border);
+}
+:root[data-chat-style="chatgpt"] .task-index-toggle {
+  margin-left: auto;
+  width: 32px;
+  height: 32px;
+}
+:root[data-chat-style="chatgpt"] .task-index-toggle[aria-expanded='true'] {
+  background: var(--selected);
+  color: var(--text);
+}
+:root[data-chat-style="chatgpt"] .chat-control-meta,
+:root[data-chat-style="chatgpt"] .chat-control-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+:root[data-chat-style="chatgpt"] .chat-control-meta {
+  color: var(--text-2);
+  margin-bottom: 14px;
+}
+:root[data-chat-style="chatgpt"] .modal:has(.chat-control-actions),
+:root[data-chat-style="chatgpt"] .modal:has(.chat-control-actions) .modal-body {
+  overflow: visible;
+}
+:root[data-chat-style="chatgpt"] .new-chat-model {
+  display: grid;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+}
+:root[data-chat-style="chatgpt"] .new-chat-model summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  cursor: pointer;
+  list-style: none;
+}
+:root[data-chat-style="chatgpt"] .new-chat-model summary::-webkit-details-marker {
+  display: none;
+}
+:root[data-chat-style="chatgpt"] .new-chat-model summary .truncate {
+  margin-left: auto;
+  color: var(--text-2);
+}
+:root[data-chat-style="chatgpt"] .new-chat-model summary::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-right: 1px solid var(--text-2);
+  border-bottom: 1px solid var(--text-2);
+  transform: rotate(45deg);
+}
+:root[data-chat-style="chatgpt"] .new-chat-model[open] summary::after {
+  transform: rotate(225deg);
+}
+:root[data-chat-style="chatgpt"] .new-chat-model legend {
+  color: var(--text-2);
+  margin-bottom: 4px;
+}
+:root[data-chat-style="chatgpt"] .new-chat-model > :is(select,
+:root[data-chat-style="chatgpt"] .error-text) {
+  width: calc(100% - 20px);
+  margin: 0 10px 10px;
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .focus-meta,
+:root[data-chat-style="chatgpt"] .workspace-chat .focus-meta select {
+  font-family: inherit;
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .transcript {
+  mask-image: none;
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .transcript-inner {
+  padding: 30px var(--chat-inset) 28px;
+  gap: 26px;
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .msg.assistant > .md,
+:root[data-chat-style="chatgpt"] .workspace-chat .msg.user > .md {
+  font-size: 16px;
+  line-height: 1.6;
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .msg.user:not(.from-main) {
+  border-radius: 17px 17px 5px 17px;
+  background: var(--user-surface);
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .msg.assistant {
+  position: relative;
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .turn-fold > summary {
+  width: fit-content;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 13px;
+  padding: 2px 3px;
+  gap: 5px;
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .turn-fold > summary:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+:root[data-chat-style="chatgpt"] .message-actions {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  top: 100%;
+  right: 0;
+  z-index: 1;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms var(--ease);
+}
+:root[data-chat-style="chatgpt"] .msg.assistant .message-actions {
+  left: 0;
+  right: auto;
+}
+:root[data-chat-style="chatgpt"] .msg:is(:hover,
+:root[data-chat-style="chatgpt"] :focus-within) .message-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+:root[data-chat-style="chatgpt"] .message-actions .icon-btn {
+  width: 22px;
+  height: 22px;
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .msg.assistant > .md :is(p,
+:root[data-chat-style="chatgpt"] ul,
+:root[data-chat-style="chatgpt"] ol,
+:root[data-chat-style="chatgpt"] blockquote,
+:root[data-chat-style="chatgpt"] .md-table,
+:root[data-chat-style="chatgpt"] .md-code):not(:last-child) {
+  margin-bottom: 12px;
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .msg.assistant > .md table {
+  width: 100%;
+  font-size: 0.875em;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .msg.assistant > .md :is(th,
+:root[data-chat-style="chatgpt"] td) {
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 8px 12px;
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .msg.assistant > .md th {
+  background: transparent;
+  color: var(--text-2);
+  border-bottom-color: var(--border-strong);
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .msg.assistant > .md .md-code {
+  background: var(--panel-2);
+}
+:root[data-chat-style="chatgpt"] .workspace-chat :is(.composer,
+:root[data-chat-style="chatgpt"] .waiting-bar,
+:root[data-chat-style="chatgpt"] .pinned-plan,
+:root[data-chat-style="chatgpt"] .focus-attention) {
+  padding-inline: var(--chat-inset);
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .composer-box {
+  background: var(--panel);
+  border-color: var(--border-strong);
+  border-radius: 20px;
+  padding: 10px 11px 9px 14px;
+  box-shadow: var(--shadow-1);
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .composer-box:focus-within {
+  border-color: var(--accent);
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .composer-box.shell-mode {
+  border-color: var(--needs);
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .composer-field .composer-input,
+:root[data-chat-style="chatgpt"] .workspace-chat .composer-mirror {
+  min-height: 44px;
+  font-size: 16px;
+  line-height: 1.5;
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .composer-box.shell-mode .composer-input {
+  font-size: 13px;
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .composer-foot {
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-width: 0;
+  font-size: 13px;
+}
+:root[data-chat-style="chatgpt"] .composer-spacer {
+  flex: 1 1 0;
+}
+:root[data-chat-style="chatgpt"] .composer-foot .model-picker {
+  max-width: 100%;
+  min-width: 0;
+}
+:root[data-chat-style="chatgpt"] .composer-foot .model-chip {
+  font-size: inherit;
+  min-height: 26px;
+  max-width: 100%;
+  min-width: 0;
+}
+:root[data-chat-style="chatgpt"] .composer-foot .model-menu {
+  left: auto;
+  right: 0;
+  width: min(320px, calc(100cqw - 104px));
+}
+:root[data-chat-style="chatgpt"] .composer-foot :is(.model-chip,
+:root[data-chat-style="chatgpt"] .composer-permissions,
+:root[data-chat-style="chatgpt"] .usage-chip) {
+  background: transparent;
+  border-color: transparent;
+  border-radius: var(--radius-md);
+}
+:root[data-chat-style="chatgpt"] .composer-foot :is(.model-chip,
+:root[data-chat-style="chatgpt"] .composer-permissions,
+:root[data-chat-style="chatgpt"] .usage-chip):is(:hover,
+:root[data-chat-style="chatgpt"] :focus-within,
+:root[data-chat-style="chatgpt"] [aria-expanded='true']) {
+  background: var(--hover);
+}
+:root[data-chat-style="chatgpt"] .model-chip-label {
+  min-width: 0;
+}
+:root[data-chat-style="chatgpt"] .model-effort-value {
+  color: var(--text-3);
+  max-width: min(120px, 35cqw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-left: 5px;
+  border-left: 1px solid var(--border-strong);
+}
+:root[data-chat-style="chatgpt"] .model-effort {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  margin-bottom: 3px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 500;
+}
+:root[data-chat-style="chatgpt"] .model-provider {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+:root[data-chat-style="chatgpt"] .model-effort select,
+:root[data-chat-style="chatgpt"] .composer-permissions {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text-2);
+}
+:root[data-chat-style="chatgpt"] .model-effort select {
+  max-width: 56%;
+  padding: 3px;
+}
+:root[data-chat-style="chatgpt"] .composer-permissions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  position: relative;
+  padding: 0 5px 0 7px;
+  min-height: 26px;
+  max-width: 100%;
+}
+:root[data-chat-style="chatgpt"] .composer-permissions select {
+  padding: 0;
+  min-width: 0;
+  field-sizing: content;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+:root[data-chat-style="chatgpt"] .composer-context {
+  flex: none;
+  white-space: nowrap;
+}
+:root[data-chat-style="chatgpt"] .composer-context .usage-chip {
+  min-height: 26px;
+}
+:root[data-chat-style="chatgpt"] .composer-context .context-ring-only {
+  position: relative;
+  justify-content: center;
+  min-width: 24px;
+  padding-inline: 4px;
+}
+:root[data-chat-style="chatgpt"] .context-ring-only[data-hover-text]::after {
+  content: attr(data-hover-text);
+  position: absolute;
+  z-index: 8;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--ink);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.45;
+  text-align: center;
+  white-space: pre;
+  visibility: hidden;
+  pointer-events: none;
+}
+:root[data-chat-style="chatgpt"] .context-ring-only[aria-expanded='false']:is(:hover,
+:root[data-chat-style="chatgpt"] :focus-visible)::after {
+  visibility: visible;
+}
+:root[data-chat-style="chatgpt"] .context-ring-only .usage-ring {
+  width: 14px;
+  height: 14px;
+}
+:root[data-chat-style="chatgpt"] .context-ring-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+  clip-path: inset(50%);
+}
+:root[data-chat-style="chatgpt"] .context-pop .usage-big {
+  font-size: 13px;
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .voice-inline .mic:not(.mic-listening,
+:root[data-chat-style="chatgpt"] .mic-speaking) {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text);
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .voice-inline .mic svg {
+  width: 20px;
+  height: 20px;
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .voice-inline .mic:hover:not(:disabled) {
+  background: var(--hover);
+}
+:root[data-chat-style="chatgpt"] .workspace-chat .send-btn:not(:disabled) {
+  background: var(--accent);
+}
+:root[data-chat-style="chatgpt"] .side-chat-compose {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+  align-items: center;
+}
+:root[data-chat-style="chatgpt"] .side-chat-compose input {
+  flex: 1;
+  min-width: 0;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 7px 9px;
+}
+@container focus-main (max-width: 610px) {
+:root[data-chat-style="chatgpt"] .focus-meta,
+:root[data-chat-style="chatgpt"] .focus-name > :not(.task-name):not(.status) {
+  display: none;
+}
+:root[data-chat-style="chatgpt"] .focus-actions {
+  margin-left: auto;
+}
+:root[data-chat-style="chatgpt"] .focus-actions .btn {
+  height: 28px;
+}
+:root[data-chat-style="chatgpt"] .focus-actions .btn.btn-icon {
+  width: 28px;
+}
+}
+@container (max-width: 600px) {
+:root[data-chat-style="chatgpt"] .msg.user {
+  max-width: 94%;
+}
+:root[data-chat-style="chatgpt"] .msg.assistant > .md {
+  padding-left: 0;
+}
+:root[data-chat-style="chatgpt"] .msg.tool,
+:root[data-chat-style="chatgpt"] .turn-fold {
+  margin-left: 0;
+}
+}
+@container composer (max-width: 470px) {
+:root[data-chat-style="chatgpt"] .workspace-chat .composer-foot {
+  gap: 3px;
+}
+:root[data-chat-style="chatgpt"] .composer-foot .composer-permissions {
+  justify-content: center;
+  width: 26px;
+  padding: 0;
+}
+:root[data-chat-style="chatgpt"] .composer-foot .composer-permissions select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+}
+:root[data-chat-style="chatgpt"] .composer-foot .composer-permissions:focus-within {
+  outline: 2px solid var(--accent);
+}
+:root[data-chat-style="chatgpt"] .composer-foot .model-pending {
+  display: none;
+}
+:root[data-chat-style="chatgpt"] .composer-foot .model-effort-value {
+  max-width: 58px;
+}
+}
