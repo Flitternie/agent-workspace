@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync, statSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, writeFileSync, statSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { app, BrowserWindow, dialog, ipcMain, powerMonitor, powerSaveBlocker, protocol, session, shell, systemPreferences } from 'electron';
+import { createHash, randomUUID } from 'node:crypto';
+import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, powerSaveBlocker, protocol, session, shell, systemPreferences } from 'electron';
 import { EVENT_TRANSCRIPT, EVENT_WORKSPACE, ipcSchemas, type IpcChannel } from '../shared/ipc';
 import { openableKind } from '../shared/preview';
 import type { AgentProvider, CodingProvider, ImageRef, PermissionMode, Settings, TranscriptItem } from '../shared/types';
@@ -16,6 +16,8 @@ import { ACP_AGENTS } from '../shared/acp-agents';
 import { MockAdapter } from './providers/mock';
 import { LocalStt } from './stt/local';
 import { Workspace } from './workspace';
+import { Updater } from './updater';
+import type { ResearchDoc } from '../shared/research';
 import { documentToHtml } from './documents';
 import { bundleIcon, installedApps, launch, launchCommand } from './open-in-app';
 import { cancelHostLogin, cancelLogin, desktopApps, installOnHost, loginWithApiKey, sendHostLoginCode, startHostLogin, startLogin, type LoginMethod } from './login';
@@ -29,7 +31,16 @@ const demoMode = process.env.AMW_MODE === 'demo';
 // Packaged builds live in a read-only bundle: their data goes to the OS app-data folder
 // (macOS: ~/Library/Application Support/Agent Workspace). From source it stays in app/.
 const userBase = app.isPackaged ? join(app.getPath('appData'), 'Agent Workspace') : appRoot;
-const dataDir = process.env.AMW_DATA_DIR ?? join(userBase, app.isPackaged ? (demoMode ? 'Demo' : 'Workspace') : demoMode ? '.data-demo' : '.data');
+// A test build can carry its own data folder (electron-builder `-c.extraMetadata.amwDataDir=…`), so it
+// never touches the real workspace however macOS starts it (translocated apps drop their environment).
+const builtDataDir = (() => {
+  try {
+    return (JSON.parse(readFileSync(join(appRoot, 'package.json'), 'utf8')) as { amwDataDir?: string }).amwDataDir;
+  } catch {
+    return undefined;
+  }
+})();
+const dataDir = process.env.AMW_DATA_DIR ?? builtDataDir ?? join(userBase, app.isPackaged ? (demoMode ? 'Demo' : 'Workspace') : demoMode ? '.data-demo' : '.data');
 mkdirSync(dataDir, { recursive: true });
 app.setPath('userData', join(dataDir, 'electron'));
 app.setName('Agent Workspace');
@@ -103,6 +114,32 @@ function useBestKey(): void {
 
 let win: BrowserWindow | null = null;
 
+// Updating from inside the app: packaged builds (and tests, against a local release feed and a stated version).
+const updater =
+  app.isPackaged || process.env.AMW_UPDATE_API
+    ? new Updater({
+        version: process.env.AMW_UPDATE_VERSION ?? app.getVersion(),
+        platform: process.platform,
+        arch: process.arch,
+        exe: process.env.AMW_UPDATE_EXE ?? app.getPath('exe'),
+        mounts: () => (process.platform === 'darwin' ? execFileSync('/sbin/mount', { encoding: 'utf8' }) : ''),
+        pid: process.pid,
+        dir: join(dataDir, 'updates'),
+        fetch: (url, init) => net.fetch(String(url), init),
+        api: process.env.AMW_UPDATE_API,
+        onChange: (state) => workspace.setUpdate(state),
+        quit: () => app.quit(),
+        log,
+        // The new version opens on the same data folder when it is not the default one (tests, test builds).
+        env: {
+          ...Object.fromEntries(['AMW_UPDATE_API', 'AMW_NO_OPENAI', 'AMW_NO_AUTOLISTEN', 'AMW_MAIN_AGENT'].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : []))),
+          ...(process.env.AMW_DATA_DIR || builtDataDir ? { AMW_DATA_DIR: dataDir } : {}),
+        },
+        dryRun: process.env.AMW_UPDATE_DRY_RUN === '1',
+      })
+    : undefined;
+if (updater) workspace.setUpdate(updater.snapshot);
+
 function ensureDemoRepo(): string {
   const dir = join(dataDir, 'demo-repo');
   if (!existsSync(join(dir, '.git'))) {
@@ -148,17 +185,19 @@ function servePreviews(): void {
   });
 }
 
-/** Keeps the latest few documents (one per refresh); older frames show "expired". */
-function addPreviewDoc(body: string | Uint8Array, type = 'text/html; charset=utf-8', csp: string | undefined = PREVIEW_CSP): string {
-  const key = randomUUID();
+/** Keeps the latest few documents (one per refresh); older frames show "expired". `key`: the same document keeps its address. */
+function addPreviewDoc(body: string | Uint8Array, type = 'text/html; charset=utf-8', csp: string | undefined = PREVIEW_CSP, key: string = randomUUID()): string {
+  previewDocs.delete(key);
   previewDocs.set(key, { body, type, csp });
-  for (const k of previewDocs.keys()) if (previewDocs.size > 8) previewDocs.delete(k);
+  for (const k of previewDocs.keys()) if (previewDocs.size > 40) previewDocs.delete(k);
   return `${PREVIEW_SCHEME}://doc/${key}`;
 }
 
 type Handler = (input: never) => unknown;
 const handlers: { [C in IpcChannel]: Handler } = {
   'workspace:snapshot': () => workspace.snapshot(),
+  'update:check': () => updater?.check(),
+  'update:install': () => updater?.install(),
   'transcript:get': (i: { taskId: string }) => workspace.transcript(i.taskId),
   'project:pickDirectory': async () => {
     const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory'] });
@@ -166,6 +205,22 @@ const handlers: { [C in IpcChannel]: Handler } = {
   },
   'project:rename': (i: { projectId: string; name: string }) => workspace.renameProject(i.projectId, i.name),
   'project:add': (i: { rootPath: string; name?: string; host?: string }) => workspace.addProject(i.rootPath, i.name, i.host),
+  'research:get': (i: { researchId: string }) => workspace.researchLoad(i.researchId),
+  'research:save': (i: { researchId: string; doc: ResearchDoc }) => workspace.researchSave(i.researchId, i.doc),
+  'research:notes': (i: { researchId: string }) => workspace.researchLoadNotes(i.researchId),
+  'research:message': (i: { researchId: string; nodeIds: string[]; text: string; images?: ImageRef[] }) => workspace.researchMessage(i.researchId, i.nodeIds, i.text, i.images),
+  'research:dissolve': (i: { researchId: string }) => workspace.researchDissolve(i.researchId),
+  'research:moveAgents': (i: { researchId: string }) => workspace.researchMoveAgents(i.researchId),
+  'research:folders': (i: { projectId: string }) => workspace.researchFolders(i.projectId),
+  'research:import': (i: { projectId: string; dir?: string }) => workspace.researchImport(i.projectId, i.dir),
+  'research:setProvider': (i: { researchId: string; nodeId?: string; provider: AgentProvider | null }) => workspace.researchSetProvider(i.researchId, i.nodeId, i.provider),
+  'research:switchAgent': (i: { researchId: string; taskId: string; provider: AgentProvider }) => workspace.researchSwitchAgent(i.researchId, i.taskId, i.provider).then((t) => ({ taskId: t.taskId, alias: t.alias })),
+  'research:fromTasks': (i: { projectId: string; taskIds: string[]; title?: string; dir?: string }) => workspace.researchFromTasks(i.projectId, i.taskIds, i.title, i.dir),
+  'research:addTasks': (i: { researchId: string; taskIds: string[] }) => workspace.researchAddTasks(i.researchId, i.taskIds),
+  // A research view's HTML block: served like a preview (its own CSP; the iframe's sandbox has no same-origin), by its content.
+  'research:html': (i: { html: string }) => addPreviewDoc(i.html, undefined, undefined, `v-${createHash('sha256').update(i.html).digest('hex').slice(0, 32)}`),
+  'research:view': (i: { researchId: string; key: string; text: string }) => workspace.researchSetView(i.researchId, i.key, i.text),
+  'research:create': (i: { projectId: string; dir?: string; title: string; goal: string; sample: boolean }) => workspace.researchCreate(i.projectId, i.title, i.goal, i.sample, i.dir),
   'ssh:hosts': () => workspace.sshHosts(),
   'ssh:setEnabled': (i: { host: string; enabled: boolean }) => workspace.setHostEnabled(i.host, i.enabled),
   'ssh:check': (i: { host: string; quiet?: boolean }) => workspace.checkHost(i.host, { quiet: i.quiet }),
@@ -242,6 +297,12 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'attention:respond': (i: { attentionId: string; decision?: string; answers?: Record<string, string> }) =>
     workspace.respondAttention(i.attentionId, i.decision, i.answers),
   'attention:dismiss': (i: { attentionId: string }) => workspace.dismissAttention(i.attentionId),
+  'attention:openLink': async (i: { attentionId: string }) => {
+    const url = workspace.signInUrl(i.attentionId);
+    // Tests record the link instead of opening a browser.
+    if (process.env.AMW_OPEN_LINKS_LOG) appendFileSync(process.env.AMW_OPEN_LINKS_LOG, `${url}\n`);
+    else await shell.openExternal(url);
+  },
   'voice:ensureMic': async () => {
     if (process.platform !== 'darwin') return true;
     if (systemPreferences.getMediaAccessStatus('microphone') === 'granted') return true;
@@ -463,6 +524,7 @@ app.whenReady().then(() => {
   wireEvents();
   createWindow();
   void workspace.refreshCapabilities();
+  if (!demoMode) updater?.start(process.env.AMW_UPDATE_API ? 500 : 15_000);
   // Demo runs (and the tests built on them) leave the real native memory alone unless asked.
   if (!demoMode || process.env.AMW_MEMORY_SYNC === '1') workspace.startMemorySync();
   if (demoMode && workspace.snapshot().tasks.length === 0) void workspace.seedDemo(ensureDemoRepo());
