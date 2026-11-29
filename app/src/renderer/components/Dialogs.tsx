@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ImportResearchPanel } from './Research';
 import { CODING_PROVIDERS, type AgentProvider, type CodingProvider, type ForkPoint, type NativeSessionInfo, type Task, type WorkspaceSnapshot } from '../../shared/types';
 import { ACP_IDS, isAcpProvider } from '../../shared/acp-agents';
 import { call, errorText } from '../api';
@@ -202,7 +203,9 @@ export function NewTaskDialog({ snapshot, onClose, onCreated, onContinue }: { sn
 }
 
 /** Recent sessions of the coding agents (Claude Code, Codex, the ACP CLIs) from any folder on this computer (or one SSH host), newest first. */
-export function ImportDialog({ snapshot, onClose, onImported }: { snapshot: WorkspaceSnapshot; onClose: () => void; onImported: (taskId: string) => void }) {
+export function ImportDialog({ snapshot, onClose, onImported, onImportedResearch, start = 'session' }: { snapshot: WorkspaceSnapshot; onClose: () => void; onImported: (taskId: string) => void; onImportedResearch?: (researchId: string) => void; start?: 'session' | 'research' }) {
+  // What is brought in: a conversation, or a research (kept in a project's files, with its agents).
+  const [what, setWhat] = useState<'session' | 'research'>(start);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
   const [provider, setProvider] = useState<'all' | CodingProvider>('all');
@@ -262,8 +265,28 @@ export function ImportDialog({ snapshot, onClose, onImported }: { snapshot: Work
       .finally(() => setImporting(''));
   };
 
+  const tabs = onImportedResearch ? (
+    <div className="import-what" role="tablist" data-testid="import-what">
+      <button role="tab" aria-selected={what === 'session'} className={what === 'session' ? 'on' : ''} onClick={() => setWhat('session')}>
+        <Icon name="history" size={14} />
+        {t('Session')}
+      </button>
+      <button role="tab" aria-selected={what === 'research'} className={what === 'research' ? 'on' : ''} onClick={() => setWhat('research')} data-testid="import-what-research">
+        <Icon name="flask" size={14} />
+        {t('Research')}
+      </button>
+    </div>
+  ) : null;
+  if (what === 'research' && onImportedResearch)
+    return (
+      <Modal title={t('Continue a research')} onClose={onClose}>
+        {tabs}
+        <ImportResearchPanel snapshot={snapshot} onClose={onClose} onImported={onImportedResearch} />
+      </Modal>
+    );
   return (
     <Modal title={t('Continue an existing session')} onClose={onClose}>
+      {tabs}
       <p className="muted small">{t('Continues a conversation from one of your coding agents here, with its history. Close it in the terminal first.')}</p>
       <div className="row">
         {hosts.length ? (

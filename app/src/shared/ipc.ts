@@ -16,7 +16,71 @@ const acpProvider = z.enum(ACP_IDS as [AcpProvider, ...AcpProvider[]]);
 const agentProvider = z.enum(['mock', ...CODING_PROVIDERS] as [AgentProvider, ...AgentProvider[]]);
 const imageRef = z.object({ id: z.string().regex(/^[0-9a-f]{24}\.(png|jpg|gif|webp)$/), mediaType: z.string().max(50), name: z.string().max(200).optional() });
 
+/** A research tree as the page saves it (shared/research.ts). */
+const short = z.string().max(2000);
+const researchMetric = z.object({ name: z.string().max(200), higherIsBetter: z.boolean(), baseline: z.number().optional(), digits: z.number().int().min(0).max(8).optional(), noise: z.number().min(0).optional() });
+const researchNode = z.object({
+  id,
+  type: z.enum(['aspect', 'method', 'experiment']),
+  parent: id.nullable(),
+  title: z.string().min(1).max(300),
+  status: z.enum(['idea', 'running', 'pass', 'fail', 'unclear', 'error']),
+  taskId: id.optional(),
+  metric: researchMetric.optional(),
+  metrics: z.array(researchMetric).max(20).optional(),
+  combos: z.boolean().optional(),
+  design: text.optional(),
+  takeaway: z.string().max(300).optional(),
+  source: short.optional(),
+  links: z.array(z.object({ from: id, kind: z.enum(['combine', 'mutate', 'borrow']), note: short.optional() })).max(20).optional(),
+  config: text.optional(),
+  value: z.number().optional(),
+  runs: z.array(z.number()).max(200).optional(),
+  values: z.record(z.string().max(200), z.number()).optional(),
+  results: z.array(z.object({ metric: z.string().min(1).max(200), dataset: z.string().max(200).optional(), value: z.number() })).max(2000).optional(),
+  resultAt: z.string().max(40).optional(),
+  findings: z.array(z.object({ id, text: text, by: z.string().max(200).optional(), at: z.string().max(40) })).max(200).optional(),
+  provider: agentProvider.optional(),
+  session: z.object({ provider: agentProvider, id: short, host: short.optional(), cwd: z.string().max(4096), name: short.optional(), title: short.optional() }).optional(),
+  provenance: z
+    .object({ commit: short.optional(), branch: short.optional(), dirty: z.boolean().optional(), cwd: z.string().max(2000).optional(), host: short.optional(), command: z.string().max(2000).optional(), log: z.string().max(2000).optional(), at: z.string().max(40) })
+    .optional(),
+  createdAt: z.string().max(40),
+});
+const researchDoc = z.object({
+  version: z.literal(1),
+  title: z.string().min(1).max(300),
+  goal: text,
+  leadTaskId: id.optional(),
+  leadSession: z.object({ provider: agentProvider, id: short, host: short.optional(), cwd: z.string().max(4096), name: short.optional(), title: short.optional() }).optional(),
+  color: z.number().int().min(0).max(31).optional(),
+  policy: z.object({ mode: z.enum(['auto', 'direction', 'review', 'collaborative']).optional(), autoNotes: z.boolean().optional(), summaryEvery: z.number().min(0).max(100_000).optional(), provider: agentProvider.optional(), approvals: z.enum(['user', 'lead']).optional(), extraDirs: z.array(z.string().max(500)).max(10).optional() }).optional(),
+  endMetric: researchMetric.optional(),
+  nodes: z.array(researchNode).max(5000),
+  evidence: z.array(z.object({ id, kind: z.enum(['e2e', 'ablation']), title: z.string().max(300), value: z.number(), delta: z.number(), aspect: id.optional(), at: z.string().max(40) })).max(1000),
+  createdAt: z.string().max(40),
+  updatedAt: z.string().max(40),
+});
+
 export const ipcSchemas = {
+  // A research by its id (shared/research.ts researchId: a project's, or "<project>::<folder>").
+  'research:get': z.object({ researchId: id }),
+  'research:save': z.object({ researchId: id, doc: researchDoc }),
+  'research:notes': z.object({ researchId: id }),
+  'research:message': z
+    .object({ researchId: id, nodeIds: z.array(id).max(200), text, images: z.array(imageRef).max(10).optional() })
+    .refine((v) => v.text.trim() || v.images?.length, { message: 'Nothing to send.' }),
+  'research:dissolve': z.object({ researchId: id }),
+  'research:moveAgents': z.object({ researchId: id }),
+  'research:folders': z.object({ projectId: id }),
+  'research:import': z.object({ projectId: id, dir: z.string().max(500).optional() }),
+  'research:setProvider': z.object({ researchId: id, nodeId: id.optional(), provider: agentProvider.nullable() }),
+  'research:switchAgent': z.object({ researchId: id, taskId: id, provider: agentProvider }),
+  'research:fromTasks': z.object({ projectId: id, taskIds: z.array(id).min(1).max(50), title: z.string().max(300).optional(), dir: z.string().max(200).optional() }),
+  'research:addTasks': z.object({ researchId: id, taskIds: z.array(id).min(1).max(50) }),
+  'research:html': z.object({ html: z.string().min(1).max(500_000) }),
+  'research:view': z.object({ researchId: id, key: id, text: z.string().min(1).max(100_000) }),
+  'research:create': z.object({ projectId: id, dir: z.string().max(200).optional(), title: z.string().min(1).max(300), goal: text, sample: z.boolean() }),
   'workspace:snapshot': z.object({}),
   'transcript:get': z.object({ taskId: id }),
   'project:pickDirectory': z.object({}),
