@@ -8,7 +8,7 @@
 
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { accessSync, constants, createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { UpdateState } from '../shared/types';
 
@@ -203,7 +203,11 @@ export class Updater {
       return this.set({ status: 'error', error: `Could not check for updates: ${(error as Error).message}` });
     }
     const latest = release.tag_name.replace(/^v/, '');
-    if (release.draft || release.prerelease || !isNewer(latest, this.deps.version)) return this.set({ status: 'current', latest });
+    if (release.draft || release.prerelease || !isNewer(latest, this.deps.version)) {
+      // Up to date (an update just installed, say): no installer is needed any more.
+      this.prune();
+      return this.set({ status: 'current', latest });
+    }
     const asset = assetFor(release, this.deps.platform, this.deps.arch);
     const target = installTarget(this.deps.platform, this.deps.exe, this.deps.mounts?.());
     const base = { latest, notes: release.body?.trim() || undefined, url: release.html_url };
@@ -220,6 +224,7 @@ export class Updater {
     // Downloaded before (an earlier check, or before a restart that did not install it): kept if it checks out.
     if (existsSync(file) && (await sha256File(file)) === expected) {
       this.file = file;
+      this.prune(file);
       return this.set({ ...base, status: 'ready', progress: 1, manual: false });
     }
     this.set({ ...base, status: 'downloading', progress: 0, manual: false });
@@ -250,10 +255,33 @@ export class Updater {
       rmSync(file, { force: true });
       renameSync(part, file);
       this.file = file;
+      this.prune(file);
       this.set({ status: 'ready', progress: 1 });
     } catch (error) {
       rmSync(part, { force: true });
       this.set({ status: 'error', error: `Could not download ${base.latest}: ${(error as Error).message}` });
+    }
+  }
+
+  /**
+   * Deletes downloaded installers other than `keep` (older versions, ones already installed, unfinished
+   * downloads), so one at most stays on disk. The install script is left: it may be what is running.
+   */
+  private prune(keep?: string): void {
+    let names: string[] = [];
+    try {
+      names = readdirSync(this.deps.dir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const path = join(this.deps.dir, name);
+      if (path === keep || name.startsWith('install-update.')) continue;
+      try {
+        rmSync(path, { force: true, recursive: true });
+      } catch (error) {
+        this.deps.log?.('[update] could not delete', path, error);
+      }
     }
   }
 

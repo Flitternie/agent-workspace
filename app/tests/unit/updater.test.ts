@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -81,6 +81,20 @@ describe('updater', () => {
     expect(script).toBe(macScript(4242, file, at.exe.replace(/\/Contents\/MacOS\/.*$/, '')));
     expect(script).toContain('hdiutil attach');
     expect(u.snapshot.status).toBe('installing');
+  });
+
+  it('keeps one installer at most: older ones go when a newer one is downloaded, and all once up to date', async () => {
+    const { u, at } = updater(release());
+    mkdirSync(at.dir, { recursive: true });
+    // Left from before: an older version downloaded but never installed, an unfinished download, the last install's script.
+    for (const f of ['Agent-Workspace-0.16.5-arm64.dmg', 'Agent-Workspace-0.16.9-arm64.dmg.part', 'install-update.sh']) writeFileSync(join(at.dir, f), 'old');
+    await u.check();
+    expect(readdirSync(at.dir).sort()).toEqual(['Agent-Workspace-0.17.0-arm64.dmg', 'install-update.sh']);
+    // After installing 0.17.0 the app opens up to date: its installer goes too.
+    const after = new Updater({ version: '0.17.0', platform: 'darwin', arch: 'arm64', exe: at.exe, pid: 1, dir: at.dir, fetch: fakeFetch(release()), onChange: () => {}, quit: () => {}, dryRun: true });
+    await after.check();
+    expect(after.snapshot.status).toBe('current');
+    expect(readdirSync(at.dir)).toEqual(['install-update.sh']);
   });
 
   it('refuses a download that does not match the release’s checksum', async () => {
