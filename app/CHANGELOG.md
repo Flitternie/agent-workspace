@@ -4,16 +4,12 @@ Entries from v0.16.2 on are written by release-please from the Conventional Comm
 
 ## [0.20.1](https://github.com/Flitternie/agent-workspace/compare/v0.20.0...v0.20.1) (2026-11-29)
 
-
 ### Features
+- **Fork from a message.** Right-click any of your messages and choose *Fork from here…*: the fork dialog opens at the point just before it. Agents on SSH hosts can now be forked from any earlier point too, onto the same CLI or another one installed there. ([#122](https://github.com/Flitternie/agent-workspace/pull/122))
+- **Archive a conversation.** *Archive* in an agent's menu moves it out of its project's list and the Overview into the sidebar's Archived section, under its project's name. It comes back by itself when it asks you something, needs a permission or hits an error, or when you message it. Removing an agent now keeps its worktree, so its conversation can still be continued; Archive and Remove live in the agent's menu (sidebar row, Overview tile, or right-click the chat title). ([#113](https://github.com/Flitternie/agent-workspace/pull/113))
 
-* **agent-view:** fork from a message, and from any point on SSH hosts ([#122](https://github.com/Flitternie/agent-workspace/issues/122)) ([cbf841a](https://github.com/Flitternie/agent-workspace/commit/cbf841ad852442727b85d9d129df4e57116156ab))
-* **sidebar:** archive single conversations into the Archived section ([#113](https://github.com/Flitternie/agent-workspace/issues/113)) ([bea0616](https://github.com/Flitternie/agent-workspace/commit/bea0616d57d9fa332fea74426800c3ce752e44e8))
-
-
-### Performance
-
-* **agent-view:** fetch each conversation's transcript once ([#119](https://github.com/Flitternie/agent-workspace/issues/119)) ([37a5806](https://github.com/Flitternie/agent-workspace/commit/37a58063b949ee08cf745c301587943463a53711))
+### Improvements
+- **Faster switching between conversations.** A conversation's history is loaded once, so going back to one you already opened is instant, even for long ones. ([#119](https://github.com/Flitternie/agent-workspace/pull/119))
 
 ## [0.20.0](https://github.com/Flitternie/agent-workspace/compare/v0.19.0...v0.20.0) (2026-11-29)
 
