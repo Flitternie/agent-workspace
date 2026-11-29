@@ -1,8 +1,6 @@
 import remarkMath from 'remark-math';
 import remarkParse from 'remark-parse';
 import rehypeKatex from 'rehype-katex';
-// Copying a selection with an equation in it gives its TeX ($…$ inline, $$…$$ displayed), not the glyphs.
-import 'katex/contrib/copy-tex';
 import { unified, type PluggableList } from 'unified';
 
 type Node = {
