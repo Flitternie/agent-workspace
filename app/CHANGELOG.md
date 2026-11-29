@@ -2,6 +2,14 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.18.0](https://github.com/Flitternie/agent-workspace/compare/v0.17.0...v0.18.0) (2026-11-29)
+
+
+### Features
+
+* fork conversations on SSH hosts onto another CLI, with worktrees on SSH hosts ([#103](https://github.com/Flitternie/agent-workspace/issues/103)) ([85ffa9d](https://github.com/Flitternie/agent-workspace/commit/85ffa9d69d7d49514944637c27ec60e6faaab1ac))
+* **research:** research pages where a project's agents run its research as a tree ([#104](https://github.com/Flitternie/agent-workspace/issues/104)) ([9c44a4f](https://github.com/Flitternie/agent-workspace/commit/9c44a4f275a83f9259b8f61695f40210b3163bb5))
+
 ## [0.17.0](https://github.com/Flitternie/agent-workspace/compare/v0.16.1...v0.17.0) (2026-11-28)
 
 
