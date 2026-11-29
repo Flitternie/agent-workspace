@@ -1,6 +1,13 @@
 # Contributing to Agent Workspace
 
-Thanks for wanting to help improve Agent Workspace. This guide covers local setup, project conventions, verification, and pull request workflow.
+Thanks for wanting to help improve Agent Workspace. This guide covers workflow expectations, local setup, project conventions, verification, and pull requests.
+
+## Before Opening a Pull Request
+
+To save everyone's time and avoid redundant or conflicting work:
+
+1. **Open an issue first**: Before writing code for a new feature, UX change, or non-trivial refactor, please open an issue to describe the problem and proposed approach so we can align on scope and design first. (Small typo fixes or obvious, isolated bug fixes are fine to open directly.)
+2. **Check for existing coverage and duplicates**: Search the current app features, `README.md` / `app/README.md`, and open or recent issues and pull requests first. Make sure your change is not already covered by an existing feature, setting, or in-progress PR to avoid duplicate or redundant functionality.
 
 ## Development Setup
 
@@ -57,6 +64,7 @@ Notes for writing tests:
 
 ## Pull Request Guidelines
 
+- **Link the issue**: Reference the issue discussed beforehand (e.g. `Closes #123`) and briefly confirm how the change complements rather than duplicates existing features.
 - **Group related changes**: Combine closely related fixes or small improvements into a single focused PR rather than opening separate PRs for each tiny change.
 - **Do not bump `app/package.json` version** in regular feature/fix PRs — bumping `version` on `main` triggers the automated Release workflow (`.github/workflows/release.yml`).
 - **Keep diffs clean**: Do not commit `.data/`, `.data-demo/`, `.cache/`, `.models/`, `out/`, `release/`, or `test-results/` artifacts.
