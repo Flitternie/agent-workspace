@@ -211,12 +211,18 @@ const ICONS = {
   moon: 'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z',
   archive: 'M3 4h18v4H3z M5 8v12h14V8 M10 12h4',
   shield: 'M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z',
+  approve: 'M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z M9 12l2 2 4-4',
   btw: 'M4 5h16v11H9l-5 4z M8 9h8 M8 12h5',
   agent: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z M4 20a8 8 0 0 1 16 0',
   image: 'M4 5h16v14H4z M4 16l5-5 4 4 3-3 4 4 M15 9h.01',
 } as const;
 
 export type IconName = keyof typeof ICONS;
+
+/** An icon's path, for drawing it inside an SVG of one's own (24×24). */
+export function iconPath(name: IconName): string {
+  return ICONS[name];
+}
 
 export function Icon({ name, size = 14 }: { name: IconName; size?: number }) {
   return (

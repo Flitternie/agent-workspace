@@ -326,7 +326,8 @@ export interface TranscriptItem {
   /** Images the user message carried (shown with it; an image that could not be kept shows as missing). */
   images?: ImageRef[];
   /** How the user message arrived. */
-  via?: 'text' | 'voice' | 'card' | 'initial' | 'main';
+  /** How the user message arrived; 'agent': another agent's message (a research's research_tell, its lead's note). */
+  via?: 'text' | 'voice' | 'card' | 'initial' | 'main' | 'agent';
   /** User messages sent while the agent was working. */
   delivery?: 'steer' | 'interrupt';
   toolLabel?: string;

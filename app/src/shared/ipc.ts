@@ -41,6 +41,7 @@ const researchNode = z.object({
   resultAt: z.string().max(40).optional(),
   findings: z.array(z.object({ id, text: text, by: z.string().max(200).optional(), at: z.string().max(40) })).max(200).optional(),
   provider: agentProvider.optional(),
+  asks: z.enum(['lead', 'user']).optional(),
   session: z.object({ provider: agentProvider, id: short, host: short.optional(), cwd: z.string().max(4096), name: short.optional(), title: short.optional() }).optional(),
   provenance: z
     .object({ commit: short.optional(), branch: short.optional(), dirty: z.boolean().optional(), cwd: z.string().max(2000).optional(), host: short.optional(), command: z.string().max(2000).optional(), log: z.string().max(2000).optional(), at: z.string().max(40) })

@@ -9080,3 +9080,31 @@ code.nowrap {
   color: inherit;
   opacity: 0.85;
 }
+
+/* A research agent set apart: a small round approval mark (like the waiting badge), the meaning on hover. */
+.rg-asks circle {
+  fill: var(--panel);
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+.rg-asks path {
+  fill: none;
+  stroke: var(--text-2);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.rg-asks.to-user circle {
+  fill: var(--needs-bg, var(--panel));
+  stroke: var(--needs);
+}
+.rg-asks.to-user path {
+  stroke: var(--needs);
+}
+
+/* The selected node, whatever its kind (their own border colours come later and are as specific): the accent, and a soft halo. */
+.rg-node.sel.sel .box {
+  stroke: var(--accent);
+  stroke-width: 2;
+  filter: drop-shadow(0 0 4px rgba(37, 99, 235, 0.45));
+}

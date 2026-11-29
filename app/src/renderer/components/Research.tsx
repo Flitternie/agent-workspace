@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import type { AgentProvider, Task, TranscriptItem, WorkspaceSnapshot } from '../../shared/types';
 import type { MenuItem } from './ContextMenu';
 import {
+  asksTo,
   aspectOf,
   bestExperiment,
   childrenOf,
@@ -36,7 +37,7 @@ import {
 import { call, errorText } from '../api';
 import { language as currentLanguage, t } from '../i18n';
 import { SideSlot } from '../side-slot';
-import { Alias, Icon, PROVIDER_LABEL, STATUS_LABEL as AGENT_STATUS } from './bits';
+import { Alias, Icon, iconPath, PROVIDER_LABEL, STATUS_LABEL as AGENT_STATUS } from './bits';
 import { Markdown } from './Markdown';
 import { timeAgo } from '../state';
 import { Modal } from './Dialogs';
@@ -232,16 +233,32 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
         ],
       });
     }
-    // On the goal: who decides the agents' permission requests.
+    // On the goal: where all its agents' questions and permission requests go. Picking one sets every agent to it
+    // (their own settings cleared); with agents set apart, neither is ticked.
     if (!n) {
-      const now = doc.policy?.approvals ?? 'user';
-      const set = (v: 'user' | 'lead') => void call('research:save', { researchId, doc: { ...doc, policy: { ...doc.policy, approvals: v }, updatedAt: new Date().toISOString() } }).catch((err) => setError(errorText(err)));
+      const now = asksTo(doc);
+      const apart = doc.nodes.some((x) => x.asks && x.asks !== now);
+      const set = (v: 'user' | 'lead') => void call('research:save', { researchId, doc: { ...doc, policy: { ...doc.policy, approvals: v }, nodes: doc.nodes.map(({ asks: _asks, ...x }) => x), updatedAt: new Date().toISOString() } }).catch((err) => setError(errorText(err)));
       items.push({
         id: 'approvals',
-        label: t('Permission requests go to'),
+        label: t('Questions and requests go to'),
         items: [
-          { id: 'approvals-user', label: t('Me'), checked: now === 'user', onSelect: () => set('user') },
-          { id: 'approvals-lead', label: t('The research lead'), checked: now === 'lead', disabled: !doc.leadTaskId, onSelect: () => set('lead') },
+          { id: 'approvals-lead', label: t('The research lead'), checked: !apart && now === 'lead', onSelect: () => set('lead') },
+          { id: 'approvals-user', label: t('Me'), checked: !apart && now === 'user', onSelect: () => set('user') },
+        ],
+      });
+    }
+    // On an agent's node: where its questions and permission requests go (the research's way, its lead, or the user).
+    if (n && (n.type === 'aspect' || n.type === 'experiment')) {
+      // The same as the research's is no setting of its own.
+      const set = (v: 'lead' | 'user') => void call('research:save', { researchId, doc: { ...doc, nodes: doc.nodes.map((x) => (x.id === n.id ? { ...x, asks: v === asksTo(doc) ? undefined : v } : x)), updatedAt: new Date().toISOString() } }).catch((err) => setError(errorText(err)));
+      const mine = asksTo(doc, n);
+      items.push({
+        id: 'asks',
+        label: t('Questions and requests go to'),
+        items: [
+          { id: 'asks-lead', label: t('The research lead'), checked: mine === 'lead', onSelect: () => set('lead') },
+          { id: 'asks-user', label: t('Me'), checked: mine === 'user', onSelect: () => set('user') },
         ],
       });
     }
@@ -643,6 +660,17 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
   const isFresh = it.kind === 'runs' ? it.runs!.some((e) => fresh.has(e.id)) : it.node ? fresh.has(it.node.id) || (!it.children.length && under(it.node.id).some((id) => fresh.has(id))) : false;
   const freshDot = isFresh ? <circle cx={W - 1} cy={H - 1} r={4.5} className="rg-fresh" /> : null;
   const at = `translate(${it.x},${it.y})`;
+  /** An agent set apart from its research (its questions and requests go elsewhere): a small round mark at its top left. */
+  const apart = (n: ResearchNode) =>
+    n.asks && n.asks !== asksTo(doc) ? (
+      <g transform="translate(3,3)" className={`rg-asks to-${n.asks}`} data-testid="research-asks">
+        <title>{n.asks === 'user' ? t('Its questions and requests come to you') : t('Its questions and requests go to the lead')}</title>
+        <circle r={9} />
+        <svg x={-6} y={-6} width={12} height={12} viewBox="0 0 24 24">
+          <path d={iconPath('approve')} />
+        </svg>
+      </g>
+    ) : null;
   const badge = (n: number) =>
     n ? (
       <g transform={`translate(${W - 6},-6)`} className="rg-badge">
@@ -728,6 +756,7 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
           </text>
         )}
         {badge(waiting(n.taskId))}
+        {apart(n)}
         {freshDot}
       </g>
     );
@@ -791,6 +820,7 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
         </text>
       )}
       {badge(waiting(n.taskId))}
+      {apart(n)}
       {freshDot}
     </g>
   );

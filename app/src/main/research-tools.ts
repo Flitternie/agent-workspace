@@ -178,10 +178,15 @@ export function roleInstructions(doc: ResearchDoc, role: 'lead' | 'aspect' | 'ex
     zh ? '## 你在研究里的角色（由 Agent Workspace 提供）' : '## Your place in a research (provided by Agent Workspace)',
     who,
     role === 'experiment' ? '' : rules(role, lang),
-    role === 'lead' && doc.policy?.approvals === 'lead'
+    role === 'lead' && (doc.policy?.approvals ?? 'lead') === 'lead'
       ? zh
         ? '这个研究里各 agent 的权限请求由你决定（会以「【权限请求 …】」发给你）：在研究范围内、可恢复的操作用 research_approve 批准；不合理的拒绝并说明理由；有风险、不可逆、超出研究范围或要花钱的交给用户（ask_user）。尽快处理，对方在等。'
         : 'You decide this research’s agents’ permission requests (they reach you as "[Permission request …]"): allow what is within the research and can be undone, with research_approve; deny what makes no sense, saying why; pass to the user (ask_user) what is risky, irreversible, outside the research or spends money. Decide promptly: the agent waits.'
+      : '',
+    role === 'lead'
+      ? zh
+        ? '这个研究里各 agent 的提问会先交给你（以「【提问 …】」发给你）：能答就用 research_tell 回复那个 agent；需要用户来定的，用 research_approve（decision ask_user）交给用户。用户只和你沟通，尽快处理，对方在等。'
+        : 'Questions this research’s agents ask come to you first (as "[Question …]"): answer them with research_tell to that agent, or pass the ones that are the user’s to decide to the user with research_approve (decision ask_user). The user talks to you; deal with them promptly, the agent waits.'
       : '',
     memoryIn(notes, lang),
     replyIn(lang),
@@ -583,7 +588,7 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
     },
     {
       name: 'research_approve',
-      description: 'Decides a permission request one of the research’s agents made, when the research leaves them to you (they reach you as "[Permission request <id>]"): allow, deny (say why: the agent is told, so it can do otherwise), or ask_user when it is not yours to decide (risky, irreversible, outside the research, spending money). Decide promptly: the agent waits, and an undecided request goes to the user after a while.',
+      description: 'Decides a permission request one of the research’s agents made, when the research leaves them to you (they reach you as "[Permission request <id>]"): allow, deny (say why: the agent is told, so it can do otherwise), or ask_user when it is not yours to decide (risky, irreversible, outside the research, spending money). A question an agent asks reaches you as "[Question <id>]": answer it with research_tell to that agent, or pass it to the user here with ask_user. Act promptly: the agent waits, and what you leave goes to the user after a while.',
       schema: z.object({ request: z.string().describe('The id in the request.'), decision: z.enum(['allow', 'deny', 'ask_user']), note: z.string().max(1000).optional() }),
       run: async (a) => {
         if (caller.kind !== 'agent') throw new Error('Permission requests are decided by a research’s lead.');

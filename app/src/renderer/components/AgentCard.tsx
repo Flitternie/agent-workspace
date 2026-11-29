@@ -245,7 +245,7 @@ function stepText(a: TranscriptItem): string {
   if (a.role === 'plan') return `${t('Proposed a plan')}: ${first}`;
   if (a.role === 'user') {
     const images = a.images?.length ? (a.images.length === 1 ? t('[image]') : t('[{n} images]', { n: a.images.length })) : '';
-    return `${a.via === 'main' ? t('Main agent') : t('You')}${a.via === 'voice' ? ` (${t('voice')})` : ''}: ${[images, first].filter(Boolean).join(' ')}`;
+    return `${a.via === 'main' ? t('Main agent') : a.via === 'agent' ? t('Another agent') : t('You')}${a.via === 'voice' ? ` (${t('voice')})` : ''}: ${[images, first].filter(Boolean).join(' ')}`;
   }
   return first;
 }
