@@ -32,4 +32,25 @@ describe('local speech-to-text post-processing', () => {
     expect(w.sampleRate).toBe(24000);
     expect([...w.samples.slice(0, 2)]).toEqual([0.5, -1]);
   });
+
+  it('rejects malformed WAV headers with 0 channels or truncated fmt chunk', () => {
+    const zeroCh = Buffer.alloc(44);
+    zeroCh.write('RIFF', 0);
+    zeroCh.write('WAVE', 8);
+    zeroCh.write('fmt ', 12);
+    zeroCh.writeUInt32LE(16, 16);
+    zeroCh.writeUInt16LE(1, 20);
+    zeroCh.writeUInt16LE(0, 22); // 0 channels
+    zeroCh.writeUInt32LE(16000, 24);
+    zeroCh.writeUInt16LE(16, 34);
+    zeroCh.write('data', 36);
+    expect(() => parseWav(new Uint8Array(zeroCh))).toThrow(/Unsupported WAV format/);
+
+    const trunc = Buffer.alloc(20);
+    trunc.write('RIFF', 0);
+    trunc.write('WAVE', 8);
+    trunc.write('fmt ', 12);
+    trunc.writeUInt32LE(16, 16);
+    expect(() => parseWav(new Uint8Array(trunc))).toThrow(/Truncated WAV fmt chunk/);
+  });
 });

@@ -6,7 +6,9 @@ import { shq, sshError, sshRun, sshSpawn } from '../util/ssh';
 // reads that host's saved transcripts through a read-only SessionStore over SSH so its
 // own parsing (titles, history) applies unchanged.
 
-const SAFE_KEY = /^[A-Za-z0-9._-]{1,255}$/;
+const SAFE_SEGMENT = /^[A-Za-z0-9._-]{1,255}$/;
+const isSafeSegment = (s: string) => SAFE_SEGMENT.test(s) && s !== '.' && s !== '..';
+const isSafeSubpath = (p: string) => p.length > 0 && p.length <= 255 && p.split('/').every(isSafeSegment);
 
 const parseLines = (text: string): SessionStoreEntry[] =>
   text
@@ -27,7 +29,7 @@ export function remoteSessionStore(host: string): SessionStore {
       /* never used for writing: the remote CLI writes its own transcripts */
     },
     async load(key) {
-      if (!SAFE_KEY.test(key.projectKey) || !SAFE_KEY.test(key.sessionId) || (key.subpath && !/^[A-Za-z0-9._/-]{1,255}$/.test(key.subpath))) return null;
+      if (!isSafeSegment(key.projectKey) || !isSafeSegment(key.sessionId) || (key.subpath && !isSafeSubpath(key.subpath))) return null;
       const file = `~/.claude/projects/${shq(key.projectKey)}/${key.subpath ? `${shq(key.sessionId)}/${shq(key.subpath)}` : shq(key.sessionId)}.jsonl`;
       const r = await sshRun(host, `cat ${file} 2>/dev/null || exit 3`, 120_000);
       if (r.code === 3) return null;
@@ -67,7 +69,7 @@ export async function scanRemoteSessions(host: string, limit: number): Promise<R
   for (const block of r.stdout.split('\n__AMW_FILE__ ').slice(1)) {
     const [head, ...lines] = block.split('\n');
     const m = /^(\d+)\s+\.\/([^/]+)\/([^/]+)\.jsonl$/.exec(head.trim());
-    if (!m || !SAFE_KEY.test(m[2]) || !SAFE_KEY.test(m[3])) continue;
+    if (!m || !isSafeSegment(m[2]) || !isSafeSegment(m[3])) continue;
     out.push({ mtime: Number(m[1]) * 1000, projectKey: m[2], sessionId: m[3], entries: parseLines(lines.join('\n')) });
   }
   return out;

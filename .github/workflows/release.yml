@@ -1,8 +1,8 @@
 # Builds installers on GitHub's runners and publishes them as a GitHub release.
 # - Bump "version" in app/package.json on main (e.g. `npm version minor --no-git-tag-version`
-#   in app/): this tags the commit v<version>, builds the macOS DMG and the Windows installer,
-#   and publishes the release once both are attached. Pushes that keep the version only run
-#   nothing here.
+#   in app/): runs typecheck and unit tests on both macOS and Windows first, then tags the
+#   commit v<version>, builds the macOS DMG and the Windows installer, and publishes the
+#   release once both are attached. Pushes that keep the version do nothing here.
 # - Pushing a tag like v0.6.0 by hand does the same for that tag.
 # - Run it by hand (Actions → Release → Run workflow): builds only; download the files
 #   from the run's artifacts.
@@ -23,12 +23,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Decides what this run releases: a new version on main gets its tag here.
-  tag:
+  # Decides whether this run should release, without pushing a tag until tests pass.
+  plan:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.pick.outputs.tag }}
       publish: ${{ steps.pick.outputs.publish }}
+      create_tag: ${{ steps.pick.outputs.create_tag }}
       ref: ${{ steps.pick.outputs.ref }}
     steps:
       - uses: actions/checkout@v4
@@ -38,30 +39,84 @@ jobs:
           tag="v$version"
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             [[ "$GITHUB_REF_NAME" == "$tag" ]] || { echo "::error::Tag $GITHUB_REF_NAME does not match app/package.json version $version"; exit 1; }
-            echo "tag=$tag" "publish=true" "ref=$GITHUB_REF" | tr ' ' '\n' >> "$GITHUB_OUTPUT"
+            echo "tag=$tag" "publish=true" "create_tag=false" "ref=$GITHUB_REF" | tr ' ' '\n' >> "$GITHUB_OUTPUT"
           elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
             if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
               echo "$tag already exists; nothing to release."
               echo "publish=skip" >> "$GITHUB_OUTPUT"
             else
-              git tag "$tag" "$GITHUB_SHA"
-              git push origin "refs/tags/$tag"
-              echo "tag=$tag" "publish=true" "ref=refs/tags/$tag" | tr ' ' '\n' >> "$GITHUB_OUTPUT"
+              echo "tag=$tag" "publish=true" "create_tag=true" "ref=$GITHUB_SHA" | tr ' ' '\n' >> "$GITHUB_OUTPUT"
             fi
           else
-            echo "publish=false" "ref=$GITHUB_SHA" | tr ' ' '\n' >> "$GITHUB_OUTPUT"
+            echo "tag=$tag" "publish=false" "create_tag=false" "ref=$GITHUB_SHA" | tr ' ' '\n' >> "$GITHUB_OUTPUT"
           fi
+
+  # Verify typecheck and unit tests on every target OS before creating a tag or release.
+  verify:
+    needs: plan
+    if: needs.plan.outputs.publish != 'skip'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
+      - name: Typecheck and unit tests
+        run: npm run typecheck && npm test
+
+  # Only after both platforms pass verification: push the tag and create the draft release.
+  tag:
+    needs: [plan, verify]
+    if: needs.plan.outputs.publish != 'skip'
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.mark.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+      - id: mark
+        run: |
+          if [[ "${{ needs.plan.outputs.create_tag }}" == "true" ]]; then
+            git tag "$TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/$TAG"
+            echo "ref=refs/tags/$TAG" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=${{ needs.plan.outputs.ref }}" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
       # One draft for both platforms: left to each build, the two would race and create two.
       - name: Create the draft release
-        if: steps.pick.outputs.publish == 'true'
+        if: needs.plan.outputs.publish == 'true'
         run: gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "Agent Workspace $TAG" --notes ""
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.pick.outputs.tag }}
+          TAG: ${{ needs.plan.outputs.tag }}
 
   build:
-    needs: tag
-    if: needs.tag.outputs.publish != 'skip'
+    needs: [plan, tag]
+    if: needs.plan.outputs.publish != 'skip'
     strategy:
       fail-fast: false
       matrix:
@@ -91,13 +146,9 @@ jobs:
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
 
-      - name: Typecheck and unit tests
-        if: runner.os == 'macOS'
-        run: npm run typecheck && npm test
-
       # Uploads go to a draft release for the tag; it is published below once every platform is in.
       - name: Build installer
-        run: bash scripts/dist.sh ${{ matrix.target }} --publish ${{ needs.tag.outputs.publish == 'true' && 'always' || 'never' }}
+        run: bash scripts/dist.sh ${{ matrix.target }} --publish ${{ needs.plan.outputs.publish == 'true' && 'always' || 'never' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -110,8 +161,8 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [tag, build]
-    if: needs.tag.outputs.publish == 'true'
+    needs: [plan, build]
+    if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Publish the release
@@ -120,4 +171,4 @@ jobs:
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest --title "Agent Workspace $TAG" --notes "$notes"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.tag.outputs.tag }}
+          TAG: ${{ needs.plan.outputs.tag }}

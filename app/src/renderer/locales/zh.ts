@@ -553,4 +553,9 @@ export const zh: Record<string, string> = {
   'Allow scripts': '允许脚本',
   'Runs the page’s own scripts, still isolated from the app and the network.': '运行页面自带的脚本，仍与应用和网络隔离。',
   'Not an image': '不是图片',
+
+  // Error boundary
+  'Something went wrong while rendering.': '界面渲染时出现了错误。',
+  'Could not render this section: {error}': '该区域无法渲染：{error}',
+  Reload: '重新加载',
 };

@@ -2,7 +2,7 @@
 // Codex and their existing login; makes a few tiny model calls in a throwaway repo.
 //   node out/smoke/providers.cjs [claude|codex|all]
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ClaudeAdapter } from '../main/providers/claude';
@@ -67,36 +67,47 @@ async function scenario(adapter: ProviderAdapter): Promise<void> {
   console.log('2) approval request is surfaced and a denial is honoured');
   // Network + a write outside the workspace root need approval under both providers' default policies.
   const outside = join(cwd, '..', `outside-${Date.now()}.html`);
-  await session.send(
-    `Use your shell tool to run exactly: curl -s https://example.com -o ${outside} . If the sandbox blocks it, request escalated permissions to run it. If that is denied, reply DENIED and do not retry.`,
-  );
-  const ask = await Promise.race([rec.wait('approvalRequested'), rec.wait('turnCompleted').then(() => null)]);
-  if (ask) {
-    console.log('   approval:', ask.headline, ask.options.map((o) => o.id));
-    await session.respond(ask.requestId, { decision: ask.options.find((o) => /deny|decline/.test(o.id))?.id ?? 'deny' });
-    const t2 = await rec.wait('turnCompleted');
-    console.log('   after deny final:', t2.finalText?.slice(0, 200));
-  } else {
-    console.log('   !! turn completed without an approval request (provider policy auto-allowed or refused)');
+  try {
+    await session.send(
+      `Use your shell tool to run exactly: curl -s https://example.com -o ${outside} . If the sandbox blocks it, request escalated permissions to run it. If that is denied, reply DENIED and do not retry.`,
+    );
+    const ask = await Promise.race([rec.wait('approvalRequested'), rec.wait('turnCompleted').then(() => null)]);
+    if (ask) {
+      console.log('   approval:', ask.headline, ask.options.map((o) => o.id));
+      await session.respond(ask.requestId, { decision: ask.options.find((o) => /deny|decline/.test(o.id))?.id ?? 'deny' });
+      const t2 = await rec.wait('turnCompleted');
+      console.log('   after deny final:', t2.finalText?.slice(0, 200));
+    } else {
+      console.log('   !! turn completed without an approval request (provider policy auto-allowed or refused)');
+    }
+    const breached = existsSync(outside);
+    console.log('   file exists after deny?', breached, breached ? '!! NOT HONOURED' : 'OK');
+    if (breached) process.exitCode = 1;
+
+    await session.close();
+    await new Promise((r) => setTimeout(r, 1500));
+
+    console.log('3) resume with prior context');
+    const rec2 = new Recorder();
+    session = adapter.createSession({ cwd, title: 'smoke', resumeNativeSessionId: id }, rec2.push);
+    await session.start();
+    const replayed = rec2.events.filter((e) => e.type === 'transcriptItem' && e.history).length;
+    console.log('   replayed history items:', replayed, 'native id now', session.nativeSessionId());
+    await session.send('What was the codeword I asked you to remember? Reply with only the codeword.');
+    const t3 = await rec2.wait('turnCompleted');
+    const resumedOk = /PINEAPPLE-42/.test(t3.finalText ?? '');
+    console.log('   final:', t3.finalText, resumedOk ? 'RESUME OK' : 'RESUME FAILED');
+    if (!resumedOk) process.exitCode = 1;
+
+    const found = await adapter.discoverSessions({ cwd });
+    const discovered = found.some((s) => s.nativeSessionId === id);
+    console.log('4) discovered sessions for cwd:', found.length, discovered ? '(includes ours)' : '(ours missing)');
+    if (!discovered) process.exitCode = 1;
+    await session.close();
+  } finally {
+    rmSync(outside, { force: true });
+    rmSync(cwd, { recursive: true, force: true });
   }
-  console.log('   file exists after deny?', existsSync(outside), existsSync(outside) ? '!! NOT HONOURED' : 'OK');
-
-  await session.close();
-  await new Promise((r) => setTimeout(r, 1500));
-
-  console.log('3) resume with prior context');
-  const rec2 = new Recorder();
-  session = adapter.createSession({ cwd, title: 'smoke', resumeNativeSessionId: id }, rec2.push);
-  await session.start();
-  const replayed = rec2.events.filter((e) => e.type === 'transcriptItem' && e.history).length;
-  console.log('   replayed history items:', replayed, 'native id now', session.nativeSessionId());
-  await session.send('What was the codeword I asked you to remember? Reply with only the codeword.');
-  const t3 = await rec2.wait('turnCompleted');
-  console.log('   final:', t3.finalText, /PINEAPPLE-42/.test(t3.finalText ?? '') ? 'RESUME OK' : 'RESUME FAILED');
-
-  const found = await adapter.discoverSessions({ cwd });
-  console.log('4) discovered sessions for cwd:', found.length, found.some((s) => s.nativeSessionId === id) ? '(includes ours)' : '(ours missing)');
-  await session.close();
 }
 
 (async () => {

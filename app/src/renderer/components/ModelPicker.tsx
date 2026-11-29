@@ -31,13 +31,17 @@ export function ModelPicker({ task }: { task: Task }) {
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     if (!open) return;
+    let cancelled = false;
     if (!models)
       call('task:models', { taskId: task.taskId }).then(
         (list) => {
+          if (cancelled) return;
           for (const o of list) if (!o.isDefault) for (const id of [o.id, o.resolves]) if (id) known.set(id, o.label);
           setModels(list);
         },
-        (e) => setError(errorText(e)),
+        (e) => {
+          if (!cancelled) setError(errorText(e));
+        },
       );
     const away = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
     // Esc closes just this (before the app's Esc, which leaves the agent view).
@@ -49,10 +53,11 @@ export function ModelPicker({ task }: { task: Task }) {
     window.addEventListener('mousedown', away);
     window.addEventListener('keydown', esc, true);
     return () => {
+      cancelled = true;
       window.removeEventListener('mousedown', away);
       window.removeEventListener('keydown', esc, true);
     };
-  }, [open]);
+  }, [open, task.taskId, models]);
   useEffect(() => setModels(null), [task.provider, task.host]);
 
   const current = task.activeModel ?? task.model;

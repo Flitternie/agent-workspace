@@ -65,8 +65,13 @@ export function remarkFilePaths() {
     const next: Node[] = [];
     for (const child of node.children) {
       if (child.type === 'link') {
-        const target = fileTarget(child.url ?? '');
-        if (target) child.url = FILE_SCHEME + encodeURIComponent(target);
+        const raw = child.url ?? '';
+        // Raw Markdown cannot forge our internal FILE_SCHEME directly.
+        if (raw.toLowerCase().startsWith(FILE_SCHEME)) child.url = '';
+        else {
+          const target = fileTarget(raw);
+          if (target) child.url = FILE_SCHEME + encodeURIComponent(target);
+        }
         walk(child, true);
         next.push(child);
       } else if (!inLink && child.type === 'inlineCode' && child.value) {

@@ -133,7 +133,8 @@ export function VoiceDock({
         if (target.kind === 'coordinator') setShowLog(true);
         setActiveId((a) => (a === entry.id ? null : a));
       } catch (e) {
-        patch(entry.id, { phase: 'review', error: errorText(e) });
+        const msg = errorText(e);
+        setEntries((list) => list.map((x) => (x.id === entry.id ? { ...x, phase: x.decision ? 'review' : 'error', error: msg } : x)));
       }
     },
     [onDispatched, patch],
@@ -171,11 +172,13 @@ export function VoiceDock({
         }
         // The agent in view or selected on the Overview is who you are talking to: a message
         // that names nobody else goes to it directly. A sensitive command still asks first.
-        const toContext = d.kind === 'existing' && d.context === true && d.taskId === focusRef.current && !/sensitive command/.test(d.reason);
+        const isSensitive = d.kind === 'existing' && (d.sensitive === true || /sensitive command/.test(d.reason));
+        const toContext = d.kind === 'existing' && d.context === true && d.taskId === focusRef.current && !isSensitive;
+        const isStatus = d.kind === 'coordinator' && (d.intent === 'status' || d.reason === 'workspace status question');
         const auto =
           (entry.source === 'voice' || toContext) &&
           (!snapRef.current.settings.alwaysConfirmVoice || entry.source === 'typed') &&
-          ((d.kind === 'existing' && (d.confidence === 'high' || toContext)) || (d.kind === 'coordinator' && d.reason === 'workspace status question'));
+          ((d.kind === 'existing' && ((d.confidence === 'high' && !isSensitive) || toContext)) || isStatus);
         if (auto) await dispatch(entry, d.kind === 'existing' ? { kind: 'existing', taskId: d.taskId } : { kind: 'coordinator' });
         else setActiveId(entry.id);
       } catch (e) {
@@ -215,14 +218,14 @@ export function VoiceDock({
       }
       const entry: Entry = { id: d.id, source: 'voice', text: rest, phase: 'sending', at: d.at };
       patch(d.id, { text: said, holdUntil: undefined });
-      queue.current = queue.current.then(() => dispatch(entry, { kind: 'existing', taskId: d.stoppedTaskId! }));
+      queue.current = queue.current.then(() => dispatch(entry, { kind: 'existing', taskId: d.stoppedTaskId! })).catch(() => {});
       return;
     }
     // "Stop, …" without a known agent yet: route the rest, and stop whoever gets it.
     const entry: Entry = { id: d.id, source: 'voice', text: stop && rest ? rest : said, phase: 'routing', at: d.at, interrupt: stop || undefined };
     patch(d.id, { text: said, phase: 'routing', holdUntil: undefined });
     // Route in the order things were said.
-    queue.current = queue.current.then(() => route(entry));
+    queue.current = queue.current.then(() => route(entry)).catch(() => {});
   }, [dispatch, patch, route]);
 
   /**
@@ -362,24 +365,35 @@ export function VoiceDock({
       }
       setMic('listening');
     } catch {
+      listener.current?.stop(false);
       wantMic.current = false;
       setMic('denied');
     }
   }, [onSpeechStart, onSilence, onUtterance, stt]);
 
   /** Muting, or letting go of push to talk, means "I'm done talking": what was said is sent once transcribed. */
-  const stopMic = useCallback(() => {
-    wantMic.current = false;
-    // Speech still in progress is kept, not cut off.
-    listener.current?.stop(true);
-    speaking.current = false;
-    setMic('off');
-    setLevel(0);
-    if (draft.current) {
-      draft.current.closed = true;
-      scheduleCommit();
-    }
-  }, [scheduleCommit]);
+  const stopMic = useCallback(
+    (flush = true) => {
+      wantMic.current = false;
+      // Speech still in progress is kept unless cancelled.
+      listener.current?.stop(flush);
+      speaking.current = false;
+      setMic('off');
+      setLevel(0);
+      if (draft.current) {
+        if (flush) {
+          draft.current.closed = true;
+          scheduleCommit();
+        } else {
+          const id = draft.current.id;
+          clearTimeout(draft.current.timer);
+          draft.current = null;
+          setEntries((list) => list.filter((x) => x.id !== id));
+        }
+      }
+    },
+    [scheduleCommit],
+  );
 
   const live = mic === 'listening' || mic === 'speaking';
   const toggleMic = useCallback(() => (wantMic.current ? stopMic() : void startMic()), [startMic, stopMic]);
@@ -391,7 +405,17 @@ export function VoiceDock({
     autoStarted.current = true;
     void startMic();
   }, [mode, snapshot.voice.autoListen, startMic]);
-  useEffect(() => () => listener.current?.stop(), []);
+  useEffect(
+    () => () => {
+      listener.current?.stop(false);
+      if (draft.current) {
+        clearTimeout(draft.current.timer);
+        draft.current = null;
+      }
+      clearTimeout(flash.current);
+    },
+    [],
+  );
 
   // The microphone shortcut: mute / unmute, or push to talk (see voice/shortcut.ts).
   const gesture = useRef(new PressGesture());
@@ -399,9 +423,9 @@ export function VoiceDock({
   useEffect(() => {
     const act = (a: PressAction) => {
       if (a === 'start') void startMic();
-      else if (a === 'stop') stopMic();
+      else if (a === 'stop') stopMic(true);
       else if (a === 'cancel') {
-        stopMic();
+        stopMic(false);
         clearTimeout(flash.current);
         setHint(tr('Hold {keys} while you talk', { keys: shortcutLabel(shortcut) }));
         flash.current = setTimeout(() => setHint(''), 2500);
@@ -452,15 +476,17 @@ export function VoiceDock({
       else if (active?.decision?.kind === 'coordinator') void dispatch(active, { kind: 'coordinator' });
       return;
     }
+    if (u.startsWith('!') && !u.slice(1).trim()) return;
     const entry: Entry = { id: nextId++, source: 'typed', text: u, phase: 'routing', at: new Date().toISOString(), interrupt: interrupt || undefined };
     addEntry(entry);
     setText('');
     // `!command`: runs in the open agent's folder, never routed.
     if (u.startsWith('!')) {
+      const cmd = u.slice(1).trim();
       const target = focusedTaskId ? taskById(focusedTaskId) : undefined;
       if (!target || target.taskId === snapshot.main?.taskId) patch(entry.id, { phase: 'error', error: tr('Open an agent to run a command in its folder.') });
       else
-        void call('task:shell', { taskId: target.taskId, command: u.slice(1).trim() })
+        void call('task:shell', { taskId: target.taskId, command: cmd })
           .then((r) => patch(entry.id, r.ok ? { phase: 'sent', outcome: tr('Ran in {alias}’s folder', { alias: displayName(target) }), taskId: target.taskId } : { phase: 'error', error: r.error }))
           .catch((e) => patch(entry.id, { phase: 'error', error: errorText(e) }));
       return;

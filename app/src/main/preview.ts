@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, realpathSync, statSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -23,7 +24,7 @@ const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg
 
 const MARK = '__AMW_FILE__';
 
-type PathApi = Pick<typeof path.posix, 'resolve' | 'relative' | 'isAbsolute' | 'sep'>;
+type PathApi = Pick<typeof path.posix, 'resolve' | 'relative' | 'isAbsolute' | 'sep' | 'dirname'>;
 
 /** `requested` as an absolute, normalized path (relative ones are taken from `cwd`). */
 export function resolveRequested(cwd: string, requested: string, p: PathApi = path, home = homedir()): string {
@@ -69,12 +70,36 @@ export const OUTSIDE = 'This file is outside the agent’s folder and project.';
 
 /** Credentials and keys: never previewed, confirmed or not. */
 export function isPrivate(file: string, home: string, p: PathApi = path): boolean {
-  const rel = isInside(file, home, p) ? p.relative(home, file).split(p.sep) : [];
-  const dirs = ['.ssh', '.gnupg', '.aws', '.kube', '.docker', '.password-store', '.azure', 'Library'];
+  const ci = p !== path.posix && process.platform !== 'linux';
+  const norm = (s: string) => (ci ? s.toLowerCase() : s);
+  const rel = isInside(norm(file), norm(home), p)
+    ? p
+        .relative(norm(home), norm(file))
+        .split(p.sep)
+        .map((s) => s.toLowerCase())
+    : [];
+  const dirs = ['.ssh', '.gnupg', '.aws', '.kube', '.docker', '.password-store', '.azure', 'library', 'appdata'];
   if (rel.length && dirs.includes(rel[0])) return true;
   if (rel[0] === '.config' && ['gh', 'gcloud', 'op'].includes(rel[1] ?? '')) return true;
+  if (rel[0] === '.claude.json') return true;
+  if (rel[0] === '.codex' && /^(auth|config)\.(json|toml)$/i.test(rel[1] ?? '')) return true;
   const name = file.split(/[\\/]/).pop() ?? '';
-  return /^(auth|credentials|\.credentials|token|tokens|secrets?)\.(json|ya?ml|toml|txt)$/i.test(name) || /^\.netrc$/.test(name);
+  return (
+    /^(auth|credentials|\.credentials|application_default_credentials|token|tokens|secrets?)\.(json|ya?ml|toml|txt)$/i.test(name) ||
+    /^\.(netrc|npmrc|pypirc|git-credentials)$/i.test(name) ||
+    /^\.env(\..+)?$/i.test(name) ||
+    /\.(pem|key|p12|pfx)$/i.test(name) ||
+    /^id_(rsa|ed25519|ecdsa|dsa)$/i.test(name)
+  );
+}
+
+/** A symlink inside a project root may point to a repo on another disk, never to `/`, `~`, an ancestor, or a private folder. */
+function isSafeLinkedRoot(target: string, realRoot: string, home: string, p: PathApi): boolean {
+  if (!target || p.dirname(target) === target) return false;
+  if (isInside(home, target, p)) return false;
+  if (isInside(realRoot, target, p)) return false;
+  if (isPrivate(target, home, p)) return false;
+  return true;
 }
 
 export function checkContained(target: string, roots: string[], p: PathApi = path, opts: { allowOutside?: boolean; home?: string } = {}): void {
@@ -97,10 +122,19 @@ const SKIP_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__
 
 /** `rel` (e.g. "slides/a.html") somewhere below `root`, following symlinks, a few levels deep. */
 function searchLocal(root: string, rel: string, depth = 6): string | undefined {
-  const parts = rel.split('/').filter((x) => x && x !== '.');
+  const parts = rel.split(/[\\/]/).filter((x) => x && x !== '.');
+  if (!parts.length || parts.some((x) => x === '..')) return undefined;
   let seen = 0;
+  const visited = new Set<string>();
   const walk = (dir: string, d: number): string | undefined => {
     if (d > depth || ++seen > 20_000) return undefined;
+    try {
+      const realDir = realpathSync(dir);
+      if (visited.has(realDir)) return undefined;
+      visited.add(realDir);
+    } catch {
+      return undefined;
+    }
     const direct = path.join(dir, ...parts);
     if (existsSync(direct) && statSync(direct).isFile()) return direct;
     let entries: string[] = [];
@@ -125,16 +159,20 @@ function searchLocal(root: string, rel: string, depth = 6): string | undefined {
   return walk(root, 0);
 }
 
-/** The agent's roots, plus the folders symlinked directly inside them (a repo linked into ~/projects). */
-function realRootsLocal(roots: string[]): string[] {
+/** The agent's roots, plus safe folders symlinked directly inside them (a repo linked into ~/projects). */
+function realRootsLocal(roots: string[], home = homedir()): string[] {
   const out = new Set<string>();
   for (const r of roots) {
     try {
-      out.add(realpathSync(r));
+      const realRoot = realpathSync(r);
+      out.add(realRoot);
       for (const e of readdirSync(r)) {
         const full = path.join(r, e);
         try {
-          if (statSync(full).isDirectory() && realpathSync(full) !== path.join(realpathSync(r), e)) out.add(realpathSync(full));
+          if (statSync(full).isDirectory()) {
+            const target = realpathSync(full);
+            if (target !== path.join(realRoot, e) && isSafeLinkedRoot(target, realRoot, home, path)) out.add(target);
+          }
         } catch {
           /* broken link */
         }
@@ -184,7 +222,7 @@ export function localPath(requested: string, where: PreviewWhere, home = homedir
   const found = findLocal(requested, where, home);
   if (!found) throw new Error(`File not found: ${requested}`);
   const real = realpathSync(found);
-  checkContained(real, realRootsLocal(where.roots), path, { allowOutside: where.allowOutside, home });
+  checkContained(real, realRootsLocal(where.roots, home), path, { allowOutside: where.allowOutside, home });
   return real;
 }
 
@@ -197,48 +235,69 @@ export function readLocal(requested: string, where: PreviewWhere): FilePreview {
   return toPreview(file, kind, readFileSync(file));
 }
 
+/** Escapes glob metacharacters in `find -path` patterns. */
+const escapeFindGlob = (s: string) => s.replace(/([\\*?[\]])/g, '\\$1');
+
 /**
  * The same on an SSH host, in one round trip: the shell there finds the file (bases, own
  * folder, then a search below the roots), and prints its real path, the real roots
  * (with the folders symlinked inside them) and the home folder; the check runs here.
  */
-export function remoteFindScript(requested: string, where: PreviewWhere): string {
+export function remoteFindScript(requested: string, where: PreviewWhere, mark = MARK): string {
   const q = shq;
   const lines = [`req=${q(requested)}`, 'cand=""'];
   if (requested.startsWith('/')) lines.push('[ -f "$req" ] && cand="$req"');
   else if (requested.startsWith('~/')) lines.push(`[ -f "$HOME"/${q(requested.slice(2))} ] && cand="$HOME"/${q(requested.slice(2))}`);
   else {
     for (const b of [...where.bases, where.cwd]) lines.push(`[ -z "$cand" ] && [ -f ${q(b)}/"$req" ] && cand=${q(b)}/"$req"`);
-    const prune = [...SKIP_DIRS].map((d) => `-name ${q(d)}`).join(' -o ');
-    for (const r of where.roots) lines.push(`[ -z "$cand" ] && cand=$(find -L ${q(r)} -maxdepth 6 \\( ${prune} \\) -prune -o -type f -path "*/$req" -print 2>/dev/null | head -n 1)`);
+    if (!requested.split('/').includes('..')) {
+      const prune = [...SKIP_DIRS].map((d) => `-name ${q(d)}`).join(' -o ');
+      const pat = q(`*/${escapeFindGlob(requested)}`);
+      for (const r of where.roots) lines.push(`[ -z "$cand" ] && cand=$(find -L ${q(r)} -maxdepth 6 \\( ${prune} \\) -prune -o -type f -path ${pat} -print 2>/dev/null | head -n 1)`);
+    }
   }
-  lines.push(`printf '${MARK}FILE %s\\n' "$( [ -n "$cand" ] && realpath "$cand" 2>/dev/null)"`);
-  lines.push(`printf '${MARK}HOME %s\\n' "$HOME"`);
-  for (const r of where.roots) lines.push(`printf '${MARK}ROOT %s\\n' "$(realpath ${q(r)} 2>/dev/null)"; for l in ${q(r)}/*; do [ -L "$l" ] && [ -d "$l" ] && printf '${MARK}ROOT %s\\n' "$(realpath "$l")"; done`);
+  lines.push(`printf '${mark}FILE %s\\n' "$( [ -n "$cand" ] && realpath "$cand" 2>/dev/null)"`);
+  lines.push(`printf '${mark}HOME %s\\n' "$HOME"`);
+  for (const r of where.roots)
+    lines.push(
+      `rr=$(realpath ${q(r)} 2>/dev/null); printf '${mark}ROOT %s\\n' "$rr"; for l in ${q(r)}/*; do [ -L "$l" ] && [ -d "$l" ] && printf '${mark}LINK %s\\t%s\\n' "$rr" "$(realpath "$l" 2>/dev/null)"; done`,
+    );
   return lines.join('\n');
 }
 
-export function parseRemoteFind(stdout: string): { file: string; home: string; roots: string[] } {
-  const get = (k: string) => stdout.split('\n').filter((l) => l.startsWith(`${MARK}${k} `)).map((l) => l.slice(MARK.length + k.length + 1).trim());
-  return { file: get('FILE')[0] ?? '', home: get('HOME')[0] ?? '', roots: get('ROOT').filter(Boolean) };
+export function parseRemoteFind(stdout: string, mark = MARK): { file: string; home: string; roots: string[] } {
+  const get = (k: string) => stdout.split('\n').filter((l) => l.startsWith(`${mark}${k} `)).map((l) => l.slice(mark.length + k.length + 1).trim());
+  const home = get('HOME')[0] ?? '';
+  const safeHome = home || '/nonexistent';
+  const baseRoots = get('ROOT').filter(Boolean);
+  const out = new Set<string>(baseRoots);
+  for (const pair of get('LINK')) {
+    const tab = pair.indexOf('\t');
+    if (tab <= 0) continue;
+    const realRoot = pair.slice(0, tab);
+    const target = pair.slice(tab + 1);
+    if (isSafeLinkedRoot(target, realRoot, safeHome, path.posix)) out.add(target);
+  }
+  return { file: get('FILE')[0] ?? '', home, roots: [...out] };
 }
 
 export async function readRemote(host: string, requested: string, where: PreviewWhere): Promise<FilePreview> {
   kindOf(requested); // no round trip for a type we would refuse anyway
-  const r = await sshRun(host, `sh -c ${shq(remoteFindScript(requested, where))}`, 30_000);
-  if (r.code !== 0 && !r.stdout.includes(MARK)) throw new Error(sshError(host, r.stderr));
-  const { file, home, roots } = parseRemoteFind(r.stdout);
+  const mark = `__AMW_FILE_${randomBytes(8).toString('hex')}__`;
+  const r = await sshRun(host, `sh -c ${shq(remoteFindScript(requested, where, mark))}`, 30_000);
+  if (r.code !== 0 && !r.stdout.includes(mark)) throw new Error(sshError(host, r.stderr));
+  const { file, home, roots } = parseRemoteFind(r.stdout, mark);
   if (!file) throw new Error(`File not found: ${requested}`);
   checkContained(file, roots, path.posix, { allowOutside: where.allowOutside, home: home || '/nonexistent' });
   const kind = kindOf(file); // a symlink's target decides, as on this Mac
   const max = MAX_BYTES[kind];
   // Size first, so an oversized file is never sent; exit 3 marks "not a regular file".
-  const read = await sshRun(host, `f=${shq(file)}; [ -f "$f" ] || exit 3; n=$(wc -c < "$f" | tr -d ' '); printf '${MARK}%s\\n' "$n"; [ "$n" -le ${max} ] && base64 < "$f"`, 60_000);
+  const read = await sshRun(host, `f=${shq(file)}; [ -f "$f" ] || exit 3; n=$(wc -c < "$f" | tr -d ' '); printf '${mark}%s\\n' "$n"; [ "$n" -le ${max} ] && base64 < "$f"`, 60_000);
   if (read.code === 3) throw new Error(`Not a file: ${requested}`);
-  const out = read.stdout.slice(read.stdout.indexOf(MARK) + MARK.length);
+  const out = read.stdout.slice(read.stdout.indexOf(mark) + mark.length);
   const nl = out.indexOf('\n');
   const size = Number(out.slice(0, nl));
   if (size > max) throw tooLarge(kind, size);
-  if (read.code !== 0 || !read.stdout.includes(MARK)) throw new Error(sshError(host, read.stderr));
+  if (read.code !== 0 || !read.stdout.includes(mark)) throw new Error(sshError(host, read.stderr));
   return toPreview(file, kind, Buffer.from(out.slice(nl + 1).replace(/\s+/g, ''), 'base64'));
 }

@@ -1,7 +1,7 @@
 // Opt-in: drives the app with the user's real Claude Code and Codex (tiny prompts).
 //   AMW_E2E_REAL=1 npm run test:e2e
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
@@ -10,14 +10,17 @@ import { afterAll, describe, expect, it } from 'vitest';
 const enabled = process.env.AMW_E2E_REAL === '1';
 const appDir = resolve(__dirname, '../..');
 const shots = join(appDir, 'test-results');
-mkdirSync(shots, { recursive: true });
-const dataDir = mkdtempSync(join(tmpdir(), 'amw-real-'));
+let dataDir = '';
+const createdRepos: string[] = [];
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const electronPath = require('electron') as unknown as string;
 let app: ElectronApplication | undefined;
 
 function repo(): string {
-  const dir = mkdtempSync(join(join(appDir, '.cache'), 'real-repo-'));
+  const cacheDir = join(appDir, '.cache');
+  mkdirSync(cacheDir, { recursive: true });
+  const dir = mkdtempSync(join(cacheDir, 'real-repo-'));
+  createdRepos.push(dir);
   execFileSync('git', ['init', '-q'], { cwd: dir });
   writeFileSync(join(dir, 'README.md'), '# real e2e repo\n');
   execFileSync('git', ['add', '.'], { cwd: dir });
@@ -26,6 +29,8 @@ function repo(): string {
 }
 
 async function launch(): Promise<Page> {
+  mkdirSync(shots, { recursive: true });
+  if (!dataDir) dataDir = mkdtempSync(join(tmpdir(), 'amw-real-'));
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !['ELECTRON_RUN_AS_NODE', 'CLAUDECODE'].includes(k)) env[k] = v;
   app = await electron.launch({ executablePath: electronPath, args: [appDir], cwd: appDir, env: { ...env, AMW_MAIN_AGENT: 'off', AMW_DATA_DIR: dataDir, AMW_NO_AUTOLISTEN: '1' } });
@@ -40,6 +45,8 @@ const card = (page: Page, alias: string) => page.locator(`[data-testid="agent-ca
 
 afterAll(async () => {
   await app?.close().catch(() => {});
+  if (dataDir) rmSync(dataDir, { recursive: true, force: true });
+  for (const r of createdRepos) rmSync(r, { recursive: true, force: true });
 });
 
 describe.runIf(enabled)('real providers through the app', () => {

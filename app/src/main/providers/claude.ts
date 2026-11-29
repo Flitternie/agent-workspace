@@ -269,10 +269,14 @@ export class ClaudeAdapter implements ProviderAdapter {
           abortController,
         },
       });
-      for await (const m of q) {
-        if (m.type !== 'result') continue;
-        if (m.subtype !== 'success') throw new Error(`Claude Code could not answer (${m.subtype}).`);
-        answer = m.result;
+      try {
+        for await (const m of q) {
+          if (m.type !== 'result') continue;
+          if (m.subtype !== 'success') throw new Error(`Claude Code could not answer (${m.subtype}).`);
+          answer = m.result;
+        }
+      } finally {
+        q.close();
       }
       return answer.trim();
     } finally {
@@ -381,13 +385,16 @@ class ClaudeSession implements ProviderSession {
     const executable = findExecutable('claude') ?? (host ? process.execPath : null);
     if (!executable) throw new Error('Claude Code CLI not found on PATH.');
     if (host) await checkRemoteStart(host, this.args.cwd);
+    if (this.closed) return;
     const resumeId = this.args.resumeNativeSessionId;
     let resume = false;
     if (resumeId) {
       const info = await sdk.getSessionInfo(resumeId, { dir: this.args.cwd, ...this.store() });
+      if (this.closed) return;
       if (!info) throw new Error(`Claude session ${resumeId} was not found for ${this.args.cwd}${host ? ` on ${host}` : ''}.`);
       resume = true;
       await this.replayHistory(resumeId);
+      if (this.closed) return;
     }
     this.sessionId = resumeId ?? randomUUID();
     const env = childEnv();
@@ -545,7 +552,7 @@ class ClaudeSession implements ProviderSession {
   }
 
   private canUseTool: CanUseTool = async (tool, input, options) => {
-    if (options.signal.aborted) return { behavior: 'deny', message: 'Request cancelled.' };
+    if (this.closed || options.signal.aborted) return { behavior: 'deny', message: 'Request cancelled.' };
     const requestId = options.requestId || randomUUID();
     const isQuestion = tool === 'AskUserQuestion' && Array.isArray(input.questions);
     return new Promise<PermissionResult>((resolve) => {

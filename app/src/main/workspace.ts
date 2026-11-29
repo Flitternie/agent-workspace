@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { open as openFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, posix, resolve, sep } from 'node:path';
 import type { ModelOption,
@@ -43,7 +44,7 @@ import { run } from './util/exec';
 import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, unlockKeys, type SshHostEntry } from './util/ssh';
 
 /** Words that clearly approve (zh / en). */
-const APPROVAL = /(批准|允许|同意|可以|行|好的|确认|执行吧|跑吧|\b(yes|yep|allow|approve|approved|go ahead|ok|okay|sure|do it|confirm)\b)/i;
+const APPROVAL = /(批准|允许|同意|可以|行吧|没问题|好的|确认|执行吧|跑吧|(?:^|[\s，,。！!])行(?:$|[\s，,。！!吧啊的])|\b(yes|yep|allow|approve|approved|go ahead|ok|okay|sure|do it|confirm)\b)/i;
 
 /** "不行 / 别 / don't": never read as approval. */
 const NEGATION = /(不|别|没|勿|\b(no|not|don'?t|never|deny|stop)\b)/i;
@@ -111,6 +112,8 @@ export class Workspace {
   private retryPolicy: RetryPolicy;
   /** taskId → the try in progress or waiting (2 = first retry) of the last instruction, and its timer while waiting. */
   private retries = new Map<string, { attempt: number; timer?: NodeJS.Timeout }>();
+  /** Main-agent user message ids already consumed to approve a permission request (never replayed). */
+  private consumedApprovals = new Set<string>();
 
   constructor(private opts: WorkspaceOptions) {
     this.store = new JsonStore(opts.dataDir);
@@ -360,6 +363,10 @@ export class Workspace {
 
   async shutdown(): Promise<void> {
     // Detach first so close-time events are dropped; restart recovery then marks state honestly.
+    if (this.throttle) {
+      clearTimeout(this.throttle);
+      this.throttle = undefined;
+    }
     for (const r of this.retries.values()) clearTimeout(r.timer);
     this.retries.clear();
     const sessions = [...this.live.values()];
@@ -714,8 +721,12 @@ export class Workspace {
     }
     const d = this.store.data;
     d.tasks = d.tasks.filter((x) => x.taskId !== taskId);
+    d.sessions = d.sessions.filter((s) => s.taskId !== taskId && s.localId !== t.sessionLocalId);
     d.attention = d.attention.filter((a) => a.taskId !== taskId);
     d.memory = d.memory.filter((m) => !(m.scope === 'task' && m.scopeId === taskId));
+    this.store.deleteTranscript(taskId);
+    this.shellOutput.delete(taskId);
+    this.relabelTried.delete(taskId);
     this.coordinatorSay(note);
     this.changed();
     return note;
@@ -794,6 +805,7 @@ export class Workspace {
       await session.start();
     } catch (error) {
       this.live.delete(taskId);
+      await session.close().catch(() => {});
       const message = (error as Error).message;
       task.status = 'failed';
       task.lastError = message;
@@ -1120,8 +1132,14 @@ export class Workspace {
       task.suggestion = undefined;
       // Commands the user ran with `!` since the last message reach the agent with this one.
       const ran = this.shellOutput.get(taskId) ?? [];
-      const delivery = await live.session.send(ran.length ? `${ran.join('\n')}\n\n${text}` : text, opts);
-      this.shellOutput.delete(taskId);
+      if (ran.length) this.shellOutput.delete(taskId);
+      let delivery: Awaited<ReturnType<ProviderSession['send']>>;
+      try {
+        delivery = await live.session.send(ran.length ? `${ran.join('\n')}\n\n${text}` : text, opts);
+      } catch (err) {
+        if (ran.length) this.shellOutput.set(taskId, [...ran, ...(this.shellOutput.get(taskId) ?? [])].slice(-5));
+        throw err;
+      }
       if (delivery === 'turn' && item.delivery) this.upsertTranscript(taskId, { ...item, delivery: undefined });
       // A delivered reply answers this task's heuristic asks (not native approvals, which need their own decision),
       // and takes the place of retrying a failed turn.
@@ -1155,6 +1173,7 @@ export class Workspace {
   async runShell(taskId: string, command: string): Promise<{ ok: boolean; error?: string }> {
     const task = this.task(taskId);
     if (task === this.store.data.mainAgent) return { ok: false, error: 'Commands run in an agent’s folder; the main agent has none. Open an agent first.' };
+    if (task.host) this.requireHost(task.host);
     // Codex has its own `!`; connecting for it is needed anyway. Others need no session to run a command.
     if (task.provider === 'codex' || this.live.get(taskId)?.session.shell) {
       try {
@@ -1174,7 +1193,7 @@ export class Workspace {
     this.upsertTranscript(taskId, { id, taskId, role: 'tool', text: '', toolStatus: 'running', tool, createdAt: now() });
     this.changed();
     const r = task.host
-      ? await sshRun(task.host, `cd ${shq(task.cwd)} && { ${command}\n}`, SHELL_TIMEOUT_MS)
+      ? await sshRun(task.host, `cd ${shq(task.cwd)} && sh -c ${shq(command)}`, SHELL_TIMEOUT_MS)
       : process.platform === 'win32'
         ? await run('cmd.exe', ['/d', '/s', '/c', command], { cwd: task.cwd, timeoutMs: SHELL_TIMEOUT_MS })
         : await run(process.env.SHELL || '/bin/sh', ['-lc', command], { cwd: task.cwd, timeoutMs: SHELL_TIMEOUT_MS });
@@ -1799,13 +1818,62 @@ export class Workspace {
   async projectOverview(projectId: string): Promise<string> {
     const p = this.store.data.projects.find((x) => x.projectId === projectId);
     if (!p) return 'Unknown project.';
-    const [files, branch, status, log, readme] = await this.peek(p.host, p.rootPath, [
-      ['ls', '-1Ap'],
-      ['git', 'rev-parse', '--abbrev-ref', 'HEAD'],
-      ['git', 'status', '--porcelain'],
-      ['git', 'log', '-5', '--format=%h %s (%cr)'],
-      ['sh', '-c', 'for f in README.md readme.md README.rst README.txt README; do [ -f "$f" ] && head -c 1500 "$f" && break; done'],
-    ]).catch((e: Error) => [`Could not read the folder: ${e.message}`]);
+    let files = '';
+    let branch = '';
+    let status = '';
+    let log = '';
+    let readme = '';
+    if (p.host) {
+      [files = '', branch = '', status = '', log = '', readme = ''] = await this.peek(p.host, p.rootPath, [
+        ['ls', '-1Ap'],
+        ['git', 'rev-parse', '--abbrev-ref', 'HEAD'],
+        ['git', 'status', '--porcelain'],
+        ['git', 'log', '-5', '--format=%h %s (%cr)'],
+        ['sh', '-c', 'for f in README.md readme.md README.rst README.txt README; do [ -f "$f" ] && head -c 1500 "$f" && break; done'],
+      ]).catch((e: Error) => [`Could not read the folder: ${e.message}`]);
+    } else {
+      const readEntries = async () => {
+        const entries = await readdir(p.rootPath, { withFileTypes: true });
+        return entries
+          .map((e) => (e.isDirectory() ? `${e.name}/` : e.name))
+          .sort()
+          .join('\n');
+      };
+      const readReadme = async () => {
+        for (const name of ['README.md', 'readme.md', 'README.rst', 'README.txt', 'README']) {
+          const full = join(p.rootPath, name);
+          try {
+            const fh = await openFile(full, 'r');
+            try {
+              const buf = Buffer.alloc(1500);
+              const { bytesRead } = await fh.read(buf, 0, 1500, 0);
+              return buf.subarray(0, bytesRead).toString('utf8').trim();
+            } finally {
+              await fh.close();
+            }
+          } catch {
+            /* try next candidate */
+          }
+        }
+        return '';
+      };
+      try {
+        const [f, git, rm] = await Promise.all([
+          readEntries(),
+          this.peek(undefined, p.rootPath, [
+            ['git', 'rev-parse', '--abbrev-ref', 'HEAD'],
+            ['git', 'status', '--porcelain'],
+            ['git', 'log', '-5', '--format=%h %s (%cr)'],
+          ]),
+          readReadme(),
+        ]);
+        files = f;
+        [branch = '', status = '', log = ''] = git;
+        readme = rm;
+      } catch (e) {
+        files = `Could not read the folder: ${(e as Error).message}`;
+      }
+    }
     const top = files.split('\n').filter(Boolean);
     return [
       `${p.name} — ${p.host ? `${p.host}:` : ''}${p.rootPath}`,
@@ -1931,10 +1999,14 @@ export class Workspace {
   }
 
   /** The user's latest message to the main agent: the only source of a permission decision it may pass on. */
-  lastUserWordsToMain(): string {
+  private lastUserMessageToMain(): TranscriptItem | undefined {
     const main = this.store.data.mainAgent;
-    if (!main) return '';
-    return [...this.store.transcript(main.taskId)].reverse().find((i) => i.role === 'user' && i.via !== 'main')?.text ?? '';
+    if (!main) return undefined;
+    return [...this.store.transcript(main.taskId)].reverse().find((i) => i.role === 'user' && i.via !== 'main');
+  }
+
+  lastUserWordsToMain(): string {
+    return this.lastUserMessageToMain()?.text ?? '';
   }
 
   async answerFromMain(attentionId: string, args: { choice?: string; answer?: string; userWords?: string }): Promise<string> {
@@ -1958,15 +2030,28 @@ export class Workspace {
     const opt = (a.options ?? []).find((o) => o.id === args.choice || o.label.toLowerCase() === String(args.choice ?? '').toLowerCase());
     if (!opt) return `Choose one of: ${(a.options ?? []).map((o) => `${o.id} (${o.label})`).join(', ')}.`;
     const refusing = (opt.kind ?? '').startsWith('reject') || /deny|decline|cancel|keep planning/i.test(`${opt.id} ${opt.label}`);
+    let approvedByMsgId: string | undefined;
     if (!refusing) {
-      const said = this.lastUserWordsToMain();
+      if (opt.kind === 'allow_always')
+        return 'Not allowed: permanent "allow always" rules must be approved directly on the agent’s card.';
+      const msg = this.lastUserMessageToMain();
+      const said = msg?.text ?? '';
       const words = (args.userWords ?? '').trim();
       const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ');
-      if (!words || !norm(said).includes(norm(words)))
+      if (!msg || !words || !norm(said).includes(norm(words)))
         return 'Not allowed: quote, in user_words, the user’s own words from their latest message that approve this. If they have not said so, ask them.';
-      if (!APPROVAL.test(words) || NEGATION.test(words)) return 'Those words do not clearly approve the request. Ask the user to confirm, or have them approve it on the agent’s card.';
+      const msgAt = Date.parse(msg.createdAt);
+      const reqAt = Date.parse(a.createdAt);
+      if (!Number.isNaN(msgAt) && !Number.isNaN(reqAt) && msgAt < reqAt)
+        return 'Not allowed: that user message arrived before this permission request existed. Ask the user to approve this request.';
+      if (this.consumedApprovals.has(msg.id))
+        return 'Not allowed: that user message was already used to approve an earlier request. Ask the user to confirm this one.';
+      if (!APPROVAL.test(words) || NEGATION.test(words) || NEGATION.test(said))
+        return 'Those words do not clearly approve the request. Ask the user to confirm, or have them approve it on the agent’s card.';
+      approvedByMsgId = msg.id;
     }
     await this.respondAttention(attentionId, opt.id);
+    if (approvedByMsgId) this.consumedApprovals.add(approvedByMsgId);
     return `${opt.label} — sent to ${task.alias}.`;
   }
 

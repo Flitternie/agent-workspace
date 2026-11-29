@@ -34,10 +34,13 @@ function CodeBlock({ children, ...props }: ComponentPropsWithoutRef<'pre'>) {
   const code = (children as { props?: { className?: string } } | undefined)?.props;
   const lang = /language-([\w+#.-]+)/.exec(code?.className ?? '')?.[1];
   const copy = () => {
-    void navigator.clipboard.writeText(ref.current?.innerText ?? '').then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1200);
-    });
+    void navigator.clipboard
+      .writeText(ref.current?.innerText ?? '')
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1200);
+      })
+      .catch(() => {});
   };
   return (
     <div className="md-code">
@@ -54,18 +57,29 @@ function CodeBlock({ children, ...props }: ComponentPropsWithoutRef<'pre'>) {
   );
 }
 
+function decodeFileHref(href: string): string | null {
+  try {
+    return decodeURIComponent(href.slice(FILE_SCHEME.length));
+  } catch {
+    return null;
+  }
+}
+
 const components: Components = {
   pre: CodeBlock,
-  a: ({ href, children }) =>
-    href?.startsWith(FILE_SCHEME) ? (
-      <FileLink path={decodeURIComponent(href.slice(FILE_SCHEME.length))}>{children}</FileLink>
-    ) : href ? (
+  a: ({ href, children }) => {
+    if (href?.startsWith(FILE_SCHEME)) {
+      const target = decodeFileHref(href);
+      return target ? <FileLink path={target}>{children}</FileLink> : <span>{children}</span>;
+    }
+    return href ? (
       <a href={href} target="_blank" rel="noreferrer" title={href}>
         {children}
       </a>
     ) : (
       <span>{children}</span>
-    ),
+    );
+  },
   img: ({ src, alt }) =>
     typeof src === 'string' && src ? (
       <a href={src} target="_blank" rel="noreferrer">

@@ -78,7 +78,7 @@ const NEW_TASK =
 const COORDINATOR =
   /^(status|状态)|(大家|所有|全部|哪些|有谁|谁).{0,10}(状态|在等|等待|进度)|\b(list|show) (all|the)? ?(tasks|agents|pending)\b|\bwhat('?s| is) (pending|waiting)\b|\bsummar(ize|y) (all|the workspace|pending)\b|总结一下(所有|全部)/i;
 const MEMORY = /^(记住|请记住|保存|remember|save (this|that)? ?(as|to)?)/i;
-const SENSITIVE = /\b(delete|drop|rm -rf|truncate|force[- ]push|reset --hard|migrat\w*|deploy\w*|publish\w*)\b|删除|删掉|清空|迁移|部署|发布|强推/i;
+const SENSITIVE = /\b(delete|drop|rm -rf|truncate|force[- ]push|push\s+(?:-f|--force\b)|reset --hard|migrat\w*|deploy\w*|publish\w*)\b|删除|删掉|清空|迁移|部署|发布|强推/i;
 
 function explicitTargets(ctx: RouteContext): RouteTask[] {
   const u = ctx.utterance;
@@ -101,13 +101,12 @@ function explicitTargets(ctx: RouteContext): RouteTask[] {
     // turn up in ordinary sentences and never count as a handle.
     const name = t.name.trim();
     if (t.nameSource === 'user' && name.length >= (CJK.test(name) ? 4 : 3) && name.toLowerCase() !== t.alias.toLowerCase()) {
-      const re = CJK.test(name)
-        ? new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-        : new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b\\s*(agent|task|代理)?`, 'i');
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = CJK.test(name) ? new RegExp(escaped) : new RegExp(`\\b${escaped}\\b\\s*(agent|task|代理)?`, 'i');
       // A custom name counts as explicit only when used as a handle ("database agent", "@database").
       const handle = CJK.test(name)
         ? re.test(u)
-        : new RegExp(`(@${name}\\b|\\b${name}\\s+(agent|task)\\b|\\b(agent|task)\\s+${name}\\b)`, 'i').test(u);
+        : new RegExp(`(@${escaped}\\b|\\b${escaped}\\s+(agent|task)\\b|\\b(agent|task)\\s+${escaped}\\b)`, 'i').test(u);
       if (handle) hits.set(t.taskId, t);
     }
   }
@@ -119,15 +118,15 @@ function score(task: RouteTask, utter: Set<string>): number {
   const weak = tokens(`${task.summary} ${task.pending.join(' ')}`);
   let s = 0;
   for (const t of utter) {
-    if (strong.has(t)) s += t.startsWith('#') ? 2 : 2;
+    if (strong.has(t)) s += 2;
     else if (weak.has(t)) s += 1;
   }
   return s;
 }
 
 function sensitive(decision: RouteDecision, utterance: string): RouteDecision {
-  if (decision.kind === 'existing' && decision.confidence === 'high' && SENSITIVE.test(utterance))
-    return { ...decision, confidence: 'medium', reason: `${decision.reason}; sensitive command — confirm before sending` };
+  if (decision.kind === 'existing' && SENSITIVE.test(utterance))
+    return { ...decision, confidence: 'medium', sensitive: true, reason: `${decision.reason}; sensitive command — confirm before sending` };
   return decision;
 }
 
@@ -163,8 +162,8 @@ export function decideDeterministic(ctx: RouteContext): RouteDecision | null {
   }
 
   // 6 (checked early). Workspace / memory commands go to the coordinator, not a worker.
-  if (MEMORY.test(u)) return { kind: 'coordinator', reason: 'save to scoped memory' };
-  if (COORDINATOR.test(u)) return { kind: 'coordinator', reason: 'workspace status question' };
+  if (MEMORY.test(u)) return { kind: 'coordinator', reason: 'save to scoped memory', intent: 'memory' };
+  if (COORDINATOR.test(u)) return { kind: 'coordinator', reason: 'workspace status question', intent: 'status' };
 
   // 3. Strong semantic reference to exactly one task overrides focus.
   const utter = tokens(u);
@@ -213,7 +212,7 @@ export async function decideRoute(ctx: RouteContext, llm?: LlmRouter): Promise<R
         if (a.target === 'NEW')
           return { kind: 'create', proposedTitle: ctx.utterance, projectId: focused?.projectId, reason: `classifier: ${a.reason}` };
         const target = byAlias(a.target);
-        if (target) return { kind: 'existing', taskId: target.taskId, confidence: 'medium', reason: `classifier: ${a.reason}` };
+        if (target) return sensitive({ kind: 'existing', taskId: target.taskId, confidence: 'medium', reason: `classifier: ${a.reason}` }, ctx.utterance);
         const candidates = a.candidates.map(byAlias).filter((t): t is RouteTask => !!t);
         if (candidates.length)
           return {

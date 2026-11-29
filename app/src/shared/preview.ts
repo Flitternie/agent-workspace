@@ -40,12 +40,13 @@ export function codeLanguage(file: string): string | undefined {
 }
 
 /**
- * Whether "Open in default app" may hand the file to macOS: documents only. A script or
- * source file could be run by its default app instead of opened.
+ * Whether "Open in default app" may hand the file to the OS: passive documents only.
+ * Scripts, source files, HTML and SVG could run active content outside our sandbox.
  */
 export function openableKind(file: string): boolean {
   const k = previewKind(file);
-  return !!k && k !== 'code';
+  if (!k || k === 'code' || k === 'html') return false;
+  return !/\.svg$/i.test(file);
 }
 
 export function previewKind(file: string): PreviewKind | undefined {

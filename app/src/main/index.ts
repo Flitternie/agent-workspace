@@ -27,6 +27,11 @@ const dataDir = process.env.AMW_DATA_DIR ?? join(userBase, app.isPackaged ? (dem
 mkdirSync(dataDir, { recursive: true });
 app.setPath('userData', join(dataDir, 'electron'));
 app.setName('Agent Workspace');
+// One process per dataDir so two windows never overwrite workspace.json concurrently.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+  process.exit(0);
+}
 
 const log = (...args: unknown[]) => {
   if (process.env.AMW_DEBUG) console.log('[amw]', ...args);
@@ -96,7 +101,13 @@ function servePreviews(): void {
   protocol.handle(PREVIEW_SCHEME, (req) => {
     const html = previewDocs.get(new URL(req.url).pathname.slice(1));
     if (html === undefined) return new Response('Preview expired. Refresh it.', { status: 404 });
-    return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': PREVIEW_CSP } });
+    return new Response(html, {
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'content-security-policy': PREVIEW_CSP,
+        'x-content-type-options': 'nosniff',
+      },
+    });
   });
 }
 
@@ -150,7 +161,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
     return systemPreferences.askForMediaAccess('microphone');
   },
   'voice:transcribe': async (i: { audio: Uint8Array; mimeType: string }) => ({ text: await workspace.transcribe(i.audio, i.mimeType) }),
-  'stt:download': (i: { id: string }) => void localStt.download(i.id),
+  'stt:download': (i: { id: string }) => void localStt.download(i.id).catch((e) => log('stt download error', i.id, e)),
   'stt:cancel': (i: { id: string }) => localStt.cancel(i.id),
   'stt:delete': (i: { id: string }) => localStt.remove(i.id),
   'route:decide': (i: { utterance: string; focusedTaskId: string | null; namedOnly?: boolean }) => workspace.decideRoute(i.utterance, i.focusedTaskId, i.namedOnly),
@@ -197,7 +208,8 @@ const handlers: { [C in IpcChannel]: Handler } = {
 function registerIpc(): void {
   for (const channel of Object.keys(ipcSchemas) as IpcChannel[]) {
     ipcMain.handle(channel, async (event, raw: unknown) => {
-      if (!win || event.sender !== win.webContents) throw new Error('Unknown sender.');
+      if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame)
+        throw new Error('Unknown sender.');
       const parsed = ipcSchemas[channel].safeParse(raw ?? {});
       if (!parsed.success) throw new Error(`Invalid input for ${channel}: ${parsed.error.issues[0]?.message ?? ''}`);
       try {
@@ -210,13 +222,18 @@ function registerIpc(): void {
   }
 }
 
+let stopEvents = () => {};
+
 function wireEvents(): void {
   let snapshotTimer: NodeJS.Timeout | undefined;
+  const sendToWin = (channel: string, payload: unknown) => {
+    if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+  };
   workspace.onChange(() => {
     if (snapshotTimer) return;
     snapshotTimer = setTimeout(() => {
       snapshotTimer = undefined;
-      win?.webContents.send(EVENT_WORKSPACE, workspace.snapshot());
+      sendToWin(EVENT_WORKSPACE, workspace.snapshot());
     }, 30);
   });
   // Batch transcript updates so a noisy stream cannot flood the renderer.
@@ -236,9 +253,15 @@ function wireEvents(): void {
       pending.clear();
       const reset = [...resets];
       resets.clear();
-      win?.webContents.send(EVENT_TRANSCRIPT, { items, resets: reset });
+      sendToWin(EVENT_TRANSCRIPT, { items, resets: reset });
     }, 50);
   });
+  stopEvents = () => {
+    if (snapshotTimer) clearTimeout(snapshotTimer);
+    if (transcriptTimer) clearTimeout(transcriptTimer);
+    snapshotTimer = undefined;
+    transcriptTimer = undefined;
+  };
 }
 
 function createWindow(): void {
@@ -267,11 +290,18 @@ function createWindow(): void {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.on('will-attach-webview', (e) => e.preventDefault());
   const devUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devUrl) void win.loadURL(devUrl);
+  if (!app.isPackaged && devUrl && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(devUrl)) void win.loadURL(devUrl);
   else void win.loadFile(join(appRoot, 'out/renderer/index.html'));
   win.on('closed', () => (win = null));
 }
+
+app.on('second-instance', () => {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.focus();
+});
 
 app.whenReady().then(() => {
   // From source the Dock would show Electron's icon; packaged builds carry their own.
@@ -281,10 +311,16 @@ app.whenReady().then(() => {
   // never reading it), and only for our own window.
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
     const media = details as { mediaTypes?: string[] };
-    const audioOnly = permission === 'media' && (media.mediaTypes ?? []).every((t) => t === 'audio');
+    const types = media.mediaTypes ?? [];
+    const audioOnly = permission === 'media' && types.length > 0 && types.every((t) => t === 'audio');
     callback((audioOnly || permission === 'clipboard-sanitized-write') && wc === win?.webContents);
   });
-  session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'media' || permission === 'clipboard-sanitized-write');
+  session.defaultSession.setPermissionCheckHandler((wc, permission, _origin, details) => {
+    if (wc !== win?.webContents) return false;
+    if (permission === 'clipboard-sanitized-write') return true;
+    const media = details as { mediaType?: string } | undefined;
+    return permission === 'media' && (!media?.mediaType || media.mediaType === 'audio');
+  });
   if (!workspace.snapshot().settings.language) workspace.updateSettings({ language: app.getLocale().startsWith('zh') ? 'zh' : 'en' });
   registerIpc();
   servePreviews();
@@ -299,6 +335,7 @@ app.on('before-quit', (e) => {
   if (quitting) return;
   e.preventDefault();
   quitting = true;
-  void workspace.shutdown().finally(() => app.quit());
+  stopEvents();
+  void Promise.race([workspace.shutdown(), new Promise<void>((r) => setTimeout(r, 5000))]).finally(() => app.quit());
 });
 app.on('window-all-closed', () => app.quit());

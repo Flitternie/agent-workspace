@@ -137,22 +137,32 @@ function SearchView({ s }: { s: Extract<ToolContent, { type: 'search' }> }) {
   );
 }
 
+const SAFE_WEB_URL = /^https?:\/\//i;
+
 function FetchView({ f }: { f: Extract<ToolContent, { type: 'fetch' }> }) {
   return (
     <div className="fetch-result">
       {f.url ? (
-        <a className="link mono small" href={f.url} target="_blank" rel="noreferrer">
-          {f.url}
-        </a>
+        SAFE_WEB_URL.test(f.url) ? (
+          <a className="link mono small" href={f.url} target="_blank" rel="noreferrer">
+            {f.url}
+          </a>
+        ) : (
+          <span className="mono small">{f.url}</span>
+        )
       ) : null}
       {f.status ? <span className="tag">{f.status}</span> : null}
       {f.results?.length ? (
         <ul className="link-list">
           {f.results.map((r) => (
             <li key={r.url}>
-              <a className="link" href={r.url} target="_blank" rel="noreferrer">
-                {r.title || r.url}
-              </a>
+              {SAFE_WEB_URL.test(r.url) ? (
+                <a className="link" href={r.url} target="_blank" rel="noreferrer">
+                  {r.title || r.url}
+                </a>
+              ) : (
+                <span>{r.title || r.url}</span>
+              )}
             </li>
           ))}
         </ul>

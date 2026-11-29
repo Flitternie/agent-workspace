@@ -136,6 +136,7 @@ export class LocalStt {
     this.failed.delete(id);
     this.onChange();
     const part = join(this.dir, `${e.archive}.tar.bz2.part`);
+    const archive = join(this.dir, `${e.archive}.tar.bz2`);
     try {
       const res = await fetch(`${RELEASE}/${e.archive}.tar.bz2`, { signal: abort.signal });
       if (!res.ok || !res.body) throw new Error(`Download failed (${res.status})`);
@@ -152,17 +153,25 @@ export class LocalStt {
         }
       });
       await pipeline(body, createWriteStream(part));
-      const archive = join(this.dir, `${e.archive}.tar.bz2`);
       renameSync(part, archive);
       // macOS tar (bsdtar) reads bzip2 natively. Sample audio and the full-precision
       // Whisper weights (only the int8 ones are used) are left out.
-      await new Promise<void>((resolve, reject) =>
-        execFile('tar', ['-xjf', archive, '-C', this.dir, '--exclude', '*/test_wavs/*', '--exclude', '*-encoder.onnx', '--exclude', '*-decoder.onnx'], (err) => (err ? reject(err) : resolve())),
-      );
+      await new Promise<void>((resolve, reject) => {
+        const proc = execFile(
+          'tar',
+          ['-xjf', archive, '-C', this.dir, '--exclude', '*/test_wavs/*', '--exclude', '*-encoder.onnx', '--exclude', '*-decoder.onnx'],
+          (err) => (err ? reject(err) : resolve()),
+        );
+        const onAbort = () => proc.kill();
+        if (abort.signal.aborted) onAbort();
+        else abort.signal.addEventListener('abort', onAbort, { once: true });
+        proc.once('exit', () => abort.signal.removeEventListener('abort', onAbort));
+      });
       rmSync(archive, { force: true });
       if (!this.installed(id)) throw new Error('The archive did not contain the expected model files.');
     } catch (error) {
       rmSync(part, { force: true });
+      rmSync(archive, { force: true });
       if (!abort.signal.aborted) this.failed.set(id, (error as Error).message);
     } finally {
       this.downloads.delete(id);
@@ -236,12 +245,14 @@ export function parseWav(bytes: Uint8Array): { sampleRate: number; samples: Floa
     const id = b.toString('ascii', off, off + 4);
     const size = b.readUInt32LE(off + 4);
     if (id === 'fmt ') {
+      if (off + 24 > b.length) throw new Error('Truncated WAV fmt chunk');
       channels = b.readUInt16LE(off + 10);
       rate = b.readUInt32LE(off + 12);
       bits = b.readUInt16LE(off + 22);
     }
     if (id === 'data') {
       if (bits !== 16) throw new Error('Only 16-bit PCM WAV is supported');
+      if (channels < 1 || channels > 8 || rate < 1) throw new Error('Unsupported WAV format');
       const start = off + 8;
       const end = Math.min(b.length, size > 0 && size < 0xffffffff ? start + size : b.length);
       const n = Math.floor((end - start) / 2 / channels);

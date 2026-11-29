@@ -23,7 +23,7 @@ export class WorktreeService {
     const branch = `amw/${slug}`;
     const path = join(this.baseDir, projectId, slug);
     mkdirSync(dirname(path), { recursive: true });
-    const r = await run('git', ['-C', repoRoot, 'worktree', 'add', '-b', branch, path, baseRef]);
+    const r = await run('git', ['-C', repoRoot, 'worktree', 'add', '-b', branch, '--', path, baseRef]);
     if (r.code !== 0) throw new Error(`git worktree add failed: ${r.stderr.trim() || r.stdout.trim()}`);
     return { path, branch, baseRef, parentRepo: repoRoot };
   }
@@ -69,7 +69,8 @@ export class WorktreeService {
     if (status.code !== 0) return `cannot read git status (${status.stderr.trim()})`;
     if (status.stdout.trim()) return 'it has uncommitted changes';
     const ahead = await run('git', ['-C', info.path, 'rev-list', '--count', `${info.baseRef}..HEAD`]);
-    if (ahead.code === 0 && Number(ahead.stdout.trim()) > 0) return `branch ${info.branch} has commits not in the base`;
+    if (ahead.code !== 0) return `cannot verify commits (${ahead.stderr.trim() || 'git rev-list failed'})`;
+    if (Number(ahead.stdout.trim()) > 0) return `branch ${info.branch} has commits not in the base`;
     return null;
   }
 

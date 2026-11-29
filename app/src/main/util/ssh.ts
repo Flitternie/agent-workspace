@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { childEnv } from './exec';
@@ -68,10 +68,16 @@ export function shq(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
-/** Short socket dir (unix socket paths are limited to ~104 bytes). */
+/** Short socket dir (unix socket paths are limited to ~104 bytes), verified to belong only to this user. */
 function controlDir(): string {
   const dir = join(process.platform === 'darwin' ? '/tmp' : tmpdir(), `amw-ssh-${userInfo().uid}`);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = lstatSync(dir);
+  if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`Refusing to use unsafe SSH control directory: ${dir}`);
+  if (process.platform !== 'win32') {
+    if (st.uid !== userInfo().uid) throw new Error(`Refusing to use SSH control directory owned by another user: ${dir}`);
+    if ((st.mode & 0o077) !== 0) chmodSync(dir, 0o700);
+  }
   return dir;
 }
 
@@ -130,7 +136,12 @@ APPLESCRIPT
 
 function askpassEnv(): Record<string, string> {
   const file = join(controlDir(), 'askpass.sh');
-  writeFileSync(file, ASKPASS, { mode: 0o700 });
+  try {
+    unlinkSync(file);
+  } catch {
+    /* fresh file */
+  }
+  writeFileSync(file, ASKPASS, { mode: 0o700, flag: 'wx' });
   chmodSync(file, 0o700);
   return { ...childEnv(), SSH_ASKPASS: file, SSH_ASKPASS_REQUIRE: 'force', DISPLAY: process.env.DISPLAY || ':0' };
 }

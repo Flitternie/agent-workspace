@@ -60,7 +60,7 @@ src/main/                 Electron main = local backend
   stt/local.ts            on-device speech models (sherpa-onnx): catalogue, download, transcribe
   openai.ts               cloud STT + routing model (key stays in main)
   retry.ts                model at capacity / rate limited: which errors to retry, backoff, the retry prompt
-  role.ts, attention.ts, memory.ts, store.ts, worktree.ts
+  label.ts, attention.ts, memory.ts, store.ts, worktree.ts
 src/shared/               types, zod-validated IPC schemas, ACP-shaped content model
 src/preload/              narrow contextBridge (named channels only)
 src/renderer/             React UI

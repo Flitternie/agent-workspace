@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { FILE_SCHEME, fileTarget, remarkFilePaths, splitPaths } from '../../src/renderer/components/filePaths';
 import { resolveRequested } from '../../src/main/preview';
@@ -47,12 +48,21 @@ describe('file paths in agent messages', () => {
     expect((tree.children[1].children as Array<{ url?: string }>)[0].url).toBe('https://x.com');
     expect(tree.children[2]).toEqual({ type: 'code', value: 'cat e.md' });
   });
+
+  it('strips forged raw amw-file: links from untrusted Markdown', () => {
+    const tree = {
+      type: 'root',
+      children: [{ type: 'paragraph', children: [{ type: 'link', url: 'amw-file:%ZZ', children: [{ type: 'text', value: 'bad' }] }] }],
+    };
+    remarkFilePaths()(tree as never);
+    expect((tree.children[0].children[0] as { url?: string }).url).toBe('');
+  });
 });
 
 describe('resolving a path from a message', () => {
   it('relative to the agent’s folder, absolute as is, ~ from home', () => {
-    expect(resolveRequested('/w/proj', 'docs/a.md', undefined, '/Users/me')).toBe('/w/proj/docs/a.md');
-    expect(resolveRequested('/w/proj', '/etc/x.md', undefined, '/Users/me')).toBe('/etc/x.md');
-    expect(resolveRequested('/w/proj', '~/notes/a.md', undefined, '/Users/me')).toBe('/Users/me/notes/a.md');
+    expect(resolveRequested('/w/proj', 'docs/a.md', path.posix, '/Users/me')).toBe('/w/proj/docs/a.md');
+    expect(resolveRequested('/w/proj', '/etc/x.md', path.posix, '/Users/me')).toBe('/etc/x.md');
+    expect(resolveRequested('/w/proj', '~/notes/a.md', path.posix, '/Users/me')).toBe('/Users/me/notes/a.md');
   });
 });

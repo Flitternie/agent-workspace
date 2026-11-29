@@ -5,6 +5,12 @@ import { z } from 'zod';
 // refuses any channel not listed here. There is deliberately no generic exec.
 
 const id = z.string().min(1).max(200);
+const nativeId = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(/^[A-Za-z0-9._:-]+$/)
+  .refine((s) => s !== '.' && s !== '..' && !s.includes('..'), 'Invalid session id');
 /** An SSH alias from ~/.ssh/config (same rule as util/ssh HOST_RE). */
 const host = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,252}$/);
 const text = z.string().max(100_000);
@@ -48,7 +54,7 @@ export const ipcSchemas = {
   'task:importSession': z.object({
     projectId: id.optional(),
     provider: z.enum(['claude', 'codex']),
-    nativeSessionId: id,
+    nativeSessionId: nativeId,
     cwd: z.string().min(1).max(4096),
     host: host.optional(),
     title: z.string().min(1).max(500),

@@ -4,6 +4,7 @@ import { PERMISSION_MODES } from './Settings';
 import { call, errorText } from '../api';
 import { AttentionView } from './AttentionView';
 import { groupTranscript, PlanChecklist, PreviewContext, ToolCallRow, ToolGroup } from './Content';
+import { ErrorBoundary } from './ErrorBoundary';
 import { FilePreviewPanel } from './FilePreview';
 import { AgentName, Alias, displayName, Icon, isMainAgent, Kbd, PROVIDER_LABEL, ProviderTag, StatusDot, systemText, warningText } from './bits';
 import { Markdown } from './Markdown';
@@ -190,7 +191,9 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
           <div className="focus-thread" hidden={!!preview && previewMax}>
             {isMainAgent(task) ? <WaitingOnYou snapshot={snapshot} now={now} onOpen={onOpen} /> : null}
             <PreviewContext.Provider value={{ preview: setPreview, openExternal }}>
-              <Transcript items={transcript} main={isMainAgent(task)} />
+              <ErrorBoundary compact resetKey={task.taskId}>
+                <Transcript items={transcript} main={isMainAgent(task)} />
+              </ErrorBoundary>
             </PreviewContext.Provider>
             {/* Requests wait at the end of the conversation, where the agent asked, above the reply box. */}
             {items.length || task.retry ? (
@@ -206,24 +209,26 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 <PlanChecklist plan={task.plan} />
               </div>
             ) : null}
-            <Composer task={task} />
+            <Composer key={task.taskId} task={task} />
           </div>
           {preview ? (
             <>
               {previewMax ? null : <PanelResizer width={previewWidth} onChange={setPreviewWidth} />}
-              <FilePreviewPanel
-                task={task}
-                path={preview}
-                transcript={transcript}
-                width={previewWidth}
-                maximized={previewMax}
-                onToggleMax={() => setPreviewMax(!previewMax)}
-                onClose={() => setPreview(null)}
-                onOpenExternal={openExternal && (() => openExternal(preview))}
-              />
+              <ErrorBoundary compact resetKey={`${task.taskId}:${preview}`}>
+                <FilePreviewPanel
+                  task={task}
+                  path={preview}
+                  transcript={transcript}
+                  width={previewWidth}
+                  maximized={previewMax}
+                  onToggleMax={() => setPreviewMax(!previewMax)}
+                  onClose={() => setPreview(null)}
+                  onOpenExternal={openExternal && (() => openExternal(preview))}
+                />
+              </ErrorBoundary>
             </>
           ) : showMemory ? (
-            <MemoryPanel snapshot={snapshot} task={task} />
+            <MemoryPanel key={task.taskId} snapshot={snapshot} task={task} />
           ) : null}
         </div>
       </section>

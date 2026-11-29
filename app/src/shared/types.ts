@@ -253,7 +253,16 @@ export interface NativeSessionInfo {
 }
 
 export type RouteDecision =
-  | { kind: 'existing'; taskId: string; confidence: 'high' | 'medium'; reason: string; /** Chosen because it is the agent in view or selected, not because it was named. */ context?: boolean }
+  | {
+      kind: 'existing';
+      taskId: string;
+      confidence: 'high' | 'medium';
+      reason: string;
+      /** Chosen because it is the agent in view or selected, not because it was named. */
+      context?: boolean;
+      /** Destructive / irreversible command: always ask before sending. */
+      sensitive?: boolean;
+    }
   | {
       kind: 'create';
       proposedTitle: string;
@@ -261,7 +270,7 @@ export type RouteDecision =
       provider?: 'claude' | 'codex';
       reason: string;
     }
-  | { kind: 'coordinator'; reason: string }
+  | { kind: 'coordinator'; reason: string; intent?: 'status' | 'memory' }
   | { kind: 'clarify'; candidateTaskIds: string[]; question: string };
 
 export interface CoordinatorEntry {

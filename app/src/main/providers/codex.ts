@@ -1,7 +1,7 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { createInterface } from 'node:readline';
+import { createInterface, type Interface } from 'node:readline';
 import type { ModelOption, AttentionQuestion, NativeSessionInfo, PermissionMode, ProviderCapabilities, TransientKind } from '../../shared/types';
 import { transientKind } from '../retry';
 import { childEnv, findExecutable, needsShell, run } from '../util/exec';
@@ -34,13 +34,14 @@ class AppServer {
   onExit: (reason: string) => void = () => {};
 
   private stderrTail = '';
+  private lines: Interface;
 
   constructor(
     private proc: ChildProcessWithoutNullStreams,
     private host?: string,
   ) {
-    const lines = createInterface({ input: proc.stdout });
-    lines.on('line', (line) => {
+    this.lines = createInterface({ input: proc.stdout });
+    this.lines.on('line', (line) => {
       if (!line.trim()) return;
       let msg: Rec;
       try {
@@ -93,10 +94,12 @@ class AppServer {
   }
 
   reply(id: string | number, result: unknown): void {
+    if (this.closed) return;
     this.write({ id, result });
   }
 
   replyError(id: string | number, message: string): void {
+    if (this.closed) return;
     this.write({ id, error: { code: -32601, message } });
   }
 
@@ -107,25 +110,36 @@ class AppServer {
 
   kill(): void {
     const pid = this.proc.pid;
-    try {
-      if (pid) process.kill(-pid, 'SIGTERM'); // own process group: includes commands it launched
-    } catch {
-      /* already gone */
-    }
-    const hard = setTimeout(() => {
+    if (pid && process.platform === 'win32') {
       try {
-        if (pid) process.kill(-pid, 'SIGKILL');
+        this.proc.kill();
       } catch {
         /* already gone */
       }
-    }, 2000);
-    hard.unref();
+      execFile('taskkill', ['/pid', String(pid), '/T', '/F'], () => {});
+    } else if (pid) {
+      try {
+        process.kill(-pid, 'SIGTERM'); // own process group: includes commands it launched
+      } catch {
+        /* already gone */
+      }
+      const hard = setTimeout(() => {
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          /* already gone */
+        }
+      }, 2000);
+      hard.unref();
+      this.proc.once('exit', () => clearTimeout(hard));
+    }
     this.shutdown('stopped');
   }
 
   private shutdown(reason: string): void {
     if (this.closed) return;
     this.closed = true;
+    this.lines.close();
     for (const p of this.pending.values()) {
       clearTimeout(p.timer);
       p.reject(new Error(reason));
@@ -352,6 +366,8 @@ export class CodexAdapter implements ProviderAdapter {
           else resolve();
         };
       });
+      // Prevent an unhandled rejection if turn/start throws before we await `done`.
+      done.catch(() => {});
       await server.rpc('turn/start', { threadId, input: [{ type: 'text', text: prompt, text_elements: [] }], ...(efforts.includes('low') ? { effort: 'low' } : {}) });
       await done;
       return answer.trim();
@@ -413,37 +429,46 @@ class CodexSession implements ProviderSession {
     server.onExit = (reason) => {
       for (const id of this.requests.keys()) this.emit({ type: 'requestResolved', requestId: id, reason: 'disconnected' });
       this.requests.clear();
+      this.working = false;
+      this.turnId = undefined;
+      for (const w of this.idleWaiters.splice(0)) w();
       if (reason !== 'stopped') this.emit({ type: 'sessionDisconnected', reason });
     };
-    await server.initialize();
-    const resumeId = this.args.resumeNativeSessionId;
-    // Always sandboxed to the workspace; never bypass. The mode decides who reviews escalations.
-    const tools = this.args.tools ?? [];
-    // Main agent: the workspace tools (answered via item/tool/call) and as few of Codex's own
-    // as it allows: no shell, web, plugins, apps or browser; read-only sandbox, never asks.
-    // (Its built-in sub-agents cannot be turned off; the instructions forbid them.)
-    const policy = tools.length
-      ? { approvalPolicy: 'never', sandbox: 'read-only', config: MAIN_AGENT_CONFIG, dynamicTools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })) }
-      : { ...codexPolicy(this.args.permissionMode ?? 'auto'), ...workspaceSandbox(this.args.cwd, this.args.host) };
-    const instructions = this.args.developerInstructions
-      ? { developerInstructions: this.args.developerInstructions }
-      : {};
-    const result = rec(
-      await server.rpc(
-        resumeId ? 'thread/resume' : 'thread/start',
-        resumeId
-          ? { threadId: resumeId, cwd: this.args.cwd, ...policy, ...instructions, ...(this.args.model ? { model: this.args.model } : {}) }
-          : { cwd: this.args.cwd, ...policy, ...instructions, ...(this.args.model ? { model: this.args.model } : {}) },
-      ),
-    );
-    if (str(result.model)) this.emit({ type: 'model', model: str(result.model) });
-    const thread = rec(result.thread);
-    this.threadId = str(thread.id);
-    if (!this.threadId) throw new Error('Codex did not return a thread id.');
-    for (const turn of Array.isArray(thread.turns) ? thread.turns : [])
-      for (const item of Array.isArray(rec(turn).items) ? (rec(turn).items as unknown[]) : [])
-        for (const e of itemEvents(item, true, true, this.args.cwd)) this.emit(e);
-    this.emit({ type: 'sessionStarted', nativeSessionId: this.threadId, resumed: !!resumeId });
+    try {
+      await server.initialize();
+      const resumeId = this.args.resumeNativeSessionId;
+      // Always sandboxed to the workspace; never bypass. The mode decides who reviews escalations.
+      const tools = this.args.tools ?? [];
+      // Main agent: the workspace tools (answered via item/tool/call) and as few of Codex's own
+      // as it allows: no shell, web, plugins, apps or browser; read-only sandbox, never asks.
+      // (Its built-in sub-agents cannot be turned off; the instructions forbid them.)
+      const policy = tools.length
+        ? { approvalPolicy: 'never', sandbox: 'read-only', config: MAIN_AGENT_CONFIG, dynamicTools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })) }
+        : { ...codexPolicy(this.args.permissionMode ?? 'auto'), ...workspaceSandbox(this.args.cwd, this.args.host) };
+      const instructions = this.args.developerInstructions
+        ? { developerInstructions: this.args.developerInstructions }
+        : {};
+      const result = rec(
+        await server.rpc(
+          resumeId ? 'thread/resume' : 'thread/start',
+          resumeId
+            ? { threadId: resumeId, cwd: this.args.cwd, ...policy, ...instructions, ...(this.args.model ? { model: this.args.model } : {}) }
+            : { cwd: this.args.cwd, ...policy, ...instructions, ...(this.args.model ? { model: this.args.model } : {}) },
+        ),
+      );
+      if (str(result.model)) this.emit({ type: 'model', model: str(result.model) });
+      const thread = rec(result.thread);
+      this.threadId = str(thread.id);
+      if (!this.threadId) throw new Error('Codex did not return a thread id.');
+      for (const turn of Array.isArray(thread.turns) ? thread.turns : [])
+        for (const item of Array.isArray(rec(turn).items) ? (rec(turn).items as unknown[]) : [])
+          for (const e of itemEvents(item, true, true, this.args.cwd)) this.emit(e);
+      this.emit({ type: 'sessionStarted', nativeSessionId: this.threadId, resumed: !!resumeId });
+    } catch (error) {
+      server.kill();
+      if (this.server === server) this.server = undefined;
+      throw error;
+    }
   }
 
   async send(text: string, opts?: { interrupt?: boolean }): Promise<Delivery> {
@@ -471,9 +496,17 @@ class CodexSession implements ProviderSession {
   /** Resolves once the current turn has completed (after `stop`, if given). */
   private waitForIdle(stop?: () => Promise<void>): Promise<void> {
     if (!this.working) return Promise.resolve();
-    const done = new Promise<void>((resolve) => this.idleWaiters.push(resolve));
-    void stop?.();
-    return Promise.race([done, new Promise<void>((resolve) => setTimeout(resolve, 15_000))]);
+    let timer: NodeJS.Timeout | undefined;
+    const done = new Promise<void>((resolve) => {
+      const finish = () => {
+        if (timer) clearTimeout(timer);
+        resolve();
+      };
+      this.idleWaiters.push(finish);
+      timer = setTimeout(finish, 15_000);
+    });
+    void stop?.().catch(() => {});
+    return done;
   }
 
   private async startTurn(input: unknown[]): Promise<void> {

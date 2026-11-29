@@ -103,5 +103,5 @@ describe.runIf(enabled)('always-on microphone', () => {
     await page.getByTestId('mic-button').click();
     await expect.poll(() => page.getByTestId('mic-button').getAttribute('aria-pressed')).toBe('false');
     await page.screenshot({ path: join(shots, 'voice-03-muted.png') });
-  });
+  }, 300_000);
 });

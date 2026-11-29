@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
   AttentionItem,
@@ -41,10 +41,41 @@ const empty = (): WorkspaceData => ({
 });
 
 /** Write-then-rename so a crash mid-write never leaves a truncated file. */
-export function atomicWrite(file: string, content: string): void {
+export function atomicWrite(file: string, content: string, backup = false): void {
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, content);
+  writeFileSync(tmp, content, { mode: 0o600 });
+  if (backup && existsSync(file)) {
+    try {
+      copyFileSync(file, `${file}.bak`);
+    } catch {
+      /* best-effort backup */
+    }
+  }
   renameSync(tmp, file);
+}
+
+function readJsonSafe<T>(file: string, fallback: () => T): T {
+  const tryRead = (p: string): T | undefined => {
+    if (!existsSync(p)) return undefined;
+    try {
+      return JSON.parse(readFileSync(p, 'utf8')) as T;
+    } catch {
+      return undefined;
+    }
+  };
+  const primary = tryRead(file);
+  if (primary !== undefined) return primary;
+  if (existsSync(file)) {
+    // Keep the corrupt file aside so nothing is silently destroyed before falling back.
+    try {
+      renameSync(file, `${file}.corrupt-${Date.now()}`);
+    } catch {
+      /* ignore */
+    }
+    const bak = tryRead(`${file}.bak`);
+    if (bak !== undefined) return bak;
+  }
+  return fallback();
 }
 
 /**
@@ -66,19 +97,16 @@ export class JsonStore {
   ) {
     mkdirSync(join(dir, 'transcripts'), { recursive: true });
     const file = join(dir, 'workspace.json');
-    if (existsSync(file)) {
-      const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<WorkspaceData>;
-      this.data = { ...empty(), ...parsed, settings: { ...empty().settings, ...parsed.settings } };
-    } else {
-      this.data = empty();
-    }
+    const parsed = readJsonSafe<Partial<WorkspaceData>>(file, () => ({}));
+    this.data = { ...empty(), ...parsed, settings: { ...empty().settings, ...parsed.settings } };
   }
 
   transcript(taskId: string): TranscriptItem[] {
     let items = this.transcripts.get(taskId);
     if (!items) {
       const file = this.transcriptFile(taskId);
-      items = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as TranscriptItem[]) : [];
+      const loaded = readJsonSafe<TranscriptItem[]>(file, () => []);
+      items = Array.isArray(loaded) ? loaded : [];
       this.transcripts.set(taskId, items);
     }
     return items;
@@ -87,6 +115,16 @@ export class JsonStore {
   setTranscript(taskId: string, items: TranscriptItem[]): void {
     this.transcripts.set(taskId, items);
     this.touchTranscript(taskId);
+  }
+
+  deleteTranscript(taskId: string): void {
+    this.transcripts.delete(taskId);
+    this.dirtyTranscripts.delete(taskId);
+    try {
+      rmSync(this.transcriptFile(taskId), { force: true });
+    } catch {
+      /* best-effort cleanup */
+    }
   }
 
   touchTranscript(taskId: string): void {
@@ -102,13 +140,27 @@ export class JsonStore {
   flush(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
-    if (this.dirty) atomicWrite(join(this.dir, 'workspace.json'), JSON.stringify(this.data, null, 2));
-    this.dirty = false;
-    for (const id of this.dirtyTranscripts) {
-      const items = this.transcripts.get(id);
-      if (items) atomicWrite(this.transcriptFile(id), JSON.stringify(items));
+    if (this.dirty) {
+      try {
+        atomicWrite(join(this.dir, 'workspace.json'), JSON.stringify(this.data, null, 2), true);
+        this.dirty = false;
+      } catch (error) {
+        console.error('[store] failed to save workspace.json:', (error as Error).message);
+      }
     }
-    this.dirtyTranscripts.clear();
+    for (const id of [...this.dirtyTranscripts]) {
+      const items = this.transcripts.get(id);
+      if (!items) {
+        this.dirtyTranscripts.delete(id);
+        continue;
+      }
+      try {
+        atomicWrite(this.transcriptFile(id), JSON.stringify(items));
+        this.dirtyTranscripts.delete(id);
+      } catch (error) {
+        console.error('[store] failed to save transcript:', id, (error as Error).message);
+      }
+    }
   }
 
   private schedule(): void {

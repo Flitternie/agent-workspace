@@ -16,7 +16,7 @@ describe('i18n', () => {
       const src = readFileSync(f, 'utf8');
       for (const m of src.matchAll(/\b(?:t|tr)\(\s*(['"])((?:\\.|(?!\1).)*)\1/g)) {
         const key = m[2].replace(/\\(.)/g, '$1');
-        if (!(key in zh)) missing.add(key);
+        if (!Object.hasOwn(zh, key)) missing.add(key);
       }
     }
     expect([...missing]).toEqual([]);
@@ -33,6 +33,9 @@ describe('i18n', () => {
     setLanguage('zh');
     expect(t('{n} need you', { n: 2 })).toBe('2 个待你处理');
     expect(t('Something new')).toBe('Something new');
+    // Object.prototype keys must never resolve to functions.
+    expect(t('toString')).toBe('toString');
+    expect(t('constructor')).toBe('constructor');
     setLanguage('en');
     expect(t('{n} need you', { n: 2 })).toBe('2 need you');
   });

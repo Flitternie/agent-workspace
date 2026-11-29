@@ -494,10 +494,25 @@ describe('main agent answering requests', () => {
     expect(await tools.answer_request.run({ request_id: req.id, choice: 'allow', user_words: 'yes go ahead' })).toMatch(/Not allowed/); // not what the user said
     userSays('不行，先别删');
     expect(await tools.answer_request.run({ request_id: req.id, choice: 'allow', user_words: '不行，先别删' })).toMatch(/do not clearly approve/);
-    userSays('好的，批准 Alice 删 build');
+    // Cannot cherry-pick an approval word out of a negated sentence, or treat "第3行" as "行".
+    userSays('不要批准，可以先等等');
+    expect(await tools.answer_request.run({ request_id: req.id, choice: 'allow', user_words: '可以' })).toMatch(/do not clearly approve/);
+    userSays('第3行有错');
+    expect(await tools.answer_request.run({ request_id: req.id, choice: 'allow', user_words: '第3行有错' })).toMatch(/do not clearly approve/);
+    // Cannot replay a user message that arrived before the request existed.
+    internal.upsertTranscript('t-main-x', { id: 'u-old', taskId: 't-main-x', role: 'user', text: '好的，批准', via: 'text', createdAt: '2000-01-01T00:00:00.000Z' });
+    expect(await tools.answer_request.run({ request_id: req.id, choice: 'allow', user_words: '批准' })).toMatch(/before this permission request existed/);
+    // Fresh approval after the request works once, and cannot be replayed on another request.
+    internal.upsertTranscript('t-main-x', { id: 'u-fresh', taskId: 't-main-x', role: 'user', text: '好的，批准 Alice 删 build', via: 'text', createdAt: new Date(Date.now() + 60_000).toISOString() });
     expect(await tools.answer_request.run({ request_id: req.id, choice: 'allow', user_words: '批准 Alice 删 build' })).toMatch(/Allow once — sent to Alice/);
     expect(ws.listRequests()).toHaveLength(0);
     await until(() => ws.transcript(A.taskId).some((i) => /command executed/.test(i.text)));
+
+    // A second request cannot reuse the already-consumed approval message.
+    const B = await ws.createTask({ projectId: project.projectId, provider: 'mock', title: 'Cleanup 2', isolate: true, mockScript: 'approval:rm -rf dist', instruction: 'Clean dist.' });
+    await until(() => ws.listRequests().some((r) => r.item.taskId === B.taskId));
+    const req2 = ws.listRequests().find((r) => r.item.taskId === B.taskId)!.item;
+    expect(await tools.answer_request.run({ request_id: req2.id, choice: 'allow', user_words: '批准 Alice 删 build' })).toMatch(/already used/);
   });
 
   it('can always refuse, and answers a question the agent asked in its reply', async () => {

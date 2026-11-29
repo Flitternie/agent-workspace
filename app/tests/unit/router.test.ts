@@ -136,4 +136,16 @@ describe('work labels and names', () => {
     expect(call?.kind === 'existing' && call.taskId).toBe('t-Alice');
     expect(call?.kind === 'existing' && call.reason).toMatch(/^explicitly named/);
   });
+
+  it('escapes regex metacharacters in user-given agent names', () => {
+    const weird = [task('Alice', 'Compiler', { name: 'C++ (v2) [bug]', nameSource: 'user' })];
+    expect(() => decideDeterministic(ctx('check status', null, weird))).not.toThrow();
+    const hit = decideDeterministic(ctx('ask @C++ (v2) [bug] agent', null, weird));
+    expect(hit).toBeDefined();
+  });
+
+  it('marks sensitive commands even on medium-confidence focused fallback', async () => {
+    const d = await decideRoute(ctx('run git push --force right now', 't-B'));
+    expect(d).toMatchObject({ kind: 'existing', taskId: 't-B', confidence: 'medium', sensitive: true });
+  });
 });

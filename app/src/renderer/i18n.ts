@@ -18,6 +18,6 @@ export function language(): Language {
 }
 
 export function t(text: string, vars?: Record<string, string | number>): string {
-  const s = (current === 'zh' && zh[text]) || text;
+  const s = current === 'zh' && Object.hasOwn(zh, text) ? zh[text] : text;
   return vars ? s.replace(/\{(\w+)\}/g, (m: string, k: string) => (k in vars ? String(vars[k]) : m)) : s;
 }

@@ -16,10 +16,14 @@ export function FilePreviewPanel({ task, path, transcript, width, maximized, onT
   const [file, setFile] = useState<FilePreview | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [scripts, setScripts] = useState(false);
+  const [scriptsFor, setScriptsFor] = useState<string | null>(null);
   const [manual, setManual] = useState(0);
-  // Confirmed for this file: it is outside the agent's folder and project.
-  const [outsideOk, setOutsideOk] = useState(false);
+  // Bound to the exact (taskId, path) the user confirmed, so switching files never carries
+  // `allowOutside` or `scripts` onto the next file for even one render/effect cycle.
+  const targetKey = `${task.taskId}\0${path}`;
+  const [outsideFor, setOutsideFor] = useState<string | null>(null);
+  const scripts = scriptsFor === targetKey;
+  const outsideOk = outsideFor === targetKey;
   // The file as found (an agent's relative path may resolve below a folder it cd-ed into).
   const target = file?.path ?? resolvePosix(task.cwd, path);
   // Changes whenever a finished tool call writes this file (new call, or an existing one completing).
@@ -39,10 +43,6 @@ export function FilePreviewPanel({ task, path, transcript, width, maximized, onT
       live = false;
     };
   }, [task.taskId, path, stamp, manual, outsideOk]);
-  useEffect(() => {
-    setScripts(false);
-    setOutsideOk(false);
-  }, [path]);
   const outside = /outside the agent/.test(error);
 
   const name = path.split('/').pop() ?? path;
@@ -81,14 +81,14 @@ export function FilePreviewPanel({ task, path, transcript, width, maximized, onT
       </div>
       {file?.kind === 'html' ? (
         <label className="small check preview-scripts" title={t('Runs the page’s own scripts, still isolated from the app and the network.')}>
-          <input type="checkbox" checked={scripts} onChange={(e) => setScripts(e.target.checked)} data-testid="preview-scripts" /> {t('Allow scripts')}
+          <input type="checkbox" checked={scripts} onChange={(e) => setScriptsFor(e.target.checked ? targetKey : null)} data-testid="preview-scripts" /> {t('Allow scripts')}
         </label>
       ) : null}
       </div>
       {outside ? (
         <div className="preview-outside" data-testid="preview-outside">
           <div className="small">{t('This file is outside the agent’s folder and project. Show it anyway?')}</div>
-          <button className="btn btn-sm" onClick={() => setOutsideOk(true)} data-testid="preview-show-anyway">
+          <button className="btn btn-sm" onClick={() => setOutsideFor(targetKey)} data-testid="preview-show-anyway">
             {t('Show anyway')}
           </button>
         </div>
@@ -127,7 +127,9 @@ const HIGHLIGHT_MAX = 200_000;
 /** A source file as a highlighted code block (with its Copy button). */
 function CodeView({ text, lang }: { text: string; lang: string }) {
   // A fence longer than any run of backticks in the file, so the file cannot end the block early.
-  const fence = '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+  let maxFence = 3;
+  for (const m of text.matchAll(/`+/g)) if (m[0].length + 1 > maxFence) maxFence = m[0].length + 1;
+  const fence = '`'.repeat(maxFence);
   return (
     <div className="preview-code" data-testid="preview-code" data-lang={lang}>
       <Markdown text={`${fence}${lang}\n${text.replace(/\n$/, '')}\n${fence}`} />
@@ -141,16 +143,19 @@ function MdImage({ taskId, dir, src, alt, outsideOk }: { taskId: string; dir: st
   const web = /^https?:/i.test(src);
   useEffect(() => {
     if (url || web) return;
-    let path = src.replace(/[?#].*$/, '');
+    let rawPath = src.replace(/[?#].*$/, '');
     try {
-      path = decodeURI(path);
+      rawPath = decodeURI(rawPath);
     } catch {
       // keep as written
     }
-    call('file:preview', { taskId, path: resolvePosix(dir, path), allowOutside: outsideOk || undefined })
+    const resolved = resolvePosix(dir, rawPath);
+    // Only inherit outsideOk for images sitting inside the confirmed document's own folder.
+    const sameTree = resolved === dir || resolved.startsWith(dir === '/' ? '/' : `${dir}/`);
+    call('file:preview', { taskId, path: resolved, allowOutside: outsideOk && sameTree ? true : undefined })
       .then((f) => (f.kind === 'image' && f.dataUrl ? setUrl(f.dataUrl) : setFailed(t('Not an image'))))
       .catch((e) => setFailed(errorText(e)));
-  }, [taskId, dir, src]);
+  }, [taskId, dir, src, outsideOk]);
   // Web images stay links: nothing loads from the network without a click.
   if (web)
     return (

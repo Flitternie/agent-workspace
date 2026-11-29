@@ -2015,7 +2015,7 @@ body.resizing iframe {
 .toasts {
   position: fixed;
   top: 8px;
-  left: calc(252px + (100vw - 252px) / 2);
+  left: calc(var(--sidebar-w, 252px) + (100vw - var(--sidebar-w, 252px)) / 2);
   transform: translateX(-50%);
   align-items: center;
   display: flex;

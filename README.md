@@ -37,4 +37,4 @@ Bump `version` in `app/package.json` on `main` (`cd app && npm version minor --n
 
 ## Repository
 
-The app (Electron + React + TypeScript) lives in `app/`. See [app/README.md](app/README.md) for scripts, tests, layout and third-party credits.
+The app (Electron + React + TypeScript) lives in `app/`. See [app/README.md](app/README.md) for scripts, tests, layout and third-party credits, and [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and pull request guidelines.

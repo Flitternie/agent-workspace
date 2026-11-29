@@ -73,7 +73,7 @@ describe.runIf(enabled)('fork a real Claude Code conversation', () => {
     await invoke(page, 'task:send', { taskId: a.taskId, text: 'What is the codeword? Reply with only the codeword.', via: 'text' });
     await settled(a.taskId);
     expect(await lastReply(a.taskId)).toMatch(/PLUM-9/);
-  });
+  }, 600_000);
 
   it('the main agent branches off an agent: the fork has its context and its uncommitted files', async () => {
     mkdirSync(join(appDir, '.cache'), { recursive: true });

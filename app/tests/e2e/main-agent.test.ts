@@ -1,7 +1,7 @@
 // The main agent end to end with the real CLIs (opt-in, small real model calls):
 //   AMW_E2E_REAL=1 npx vitest run --config vitest.e2e.config.ts tests/e2e/main-agent.test.ts
 // Demo workspace (mock workers Alice/Bob/Charlie) + a real Claude Code or Codex main agent.
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
@@ -18,6 +18,7 @@ type Item = { role: string; text: string; via?: string; tool?: { name?: string }
 type Snap = { main?: { taskId: string; provider: string; status: string }; tasks: Array<{ taskId: string; alias: string }> };
 
 async function launch(dataDir: string, provider: string): Promise<Page> {
+  mkdirSync(shots, { recursive: true });
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k !== 'ELECTRON_RUN_AS_NODE') env[k] = v;
   app = await electron.launch({
