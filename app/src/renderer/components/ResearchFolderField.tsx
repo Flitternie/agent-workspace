@@ -49,7 +49,7 @@ export function ResearchFolderField({ snapshot, projectId, value, onChange, test
 
   const choices: Folder[] = useMemo(() => {
     const list = parent ? (deeper?.parent === parent ? deeper.names.map((name) => ({ name })) : []) : (top ?? []);
-    return list.filter((f) => f.name.toLowerCase().includes(prefix)).slice(0, 200);
+    return list.filter((f) => f.name && f.name.toLowerCase().includes(prefix)).slice(0, 200);
   }, [parent, deeper, top, prefix]);
   useEffect(() => setActive(0), [value]);
 

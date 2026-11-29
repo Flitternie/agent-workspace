@@ -135,7 +135,7 @@ export function App() {
   const [focusId, setFocusId] = useState<string | null>(null);
   // A task created from a dialog shows up with the next snapshot; focus it then.
   const [pendingFocus, setPendingFocus] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<'new' | 'import' | null>(null);
+  const [dialog, setDialog] = useState<'new' | 'import' | 'import-research' | null>(null);
   // A project's research page, and the project a new research is being started in.
   const [researchOf, setResearchOf] = useState<string | null>(null);
   /** The new-research dialog: open with a project suggested ('' for the most recent). */
@@ -543,9 +543,29 @@ export function App() {
             setSettingsOpen(false);
             setNewResearchIn(null);
           }}
+          onContinue={() => {
+            setNewResearchIn(null);
+            setDialog('import-research');
+          }}
         />
       ) : null}
-      {dialog === 'import' ? <ImportDialog snapshot={snapshot} onClose={() => setDialog(null)} onImported={(id) => { toast(t('Session imported'), id); setPendingFocus(id); }} /> : null}
+      {dialog === 'import' || dialog === 'import-research' ? (
+        <ImportDialog
+          snapshot={snapshot}
+          start={dialog === 'import-research' ? 'research' : 'session'}
+          onClose={() => setDialog(null)}
+          onImported={(id) => {
+            toast(t('Session imported'), id);
+            setPendingFocus(id);
+          }}
+          onImportedResearch={(id) => {
+            setResearchOf(id);
+            setFocusId(null);
+            setSettingsOpen(false);
+            setDialog(null);
+          }}
+        />
+      ) : null}
     </div>
     </ToolsOpenContext.Provider>
   );

@@ -319,5 +319,17 @@ describe('research page (demo)', () => {
     await expect.poll(() => page.getByTestId('menu-cli-items').count()).toBe(0);
     await page.getByTestId('menu-node-out').click();
     await expect.poll(async () => (await invoke<ResearchDoc>(page, 'research:get', { researchId: p2.projectId })).leadTaskId ?? '').toBe('');
+
+    // A research already in a project's files is brought in where sessions are: Continue…, then Research; New research leads there too.
+    await page.getByTestId('sidebar-new-task').click();
+    await page.getByTestId('menu-new-research').click();
+    await page.getByTestId('new-continue-research').click();
+    await expect.poll(() => page.getByTestId('research-import').isVisible()).toBe(true);
+    await page.locator('.modal').getByRole('button', { name: 'Cancel' }).click();
+    await page.getByTestId('resume-session').click();
+    await page.getByTestId('import-what-research').click();
+    await expect.poll(() => page.getByTestId('research-import-option').count()).toBeGreaterThan(0);
+    await page.getByTestId('research-import-ok').click();
+    await expect.poll(() => page.getByTestId('research').isVisible()).toBe(true);
   }, 240_000);
 });

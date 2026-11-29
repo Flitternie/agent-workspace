@@ -1669,39 +1669,106 @@ function ResearchComposer({ ctx, selected, onClear, onSent }: { ctx: Ctx; select
 
 // ------------------------------------------------------------------ starting one
 
-export function NewResearchDialog({ snapshot, projectId: suggested, onClose, onCreated }: { snapshot: WorkspaceSnapshot; projectId: string; onClose: () => void; onCreated: (researchId: string) => void }) {
-  const [projectId, setProjectId] = useState(suggested || defaultProject(snapshot));
-  const [title, setTitle] = useState('');
-  const [goal, setGoal] = useState('');
-  const [sample, setSample] = useState(false);
-  const [dir, setDir] = useState('');
+/** A research already in a project's files (made elsewhere): picked from the project's, opened, its agents taken up again. */
+export function ImportResearchPanel({ snapshot, onClose, onImported }: { snapshot: WorkspaceSnapshot; onClose: () => void; onImported: (researchId: string) => void }) {
+  const [projectId, setProjectId] = useState(defaultProject(snapshot));
+  const [found, setFound] = useState<Array<{ name: string }> | null>(null);
+  const [pick, setPick] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const folder = dir.trim().replace(/^\.\/+|\/+$/g, '');
-  const create = () =>
-    call('research:create', { projectId, title: title.trim() || (sample ? ' ' : ''), goal: goal.trim(), sample, ...(folder ? { dir: folder } : {}) })
-      .then(() => onCreated(researchId(projectId, folder || undefined)))
-      .catch((e) => setError(errorText(e)));
+  useEffect(() => {
+    setFound(null);
+    setPick(null);
+    if (!projectId) return;
+    let live = true;
+    call('research:folders', { projectId })
+      .then((f) => {
+        if (!live) return;
+        const r = f.filter((x) => x.research);
+        setFound(r);
+        setPick(r[0]?.name ?? null);
+      })
+      .catch((e) => live && (setFound([]), setError(errorText(e))));
+    return () => {
+      live = false;
+    };
+  }, [projectId]);
+  const run = () => {
+    if (pick === null) return;
+    setBusy(true);
+    setError('');
+    call('research:import', { projectId, ...(pick ? { dir: pick } : {}) })
+      .then((r) => onImported(r.researchId))
+      .catch((e) => setError(errorText(e)))
+      .finally(() => setBusy(false));
+  };
   return (
-    <Modal title={t('New research')} onClose={onClose}>
+    <>
+      <p className="muted small">{t('A research kept in a project’s files, with its agents’ conversations.')}</p>
       <ProjectChooser snapshot={snapshot} value={projectId} onChange={setProjectId} />
-      <div className="field" data-testid="research-new">
-        <label>{t('Title')}</label>
-        <input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('e.g. Pretraining quality')} />
+      <div className="field" data-testid="research-import">
+        <label>{t('Researches in this project')}</label>
+        {found === null && projectId ? <div className="muted small">{t('Reading the project’s folders…')}</div> : null}
+        {found && !found.length ? <div className="muted small">{t('No research in this project.')}</div> : null}
+        {found?.map((f) => {
+          const id = researchId(projectId, f.name || undefined);
+          const shown = snapshot.research.find((r) => r.id === id);
+          return (
+            <label key={f.name || '.'} className={`radio${pick === f.name ? ' selected' : ''}`} data-testid="research-import-option">
+              <input type="radio" name="research-import" checked={pick === f.name} onChange={() => setPick(f.name)} />{' '}
+              <span className="mono">{f.name || t('The project’s own folder')}</span>
+              {shown ? <span className="muted small"> · {shown.title}</span> : null}
+            </label>
+          );
+        })}
       </div>
-      <div className="field">
-        <label>{t('Goal')}</label>
-        <textarea className="input" rows={2} value={goal} onChange={(e) => setGoal(e.target.value)} placeholder={t('What should improve, and how it is measured end to end')} />
-      </div>
-      <ResearchFolderField snapshot={snapshot} projectId={projectId} value={dir} onChange={setDir} testId="research-new-dir" />
-      <label className="check">
-        <input type="checkbox" checked={sample} onChange={(e) => setSample(e.target.checked)} /> {t('Fill it with an example to look around (no agents)')}
-      </label>
       {error ? <div className="error-text">{error}</div> : null}
       <div className="modal-foot">
         <button className="btn" onClick={onClose}>
           {t('Cancel')}
         </button>
-        <button className="btn btn-primary" onClick={create} disabled={!projectId || (!sample && !title.trim())} data-testid="research-create">
+        <button className="btn btn-primary" disabled={busy || pick === null} onClick={run} data-testid="research-import-ok">
+          {t('Import')}
+        </button>
+      </div>
+    </>
+  );
+}
+
+/** `onContinue`: bring in a research that already exists instead (as New agent offers continuing a session). */
+export function NewResearchDialog({ snapshot, projectId: suggested, onClose, onCreated, onContinue }: { snapshot: WorkspaceSnapshot; projectId: string; onClose: () => void; onCreated: (researchId: string) => void; onContinue?: () => void }) {
+  const [projectId, setProjectId] = useState(suggested || defaultProject(snapshot));
+  const [title, setTitle] = useState('');
+  const [dir, setDir] = useState('');
+  const [error, setError] = useState('');
+  const folder = dir.trim().replace(/^\.\/+|\/+$/g, '');
+  const create = () =>
+    // Its goal and how it is run are laid out with its lead afterwards: only where it goes and what it is called here.
+    call('research:create', { projectId, title: title.trim(), goal: '', sample: false, ...(folder ? { dir: folder } : {}) })
+      .then(() => onCreated(researchId(projectId, folder || undefined)))
+      .catch((e) => setError(errorText(e)));
+  return (
+    <Modal title={t('New research')} onClose={onClose}>
+      {onContinue ? (
+        <div className="hint new-continue" data-testid="new-continue-research-hint">
+          {t('Continuing a research you already have?')}{' '}
+          <button className="link" onClick={onContinue} data-testid="new-continue-research">
+            {t('Continue a research…')}
+          </button>
+        </div>
+      ) : null}
+      <ProjectChooser snapshot={snapshot} value={projectId} onChange={setProjectId} />
+      <div className="field" data-testid="research-new">
+        <label>{t('Title')}</label>
+        <input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('e.g. Pretraining quality')} />
+      </div>
+      <ResearchFolderField snapshot={snapshot} projectId={projectId} value={dir} onChange={setDir} testId="research-new-dir" />
+      {error ? <div className="error-text">{error}</div> : null}
+      <div className="modal-foot">
+        <button className="btn" onClick={onClose}>
+          {t('Cancel')}
+        </button>
+        <button className="btn btn-primary" onClick={create} disabled={!projectId || !title.trim()} data-testid="research-create">
           {t('Create')}
         </button>
       </div>

@@ -2279,25 +2279,42 @@ export class Workspace {
   async researchFolders(projectId: string): Promise<Array<{ name: string; git: boolean; research: boolean }>> {
     const p = this.project(projectId);
     if (!p.host) {
+      const own = existsSync(join(p.rootPath, '.research', 'research.json')) ? [{ name: '', git: existsSync(join(p.rootPath, '.git')), research: true }] : [];
       try {
-        return readdirSync(p.rootPath, { withFileTypes: true })
+        return own.concat(readdirSync(p.rootPath, { withFileTypes: true })
           .filter((e) => !e.name.startsWith('.') && isResearchDir(e.name) && (e.isDirectory() || (e.isSymbolicLink() && (() => { try { return statSync(join(p.rootPath, e.name)).isDirectory(); } catch { return false; } })())))
           .map((e) => ({ name: e.name, git: existsSync(join(p.rootPath, e.name, '.git')), research: existsSync(join(p.rootPath, e.name, '.research', 'research.json')) }))
           .sort((a, b) => a.name.localeCompare(b.name))
-          .slice(0, 500);
+          .slice(0, 500));
       } catch {
-        return [];
+        return own;
       }
     }
     this.requireHost(p.host);
-    const script = `cd ${shq(p.rootPath)} 2>/dev/null || exit 0; for d in */; do d="\${d%/}"; [ -d "$d" ] || continue; g=0; r=0; [ -e "$d/.git" ] && g=1; [ -f "$d/.research/research.json" ] && r=1; printf '%s\\t%s\\t%s\\n' "$g" "$r" "$d"; done | head -500`;
+    const script = `cd ${shq(p.rootPath)} 2>/dev/null || exit 0; [ -f .research/research.json ] && { g=0; [ -e .git ] && g=1; printf '%s\\t1\\t.\\n' "$g"; }; for d in */; do d="\${d%/}"; [ -d "$d" ] || continue; g=0; r=0; [ -e "$d/.git" ] && g=1; [ -f "$d/.research/research.json" ] && r=1; printf '%s\\t%s\\t%s\\n' "$g" "$r" "$d"; done | head -500`;
     const r = await sshRun(p.host, `sh -c ${shq(script)}`, 20_000);
     if (r.code !== 0) throw new Error(sshError(p.host, r.stderr));
     return r.stdout
       .split('\n')
       .map((l) => l.split('\t'))
-      .filter((x) => x.length === 3 && isResearchDir(x[2]))
-      .map(([g, rs, name]) => ({ name, git: g === '1', research: rs === '1' }));
+      .filter((x) => x.length === 3 && (x[2] === '.' || isResearchDir(x[2])))
+      .map(([g, rs, name]) => ({ name: name === '.' ? '' : name, git: g === '1', research: rs === '1' }));
+  }
+
+  /**
+   * A research already in a project's files (made elsewhere: another computer, another app, an earlier version):
+   * the project looked at again, the research opened, its agents taken up again from its files.
+   */
+  async researchImport(projectId: string, dir?: string): Promise<{ researchId: string }> {
+    const d = dir?.trim().replace(/^\.\/+|\/+$/g, '') || undefined;
+    if (d && !isResearchDir(d)) throw new Error(`Not a folder a research can be in: ${d}`);
+    this.researchFiles.forget(projectId);
+    await this.researchFiles.listed(projectId);
+    const id = researchId(projectId, d);
+    if (!this.researchFiles.ids(projectId).includes(id)) throw new Error(d ? `${d} has no research.` : 'The project’s folder has no research.');
+    await this.researchLoad(id);
+    this.changed();
+    return { researchId: id };
   }
 
   async discoverHostSessions(host: string): Promise<NativeSessionInfo[]> {
