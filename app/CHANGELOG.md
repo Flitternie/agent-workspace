@@ -2,6 +2,20 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.19.0](https://github.com/Flitternie/agent-workspace/compare/v0.18.2...v0.19.0) (2026-11-29)
+
+
+### Features
+
+* **agent-view:** render equations in replies, offline ([#114](https://github.com/Flitternie/agent-workspace/issues/114)) ([63055dd](https://github.com/Flitternie/agent-workspace/commit/63055dd5907c0f0d14f6c105742c25b57cdcacf2))
+
+
+### Bug Fixes
+
+* **antigravity:** resolve symlinked project folders so Auto stops asking ([#110](https://github.com/Flitternie/agent-workspace/issues/110)) ([9913281](https://github.com/Flitternie/agent-workspace/commit/9913281c17d50ce6c0332366d83c963280fe0908))
+* **research:** keep a research's agents on its page in every app ([#116](https://github.com/Flitternie/agent-workspace/issues/116)) ([4d8f10b](https://github.com/Flitternie/agent-workspace/commit/4d8f10b3cded7a90073654310e950602b43ada6d))
+* **settings:** read the saved OpenAI key without blocking the app ([#115](https://github.com/Flitternie/agent-workspace/issues/115)) ([6f66c9b](https://github.com/Flitternie/agent-workspace/commit/6f66c9b052e7fd709b115627bcc1785bccbf7047))
+
 ## [0.18.2](https://github.com/Flitternie/agent-workspace/compare/v0.18.1...v0.18.2) (2026-11-29)
 
 
