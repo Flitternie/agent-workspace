@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import type { AgentProvider, AgentStatus, AttentionKind, SubtaskInfo } from '../../shared/types';
+import type { AgentProvider, AgentStatus, AttentionItem, AttentionKind, SubtaskInfo } from '../../shared/types';
 import { digestSubtasks, orderSubtasks, type SubtaskDigest } from '../../shared/subtasks';
 import { t, t as tr } from '../i18n';
 import { ACP_AGENTS, acpAgent } from '../../shared/acp-agents';
@@ -89,7 +89,20 @@ export const KIND_LABEL: Record<AttentionKind, string> = {
   review: 'Review',
   completion: 'Report',
   error: 'Error',
+  signin: 'Sign-in needed',
 };
+
+/** A request's one-line headline; a sign-in's is worded here, in the user's language. */
+export function attentionHeadline(a: AttentionItem): string {
+  if (a.kind !== 'signin' || !a.signIn) return a.headline;
+  let host = a.signIn.url;
+  try {
+    host = new URL(a.signIn.url).hostname.replace(/^www\./, '');
+  } catch {
+    /* keep the URL */
+  }
+  return t('Sign in at {host}', { host });
+}
 
 export function Alias({ alias, size = 'md' }: { alias: string; size?: 'xs' | 'sm' | 'md' | 'lg' }) {
   const hue = ([...alias].reduce((n, c) => n + c.charCodeAt(0), 0) * 67) % 360;
@@ -170,6 +183,7 @@ const ICONS = {
   play: 'M7 5l12 7-12 7z',
   power: 'M12 3v8 M6.3 6.3a8 8 0 1 0 11.4 0',
   branch: 'M6 3v12 M18 9a3 3 0 1 0 0-.01 M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z M18 9a9 9 0 0 1-9 9',
+  flask: 'M9 3h6 M10 3v6l-5 9.2A1.9 1.9 0 0 0 6.7 21h10.6a1.9 1.9 0 0 0 1.7-2.8L14 9V3 M7.3 15h9.4',
   subtasks: 'M6 4v14a2 2 0 0 0 2 2h10 M6 11h12 M14 7l4 4-4 4',
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z',
   check: 'M5 12l5 5 9-10',
