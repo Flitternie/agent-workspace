@@ -513,6 +513,49 @@ describe('where a recorded result came from', () => {
   });
 });
 
+describe('a research opened in another app', () => {
+  it('keeps its agents’ conversations in its files; another app takes them up again, once, and they go on', async () => {
+    const sessions = mkdtempSync(join(tmpdir(), 'amw-test-sessions-'));
+    const make = () => {
+      const dataDir = mkdtempSync(join(tmpdir(), 'amw-test-data-'));
+      const w = new Workspace({ dataDir, adapters: { mock: new MockAdapter(sessions, DELAY) } });
+      opened.push(w);
+      return w;
+    };
+    const a = make();
+    const root = repo();
+    const pa = await a.addProject(root, 'shop');
+    await a.researchCreate(pa.projectId, 'Tuning', '', false);
+    const lead = await a.researchStartLead(pa.projectId, 'Lay it out.');
+    const { researchTools } = await import('../../src/main/research-tools');
+    const mainA = Object.fromEntries(researchTools(a, { kind: 'main' }).map((t) => [t.name, t]));
+    await mainA.research_add.run({ type: 'aspect', title: 'Data' });
+    const agent = await a.researchStartAgent(pa.projectId, a.researchGet(pa.projectId)!.nodes[0].id, { isolate: false });
+    const idle = (w: Workspace, id: string) => until(() => !['running', 'starting'].includes(w.snapshot().tasks.find((t) => t.taskId === id)!.status));
+    await idle(a, lead.taskId);
+    await idle(a, agent.taskId);
+    const noted = a.researchGet(pa.projectId)!;
+    expect(noted.leadSession).toMatchObject({ provider: 'mock', cwd: lead.cwd });
+    expect(noted.nodes[0].session).toMatchObject({ provider: 'mock', name: agent.name });
+
+    // Another app (a fresh data folder) on the same project: the research is there, and so are its agents.
+    const b = make();
+    const pb = await b.addProject(root, 'shop');
+    const doc = (await b.researchLoad(pb.projectId))!;
+    const leadB = b.snapshot().tasks.find((t) => t.taskId === doc.leadTaskId)!;
+    const agentB = b.snapshot().tasks.find((t) => t.taskId === doc.nodes[0].taskId)!;
+    expect(leadB.researchManager).toBe(true);
+    expect(agentB.name).toBe(agent.name);
+    expect(b.snapshot().sessions.find((x) => x.localId === agentB.sessionLocalId)!.nativeSessionId).toBe(noted.nodes[0].session!.id);
+    // Once: opened again, nothing more is made.
+    await b.researchLoad(pb.projectId);
+    expect(b.snapshot().tasks).toHaveLength(2);
+    // It goes on with its conversation.
+    await b.send(agentB.taskId, 'Go on.', 'text');
+    await until(() => b.transcript(agentB.taskId).some((i) => i.role === 'assistant' && /Request 2 in this session/.test(i.text)));
+  });
+});
+
 describe('moving a research’s agents into its folder', () => {
   it('agents started at the project root move with their conversation; the page counts them until then', async () => {
     const ws = open();

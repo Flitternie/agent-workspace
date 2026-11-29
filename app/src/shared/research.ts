@@ -53,6 +53,8 @@ export interface ResearchNode {
   taskId?: string;
   /** Aspect: how it is validated (none: by judgement, pass / fail). */
   metric?: ResearchMetric;
+  /** Its agent's conversation as any app can find it (the CLI, the machine, the session): the agent is taken up again where it is not known. */
+  session?: ResearchSessionRef;
   /** Where an experiment's result came from, taken when it was recorded: the code it ran, and how. */
   provenance?: ResearchProvenance;
   /** An aspect's CLI: its agent's and its experiments' (else the research's). */
@@ -107,6 +109,17 @@ export interface ResearchEvidence {
  *   collaborative: both
  */
 export type ResearchMode = 'auto' | 'direction' | 'review' | 'collaborative';
+/** An agent's conversation, as any app can find it: which CLI, on which machine (none: this computer), its session, its folder. */
+export interface ResearchSessionRef {
+  provider: AgentProvider;
+  id: string;
+  host?: string;
+  cwd: string;
+  /** Its name and title, kept when it is taken up again elsewhere. */
+  name?: string;
+  title?: string;
+}
+
 export interface ResearchProvenance {
   /** The commit its folder was at (short), its branch, and whether it had changes not committed. */
   commit?: string;
@@ -142,6 +155,8 @@ export interface ResearchDoc {
   goal: string;
   /** The research's own lead: the agent the user talks to about the whole of it (lays out the tree, keeps the summary). */
   leadTaskId?: string;
+  /** The lead's conversation, as any app can find it. */
+  leadSession?: ResearchSessionRef;
   policy?: ResearchPolicy;
   /** Its colour (an index into RESEARCH_COLORS): tells several researches apart in the sidebar and on their pages. */
   color?: number;
@@ -445,6 +460,7 @@ export function normalizeResearch(raw: unknown): ResearchDoc | null {
     title: r.title,
     goal: typeof r.goal === 'string' ? r.goal : '',
     ...(typeof r.leadTaskId === 'string' ? { leadTaskId: r.leadTaskId } : {}),
+    ...(r.leadSession && typeof r.leadSession === 'object' && typeof r.leadSession.id === 'string' ? { leadSession: r.leadSession } : {}),
     ...(r.policy && typeof r.policy === 'object' ? { policy: r.policy } : {}),
     ...(typeof r.color === "number" && Number.isInteger(r.color) && r.color >= 0 && r.color < RESEARCH_COLORS.length ? { color: r.color } : {}),
     endMetric: r.endMetric,

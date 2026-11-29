@@ -62,7 +62,7 @@ import { ResearchFiles } from './research-files';
 import { aboutPrefix, leadBrief, researchBrief, researchTools, roleInstructions } from './research-tools';
 import { moveClaudeSession } from './research-move';
 import { repoOf } from './worktree';
-import { aspectOf, childrenOf, formatValue, isResearchDir, nextResearchColor, parseResearchId, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, updateNode, type ResearchDoc, type ResearchNotes, type ResearchSummary } from '../shared/research';
+import { aspectOf, childrenOf, formatValue, isResearchDir, nextResearchColor, parseResearchId, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, updateNode, type ResearchDoc, type ResearchNotes, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
 import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, unlockKeys, type SshHostEntry } from './util/ssh';
 import { settleStops } from './util/detached';
 
@@ -657,9 +657,106 @@ export class Workspace {
   /** For the page: once ready (an SSH host's research is fetched first). */
   async researchLoad(projectId: string): Promise<ResearchDoc | null> {
     await this.researchReady(projectId);
+    // Its agents' conversations noted where they are known here, and taken up again where they are not.
+    await this.researchSessions(projectId).catch((error) => this.log('research sessions', projectId, error));
     const doc = this.researchGet(projectId);
     this.researchIndex.set(projectId, this.summarize(projectId, doc));
     return doc;
+  }
+
+  /** An agent's conversation as any app can find it, or none until it has one. */
+  private sessionRef(t: Task): ResearchSessionRef | undefined {
+    const id = this.currentSession(t)?.nativeSessionId;
+    return id ? { provider: t.provider, id, ...(t.host ? { host: t.host } : {}), cwd: t.cwd, name: t.name, title: t.title } : undefined;
+  }
+
+  private sessionsBusy = new Set<string>();
+
+  /**
+   * A research's agents and their conversations, kept together in its files so it can be opened in another app
+   * (another computer, a newer version): a node's agent known here gets its conversation noted (when it has none
+   * noted); one not known here is taken up again from its noted conversation (an agent here already on that
+   * conversation, or a new one continuing it), on this computer or on the project's host alike.
+   */
+  async researchSessions(id: string): Promise<void> {
+    if (this.sessionsBusy.has(id)) return;
+    this.sessionsBusy.add(id);
+    try {
+      let doc = this.researchGet(id);
+      if (!doc) return;
+      const { projectId } = parseResearchId(id);
+      const project = this.project(projectId);
+      const bySession = (ref: ResearchSessionRef) =>
+        this.store.data.tasks.find((t) => t.provider === ref.provider && (t.host ?? undefined) === (ref.host ?? undefined) && this.currentSession(t)?.nativeSessionId === ref.id);
+      const takeUp = (ref: ResearchSessionRef, manager: boolean): Task | undefined => {
+        // Only a conversation on the machine the project is on, with a CLI this app has.
+        if ((ref.host ?? undefined) !== (project.host ?? undefined) || !this.opts.adapters[ref.provider]) return undefined;
+        const found = bySession(ref);
+        if (found) return found;
+        const ids = this.newTaskIds();
+        const t = this.addTask(ids, {
+          projectId,
+          provider: ref.provider,
+          host: project.host,
+          cwd: ref.cwd,
+          name: ref.name?.trim() || ids.alias,
+          nameSource: ref.name ? 'user' : 'auto',
+          title: ref.title?.trim() || ids.alias,
+          status: 'disconnected',
+          summary: 'Taken up again from the research. Send a message to continue.',
+          session: { nativeSessionId: ref.id, integrationMode: 'resumed' },
+          keepsOriginalFolder: true,
+        });
+        t.researchAgent = true;
+        if (manager) t.researchManager = true;
+        return t;
+      };
+      // (Only an agent the research still names and this app does not know is taken up; one taken out stays out.)
+      const differs = (a: ResearchSessionRef | undefined, b: ResearchSessionRef) => a?.id !== b.id || a.provider !== b.provider || a.cwd !== b.cwd;
+      let next = doc;
+      const lead = doc.leadTaskId ? this.findTask(doc.leadTaskId) : undefined;
+      if (lead) {
+        const ref = this.sessionRef(lead);
+        if (ref && differs(doc.leadSession, ref)) next = { ...next, leadSession: ref };
+      } else if (doc.leadTaskId && doc.leadSession) {
+        const t = takeUp(doc.leadSession, true);
+        if (t) next = { ...next, leadTaskId: t.taskId };
+      }
+      for (const n of doc.nodes) {
+        if (!n.taskId) continue;
+        const t = this.findTask(n.taskId);
+        if (t) {
+          const ref = this.sessionRef(t);
+          if (ref && differs(n.session, ref)) next = updateNode(next, n.id, { session: ref });
+        } else if (n.session) {
+          const back = takeUp(n.session, n.type === 'aspect');
+          if (back) next = updateNode(next, n.id, { taskId: back.taskId });
+        }
+      }
+      if (next !== doc) {
+        doc = { ...next, updatedAt: new Date().toISOString() };
+        this.researchSave(id, doc);
+        this.changed();
+      }
+    } finally {
+      this.sessionsBusy.delete(id);
+    }
+  }
+
+  /** An agent of a research started a conversation (or a new one): noted in the research, where any app can find it. */
+  private noteSession(task: Task): void {
+    const place = this.researchPlace(task);
+    const ref = this.sessionRef(task);
+    if (!place || !ref) return;
+    const doc = this.researchGet(place.id);
+    if (!doc) return;
+    const same = (r?: ResearchSessionRef) => r?.id === ref.id && r.provider === ref.provider && r.cwd === ref.cwd;
+    if (place.role === 'lead') {
+      if (!same(doc.leadSession)) this.researchSave(place.id, { ...doc, leadSession: ref, updatedAt: new Date().toISOString() });
+      return;
+    }
+    const n = doc.nodes.find((x) => x.taskId === task.taskId);
+    if (n && !same(n.session)) this.researchSave(place.id, updateNode(doc, n.id, { session: ref }));
   }
 
   researchSave(projectId: string, doc: ResearchDoc, by?: string): ResearchDoc {
@@ -2938,6 +3035,8 @@ export class Workspace {
           rec.nativeSessionId = event.nativeSessionId;
           rec.integrationMode = event.resumed ? 'resumed' : 'managed';
         }
+        // A research's agent: its conversation noted in the research's files.
+        if (task.researchAgent || task.researchManager || this.inAnyResearch(taskId)) this.noteSession(task);
         break;
       }
       case 'transcriptItem': {
