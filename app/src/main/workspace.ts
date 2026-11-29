@@ -411,6 +411,19 @@ export class Workspace {
         t.summary = t.summary ? `${t.summary} (app restarted — resume to continue)` : 'App restarted — resume to continue';
       }
     }
+    // Questions read from replies under earlier rules: kept only if the reply still asks the user something, in a
+    // turn the user started (one another agent started, marked or saying 【来自 …】/[From …], answered that agent).
+    for (const a of d.attention) {
+      // (Native questions carry their questions; their request ids were cleared above.)
+      if (a.state !== 'open' || a.kind !== 'question' || a.providerRequestId || a.questions?.length) continue;
+      const askedBy = this.store.transcript(a.taskId).findLast((i) => i.role === 'user');
+      const fromAgent = askedBy?.via === 'main' || askedBy?.via === 'agent' || /^(?:【来自 |\[From )/.test(askedBy?.text ?? '');
+      if (fromAgent || !asksUser(a.details || a.headline)) {
+        Object.assign(a, { state: 'resolved', resolvedAt: now(), resolution: fromAgent ? 'A reply to another agent, not a question for you.' : 'Not a question for you.' });
+        const t = d.tasks.find((x) => x.taskId === a.taskId);
+        if (t?.status === 'waiting_for_user' && !d.attention.some((x) => x.taskId === t.taskId && x.state === 'open' && (x.kind === 'question' || x.providerRequestId))) t.status = 'done';
+      }
+    }
     // A sign-in a command was waiting on went with its session.
     for (const a of d.attention) if (a.state === 'open' && a.kind === 'signin') Object.assign(a, { state: 'expired', resolvedAt: now(), resolution: 'The app restarted.' });
     // A lost connection to a host is no error to keep (they reconnect when used): earlier ones, from
@@ -1158,7 +1171,7 @@ export class Workspace {
     if (!to) throw new Error('That agent is gone.');
     const from = fromTaskId ? this.findTask(fromTaskId)?.alias : undefined;
     const zh = this.language() === 'zh';
-    const r = await this.send(to.taskId, `${from ? (zh ? `【来自 ${from}】` : `[From ${from}] `) : ''}${text}`, 'text', { keepAsks: true });
+    const r = await this.send(to.taskId, `${from ? (zh ? `【来自 ${from}】` : `[From ${from}] `) : ''}${text}`, from ? 'agent' : 'text', { keepAsks: true });
     if (!r.ok) throw new Error(r.error ?? 'Not delivered.');
     return r.queued ? `${to.alias} (its machine cannot be reached right now; the message goes out when it can)` : to.alias;
   }
@@ -3465,7 +3478,10 @@ export class Workspace {
         // Supersede this task's older completion notes; other tasks' items are never touched.
         for (const a of this.store.data.attention)
           if (a.taskId === taskId && a.state === 'open' && a.kind === 'completion') this.closeAttention(a, 'resolved', 'Superseded by a newer report.');
-        if (text && asksUser(text)) {
+        // A turn another agent started (the main agent, a research's lead or peer) answers that agent: whatever it
+        // asks is for it, not the user. Only what the user said themselves can leave the user something to answer.
+        const askedBy = this.store.transcript(taskId).findLast((i) => i.role === 'user')?.via;
+        if (text && asksUser(text) && askedBy !== 'main' && askedBy !== 'agent') {
           task.status = 'waiting_for_user';
           task.summary = summaryFor(text);
           this.addAttention({ taskId, kind: 'question', headline: headlineFor(text), details: text });
@@ -3902,7 +3918,7 @@ export class Workspace {
     await this.respondAttention(attentionId, opt.id);
     this.appendSystem(a.taskId, zh ? `负责人 ${lead?.alias ?? ''}${decision === 'allow' ? '批准' : '拒绝'}了：${clip(a.headline, 200)}${note ? `（${note}）` : ''}` : `The lead ${lead?.alias ?? ''} ${decision === 'allow' ? 'allowed' : 'denied'}: ${clip(a.headline, 200)}${note ? ` (${note})` : ''}`);
     // A refusal's reason reaches the agent, so it can do otherwise.
-    if (decision === 'deny' && note) await this.send(a.taskId, zh ? `【来自 ${lead?.alias ?? '负责人'}】没有批准「${clip(a.headline, 120)}」：${note}` : `[From ${lead?.alias ?? 'the lead'}] Not allowed (${clip(a.headline, 120)}): ${note}`, 'text', { keepAsks: true }).catch(() => {});
+    if (decision === 'deny' && note) await this.send(a.taskId, zh ? `【来自 ${lead?.alias ?? '负责人'}】没有批准「${clip(a.headline, 120)}」：${note}` : `[From ${lead?.alias ?? 'the lead'}] Not allowed (${clip(a.headline, 120)}): ${note}`, 'agent', { keepAsks: true }).catch(() => {});
     return decision === 'allow' ? 'Allowed.' : 'Denied.';
   }
 
@@ -4714,7 +4730,7 @@ export class Workspace {
             .join('\n');
           return `[tool${i.toolStatus ? ` ${i.toolStatus}` : ''}] ${i.tool?.title ?? i.toolLabel ?? ''}${out ? `\n${out}` : ''}`;
         }
-        const who = i.role === 'user' ? (i.via === 'main' ? 'main agent' : 'user') : i.role;
+        const who = i.role === 'user' ? (i.via === 'main' ? 'main agent' : i.via === 'agent' ? 'another agent' : 'user') : i.role;
         return `[${who}] ${clip(i.text, 1500)}`;
       })
       .join('\n\n');
