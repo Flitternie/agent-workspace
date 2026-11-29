@@ -18,7 +18,7 @@ import { privateFolders } from '../private-folders';
 import { checkRemoteStart, entrypointOf, remoteRealpath, isSubAgentEntrypoint, remoteExitError, remoteSessionStore, remoteSpawn, scanRemoteSessions, type RemoteExit } from './claude-remote';
 import { ClaudePlanTracker, claudeToolCall, claudeToolResult } from './claude-content';
 import { ClaudeSubtasks } from './subtasks';
-import { findSessionFile } from './session-file';
+import { findSessionFile, removePaths } from './session-file';
 import { leaveRun, type RunHandle } from '../util/detached';
 import { cleanUserText } from './user-text';
 import type { WorkspaceTool } from '../main-agent';
@@ -206,6 +206,11 @@ export class ClaudeAdapter implements ProviderAdapter {
   async sessionFile(nativeSessionId: string, host?: string): Promise<string | undefined> {
     const local = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects');
     return findSessionFile(local, '~/.claude/projects', nativeSessionId, 2, host);
+  }
+
+  async deleteSession(nativeSessionId: string, _cwd: string, host?: string): Promise<void> {
+    const file = await this.sessionFile(nativeSessionId, host);
+    if (file) await removePaths([file, file.replace(/\.jsonl$/, '')], host);
   }
 
   async discoverSessions(filter: { cwd?: string; limit?: number; host?: string }): Promise<NativeSessionInfo[]> {

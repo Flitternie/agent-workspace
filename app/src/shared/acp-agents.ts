@@ -32,6 +32,8 @@ export interface AcpAgentSpec {
   forkBefore?: (sessionId: string, messageId: string) => string[];
   /** Session titles the CLI gives sessions nothing was said in yet (left out of "Continue a session"). */
   emptyTitle?: RegExp;
+  /** Deleting a saved session: the CLI's own command (its arguments, run in the session's folder), or the files it keeps it in (`~/…`). */
+  deleteSession?: { command: (sessionId: string) => string[] } | { files: (sessionId: string) => string[] };
   /**
    * Its global rules file, where the app keeps a marked section of the user memory when memory is
    * shared with the CLIs (main/memory-writeback.ts `kind`; `file` as written in import keys).
@@ -74,6 +76,7 @@ export const ACP_AGENTS = [
     // OpenCode 2.x's server API (`opencode api`); 1.x has none, and forks whole conversations only.
     forkBefore: (sessionId: string, messageId: string) => ['api', 'session.fork', '--param', `sessionID=${sessionId}`, '-d', JSON.stringify({ before: messageId })],
     emptyTitle: /^New session - \d{4}-\d\d-\d\dT/,
+    deleteSession: { command: (sessionId: string) => ['session', 'delete', sessionId] },
     memory: { kind: 'opencode-md', file: '~/.config/opencode/AGENTS.md' },
     skills: 'config',
     // `opencode auth list`; without stored credentials its built-in free models still work.
@@ -91,6 +94,10 @@ export const ACP_AGENTS = [
     mark: 'A',
     memory: { kind: 'gemini-md', file: '~/.gemini/GEMINI.md' },
     skills: 'workspace',
+    // The conversation (SQLite, with its journal), its artifacts and annotations; the summaries index updates itself.
+    deleteSession: {
+      files: (id: string) => ['conversations/' + id + '.db', 'conversations/' + id + '.db-wal', 'conversations/' + id + '.db-shm', 'brain/' + id, 'annotations/' + id + '.pbtxt'].map((p) => '~/.gemini/antigravity-cli/' + p),
+    },
     limits: ['-p', '/usage', '--output-format', 'json'],
     // `agy models` fails at once when signed out ("Please sign in…"); `-p /usage` would wait a minute for a login.
     signIn: { status: 'antigravity', acpMethod: 'oauth-personal', codeLogin: ['acp', '--login'] },

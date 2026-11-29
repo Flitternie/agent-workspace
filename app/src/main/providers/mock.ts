@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { makeDiff, parseUnifiedHunks } from '../../shared/content';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ModelOption, ForkPoint, NativeSessionInfo, ProviderCapabilities } from '../../shared/types';
 import type { Delivery, ApprovalResponse, ForkSessionOpts, ImageInput, ProviderAdapter, ProviderEvent, ProviderSession, StartArgs } from './types';
@@ -92,6 +92,10 @@ export class MockAdapter implements ProviderAdapter {
     const fork: MockHistory = { id, cwd: opts.targetCwd ?? opts.cwd, title: opts.title ?? `${source.title} (fork)`, updatedAt: new Date().toISOString(), messages };
     writeFileSync(sessionFile(this.dir, id), JSON.stringify(fork, null, 2));
     return id;
+  }
+
+  async deleteSession(nativeSessionId: string): Promise<void> {
+    rmSync(sessionFile(this.dir, nativeSessionId), { force: true });
   }
 
   private load(id: string): MockHistory {

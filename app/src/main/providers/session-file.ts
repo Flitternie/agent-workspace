@@ -1,9 +1,10 @@
-import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readdir, rm } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
 import { shq, sshRun } from '../util/ssh';
 
 /** Session ids are uuid-like; anything else never reaches a path or a shell. */
-const SAFE_ID = /^[A-Za-z0-9-]{8,80}$/;
+export const SAFE_ID = /^[A-Za-z0-9-]{8,80}$/;
 
 /**
  * The first file under `root` (searched `depth` folders deep) named `<anything><id>.jsonl`:
@@ -27,4 +28,20 @@ export async function findSessionFile(root: string, remoteRoot: string, id: stri
     return undefined;
   };
   return walk(root, depth);
+}
+
+/**
+ * Deletes files and folders a CLI keeps a conversation in: absolute paths, or `~/…` under the home folder
+ * (here, or on `host` over SSH). Missing ones are fine. Only for paths built from a SAFE_ID.
+ */
+export async function removePaths(paths: string[], host?: string): Promise<void> {
+  const ok = paths.filter((p) => p && (isAbsolute(p) || p.startsWith('~/')) && !p.includes('/../'));
+  if (!ok.length) return;
+  if (host) {
+    const args = ok.map((p) => (p.startsWith('~/') ? `"$HOME"/${shq(p.slice(2))}` : shq(p))).join(' ');
+    const r = await sshRun(host, `rm -rf -- ${args}`, 30_000);
+    if (r.code !== 0) throw new Error(r.stderr.trim() || `rm exited with ${r.code} on ${host}`);
+    return;
+  }
+  for (const p of ok) await rm(p.startsWith('~/') ? join(process.env.AMW_SESSION_HOME || homedir(), p.slice(2)) : p, { recursive: true, force: true });
 }

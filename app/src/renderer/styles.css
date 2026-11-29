@@ -4701,6 +4701,23 @@ button.subtask-row:hover {
   color: var(--text-2);
   line-height: 1.5;
 }
+.confirm-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+.confirm-option input {
+  margin: 3px 0 0;
+  flex: none;
+}
+.confirm-warn {
+  display: block;
+  margin-top: 2px;
+  color: var(--risk);
+}
 .btn-danger {
   background: var(--risk);
   border-color: var(--risk);

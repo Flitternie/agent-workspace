@@ -14,7 +14,7 @@ import { z } from 'zod';
 import { privateFolders } from '../private-folders';
 import { codexFileDiffs, codexItem, codexPlan } from './codex-content';
 import { CodexSubtasks } from './subtasks';
-import { findSessionFile } from './session-file';
+import { findSessionFile, removePaths } from './session-file';
 import type { ApprovalResponse, Delivery, ForkSessionOpts, ImageInput, ProviderAdapter, ProviderEvent, ProviderSession, StartArgs } from './types';
 import { cleanUserText } from './user-text';
 
@@ -413,6 +413,11 @@ export class CodexAdapter implements ProviderAdapter {
   async sessionFile(nativeSessionId: string, host?: string): Promise<string | undefined> {
     const local = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions');
     return findSessionFile(local, '"${CODEX_HOME:-$HOME/.codex}/sessions"', nativeSessionId, 4, host);
+  }
+
+  async deleteSession(nativeSessionId: string, _cwd: string, host?: string): Promise<void> {
+    const file = await this.sessionFile(nativeSessionId, host);
+    if (file) await removePaths([file], host);
   }
 
   async discoverSessions(filter: { cwd?: string; limit?: number; host?: string }): Promise<NativeSessionInfo[]> {

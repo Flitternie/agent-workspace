@@ -2015,12 +2015,59 @@ export class Workspace {
     return p;
   }
 
-  async remove(taskId: string): Promise<string> {
+  /**
+   * What deleting an agent (remove with `purge`) would take with it, for its confirmation: whether it can be
+   * deleted at all, and what its worktree holds that is not saved elsewhere.
+   */
+  async removeInfo(taskId: string): Promise<{ canDelete: boolean; changes: number; commits: number }> {
     const t = this.task(taskId);
-    await this.stop(taskId);
-    // Its worktree stays (clean or not): the conversation is still in its CLI, and continuing it needs its folder.
-    const note = t.worktree ? `Task removed; its worktree is kept at ${t.worktree.path}.` : 'Task removed.';
+    const none = { changes: 0, commits: 0 };
+    if (this.store.data.mainAgent?.taskId === taskId || t.researchAgent) return { canDelete: false, ...none };
+    const own = this.ownWorktree(t);
+    const pending = own ? await this.worktrees.pending(own).catch(() => none) : none;
+    return { canDelete: !!own || this.ownSessions(t).length > 0, ...pending };
+  }
+
+  /** The agent's worktree, unless another agent works in it too. */
+  private ownWorktree(t: Task): Task['worktree'] {
+    return t.worktree && !this.store.data.tasks.some((o) => o.taskId !== t.taskId && o.worktree?.path === t.worktree!.path) ? t.worktree : undefined;
+  }
+
+  /** The agent's saved conversations that no other agent continues (an imported session may be in two). */
+  private ownSessions(t: Task): SessionRecord[] {
     const d = this.store.data;
+    // (Records of agents already removed stay behind; only agents still here count.)
+    const live = new Set(d.tasks.map((x) => x.taskId));
+    const others = new Set(d.sessions.filter((s) => s.taskId !== t.taskId && live.has(s.taskId) && s.nativeSessionId).map((s) => `${s.provider}:${s.nativeSessionId}`));
+    const seen = new Set<string>();
+    return d.sessions.filter((s) => {
+      const key = `${s.provider}:${s.nativeSessionId}`;
+      if (s.taskId !== t.taskId || !s.nativeSessionId || others.has(key) || seen.has(key) || !this.opts.adapters[s.provider]?.deleteSession) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
+  /**
+   * Stops the agent and takes it out of the workspace. Its worktree and its conversation in the CLI stay
+   * (continue it with "Continue a session"), unless `purge`: then both are deleted, changes and all.
+   */
+  async remove(taskId: string, opts: { purge?: boolean } = {}): Promise<string> {
+    const t = this.task(taskId);
+    if (opts.purge && !(await this.removeInfo(taskId)).canDelete) throw new Error(`${t.alias} cannot be deleted, only removed.`);
+    await this.stop(taskId);
+    let note = t.worktree ? `Task removed; its worktree is kept at ${t.worktree.path}.` : 'Task removed.';
+    const d = this.store.data;
+    if (opts.purge) {
+      const failed: string[] = [];
+      for (const s of this.ownSessions(t))
+        await this.opts.adapters[s.provider]!.deleteSession!(s.nativeSessionId, s.cwd, t.host).catch((e) => failed.push(`${providerName(s.provider)} session ${s.nativeSessionId}: ${(e instanceof Error ? e.message : String(e))}`));
+      const own = this.ownWorktree(t);
+      if (own) await this.worktrees.removeForce(own).catch((e) => failed.push(`worktree ${own.path}: ${(e instanceof Error ? e.message : String(e))}`));
+      d.sessions = d.sessions.filter((s) => s.taskId !== taskId);
+      this.store.dropTranscript(taskId);
+      note = failed.length ? `Task deleted, except: ${failed.join('; ')}.` : 'Task deleted, with its worktree and saved conversation.';
+    }
     d.tasks = d.tasks.filter((x) => x.taskId !== taskId);
     this.refreshSharedFolders();
     d.attention = d.attention.filter((a) => a.taskId !== taskId);

@@ -234,6 +234,8 @@ export interface ProviderAdapter {
   readonly forkOnHost?: boolean;
   /** The file the CLI keeps a saved conversation in (on `host`, as a path there), for another agent to read. */
   sessionFile?(nativeSessionId: string, host?: string): Promise<string | undefined>;
+  /** Deletes a saved conversation from the CLI's own records (on `host`, there): it cannot be continued afterwards. */
+  deleteSession?(nativeSessionId: string, cwd: string, host?: string): Promise<void>;
   /**
    * Copies a saved session (all of it, or up to and including `upToMessageId`) into a new
    * session and returns its id; the original is left as it is. `cwd` is where the original is

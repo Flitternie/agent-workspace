@@ -1,0 +1,150 @@
+// Removing an agent keeps its worktree and saved conversation (it can be continued); deleting it
+// (remove with `purge`) takes both, here and in the CLI's own records. Temporary folders only.
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { ACP_AGENTS } from '../../src/shared/acp-agents';
+import { AcpAdapter } from '../../src/main/providers/acp';
+import { ClaudeAdapter } from '../../src/main/providers/claude';
+import { CodexAdapter } from '../../src/main/providers/codex';
+import { MockAdapter } from '../../src/main/providers/mock';
+import { Workspace } from '../../src/main/workspace';
+
+const DELAY = 5;
+const opened: Workspace[] = [];
+const envBefore = { ...process.env };
+afterEach(async () => {
+  for (const ws of opened.splice(0)) await ws.shutdown();
+  for (const k of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'AMW_SESSION_HOME']) if (envBefore[k] === undefined) delete process.env[k];
+  else process.env[k] = envBefore[k];
+});
+
+function repo(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'amw-del-repo-'));
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  writeFileSync(join(dir, 'README.md'), '# test\n');
+  execFileSync('git', ['add', '.'], { cwd: dir });
+  execFileSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'init'], { cwd: dir });
+  return dir;
+}
+function open(): { ws: Workspace; sessions: string } {
+  const dataDir = mkdtempSync(join(tmpdir(), 'amw-del-data-'));
+  const sessions = join(dataDir, 'mock-sessions');
+  const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(sessions, DELAY) } });
+  opened.push(ws);
+  return { ws, sessions };
+}
+async function until(pred: () => boolean, ms = 4000): Promise<void> {
+  const start = Date.now();
+  while (!pred()) {
+    if (Date.now() - start > ms) throw new Error('condition not met in time');
+    await new Promise((r) => setTimeout(r, DELAY));
+  }
+}
+const branches = (dir: string) => execFileSync('git', ['branch', '--list', 'amw/*'], { cwd: dir, encoding: 'utf8' }).trim();
+
+describe('remove or delete an agent', () => {
+  it('remove keeps the worktree and the saved conversation; delete takes both, changes and all', async () => {
+    const { ws, sessions } = open();
+    const p = await ws.addProject(repo());
+    const snap = () => ws.snapshot();
+    const native = (taskId: string) => snap().sessions.find((s) => s.taskId === taskId && s.nativeSessionId)?.nativeSessionId;
+    const make = async (title: string) => {
+      const t = await ws.createTask({ projectId: p.projectId, provider: 'mock', title, isolate: true, instruction: 'Do it.' });
+      await until(() => snap().tasks.find((x) => x.taskId === t.taskId)?.status === 'done' && !!native(t.taskId));
+      return snap().tasks.find((x) => x.taskId === t.taskId)!;
+    };
+
+    // Removed: the folder and the conversation stay, to be continued.
+    const kept = await make('Kept');
+    const keptId = native(kept.taskId)!;
+    expect(await ws.remove(kept.taskId)).toMatch(/worktree is kept/);
+    expect(existsSync(kept.cwd)).toBe(true);
+    expect(existsSync(join(sessions, `${keptId}.json`))).toBe(true);
+
+    // Deleted: first what it would lose (shown in the confirmation), then all of it.
+    const gone = await make('Gone');
+    const goneId = native(gone.taskId)!;
+    writeFileSync(join(gone.cwd, 'draft.txt'), 'unsaved work');
+    writeFileSync(join(gone.cwd, 'README.md'), '# changed\n');
+    expect(await ws.removeInfo(gone.taskId)).toEqual({ canDelete: true, changes: 2, commits: 0 });
+    expect(branches(p.rootPath)).toContain(gone.worktree!.branch);
+    expect(await ws.remove(gone.taskId, { purge: true })).toBe('Task deleted, with its worktree and saved conversation.');
+    expect(existsSync(gone.cwd)).toBe(false);
+    expect(branches(p.rootPath)).not.toContain(gone.worktree!.branch);
+    expect(existsSync(join(sessions, `${goneId}.json`))).toBe(false);
+    expect(snap().tasks.some((t) => t.taskId === gone.taskId)).toBe(false);
+    expect(snap().sessions.some((s) => s.taskId === gone.taskId)).toBe(false);
+    expect(ws.transcript(gone.taskId)).toEqual([]);
+    // The other agent's are untouched.
+    expect(existsSync(join(sessions, `${keptId}.json`))).toBe(true);
+    expect(branches(p.rootPath)).toContain(kept.worktree!.branch);
+  });
+
+  it('never deletes what another agent still uses, and says so when nothing is its own', async () => {
+    const { ws, sessions } = open();
+    const p = await ws.addProject(repo());
+    const snap = () => ws.snapshot();
+    const a = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'A', isolate: false, instruction: 'Do it.' });
+    await until(() => snap().tasks.find((x) => x.taskId === a.taskId)?.status === 'done' && !!snap().sessions.find((s) => s.taskId === a.taskId && s.nativeSessionId));
+    const id = snap().sessions.find((s) => s.taskId === a.taskId && s.nativeSessionId)!.nativeSessionId;
+    // The same conversation continued by a second agent (imported twice).
+    const b = await ws.importSession({ projectId: p.projectId, provider: 'mock' as never, nativeSessionId: id, cwd: p.rootPath, title: 'B' });
+    // Nothing of A's own to delete: no worktree, and its only conversation is B's too.
+    expect((await ws.removeInfo(a.taskId)).canDelete).toBe(false);
+    await expect(ws.remove(a.taskId, { purge: true })).rejects.toThrow(/cannot be deleted/);
+    expect(existsSync(join(sessions, `${id}.json`))).toBe(true);
+    // Once A is removed, the conversation is B's alone.
+    await ws.remove(a.taskId);
+    expect((await ws.removeInfo(b.taskId)).canDelete).toBe(true);
+    await ws.remove(b.taskId, { purge: true });
+    expect(existsSync(join(sessions, `${id}.json`))).toBe(false);
+  });
+});
+
+describe("deleting a CLI's saved conversation", () => {
+  const ID = '0b5f3c1e-1111-4222-8333-944445555666';
+
+  it('Claude Code: the session file and its folder of sub-agent transcripts', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'amw-del-claude-'));
+    process.env.CLAUDE_CONFIG_DIR = root;
+    const dir = join(root, 'projects', '-tmp-some-project');
+    mkdirSync(join(dir, ID, 'subagents'), { recursive: true });
+    writeFileSync(join(dir, `${ID}.jsonl`), '{}\n');
+    writeFileSync(join(dir, 'other-0000-0000.jsonl'), '{}\n');
+    await new ClaudeAdapter().deleteSession(ID, '/tmp/some-project');
+    expect(existsSync(join(dir, `${ID}.jsonl`))).toBe(false);
+    expect(existsSync(join(dir, ID))).toBe(false);
+    expect(existsSync(join(dir, 'other-0000-0000.jsonl'))).toBe(true);
+  });
+
+  it('Codex: the rollout file', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'amw-del-codex-'));
+    process.env.CODEX_HOME = root;
+    const day = join(root, 'sessions', '2026', '11', '29');
+    mkdirSync(day, { recursive: true });
+    writeFileSync(join(day, `rollout-2026-11-29T10-00-00-${ID}.jsonl`), '{}\n');
+    writeFileSync(join(day, 'rollout-2026-11-29T10-00-00-another.jsonl'), '{}\n');
+    await new CodexAdapter().deleteSession(ID, '/tmp');
+    expect(existsSync(join(day, `rollout-2026-11-29T10-00-00-${ID}.jsonl`))).toBe(false);
+    expect(existsSync(join(day, 'rollout-2026-11-29T10-00-00-another.jsonl'))).toBe(true);
+  });
+
+  it('Antigravity: the conversation, its journal, artifacts and annotations', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'amw-del-agy-'));
+    process.env.AMW_SESSION_HOME = home;
+    const base = join(home, '.gemini', 'antigravity-cli');
+    for (const d of ['conversations', `brain/${ID}`, 'annotations']) mkdirSync(join(base, d), { recursive: true });
+    const files = [`conversations/${ID}.db`, `conversations/${ID}.db-wal`, `brain/${ID}/plan.md`, `annotations/${ID}.pbtxt`, 'conversations/other.db'];
+    for (const f of files) writeFileSync(join(base, f), 'x');
+    await new AcpAdapter(ACP_AGENTS.find((a) => a.id === 'antigravity')!).deleteSession(ID, '/tmp');
+    expect(files.filter((f) => existsSync(join(base, f)))).toEqual(['conversations/other.db']);
+    expect(existsSync(join(base, 'brain', ID))).toBe(false);
+  });
+
+  it('refuses an id that is not a session id', async () => {
+    await expect(new AcpAdapter(ACP_AGENTS.find((a) => a.id === 'antigravity')!).deleteSession('../../x', '/tmp')).rejects.toThrow(/cannot be deleted/);
+  });
+});
