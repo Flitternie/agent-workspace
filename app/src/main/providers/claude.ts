@@ -407,10 +407,10 @@ class ClaudeSession implements ProviderSession {
     for (const m of history) this.receive(m, true);
   }
 
-  /** On an SSH host, transcripts are read from there. */
   /** On a host, the folder's real path, where the CLI there keeps its sessions (locally the SDK resolves it). */
   private sessionDir?: string;
 
+  /** On an SSH host, transcripts are read from there. */
   private store() {
     return this.args.host ? { sessionStore: remoteSessionStore(this.args.host) } : {};
   }
