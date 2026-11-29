@@ -49,19 +49,19 @@ Malformed TeX stays readable: $\frac{1}{$`.replaceAll('\\`', '`');
     const overflows = await message.locator('.katex-display').evaluateAll(elements => elements.map(el => ({wide:el.scrollWidth > el.clientWidth,overflow:getComputedStyle(el).overflowX})));
     expect(overflows.some(item => item.wide && item.overflow === 'auto')).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-    // Copying an equation gives its TeX, not the rendered glyphs.
-    const copy = async (selector: string, index: number) => {
-      await app.evaluate(({ clipboard }) => clipboard.clear());
-      await message.locator(selector).nth(index).evaluate((el) => {
+    // Copying an equation gives its TeX, not the rendered glyphs. (Read from the copy event itself, not the system
+    // clipboard, which other e2e files running alongside also use.)
+    const copy = (selector: string, index: number) =>
+      message.locator(selector).nth(index).evaluate((el) => {
         const range = document.createRange();
         range.selectNode(el);
         const sel = getSelection()!;
         sel.removeAllRanges();
         sel.addRange(range);
-        document.execCommand('copy');
+        const data = new DataTransfer();
+        el.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
+        return data.getData('text/plain');
       });
-      return app.evaluate(({ clipboard }) => clipboard.readText());
-    };
     expect(await copy('.katex:not(.katex-display .katex)', 0)).toBe('$x_i^2$');
     expect(await copy('.katex-display', 1)).toContain('\\begin{bmatrix}');
     expect(await copy('.katex-display', 1)).toMatch(/^\$\$[\s\S]*\$\$$/);
