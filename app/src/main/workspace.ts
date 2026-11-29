@@ -388,6 +388,19 @@ export class Workspace {
   /** Nothing is connected after a restart: be honest about it. */
   private recoverAfterRestart(): void {
     const d = this.store.data;
+    // Questions read from replies under earlier rules: kept only if the reply still asks the user something, in a
+    // turn the user started (one another agent started, marked or saying 【来自 …】/[From …], answered that agent).
+    for (const a of d.attention) {
+      // (Native questions carry a request id; they are left alone here.)
+      if (a.state !== 'open' || a.kind !== 'question' || a.providerRequestId || a.questions?.length) continue;
+      const askedBy = this.store.transcript(a.taskId).findLast((i) => i.role === 'user');
+      const fromAgent = askedBy?.via === 'main' || askedBy?.via === 'agent' || /^(?:【来自 |\[From )/.test(askedBy?.text ?? '');
+      if (fromAgent || !asksUser(a.details || a.headline)) {
+        Object.assign(a, { state: 'resolved', resolvedAt: now(), resolution: fromAgent ? 'A reply to another agent, not a question for you.' : 'Not a question for you.' });
+        const t = d.tasks.find((x) => x.taskId === a.taskId);
+        if (t?.status === 'waiting_for_user' && !d.attention.some((x) => x.taskId === t.taskId && x.state === 'open' && (x.kind === 'question' || x.providerRequestId))) t.status = 'done';
+      }
+    }
     // A question the agent asked (natively) stays open: it is answered in a message now, which the resumed
     // session reads with what it asked; the agent still waits on the user. (Approvals expire below.)
     for (const a of d.attention)
@@ -409,19 +422,6 @@ export class Workspace {
       if (['running', 'starting'].includes(t.status) || (t.status === 'waiting_for_user' && this.hasOpenNative(t.taskId))) {
         t.status = 'disconnected';
         t.summary = t.summary ? `${t.summary} (app restarted — resume to continue)` : 'App restarted — resume to continue';
-      }
-    }
-    // Questions read from replies under earlier rules: kept only if the reply still asks the user something, in a
-    // turn the user started (one another agent started, marked or saying 【来自 …】/[From …], answered that agent).
-    for (const a of d.attention) {
-      // (Native questions carry their questions; their request ids were cleared above.)
-      if (a.state !== 'open' || a.kind !== 'question' || a.providerRequestId || a.questions?.length) continue;
-      const askedBy = this.store.transcript(a.taskId).findLast((i) => i.role === 'user');
-      const fromAgent = askedBy?.via === 'main' || askedBy?.via === 'agent' || /^(?:【来自 |\[From )/.test(askedBy?.text ?? '');
-      if (fromAgent || !asksUser(a.details || a.headline)) {
-        Object.assign(a, { state: 'resolved', resolvedAt: now(), resolution: fromAgent ? 'A reply to another agent, not a question for you.' : 'Not a question for you.' });
-        const t = d.tasks.find((x) => x.taskId === a.taskId);
-        if (t?.status === 'waiting_for_user' && !d.attention.some((x) => x.taskId === t.taskId && x.state === 'open' && (x.kind === 'question' || x.providerRequestId))) t.status = 'done';
       }
     }
     // A sign-in a command was waiting on went with its session.
@@ -1171,7 +1171,8 @@ export class Workspace {
     if (!to) throw new Error('That agent is gone.');
     const from = fromTaskId ? this.findTask(fromTaskId)?.alias : undefined;
     const zh = this.language() === 'zh';
-    const r = await this.send(to.taskId, `${from ? (zh ? `【来自 ${from}】` : `[From ${from}] `) : ''}${text}`, from ? 'agent' : 'text', { keepAsks: true });
+    // From an agent (its lead, a peer): what it asked is answered, in the user's place. From the app itself: left open.
+    const r = await this.send(to.taskId, `${from ? (zh ? `【来自 ${from}】` : `[From ${from}] `) : ''}${text}`, from ? 'agent' : 'text', from ? { answeredBy: from } : { keepAsks: true });
     if (!r.ok) throw new Error(r.error ?? 'Not delivered.');
     return r.queued ? `${to.alias} (its machine cannot be reached right now; the message goes out when it can)` : to.alias;
   }
@@ -2900,8 +2901,11 @@ export class Workspace {
   }
 
   /** Delivers text to exactly this task's native session. Never re-routed. */
-  /** `keepAsks`: not the user's reply (a research's own message between its agents): what the agent asked the user stays open. */
-  async send(taskId: string, text: string, via: TranscriptItem['via'], opts: { interrupt?: boolean; images?: ImageRef[]; openRequest?: string; keepAsks?: boolean } = {}): Promise<DispatchResult> {
+  /**
+   * `keepAsks`: not a reply (a notice the app sends on its own): what the agent asked the user stays open.
+   * `answeredBy`: another agent's message (a research's lead or peer), which answers what it asked in the user's place.
+   */
+  async send(taskId: string, text: string, via: TranscriptItem['via'], opts: { interrupt?: boolean; images?: ImageRef[]; openRequest?: string; keepAsks?: boolean; answeredBy?: string } = {}): Promise<DispatchResult> {
     const task = this.task(taskId);
     // Still working on its host from before the app was closed: ⌘↵ stops that and sends now; otherwise the
     // message waits and goes as soon as that turn is over.
@@ -2981,7 +2985,7 @@ export class Workspace {
       // and takes the place of retrying a failed turn.
       for (const a of this.store.data.attention)
         if (!opts.keepAsks && a.taskId === taskId && a.state === 'open' && !a.providerRequestId && !a.members && (a.kind !== 'error' || a.retryable) && !a.signIn?.running)
-          this.closeAttention(a, 'resolved', `Replied: ${clip(about, 80)}`);
+          this.closeAttention(a, 'resolved', opts.answeredBy ? `Answered by ${opts.answeredBy}: ${clip(about, 80)}` : `Replied: ${clip(about, 80)}`);
       // Going again: no longer among its group's troubles.
       this.untrouble(taskId);
       live.turnActive = true;
