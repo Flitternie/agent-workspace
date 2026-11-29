@@ -178,7 +178,7 @@ export function roleInstructions(doc: ResearchDoc, role: 'lead' | 'aspect' | 'ex
     zh ? '## 你在研究里的角色（由 Agent Workspace 提供）' : '## Your place in a research (provided by Agent Workspace)',
     who,
     role === 'experiment' ? '' : rules(role, lang),
-    role === 'lead' && doc.policy?.approvals === 'lead'
+    role === 'lead' && (doc.policy?.approvals ?? 'lead') === 'lead'
       ? zh
         ? '这个研究里各 agent 的权限请求由你决定（会以「【权限请求 …】」发给你）：在研究范围内、可恢复的操作用 research_approve 批准；不合理的拒绝并说明理由；有风险、不可逆、超出研究范围或要花钱的交给用户（ask_user）。尽快处理，对方在等。'
         : 'You decide this research’s agents’ permission requests (they reach you as "[Permission request …]"): allow what is within the research and can be undone, with research_approve; deny what makes no sense, saying why; pass to the user (ask_user) what is risky, irreversible, outside the research or spends money. Decide promptly: the agent waits.'

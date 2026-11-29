@@ -9080,3 +9080,21 @@ code.nowrap {
   color: inherit;
   opacity: 0.85;
 }
+
+/* A research agent set apart: its questions and requests go to the user (or to the lead) unlike the research's. */
+.rg-asks rect {
+  fill: var(--panel);
+  stroke: var(--accent);
+  stroke-width: 1;
+}
+.rg-asks text {
+  font-size: 9.5px;
+  font-weight: 600;
+  fill: var(--accent);
+}
+.rg-asks.to-user rect {
+  stroke: var(--needs);
+}
+.rg-asks.to-user text {
+  fill: var(--needs);
+}

@@ -59,8 +59,7 @@ export interface ResearchNode {
   provenance?: ResearchProvenance;
   /** An aspect's CLI: its agent's and its experiments' (else the research's). */
   provider?: AgentProvider;
-  /** Where this node's agent's questions and permission requests go: its research's lead or the user (unset: the
-   *  research's way, questions to the lead and requests as policy.approvals says). */
+  /** Where this node's agent's questions and permission requests go, when not the research's way (policy.approvals). */
   asks?: 'lead' | 'user';
   /** Aspect: more metrics watched besides the main one (shown, not used to judge). */
   metrics?: ResearchMetric[];
@@ -145,7 +144,8 @@ export interface ResearchPolicy {
   summaryEvery?: number;
   /** The CLI its agents start on (an aspect may have its own). */
   provider?: AgentProvider;
-  /** Who decides its agents' permission requests: the user (default), or its lead (the lead's own go to the user). */
+  /** Where its agents' questions and permission requests go: its lead (default) or the user. The lead's own, and
+   *  high-risk requests, always go to the user. An agent's node may say otherwise (asks). */
   approvals?: 'user' | 'lead';
   /** Folders its agents also work in besides their own (scratch space, data on another disk): edits there are in their workspace. */
   extraDirs?: string[];
@@ -453,6 +453,11 @@ export function emptyResearch(title: string, goal: string): ResearchDoc {
 }
 
 /** A file read from disk: what is missing gets its default, so an older or hand-edited file still opens. */
+/** Where a research's agents' questions and permission requests go: the research's way, or one agent's (its node's). */
+export function asksTo(doc: ResearchDoc, node?: ResearchNode): 'lead' | 'user' {
+  return node?.asks ?? doc.policy?.approvals ?? 'lead';
+}
+
 export function normalizeResearch(raw: unknown): ResearchDoc | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Partial<ResearchDoc>;

@@ -219,7 +219,8 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () =>
         ) : (
           <button
             key={it.id}
-            role="menuitem"
+            role={typeof it.checked === 'boolean' ? 'menuitemradio' : 'menuitem'}
+            aria-checked={typeof it.checked === 'boolean' ? it.checked : undefined}
             tabIndex={-1}
             disabled={it.disabled}
             className={[i === active || sub?.index === i ? 'active' : '', it.danger ? 'danger' : ''].filter(Boolean).join(' ') || undefined}
@@ -247,7 +248,9 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () =>
           {subItems.map((it, j) => (
             <button
               key={it.id}
-              role="menuitem"
+              // A choice (one of several, or on/off) says whether it is the one chosen.
+              role={typeof it.checked === 'boolean' ? 'menuitemradio' : 'menuitem'}
+              aria-checked={typeof it.checked === 'boolean' ? it.checked : undefined}
               tabIndex={-1}
               disabled={it.disabled}
               className={j === subActive ? 'active' : undefined}

@@ -64,7 +64,7 @@ import { readResearch, sampleResearch, writeResearch, writeSampleNotes } from '.
 import { ResearchFiles } from './research-files';
 import { aboutPrefix, leadBrief, researchBrief, researchTools, roleInstructions } from './research-tools';
 import { moveClaudeSession } from './research-move';
-import { aspectOf, childrenOf, formatValue, isResearchDir, nextResearchColor, parseResearchId, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, updateNode, type ResearchDoc, type ResearchNotes, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
+import { asksTo, aspectOf, childrenOf, formatValue, isResearchDir, nextResearchColor, parseResearchId, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, updateNode, type ResearchDoc, type ResearchNotes, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
 import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, sshRunner, unlockKeys, type SshHostEntry } from './util/ssh';
 import { settleStops } from './util/detached';
 
@@ -3882,8 +3882,7 @@ export class Workspace {
     const doc = this.researchGet(place.id);
     const lead = doc?.leadTaskId ? this.findTask(doc.leadTaskId) : undefined;
     // Its own setting (the node's), else the research's.
-    const asks = doc?.nodes.find((n) => n.taskId === task.taskId)?.asks ?? (doc?.policy?.approvals === 'lead' ? 'lead' : 'user');
-    if (asks !== 'lead' || !lead || lead === task) return false;
+    if (!doc || asksTo(doc, doc.nodes.find((n) => n.taskId === task.taskId)) !== 'lead' || !lead || lead === task) return false;
     a.delegatedTo = lead.taskId;
     const zh = this.language() === 'zh';
     const what = [a.headline, ...(a.preview ?? []).flatMap((c) => (c.type === 'terminal' ? [`$ ${(c as { command?: string }).command ?? ''}`] : c.type === 'diff' ? [`(${(c as { diff?: { path?: string } }).diff?.path ?? 'file'})`] : []))].filter(Boolean).join('\n');
@@ -3911,8 +3910,8 @@ export class Workspace {
     if (!place || place.role === 'lead') return false;
     const doc = this.researchGet(place.id);
     const lead = doc?.leadTaskId ? this.findTask(doc.leadTaskId) : undefined;
-    // To the lead, unless the user set this agent's to come to them.
-    if (!lead || lead === task || doc?.nodes.find((n) => n.taskId === task.taskId)?.asks === 'user') return false;
+    // To the lead, unless the user set this agent's (or the research's) to come to them.
+    if (!doc || !lead || lead === task || asksTo(doc, doc.nodes.find((n) => n.taskId === task.taskId)) !== 'lead') return false;
     a.delegatedTo = lead.taskId;
     const zh = this.language() === 'zh';
     const title = doc?.nodes.find((n) => n.taskId === task.taskId)?.title ?? '';

@@ -96,4 +96,14 @@ describe('questions a research’s agents ask', () => {
     expect(shown()).toHaveLength(1);
     expect(leadHeard()).toEqual([]);
   });
+
+  it('with the research set to the user, every agent asks the user', async () => {
+    const { ws, p, agent, settled, shown, leadHeard } = await setup();
+    const doc = ws.researchGet(p.projectId)!;
+    ws.researchSave(p.projectId, { ...doc, policy: { ...doc.policy, approvals: 'user' } });
+    await ws.send(agent.taskId, 'How is it going?', 'text');
+    await settled(agent.taskId);
+    expect(shown()).toHaveLength(1);
+    expect(leadHeard()).toEqual([]);
+  });
 });

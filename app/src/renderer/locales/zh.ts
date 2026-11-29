@@ -1276,7 +1276,6 @@ export const zh: Record<string, string> = {
   'New agents here start on': '这里新开的 agent 用',
   'New agents in this research start on': '研究里新开的 agent 用',
   'As the research': '跟随研究',
-  'Permission requests go to': '权限请求交给',
   'Me': '我',
   'The research lead': '研究负责人',
   'Move its agents into its folder ({n})': '把 agent 移进研究文件夹（{n} 个）',
@@ -1425,4 +1424,6 @@ export const zh: Record<string, string> = {
   'What’s new in {version}': '{version} 更新内容',
   'Another agent': '另一个 agent',
   'Questions and requests go to': '提问和权限请求交给',
+  'Asks me': '问我',
+  'To the lead': '交给负责人',
 };
