@@ -1,7 +1,7 @@
-import remarkMath from "remark-math";
-import remarkParse from "remark-parse";
-import rehypeKatex from "rehype-katex";
-import { unified, type PluggableList } from "unified";
+import remarkMath from 'remark-math';
+import remarkParse from 'remark-parse';
+import rehypeKatex from 'rehype-katex';
+import { unified, type PluggableList } from 'unified';
 
 type Node = {
   type: string;
@@ -11,19 +11,10 @@ type Node = {
   data?: { hProperties?: { className?: string[] } };
 };
 const parser = unified().use(remarkParse).use(remarkMath);
-const protectedKinds = new Set([
-  "code",
-  "inlineCode",
-  "math",
-  "inlineMath",
-  "html",
-  "link",
-  "image",
-  "definition",
-]);
+const protectedKinds = new Set(['code', 'inlineCode', 'math', 'inlineMath', 'html', 'link', 'image', 'definition']);
 const escaped = (source: string, at: number) => {
   let count = 0;
-  while (at > 0 && source[--at] === "\\") count++;
+  while (at > 0 && source[--at] === '\\') count++;
   return count % 2 === 1;
 };
 
@@ -32,121 +23,67 @@ export function normalizeMathMarkdown(source: string): string {
   if (!/\\[([]/.test(source)) return source;
   const ranges: [number, number][] = [];
   const walk = (node: Node) => {
-    const start = node.position?.start.offset,
-      end = node.position?.end.offset;
-    if (
-      protectedKinds.has(node.type) &&
-      start !== undefined &&
-      end !== undefined
-    )
-      ranges.push([start, end]);
+    const start = node.position?.start.offset, end = node.position?.end.offset;
+    if (protectedKinds.has(node.type) && start !== undefined && end !== undefined) ranges.push([start, end]);
     else for (const child of node.children ?? []) walk(child);
   };
   walk(parser.parse(source) as Node);
   const normalize = (text: string, offset: number) => {
-    let out = "",
-      copied = 0;
+    let out = '', copied = 0;
     for (let at = 0; at < text.length - 1; at++) {
-      if (
-        text[at] !== "\\" ||
-        escaped(text, at) ||
-        !["(", "["].includes(text[at + 1])
-      )
-        continue;
-      const display = text[at + 1] === "[",
-        endMark = display ? "\\]" : "\\)";
+      if (text[at] !== '\\' || escaped(text, at) || !['(', '['].includes(text[at + 1])) continue;
+      const display = text[at + 1] === '[', endMark = display ? '\\]' : '\\)';
       let end = text.indexOf(endMark, at + 2);
-      while (end >= 0 && escaped(text, end))
-        end = text.indexOf(endMark, end + 2);
+      while (end >= 0 && escaped(text, end)) end = text.indexOf(endMark, end + 2);
       if (end < 0) continue; // An unfinished streamed delimiter stays readable source.
       let body = text.slice(at + 2, end);
       if (!body.trim()) continue;
       const dollarRuns = body.match(/\$+/g) ?? [];
-      const fence = "$".repeat(
-        Math.max(
-          display ? 2 : dollarRuns.length ? 3 : 1,
-          ...dollarRuns.map((run) => run.length + 1),
-        ),
-      );
+      // A single-dollar span padded with spaces reads as prose (see remarkMathPresentation), so "\( x \)" gets a longer fence.
+      const plain = !dollarRuns.length && !/^\s|\s$/.test(body);
+      const fence = '$'.repeat(Math.max(display ? 2 : plain ? 1 : 3, ...dollarRuns.map((run) => run.length + 1)));
       out += text.slice(copied, at);
       if (display) {
         const absolute = offset + at;
-        const before = source.slice(
-          source.lastIndexOf("\n", absolute - 1) + 1,
-          absolute,
-        );
+        const before = source.slice(source.lastIndexOf('\n', absolute - 1) + 1, absolute);
         // Retain blockquote/list continuation indentation when expanding a one-line display.
-        const container =
-          /^([ \t]*(?:>[ \t]*)*)(?:([-+*]|\d+[.)])([ \t]+))?$/.exec(before);
-        const prefix = container
-          ? container[1] +
-            (container[2]
-              ? " ".repeat(container[2].length + container[3].length)
-              : "")
-          : "";
-        body = body
-          .split("\n")
-          .map((line) =>
-            prefix && line.startsWith(prefix)
-              ? line.slice(prefix.length)
-              : line,
-          )
-          .join("\n")
-          .trim();
-        const tail = source.slice(
-          offset + end + 2,
-          source.indexOf("\n", offset + end + 2) < 0
-            ? undefined
-            : source.indexOf("\n", offset + end + 2),
-        );
-        out +=
-          (container ? "" : "\n\n") +
-          fence +
-          "\n" +
-          body
-            .split("\n")
-            .map((line) => prefix + line)
-            .join("\n") +
-          "\n" +
-          prefix +
-          fence +
-          (tail.trim() ? "\n\n" : "");
+        const container = /^([ \t]*(?:>[ \t]*)*)(?:([-+*]|\d+[.)])([ \t]+))?$/.exec(before);
+        const prefix = container ? container[1] + (container[2] ? ' '.repeat(container[2].length + container[3].length) : '') : '';
+        body = body.split('\n').map((line) => (prefix && line.startsWith(prefix) ? line.slice(prefix.length) : line)).join('\n').trim();
+        const lineEnd = source.indexOf('\n', offset + end + 2);
+        const tail = source.slice(offset + end + 2, lineEnd < 0 ? undefined : lineEnd);
+        out += (container ? '' : '\n\n') + fence + '\n' + body.split('\n').map((line) => prefix + line).join('\n') + '\n' + prefix + fence + (tail.trim() ? '\n\n' : '');
       } else out += fence + body + fence;
       at = end + 1;
       copied = end + 2;
     }
     return out + text.slice(copied);
   };
-  let out = "",
-    copied = 0;
+  let out = '', copied = 0;
   for (const [start, end] of ranges) {
-    out +=
-      normalize(source.slice(copied, start), copied) + source.slice(start, end);
+    out += normalize(source.slice(copied, start), copied) + source.slice(start, end);
     copied = end;
   }
   return out + normalize(source.slice(copied), copied);
 }
 
-/** Keep currency literal; double-dollar inline syntax is displayed as an equation too. */
+/**
+ * Dollar signs in prose stay text: a single-dollar span whose content starts or ends with whitespace
+ * ("Set $HOME and $PATH", "echo $FOO; echo $BAR"; Pandoc's rule) or that is followed by a digit ("$5 and $10").
+ * Double-dollar inline syntax is displayed as an equation.
+ */
 function remarkMathPresentation() {
   return (tree: Node, file: { value: unknown }) => {
     const source = String(file.value);
     const walk = (node: Node) => {
-      if (node.type === "inlineMath") {
-        const start = node.position?.start.offset,
-          end = node.position?.end.offset;
-        if (start !== undefined && end !== undefined) {
-          const raw = source.slice(start, end);
-          if (/^\$\$[^$]/.test(raw))
-            node.data = {
-              ...node.data,
-              hProperties: { className: ["language-math", "math-display"] },
-            };
-          else if (/^\$\d/.test(raw) && /^\d/.test(source.slice(end))) {
-            node.type = "text";
-            node.value = raw;
-            delete node.data;
-          }
+      const start = node.position?.start.offset, end = node.position?.end.offset;
+      if (node.type === 'inlineMath' && start !== undefined && end !== undefined) {
+        const raw = source.slice(start, end);
+        if (/^\$\$[^$]/.test(raw)) node.data = { ...node.data, hProperties: { className: ['language-math', 'math-display'] } };
+        else if (/^\$[^$]/.test(raw) && (/^\s|\s$/.test(raw.slice(1, -1)) || (/^\$\d/.test(raw) && /^\d/.test(source.slice(end))))) {
+          node.type = 'text';
+          node.value = raw;
+          delete node.data;
         }
       }
       for (const child of node.children ?? []) walk(child);
@@ -155,14 +92,6 @@ function remarkMathPresentation() {
   };
 }
 
-export const mathRemarkPlugins: PluggableList = [
-  remarkMath,
-  remarkMathPresentation,
-];
+export const mathRemarkPlugins: PluggableList = [remarkMath, remarkMathPresentation];
 // TeX cannot load remote URLs/HTML; runaway macro expansion and layout size are capped.
-export const mathRehypePlugins: PluggableList = [
-  [
-    rehypeKatex,
-    { trust: false, strict: "ignore", maxExpand: 1000, maxSize: 12 },
-  ],
-];
+export const mathRehypePlugins: PluggableList = [[rehypeKatex, { trust: false, strict: 'ignore', maxExpand: 1000, maxSize: 12 }]];
