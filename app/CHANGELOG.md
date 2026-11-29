@@ -2,6 +2,13 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.20.3](https://github.com/Flitternie/agent-workspace/compare/v0.20.2...v0.20.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* **antigravity:** delete a conversation where sqlite has no FTS5 ([#129](https://github.com/Flitternie/agent-workspace/issues/129)) ([82d42cc](https://github.com/Flitternie/agent-workspace/commit/82d42cc0c343d91cd7f4b071df50a0f52e2c77c9))
+
 ## [0.20.2](https://github.com/Flitternie/agent-workspace/compare/v0.20.1...v0.20.2) (2026-11-29)
 
 ### Features
