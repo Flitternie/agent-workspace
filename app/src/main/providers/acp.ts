@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { acpCommandEnv, type AcpAgentSpec } from '../../shared/acp-agents';
 import type { AgentProvider, AttentionQuestion, ForkPoint, ModelOption, PermissionKind, NativeSessionInfo, PermissionMode, ProviderCapabilities } from '../../shared/types';
 import { transientKind } from '../retry';
-import { detachedSpawn, type RemoteRunner } from '../util/detached';
+import { detachedSpawn, leaveRun, type RemoteRunner, type RunHandle } from '../util/detached';
 import { childEnv, findExecutable, needsShell, run } from '../util/exec';
 import { realpathFrom, shq, sshError, sshRunner } from '../util/ssh';
 import type { WorkspaceTool } from '../main-agent';
@@ -67,6 +67,13 @@ export class AcpConnection {
   onRequest: (id: string | number, method: string, params: Rec) => void = () => {};
   onExit: (reason: string) => void = () => {};
   private stderrTail = '';
+
+  /** Lets go of a CLI running on a host without stopping it (detached runs only). */
+  leave(): RunHandle | undefined {
+    const run = leaveRun(this.proc);
+    if (run) this.closed = true;
+    return run;
+  }
 
   constructor(
     private proc: ChildProcessWithoutNullStreams,
@@ -1233,6 +1240,17 @@ class AcpSession implements ProviderSession {
         else if (caps.close) await conn.rpc('session/close', { sessionId: sideId }, 15_000).catch(() => undefined);
       }
     }
+  }
+
+  leave(): RunHandle | undefined {
+    const run = this.conn?.leave();
+    if (!run) return undefined;
+    this.closed = true;
+    this.stopTimers();
+    // The research / workspace tools it was given were served from here: gone with the app.
+    this.bridge?.close();
+    this.toolBridge?.close();
+    return run;
   }
 
   async close(): Promise<void> {

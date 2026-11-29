@@ -1,0 +1,207 @@
+// A CLI left working on an SSH host while the app was closed (util/detached.ts leaveRun). Its output keeps
+// going to a file there; when the app is back it reads that output line by line, in the CLI's own protocol,
+// to see whether the turn ended, what it is doing, and whether it waits on something only the user can
+// answer. Answers are written to the run's input in the same protocol.
+//
+//   claude  stream-json (the Agent SDK's): {"type":"result"} ends a turn; a control_request can_use_tool
+//           asks permission; any other control_request (an MCP call to tools the app served) waits on the app.
+//   codex   app-server JSON-RPC: turn/completed ends a turn; item/*/requestApproval and MCP elicitations ask.
+//   acp     Agent Client Protocol (OpenCode, Antigravity): a result with a stopReason ends the prompt;
+//           session/request_permission asks.
+
+import type { AgentProvider } from '../shared/types';
+import { elicitationApproval } from './providers/codex';
+
+export type RunProtocol = 'claude' | 'codex' | 'acp';
+
+export function protocolOf(provider: AgentProvider): RunProtocol | undefined {
+  if (provider === 'claude') return 'claude';
+  if (provider === 'codex') return 'codex';
+  if (provider === 'opencode' || provider === 'antigravity') return 'acp';
+  return undefined;
+}
+
+export interface AwayOption {
+  id: string;
+  label: string;
+  kind: 'allow_once' | 'allow_always' | 'reject_once';
+}
+
+/** Something the run waits on that the user can answer: an approval, with the line that answers each option. */
+export interface AwayRequest {
+  /** The request's id in its protocol (to answer it once). */
+  key: string;
+  headline: string;
+  details: string;
+  options: AwayOption[];
+  highRisk?: boolean;
+  /** The line to write into the run's input for an option. */
+  answer: (optionId: string) => string;
+}
+
+export type AwayEvent =
+  | { kind: 'done'; ok: boolean; text?: string }
+  | { kind: 'request'; request: AwayRequest }
+  /** It waits on something only the app could answer (a tool the app served): the turn cannot go on away. */
+  | { kind: 'blocked'; what: string }
+  | { kind: 'activity'; text: string };
+
+type Rec = Record<string, unknown>;
+const rec = (v: unknown): Rec => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : {});
+const str = (v: unknown) => (typeof v === 'string' ? v : '');
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+const ALLOW_DENY: AwayOption[] = [
+  { id: 'accept', label: 'Allow once', kind: 'allow_once' },
+  { id: 'decline', label: 'Deny', kind: 'reject_once' },
+];
+
+/** What one line of a left run's output means, if anything. */
+export function readLine(protocol: RunProtocol, line: string): AwayEvent | undefined {
+  let m: Rec;
+  try {
+    m = rec(JSON.parse(line));
+  } catch {
+    return undefined;
+  }
+  if (protocol === 'claude') return claudeLine(m);
+  if (protocol === 'codex') return codexLine(m);
+  return acpLine(m);
+}
+
+function claudeLine(m: Rec): AwayEvent | undefined {
+  const type = str(m.type);
+  if (type === 'result') return { kind: 'done', ok: str(m.subtype) === 'success' && m.is_error !== true, text: str(m.result) || undefined };
+  if (type === 'control_request') {
+    const r = rec(m.request);
+    const id = str(m.request_id);
+    if (str(r.subtype) === 'can_use_tool') {
+      const input = rec(r.input);
+      const tool = str(r.tool_name);
+      const what = str(input.command) || str(input.file_path) || str(input.url) || str(input.description);
+      return {
+        kind: 'request',
+        request: {
+          key: `claude:${id}`,
+          headline: `${tool}${what ? `: ${clip(what, 120)}` : ''}`,
+          details: clip(JSON.stringify(input, null, 2), 1500),
+          options: ALLOW_DENY,
+          answer: (opt) =>
+            JSON.stringify({
+              type: 'control_response',
+              response: { subtype: 'success', request_id: id, response: opt === 'accept' ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'The user denied this.' } },
+            }),
+        },
+      };
+    }
+    return { kind: 'blocked', what: str(r.subtype) === 'mcp_message' ? `a call to the tools the app provides (${str(r.server_name) || 'MCP'})` : `a ${str(r.subtype) || 'request'} for the app` };
+  }
+  if (type === 'assistant') {
+    for (const b of arr(rec(m.message).content).map(rec)) {
+      if (b.type === 'tool_use') return { kind: 'activity', text: `${str(b.name)}${str(rec(b.input).command) ? `: ${clip(str(rec(b.input).command), 100)}` : ''}` };
+      if (b.type === 'text' && str(b.text).trim()) return { kind: 'activity', text: clip(str(b.text).trim().replace(/\s+/g, ' '), 140) };
+    }
+  }
+  return undefined;
+}
+
+function codexLine(m: Rec): AwayEvent | undefined {
+  const method = str(m.method);
+  const p = rec(m.params);
+  const hasId = typeof m.id === 'string' || typeof m.id === 'number';
+  if (!hasId && method === 'turn/completed') {
+    const status = str(rec(p.turn).status);
+    return { kind: 'done', ok: status !== 'failed' };
+  }
+  if (hasId && method) {
+    const id = m.id as string | number;
+    const reply = (result: unknown) => JSON.stringify({ id, result });
+    if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
+      const command = str(p.command);
+      return {
+        kind: 'request',
+        request: {
+          key: `codex:${String(id)}`,
+          headline: method.includes('command') ? `Run command: ${clip(command || '(command)', 120)}` : 'Apply file changes',
+          details: [str(p.reason), str(p.cwd) && `in ${str(p.cwd)}`].filter(Boolean).join('\n'),
+          options: [...ALLOW_DENY.slice(0, 1), { id: 'acceptForSession', label: 'Allow for this session', kind: 'allow_always' }, ALLOW_DENY[1]],
+          answer: (opt) => reply({ decision: opt === 'accept' || opt === 'acceptForSession' ? opt : 'decline' }),
+        },
+      };
+    }
+    if (method === 'mcpServer/elicitation/request') {
+      const approval = elicitationApproval(p);
+      if (approval)
+        return {
+          kind: 'request',
+          request: {
+            key: `codex:${String(id)}`,
+            ...approval,
+            answer: (opt) => reply(opt === 'accept' || opt === 'acceptForSession' ? { action: 'accept', content: {}, _meta: opt === 'acceptForSession' ? { persist: 'session' } : null } : { action: 'decline', content: null, _meta: null }),
+          },
+        };
+    }
+    return { kind: 'blocked', what: `a ${method} request` };
+  }
+  if (method === 'item/started') {
+    const item = rec(p.item);
+    const t = str(item.type);
+    if (t === 'commandExecution') return { kind: 'activity', text: `Run: ${clip(str(item.command), 100)}` };
+    if (t === 'fileChange') return { kind: 'activity', text: 'Editing files' };
+  }
+  if (method === 'item/completed' && str(rec(p.item).type) === 'agentMessage') {
+    const text = str(rec(p.item).text).trim();
+    if (text) return { kind: 'activity', text: clip(text.replace(/\s+/g, ' '), 140) };
+  }
+  return undefined;
+}
+
+function acpLine(m: Rec): AwayEvent | undefined {
+  const method = str(m.method);
+  const hasId = typeof m.id === 'string' || typeof m.id === 'number';
+  const result = rec(m.result);
+  if (hasId && !method && typeof result.stopReason === 'string') return { kind: 'done', ok: result.stopReason !== 'refusal' };
+  if (hasId && method === 'session/request_permission') {
+    const p = rec(m.params);
+    const id = m.id as string | number;
+    const options = arr(p.options)
+      .map(rec)
+      .map((o) => ({ id: str(o.optionId), label: str(o.name) || str(o.optionId), kind: (str(o.kind).startsWith('reject') ? 'reject_once' : str(o.kind) === 'allow_always' ? 'allow_always' : 'allow_once') as AwayOption['kind'] }))
+      .filter((o) => o.id);
+    const tool = rec(p.toolCall);
+    return {
+      kind: 'request',
+      request: {
+        key: `acp:${String(id)}`,
+        headline: clip(str(tool.title) || 'Allow this?', 140),
+        details: '',
+        options: options.length ? options : ALLOW_DENY,
+        answer: (opt) => JSON.stringify({ jsonrpc: '2.0', id, result: { outcome: options.some((o) => o.id === opt) ? { outcome: 'selected', optionId: opt } : { outcome: 'cancelled' } } }),
+      },
+    };
+  }
+  if (hasId && method) return { kind: 'blocked', what: `a ${method} request` };
+  if (method === 'session/update') {
+    const u = rec(rec(m.params).update);
+    const kind = str(u.sessionUpdate);
+    if (kind === 'tool_call') return { kind: 'activity', text: clip(str(u.title) || 'Using a tool', 120) };
+    if (kind === 'agent_message_chunk') {
+      const text = str(rec(u.content).text).trim();
+      if (text) return { kind: 'activity', text: clip(text.replace(/\s+/g, ' '), 140) };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Reads a run's new output: the events it holds, in order, and what is left of an unfinished last line
+ * (kept for the next read).
+ */
+export function readOutput(protocol: RunProtocol, carry: string, output: string): { events: AwayEvent[]; carry: string } {
+  const text = carry + output;
+  const lines = text.split('\n');
+  const rest = lines.pop() ?? '';
+  const events = lines.map((l) => (l.trim() ? readLine(protocol, l) : undefined)).filter((e): e is AwayEvent => !!e);
+  return { events, carry: rest };
+}

@@ -97,7 +97,7 @@ export interface RemoteExit {
 }
 
 /** Runs the SDK's CLI command line with the host's own `claude`, in `cwd` there. */
-export function remoteSpawn(host: string, cwd: string, localEnv: Record<string, string>, onExit?: (exit: RemoteExit) => void, opts: { detached?: boolean } = {}): (o: SpawnOptions) => SpawnedProcess {
+export function remoteSpawn(host: string, cwd: string, localEnv: Record<string, string>, onExit?: (exit: RemoteExit) => void, opts: { detached?: boolean; onSpawn?: (proc: unknown) => void } = {}): (o: SpawnOptions) => SpawnedProcess {
   return (o) => {
     // Only what the SDK itself adds for the CLI crosses over; the user's environment stays here.
     const added = Object.entries(o.env).filter(([k, v]) => typeof v === 'string' && localEnv[k] !== v && /^CLAUDE_[A-Z0-9_]+$/.test(k));
@@ -106,6 +106,7 @@ export function remoteSpawn(host: string, cwd: string, localEnv: Record<string, 
     // A session's CLI outlives its connection (the laptop asleep, a network change) and is picked up again;
     // a quick one-off query just uses the connection.
     const proc = opts.detached === false ? sshSpawn(host, command) : detachedSpawn(sshRunner(host), command, { onLink: (s) => console.warn(`[ssh] ${host}: connection ${s}`) });
+    opts.onSpawn?.(proc);
     // Only the tail is kept, and only to explain an exit (as the SDK does for a local CLI).
     let stderr = '';
     proc.stderr.on('data', (d: Buffer) => (stderr = (stderr + d.toString()).slice(-STDERR_TAIL)));
