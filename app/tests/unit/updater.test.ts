@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { assetFor, installTarget, isNewer, macBundle, macScript, Updater, type Release } from '../../src/main/updater';
+import { assetFor, installTarget, isNewer, macBundle, macScript, untranslocate, Updater, type Release } from '../../src/main/updater';
 import type { UpdateState } from '../../src/shared/types';
 
 const bytes = new TextEncoder().encode('new version');
@@ -59,7 +59,11 @@ describe('updater', () => {
   it('replaces only an installed app it can write to', () => {
     expect(macBundle('/Applications/Agent Workspace.app/Contents/MacOS/Agent Workspace')).toBe('/Applications/Agent Workspace.app');
     expect(installTarget('darwin', '/Volumes/Agent Workspace 0.16.1/Agent Workspace.app/Contents/MacOS/Agent Workspace')).toBeUndefined();
-    expect(installTarget('darwin', '/private/var/folders/x/AppTranslocation/abc/d/Agent Workspace.app/Contents/MacOS/Agent Workspace')).toBeUndefined();
+    const translocated = '/private/var/folders/x/T/AppTranslocation/ABC-1/d/Agent Workspace.app';
+    // Unknown to the mount table: not updated from inside.
+    expect(untranslocate(translocated, '')).toBeUndefined();
+    expect(untranslocate(translocated, '/dev/disk3s1 on / (apfs)\n/Applications/Agent Workspace.app on /private/var/folders/x/T/AppTranslocation/ABC-1 (nullfs, local, read-only, nobrowse)')).toBe('/Applications/Agent Workspace.app');
+    expect(untranslocate('/Applications/Agent Workspace.app', '')).toBe('/Applications/Agent Workspace.app');
     const { exe } = installed();
     expect(installTarget('darwin', exe)).toBe(exe.replace(/\/Contents\/MacOS\/.*$/, ''));
   });

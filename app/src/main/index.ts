@@ -30,7 +30,16 @@ const demoMode = process.env.AMW_MODE === 'demo';
 // Packaged builds live in a read-only bundle: their data goes to the OS app-data folder
 // (macOS: ~/Library/Application Support/Agent Workspace). From source it stays in app/.
 const userBase = app.isPackaged ? join(app.getPath('appData'), 'Agent Workspace') : appRoot;
-const dataDir = process.env.AMW_DATA_DIR ?? join(userBase, app.isPackaged ? (demoMode ? 'Demo' : 'Workspace') : demoMode ? '.data-demo' : '.data');
+// A test build can carry its own data folder (electron-builder `-c.extraMetadata.amwDataDir=…`), so it
+// never touches the real workspace however macOS starts it (translocated apps drop their environment).
+const builtDataDir = (() => {
+  try {
+    return (JSON.parse(readFileSync(join(appRoot, 'package.json'), 'utf8')) as { amwDataDir?: string }).amwDataDir;
+  } catch {
+    return undefined;
+  }
+})();
+const dataDir = process.env.AMW_DATA_DIR ?? builtDataDir ?? join(userBase, app.isPackaged ? (demoMode ? 'Demo' : 'Workspace') : demoMode ? '.data-demo' : '.data');
 mkdirSync(dataDir, { recursive: true });
 app.setPath('userData', join(dataDir, 'electron'));
 app.setName('Agent Workspace');
@@ -112,6 +121,7 @@ const updater =
         platform: process.platform,
         arch: process.arch,
         exe: process.env.AMW_UPDATE_EXE ?? app.getPath('exe'),
+        mounts: () => (process.platform === 'darwin' ? execFileSync('/sbin/mount', { encoding: 'utf8' }) : ''),
         pid: process.pid,
         dir: join(dataDir, 'updates'),
         fetch: (url, init) => net.fetch(String(url), init),
@@ -119,7 +129,11 @@ const updater =
         onChange: (state) => workspace.setUpdate(state),
         quit: () => app.quit(),
         log,
-        env: Object.fromEntries(['AMW_DATA_DIR', 'AMW_UPDATE_API', 'AMW_NO_OPENAI', 'AMW_NO_AUTOLISTEN', 'AMW_MAIN_AGENT'].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : []))),
+        // The new version opens on the same data folder when it is not the default one (tests, test builds).
+        env: {
+          ...Object.fromEntries(['AMW_UPDATE_API', 'AMW_NO_OPENAI', 'AMW_NO_AUTOLISTEN', 'AMW_MAIN_AGENT'].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : []))),
+          ...(process.env.AMW_DATA_DIR || builtDataDir ? { AMW_DATA_DIR: dataDir } : {}),
+        },
         dryRun: process.env.AMW_UPDATE_DRY_RUN === '1',
       })
     : undefined;

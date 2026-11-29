@@ -60,15 +60,30 @@ export function macBundle(exe: string): string | undefined {
 }
 
 /**
- * Where the new version can go without asking: an app run from the DMG itself, from a translocated
- * copy (macOS runs a quarantined app from a random read-only path) or from a folder the user cannot
- * write to is updated by downloading it instead.
+ * The installed app behind a translocated one. macOS runs a quarantined app the user never approved
+ * from a random read-only folder (App Translocation), a read-only mount of the real one; the mount
+ * table names it: "/Applications/X.app on /private/var/…/AppTranslocation/<id> (nullfs, …)".
  */
-export function installTarget(platform: NodeJS.Platform, exe: string): string | undefined {
+export function untranslocate(bundle: string, mounts: string): string | undefined {
+  const m = /^(.*\/AppTranslocation\/[^/]+)\/d\/[^/]+\.app$/.exec(bundle);
+  if (!m) return bundle;
+  for (const line of mounts.split('\n')) {
+    const at = line.lastIndexOf(` on ${m[1]} (`);
+    if (at > 0) return line.slice(0, at);
+  }
+  return undefined;
+}
+
+/**
+ * Where the new version can go without asking. A translocated app is updated where it really is;
+ * an app run from the DMG itself, or from a folder the user cannot write to, by downloading instead.
+ */
+export function installTarget(platform: NodeJS.Platform, exe: string, mounts = ''): string | undefined {
   if (platform === 'win32') return exe;
   if (platform !== 'darwin') return undefined;
-  const bundle = macBundle(exe);
-  if (!bundle || bundle.startsWith('/Volumes/') || bundle.includes('/AppTranslocation/')) return undefined;
+  const run = macBundle(exe);
+  const bundle = run && untranslocate(run, mounts);
+  if (!bundle || bundle.startsWith('/Volumes/') || !bundle.endsWith('.app')) return undefined;
   try {
     accessSync(dirname(bundle), constants.W_OK);
     accessSync(bundle, constants.W_OK);
@@ -123,6 +138,8 @@ export interface UpdaterDeps {
   platform: NodeJS.Platform;
   arch: string;
   exe: string;
+  /** The mount table (`mount`), to find a translocated app's real place (macOS). */
+  mounts?: () => string;
   pid: number;
   /** Where downloads and the install script go. */
   dir: string;
@@ -188,7 +205,7 @@ export class Updater {
     const latest = release.tag_name.replace(/^v/, '');
     if (release.draft || release.prerelease || !isNewer(latest, this.deps.version)) return this.set({ status: 'current', latest });
     const asset = assetFor(release, this.deps.platform, this.deps.arch);
-    const target = installTarget(this.deps.platform, this.deps.exe);
+    const target = installTarget(this.deps.platform, this.deps.exe, this.deps.mounts?.());
     const base = { latest, notes: release.body?.trim() || undefined, url: release.html_url };
     // Nothing to install here by itself (no build for this machine, or an app it cannot replace): the release page.
     if (!asset || !target) return this.set({ ...base, status: 'available', manual: true });
@@ -243,7 +260,7 @@ export class Updater {
   /** Quits and installs the downloaded version, which then opens by itself. */
   install(): void {
     if (this.state.status !== 'ready' || !this.file) throw new Error('No update is ready to install.');
-    const target = installTarget(this.deps.platform, this.deps.exe);
+    const target = installTarget(this.deps.platform, this.deps.exe, this.deps.mounts?.());
     if (!target) throw new Error('This copy of the app cannot be replaced from inside it; download the new version instead.');
     const { pid, dir } = this.deps;
     if (this.deps.platform === 'darwin') {
