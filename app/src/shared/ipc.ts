@@ -18,6 +18,8 @@ const imageRef = z.object({ id: z.string().regex(/^[0-9a-f]{24}\.(png|jpg|gif|we
 
 export const ipcSchemas = {
   'workspace:snapshot': z.object({}),
+  'update:check': z.object({}),
+  'update:install': z.object({}),
   'transcript:get': z.object({ taskId: id }),
   'project:pickDirectory': z.object({}),
   'project:add': z.object({ rootPath: z.string().min(1).max(4096), name: z.string().max(200).optional(), host: host.optional() }),

@@ -36,6 +36,8 @@ declare global {
 
 export interface Outputs {
   'workspace:snapshot': WorkspaceSnapshot;
+  'update:check': void;
+  'update:install': void;
   'transcript:get': TranscriptItem[];
   'project:pickDirectory': string | null;
   'project:add': Project;

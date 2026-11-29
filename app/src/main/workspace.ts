@@ -27,7 +27,7 @@ import type { ModelOption,
   TranscriptItem,
   TransientKind,
   WorkspaceSnapshot, BtwEntry, ImageRef, AgentStatus, TaskUsage, ProviderLimits, LimitWindow } from '../shared/types';
-import { accountKey, CODING_PROVIDERS, type CodingProvider } from '../shared/types';
+import { accountKey, CODING_PROVIDERS, type CodingProvider, type UpdateState } from '../shared/types';
 import { acpAgent, isAcpProvider } from '../shared/acp-agents';
 import { clipOutput } from '../shared/content';
 import { CARRY_NOTE, conversationCopy, parseCopy, type SaidLine } from '../shared/conversation-copy';
@@ -534,6 +534,13 @@ export class Workspace {
     for (const cb of this.changeListeners) cb();
   }
 
+  private updateState?: UpdateState;
+  /** The updater's state, shown in the snapshot (main/updater.ts). */
+  setUpdate(state: UpdateState): void {
+    this.updateState = state;
+    this.changed();
+  }
+
   snapshot(): WorkspaceSnapshot {
     this.stampStatus();
     const d = this.store.data;
@@ -568,6 +575,7 @@ export class Workspace {
       codexRemote: Object.fromEntries(this.liveRemote().flatMap(([id, r]) => (r.codex ? [[id, r.codex]] : []))),
       // Read from the cached groupings only: nothing is asked of a model to fill it.
       limits: d.limits ?? {},
+      update: this.updateState,
       workTitles: Object.fromEntries(Object.entries(d.sessionMaps ?? {}).flatMap(([id, g]) => (g.version === GROUPING_VERSION && g.tasks.length ? [[id, g.tasks.at(-1)!.title]] : []))),
     };
   }

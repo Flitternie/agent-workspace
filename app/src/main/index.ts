@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync, statSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { app, BrowserWindow, dialog, ipcMain, powerMonitor, powerSaveBlocker, protocol, session, shell, systemPreferences } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, powerSaveBlocker, protocol, session, shell, systemPreferences } from 'electron';
 import { EVENT_TRANSCRIPT, EVENT_WORKSPACE, ipcSchemas, type IpcChannel } from '../shared/ipc';
 import { openableKind } from '../shared/preview';
 import type { AgentProvider, CodingProvider, ImageRef, PermissionMode, Settings, TranscriptItem } from '../shared/types';
@@ -16,6 +16,7 @@ import { ACP_AGENTS } from '../shared/acp-agents';
 import { MockAdapter } from './providers/mock';
 import { LocalStt } from './stt/local';
 import { Workspace } from './workspace';
+import { Updater } from './updater';
 import { documentToHtml } from './documents';
 import { bundleIcon, installedApps, launch, launchCommand } from './open-in-app';
 import { cancelHostLogin, cancelLogin, desktopApps, installOnHost, loginWithApiKey, sendHostLoginCode, startHostLogin, startLogin, type LoginMethod } from './login';
@@ -103,6 +104,27 @@ function useBestKey(): void {
 
 let win: BrowserWindow | null = null;
 
+// Updating from inside the app: packaged builds (and tests, against a local release feed and a stated version).
+const updater =
+  app.isPackaged || process.env.AMW_UPDATE_API
+    ? new Updater({
+        version: process.env.AMW_UPDATE_VERSION ?? app.getVersion(),
+        platform: process.platform,
+        arch: process.arch,
+        exe: process.env.AMW_UPDATE_EXE ?? app.getPath('exe'),
+        pid: process.pid,
+        dir: join(dataDir, 'updates'),
+        fetch: (url, init) => net.fetch(String(url), init),
+        api: process.env.AMW_UPDATE_API,
+        onChange: (state) => workspace.setUpdate(state),
+        quit: () => app.quit(),
+        log,
+        env: Object.fromEntries(['AMW_DATA_DIR', 'AMW_UPDATE_API', 'AMW_NO_OPENAI', 'AMW_NO_AUTOLISTEN', 'AMW_MAIN_AGENT'].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : []))),
+        dryRun: process.env.AMW_UPDATE_DRY_RUN === '1',
+      })
+    : undefined;
+if (updater) workspace.setUpdate(updater.snapshot);
+
 function ensureDemoRepo(): string {
   const dir = join(dataDir, 'demo-repo');
   if (!existsSync(join(dir, '.git'))) {
@@ -159,6 +181,8 @@ function addPreviewDoc(body: string | Uint8Array, type = 'text/html; charset=utf
 type Handler = (input: never) => unknown;
 const handlers: { [C in IpcChannel]: Handler } = {
   'workspace:snapshot': () => workspace.snapshot(),
+  'update:check': () => updater?.check(),
+  'update:install': () => updater?.install(),
   'transcript:get': (i: { taskId: string }) => workspace.transcript(i.taskId),
   'project:pickDirectory': async () => {
     const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory'] });
@@ -463,6 +487,7 @@ app.whenReady().then(() => {
   wireEvents();
   createWindow();
   void workspace.refreshCapabilities();
+  if (!demoMode) updater?.start(process.env.AMW_UPDATE_API ? 500 : 15_000);
   // Demo runs (and the tests built on them) leave the real native memory alone unless asked.
   if (!demoMode || process.env.AMW_MEMORY_SYNC === '1') workspace.startMemorySync();
   if (demoMode && workspace.snapshot().tasks.length === 0) void workspace.seedDemo(ensureDemoRepo());

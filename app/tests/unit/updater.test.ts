@@ -1,0 +1,99 @@
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { assetFor, installTarget, isNewer, macBundle, macScript, Updater, type Release } from '../../src/main/updater';
+import type { UpdateState } from '../../src/shared/types';
+
+const bytes = new TextEncoder().encode('new version');
+const sha = createHash('sha256').update(bytes).digest('hex');
+
+function release(over: Partial<Release> = {}, digest = `sha256:${sha}`): Release {
+  return {
+    tag_name: 'v0.17.0',
+    html_url: 'https://github.com/Flitternie/agent-workspace/releases/tag/v0.17.0',
+    body: '## Features\n- x',
+    assets: [
+      { name: 'Agent-Workspace-0.17.0-arm64.dmg', browser_download_url: 'https://dl/dmg', size: bytes.length, digest },
+      { name: 'Agent-Workspace-Setup-0.17.0.exe', browser_download_url: 'https://dl/exe', size: bytes.length, digest },
+    ],
+    ...over,
+  };
+}
+
+function fakeFetch(rel: Release) {
+  return vi.fn(async (url: string | URL | Request) => {
+    if (String(url).includes('/releases/latest')) return new Response(JSON.stringify(rel), { status: 200 });
+    return new Response(bytes, { status: 200, headers: { 'content-length': String(bytes.length) } });
+  }) as unknown as typeof fetch;
+}
+
+/** An installed app in a folder the test can write to. */
+function installed(): { exe: string; dir: string } {
+  const root = mkdtempSync(join(tmpdir(), 'amw-update-'));
+  const macos = join(root, 'Applications', 'Agent Workspace.app', 'Contents', 'MacOS');
+  mkdirSync(macos, { recursive: true });
+  return { exe: join(macos, 'Agent Workspace'), dir: join(root, 'updates') };
+}
+
+function updater(rel: Release, over: { version?: string; exe?: string } = {}) {
+  const at = installed();
+  const states: UpdateState[] = [];
+  const quit = vi.fn();
+  const u = new Updater({ version: over.version ?? '0.16.1', platform: 'darwin', arch: 'arm64', exe: over.exe ?? at.exe, pid: 4242, dir: at.dir, fetch: fakeFetch(rel), onChange: (s) => states.push(s), quit, dryRun: true });
+  return { u, states, quit, at };
+}
+
+describe('updater', () => {
+  it('compares versions and picks this machine’s installer', () => {
+    expect(isNewer('0.17.0', '0.16.1')).toBe(true);
+    expect(isNewer('0.16.10', '0.16.9')).toBe(true);
+    expect(isNewer('0.16.1', '0.16.1')).toBe(false);
+    expect(isNewer('0.15.9', '0.16.0')).toBe(false);
+    expect(assetFor(release(), 'darwin', 'arm64')?.name).toBe('Agent-Workspace-0.17.0-arm64.dmg');
+    expect(assetFor(release(), 'darwin', 'x64')).toBeUndefined();
+    expect(assetFor(release(), 'win32', 'x64')?.name).toBe('Agent-Workspace-Setup-0.17.0.exe');
+  });
+
+  it('replaces only an installed app it can write to', () => {
+    expect(macBundle('/Applications/Agent Workspace.app/Contents/MacOS/Agent Workspace')).toBe('/Applications/Agent Workspace.app');
+    expect(installTarget('darwin', '/Volumes/Agent Workspace 0.16.1/Agent Workspace.app/Contents/MacOS/Agent Workspace')).toBeUndefined();
+    expect(installTarget('darwin', '/private/var/folders/x/AppTranslocation/abc/d/Agent Workspace.app/Contents/MacOS/Agent Workspace')).toBeUndefined();
+    const { exe } = installed();
+    expect(installTarget('darwin', exe)).toBe(exe.replace(/\/Contents\/MacOS\/.*$/, ''));
+  });
+
+  it('downloads a newer release, checks it, and installs it on restart', async () => {
+    const { u, states, quit, at } = updater(release());
+    await u.check();
+    expect(u.snapshot).toMatchObject({ status: 'ready', latest: '0.17.0', manual: false, notes: '## Features\n- x' });
+    expect(states.some((s) => s.status === 'downloading')).toBe(true);
+    const file = join(at.dir, 'Agent-Workspace-0.17.0-arm64.dmg');
+    expect(readFileSync(file, 'utf8')).toBe('new version');
+    u.install();
+    expect(quit).toHaveBeenCalled();
+    const script = readFileSync(join(at.dir, 'install-update.sh'), 'utf8');
+    expect(script).toBe(macScript(4242, file, at.exe.replace(/\/Contents\/MacOS\/.*$/, '')));
+    expect(script).toContain('hdiutil attach');
+    expect(u.snapshot.status).toBe('installing');
+  });
+
+  it('refuses a download that does not match the release’s checksum', async () => {
+    const { u, at } = updater(release({}, `sha256:${'0'.repeat(64)}`));
+    await u.check();
+    expect(u.snapshot.status).toBe('error');
+    expect(u.snapshot.error).toMatch(/checksum/);
+    expect(existsSync(join(at.dir, 'Agent-Workspace-0.17.0-arm64.dmg'))).toBe(false);
+    expect(() => u.install()).toThrow(/No update is ready/);
+  });
+
+  it('says it is up to date, or sends to the release page when it cannot install here', async () => {
+    const current = updater(release(), { version: '0.17.0' });
+    await current.u.check();
+    expect(current.u.snapshot.status).toBe('current');
+    const fromDmg = updater(release(), { exe: '/Volumes/AW/Agent Workspace.app/Contents/MacOS/Agent Workspace' });
+    await fromDmg.u.check();
+    expect(fromDmg.u.snapshot).toMatchObject({ status: 'available', manual: true, url: release().html_url });
+  });
+});

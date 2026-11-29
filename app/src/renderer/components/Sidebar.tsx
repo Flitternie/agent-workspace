@@ -11,6 +11,7 @@ import { call } from '../api';
 import { InlineEdit, menuAt, menuKey, useContextMenu, type MenuItem } from './ContextMenu';
 import { agentMenuItems, canFork, EditableAgentName, type AgentField } from './AgentMenu';
 import { ForkDialog } from './Dialogs';
+import { UpdateNotice } from './Update';
 
 /**
  * Always-visible participant list. In Focus it doubles as the rail that keeps
@@ -337,6 +338,7 @@ export function Sidebar({
             <Icon name="alert" size={13} /> <span className="truncate">{tr('{names} signed out', { names: signedOut.map((c) => PROVIDER_LABEL[c.provider]).join(', ') })}</span>
           </button>
         ) : null}
+        <UpdateNotice snapshot={snapshot} />
         <button className={`sidebar-settings${settingsOpen ? ' active' : ''}`} onClick={onSettings} title={tr('Settings')} data-testid="open-settings">
           <Icon name="gear" /> {tr('Settings')}
         </button>
