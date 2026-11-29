@@ -2,6 +2,19 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.20.2](https://github.com/Flitternie/agent-workspace/compare/v0.20.1...v0.20.2) (2026-11-29)
+
+### Features
+- **Delete an agent for good.** When you remove an agent, tick "Also delete its worktree and saved conversation" to remove its worktree, its branch and its conversation from the CLI's own records, on SSH hosts too. A conversation or worktree another agent still uses is kept. ([#126](https://github.com/Flitternie/agent-workspace/pull/126))
+- **Research questions go to the lead.** In a research, what an agent asks goes to its lead first, who answers it or passes it on to you, so you only hear about what is yours to decide. Right-click an agent's node to have its questions and permission requests come to you instead; the setting on the research's goal sets them all at once. ([#127](https://github.com/Flitternie/agent-workspace/pull/127))
+
+### Improvements
+- **One update installer kept.** Downloaded update installers no longer pile up on disk. ([#126](https://github.com/Flitternie/agent-workspace/pull/126))
+
+### Bug Fixes
+- **Fewer false questions.** Replies to another agent, and statements that only mention a choice, no longer wait on you as questions; ones left over from before are cleared when the app starts. ([#127](https://github.com/Flitternie/agent-workspace/pull/127))
+- **Clearer selection on the research page.** The selected node is outlined in the accent colour with a soft halo. ([#127](https://github.com/Flitternie/agent-workspace/pull/127))
+
 ## [0.20.1](https://github.com/Flitternie/agent-workspace/compare/v0.20.0...v0.20.1) (2026-11-29)
 
 ### Features
