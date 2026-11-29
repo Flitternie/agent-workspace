@@ -2,6 +2,19 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.20.1](https://github.com/Flitternie/agent-workspace/compare/v0.20.0...v0.20.1) (2026-11-29)
+
+
+### Features
+
+* **agent-view:** fork from a message, and from any point on SSH hosts ([#122](https://github.com/Flitternie/agent-workspace/issues/122)) ([cbf841a](https://github.com/Flitternie/agent-workspace/commit/cbf841ad852442727b85d9d129df4e57116156ab))
+* **sidebar:** archive single conversations into the Archived section ([#113](https://github.com/Flitternie/agent-workspace/issues/113)) ([bea0616](https://github.com/Flitternie/agent-workspace/commit/bea0616d57d9fa332fea74426800c3ce752e44e8))
+
+
+### Performance
+
+* **agent-view:** fetch each conversation's transcript once ([#119](https://github.com/Flitternie/agent-workspace/issues/119)) ([37a5806](https://github.com/Flitternie/agent-workspace/commit/37a58063b949ee08cf745c301587943463a53711))
+
 ## [0.20.0](https://github.com/Flitternie/agent-workspace/compare/v0.19.0...v0.20.0) (2026-11-29)
 
 ### Features
