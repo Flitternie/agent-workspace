@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { SideSlot } from '../side-slot';
 import { accountKey } from '../../shared/types';
 import type { AttentionItem, MemoryRecord, PermissionMode, Task, TranscriptItem, WorkspaceSnapshot, BtwEntry, ImageRef } from '../../shared/types';
+import type { ResearchSummary } from '../../shared/research';
 import { PERMISSION_MODES } from './Settings';
 import { call, errorText } from '../api';
 import { AttentionView } from './AttentionView';
@@ -13,8 +14,8 @@ import { Markdown } from './Markdown';
 import { ModelPicker } from './ModelPicker';
 import { AgentMemoryPanel, MemoryChip, RememberButton, RememberDialog } from './SessionMemory';
 import { menuAt, useContextMenu } from './ContextMenu';
-import { useConversationActions } from './ConversationActions';
 import { agentMenuItems, canFork, EditableAgentName, type AgentField } from './AgentMenu';
+import { conversationItems, useConversationActions } from './ConversationActions';
 import { RetryNotice } from './Retry';
 import { UsageChips } from './SessionUsage';
 import { FindBar } from './FindBar';
@@ -367,7 +368,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
           )}
           <div className="focus-ident">
             <div className="focus-name">
-              <TaskName task={task} tasks={snapshot.tasks} /> <SessionTag provider={task.provider} id={session?.nativeSessionId} mode={session?.integrationMode} /> <ModelPicker task={task} /> <StatusDot status={task.status} connected={connected} />
+              <TaskName task={task} tasks={snapshot.tasks} research={snapshot.research} /> <SessionTag provider={task.provider} id={session?.nativeSessionId} mode={session?.integrationMode} /> <ModelPicker task={task} /> <StatusDot status={task.status} connected={connected} />
             </div>
             <div className="focus-meta mono">
               <MemoryChip
@@ -887,7 +888,7 @@ function WaitingBarRow({ item, task, now, open, onToggle, onOpen }: { item: Atte
 }
 
 /** The agent's label and name in its header: double-click renames the label; right-click offers both. */
-function TaskName({ task, tasks }: { task: Task; tasks: Task[] }) {
+function TaskName({ task, tasks, research }: { task: Task; tasks: Task[]; research: ResearchSummary[] }) {
   const conversations = useConversationActions();
   const [editing, setEditing] = useState<AgentField | null>(null);
   const menu = useContextMenu();
@@ -902,7 +903,7 @@ function TaskName({ task, tasks }: { task: Task; tasks: Task[] }) {
       className={`task-name${editing ? ' editing' : ''}`}
       data-testid="focus-title"
       onDoubleClick={() => editing || setEditing('name')}
-      onContextMenu={(e) => editing || menu.open(menuAt(e, agentMenuItems(task, { onRename: setEditing, onArchive: conversations.archive, onDelete: conversations.remove })))}
+      onContextMenu={(e) => editing || menu.open(menuAt(e, agentMenuItems(task, { onRename: setEditing, ...conversationItems(conversations, task, research) })))}
       title={editing ? undefined : t('Double-click to rename')}
     >
       <EditableAgentName task={task} tasks={tasks} editing={editing} onDone={() => setEditing(null)} />

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
+import { MockAdapter } from '../../src/main/providers/mock';
 import { Workspace } from '../../src/main/workspace';
 import { needsYou, overviewCandidates, teams } from '../../src/shared/agent-order';
 
@@ -42,12 +43,14 @@ it('archives durably without changing project alignment, sessions, raw history o
   expect(restored.snapshot().tasks[0].setAside).toBeUndefined();
   expect(teams(restored.snapshot().tasks, [project], [], Date.now())[0]).toMatchObject({ active: true, project: { projectId: project.projectId } });
 });
-it('keeps manually archived conversations out of project rows, attention, Overview and untargeted routing', async () => {
+it('keeps manually archived conversations out of project rows, Overview and untargeted routing, but in Needs you while they ask', async () => {
   const { ws, project, task } = await setup(); task.status = 'waiting_for_user';
   const attention = { id: 'question', taskId: task.taskId, kind: 'question' as const, state: 'open' as const, headline: 'Question', details: '', createdAt: task.createdAt };
   ws.store.data.attention.push(attention);
   ws.archiveConversation(task.taskId, true);
-  expect(needsYou([task], [attention])).toEqual([]);
+  // A question or permission request it is waiting on still reaches the user.
+  expect(needsYou([task], [attention])).toEqual([task]);
+  expect(needsYou([task], [{ ...attention, kind: 'completion' }])).toEqual([]);
   expect(teams([task], [project], [attention], Date.now())).toEqual([]);
   expect(overviewCandidates([task], [attention], Date.now())).toEqual([]);
   expect(ws.routeContext('A new topic', null).tasks).toEqual([]);
@@ -80,4 +83,51 @@ it('protects the main agent from conversation archive and delete operations', as
   const { ws, task } = await setup(); ws.store.data.mainAgent = { ...task, taskId: 't-main-test' };
   expect(() => ws.archiveConversation('t-main-test', true)).toThrow('main agent');
   await expect(ws.deleteConversation('t-main-test')).rejects.toThrow('main agent');
+});
+
+async function until(pred: () => boolean, ms = 5000): Promise<void> {
+  const start = Date.now();
+  while (!pred()) {
+    if (Date.now() - start > ms) throw new Error('condition not met in time');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+async function mockSetup() {
+  const home = mkdtempSync(join(tmpdir(), 'amw-conversation-lifecycle-'));
+  const folder = join(home, 'project');
+  mkdirSync(folder);
+  execFileSync('git', ['init', '-q', folder]);
+  const ws = new Workspace({ dataDir: join(home, 'state'), adapters: { mock: new MockAdapter(join(home, 'mock-sessions'), 5) } });
+  opened.push(ws);
+  const project = await ws.addProject(folder, 'shop', undefined);
+  return { ws, project };
+}
+it('refuses to archive or delete a research agent; taken out of the research, it can be', async () => {
+  const { ws, project } = await mockSetup();
+  const a = await ws.createTask({ projectId: project.projectId, provider: 'mock', title: 'Tune the cache', isolate: false, mockScript: 'work', instruction: 'go' });
+  const { researchId } = await ws.researchFromTasks(project.projectId, [a.taskId]);
+  const lead = ws.researchGet(researchId)!.leadTaskId!;
+  // Attached as an aspect's agent (as research_attach does).
+  const attached = ws.researchGet(researchId)!;
+  ws.researchSave(researchId, { ...attached, nodes: [...attached.nodes, { id: 'cache', type: 'aspect', parent: null, title: 'Cache', status: 'idea', taskId: a.taskId, createdAt: attached.createdAt }], updatedAt: new Date().toISOString() });
+  for (const id of [a.taskId, lead]) {
+    expect(() => ws.archiveConversation(id, true)).toThrow(/research/);
+    await expect(ws.deleteConversation(id)).rejects.toThrow(/research/);
+  }
+  expect(ws.snapshot().tasks.find((t) => t.taskId === a.taskId)?.archivedAt).toBeUndefined();
+  const doc = ws.researchGet(researchId)!;
+  ws.researchSave(researchId, { ...doc, nodes: doc.nodes.map((n) => (n.taskId === a.taskId ? { ...n, taskId: undefined } : n)), updatedAt: new Date().toISOString() });
+  ws.archiveConversation(a.taskId, true);
+  expect(ws.snapshot().tasks.find((t) => t.taskId === a.taskId)?.archivedAt).toBeTruthy();
+});
+it('a research message between agents leaves an archived conversation archived; the user messaging it restores it', async () => {
+  const { ws, project } = await mockSetup();
+  const a = await ws.createTask({ projectId: project.projectId, provider: 'mock', title: 'Orders', isolate: false });
+  const task = () => ws.snapshot().tasks.find((t) => t.taskId === a.taskId)!;
+  ws.archiveConversation(a.taskId, true);
+  await ws.send(a.taskId, '[From Lead] a note', 'text', { keepAsks: true });
+  await until(() => task().status !== 'running' && task().status !== 'starting');
+  expect(task().archivedAt).toBeTruthy();
+  await ws.send(a.taskId, 'carry on', 'text');
+  expect(task().archivedAt).toBeUndefined();
 });

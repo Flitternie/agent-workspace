@@ -99,9 +99,9 @@ export function rank(tasks: Task[], open: AttentionItem[]): Task[] {
   });
 }
 
-/** Agents waiting on the user, across every team: the sidebar's "Needs you" strip. */
+/** Agents waiting on the user, across every team: the sidebar's "Needs you" strip (an archived one too: it is asking). */
 export function needsYou(tasks: Task[], open: AttentionItem[]): Task[] {
-  return rank(tasks, open).filter((t) => !t.archivedAt && tierOf(t, open) === 0 && !isSetAside(t));
+  return rank(tasks, open).filter((t) => tierOf(t, open) === 0 && !isSetAside(t));
 }
 
 export interface Team {

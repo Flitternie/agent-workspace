@@ -1737,6 +1737,7 @@ export class Workspace {
   archiveConversation(taskId: string, on: boolean): void {
     const task = this.task(taskId);
     if (task === this.store.data.mainAgent) throw new Error('The main agent cannot be archived.');
+    if (on && this.inAnyResearch(taskId)) throw new Error('A research agent is managed on its research page.');
     if (on) task.archivedAt ??= now();
     else {
       task.archivedAt = undefined;
@@ -1750,6 +1751,8 @@ export class Workspace {
   async deleteConversation(taskId: string): Promise<string> {
     if (this.connecting.has(taskId)) throw new Error('Still connecting; try again in a moment.');
     if (this.task(taskId) === this.store.data.mainAgent) throw new Error('The main agent cannot be deleted.');
+    // (Its research would take it up again from the conversation it noted; it is taken out on the research page.)
+    if (this.inAnyResearch(taskId)) throw new Error('A research agent is managed on its research page.');
     return this.remove(taskId, { keepFiles: true });
   }
 
@@ -2751,7 +2754,8 @@ export class Workspace {
       task.updatedAt = now();
       // Everything sent here comes from the user (typed, spoken, the main agent on their behalf).
       this.touched(task);
-      task.archivedAt = undefined; // Sending is an explicit continuation; viewing history is not.
+      // Sending is an explicit continuation (viewing history is not); a research's own messages are not the user's.
+      if (!opts.keepAsks) task.archivedAt = undefined;
       // Started without saying what for: this first message is what the task is, and what its label describes.
       if (!task.title.trim() && delivery !== 'steer') {
         task.title = clip(about.replace(/\s+/g, ' ').trim(), 80);

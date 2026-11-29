@@ -56,3 +56,34 @@ it('archives, restores and confirms deletion from conversation context menus, pr
     expect(await row(page, 'other-chat').count()).toBe(1);
   } finally { await app!.close(); }
 }, 90_000);
+
+it('offers no archive or delete for a research agent (managed on its research page); one taken out of it has them', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'amw-conversation-research-'));
+  const at = new Date().toISOString();
+  const task = (taskId: string) => ({ taskId, alias: taskId, name: taskId, nameSource: 'user', projectId: 'proj', title: taskId, provider: 'mock', status: 'done', summary: '', cwd: home, createdAt: at, updatedAt: at, researchAgent: true });
+  mkdirSync(join(home, '.research'));
+  const doc = { version: 1, title: 'Tuning', goal: 'Faster', leadTaskId: 'lead', nodes: [{ id: 'cache', type: 'aspect', parent: null, title: 'Cache', status: 'idea', taskId: 'aspect', createdAt: at }], evidence: [], createdAt: at, updatedAt: at };
+  writeFileSync(join(home, '.research/research.json'), JSON.stringify(doc));
+  writeFileSync(join(home, 'workspace.json'), JSON.stringify({ projects: [{ projectId: 'proj', rootPath: home, name: 'Shop', kind: 'research' }], tasks: [task('lead'), task('aspect'), task('taken-out')], settings: { onboarding: { dismissed: true }, mainAgent: 'off', language: 'en', idleAfterDays: 0 } }));
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const app = await electron.launch({ executablePath: require('electron') as string, args: [resolve(__dirname, '../..')], env: { ...env, HOME: home, AMW_MAIN_AGENT: 'off', AMW_DATA_DIR: home, AMW_MOCK_DELAY_MS: '5', AMW_NO_OPENAI: '1', AMW_NO_AUTOLISTEN: '1' } });
+  try {
+    const page = await app.firstWindow();
+    await page.waitForSelector('.app');
+    const ids = () => page.getByTestId('context-menu').getByRole('menuitem').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')));
+    // Taken out of the research, an agent is an ordinary conversation again.
+    await page.locator('[data-testid="rail-item"][data-alias="taken-out"]').click({ button: 'right' });
+    await expect.poll(ids).toContain('menu-archive-conversation');
+    await page.keyboard.press('Escape');
+    // An aspect's agent, opened from the research page: renamed there, but taken out (not archived or deleted) on the page.
+    await page.getByTestId('research-row').click();
+    await page.locator('[data-testid="research-node"][data-kind="aspect"]').dblclick();
+    await page.getByTestId('focus-title').click({ button: 'right' });
+    await expect.poll(ids).toContain('menu-rename-agent');
+    expect(await ids()).not.toContain('menu-archive-conversation');
+    expect(await ids()).not.toContain('menu-delete-conversation');
+  } finally {
+    await app.close();
+  }
+}, 90_000);

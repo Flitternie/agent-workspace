@@ -1,5 +1,3 @@
-import { ArchivedConversations } from './ArchivedConversations';
-import { useConversationActions } from './ConversationActions';
 import { useState, type MouseEvent } from 'react';
 import { AGENT_DRAG } from './Attachments';
 import { needsYou, visibleOrder, type Team } from '../../shared/agent-order';
@@ -17,6 +15,8 @@ import { agentMenuItems, canFork, EditableAgentName, type AgentField } from './A
 import { ForkDialog } from './Dialogs';
 import { UpdateNotice } from './Update';
 import { ResearchFolderField } from './ResearchFolderField';
+import { ArchivedConversations } from './ArchivedConversations';
+import { conversationItems, useConversationActions } from './ConversationActions';
 
 /**
  * Always-visible participant list. In Focus it doubles as the rail that keeps
@@ -269,7 +269,7 @@ export function Sidebar({
     const unfolded = !!subs?.length && subOpen.has(t.taskId);
     const field = editingField(t, !!opts.needs);
     const items = () => [
-      ...agentMenuItems(t, { onRename: (f) => setEditing({ taskId: t.taskId, field: f, needs: !!opts.needs }), setAside: true, onArchive: conversations.archive, onDelete: conversations.remove, onOpen: () => onSelect(t.taskId), onFork: canFork(snapshot, t) ? () => setForking(t) : undefined }),
+      ...agentMenuItems(t, { onRename: (f) => setEditing({ taskId: t.taskId, field: f, needs: !!opts.needs }), setAside: true, ...conversationItems(conversations, t, snapshot.research), onOpen: () => onSelect(t.taskId), onFork: canFork(snapshot, t) ? () => setForking(t) : undefined }),
       ...researchItems(t),
     ];
     const cls = `agent-row status-${t.status}${t.taskId === focusId ? ' active' : ''}${pending.length ? ' needs' : ''}${opts.needs ? ' compact' : ''}${picked.has(t.taskId) ? ' picked' : ''}`;
@@ -443,7 +443,7 @@ export function Sidebar({
             {researchRows(projectId)}
           </div>
         ))}
-        <ArchivedConversations tasks={snapshot.tasks} projects={snapshot.projects} renderRow={row} />
+        <ArchivedConversations tasks={snapshot.tasks.filter((t) => !inResearch.has(t.taskId))} projects={snapshot.projects} renderRow={row} />
         {archived.length ? (
           <div className="team-archive" data-testid="team-archive">
             <button className="team-head team-archive-head" onClick={() => setArchiveOpen(!archiveShown)} aria-expanded={archiveShown} data-testid="team-archive-head" title={tr('Nothing going on for 3 days; a project comes back when one of its agents is used.')}>

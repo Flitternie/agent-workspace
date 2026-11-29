@@ -1,4 +1,3 @@
-import { useConversationActions } from './ConversationActions';
 import { useRef, useState } from 'react';
 import type { AttentionItem, Project, Task, TranscriptItem } from '../../shared/types';
 import { call, errorText } from '../api';
@@ -14,6 +13,8 @@ import { agentMention, dropMentions } from './Mentions';
 import { useDraft } from '../drafts';
 import { menuAt, useContextMenu } from './ContextMenu';
 import { agentMenuItems, EditableAgentName, type AgentField } from './AgentMenu';
+import { conversationItems, useConversationActions } from './ConversationActions';
+import type { ResearchSummary } from '../../shared/research';
 
 /** One participant tile in the meeting-style Overview. */
 export function AgentCard({
@@ -24,6 +25,7 @@ export function AgentCard({
   onPreview,
   connected,
   tasks,
+  research,
   flash,
   selected,
   onSelect,
@@ -40,6 +42,8 @@ export function AgentCard({
   connected: boolean;
   /** Every agent (a new name must be unique). */
   tasks: Task[];
+  /** The researches (their agents are archived and deleted on the research page, not here). */
+  research: ResearchSummary[];
   flash: boolean;
   selected: boolean;
   onSelect: () => void;
@@ -95,7 +99,7 @@ export function AgentCard({
       onClick={(e) => !isControl(e.target) && onSelect()}
       onDoubleClick={(e) => !isControl(e.target) && onOpen()}
     >
-      <header className="tile-head" onContextMenu={(e) => renaming || menu.open(menuAt(e, agentMenuItems(task, { onRename: setRenaming, setAside: true, onArchive: conversations.archive, onDelete: conversations.remove, onOpen })))}>
+      <header className="tile-head" onContextMenu={(e) => renaming || menu.open(menuAt(e, agentMenuItems(task, { onRename: setRenaming, setAside: true, ...conversationItems(conversations, task, research), onOpen })))}>
         <Alias alias={task.alias} size="md" />
         <div className="tile-ident">
           <div className="tile-name">
@@ -115,7 +119,7 @@ export function AgentCard({
           <Icon name="expand" />
         </button>
         {menu.element}
-      {conversations.element}
+        {conversations.element}
       </header>
       <div className="tile-meta mono">
         <span className="truncate" title={task.host ? `${task.host}:${task.cwd}` : task.cwd}>
