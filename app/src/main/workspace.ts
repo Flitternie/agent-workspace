@@ -629,7 +629,7 @@ export class Workspace {
     const n = this.researchFiles.notes(id);
     const notesAt = [n.summary?.updatedAt, n.ui?.updatedAt, n.memory?.updatedAt, ...Object.values(n.aspects).map((x) => x.updatedAt), ...Object.values(n.views ?? {}).map((x) => x.updatedAt)].filter((x): x is string => !!x).sort().at(-1);
     const { projectId, dir } = parseResearchId(id);
-    return { id, projectId, ...(dir ? { dir } : {}), ...(doc.color != null ? { color: doc.color } : {}), title: doc.title, taskIds: taskIdsOf(doc), updatedAt: doc.updatedAt, notesAt };
+    return { id, projectId, ...(dir ? { dir } : {}), ...(doc.color != null ? { color: doc.color } : {}), title: doc.title, taskIds: taskIdsOf(this.localize(doc)), updatedAt: doc.updatedAt, notesAt };
   }
 
   private researchSummaries(): ResearchSummary[] {
@@ -660,7 +660,38 @@ export class Workspace {
   }
 
   researchGet(projectId: string): ResearchDoc | null {
-    return this.researchFiles.doc(projectId);
+    const doc = this.researchFiles.doc(projectId);
+    return doc ? this.localize(doc) : null;
+  }
+
+  /**
+   * The tree with its agents as this app knows them. Its files name each agent by the id of the app that wrote them
+   * last; another app (another computer, the test window beside the installed one) has its own agent on the same
+   * conversation: a node whose agent is not known here gets the agent here on its noted conversation. Read only:
+   * nothing is written for it, so two apps on one research do not keep rewriting each other's ids.
+   */
+  private localize(doc: ResearchDoc): ResearchDoc {
+    let bySession: Map<string, string> | undefined;
+    const local = (taskId: string | undefined, ref: ResearchSessionRef | undefined): string | undefined => {
+      if (!taskId || !ref || this.findTask(taskId)) return undefined;
+      bySession ??= new Map(
+        this.store.data.tasks.flatMap((t) => {
+          const id = this.currentSession(t)?.nativeSessionId;
+          return id ? [[`${t.provider}|${t.host ?? ''}|${id}`, t.taskId] as const] : [];
+        }),
+      );
+      return bySession.get(`${ref.provider}|${ref.host ?? ''}|${ref.id}`);
+    };
+    // (Not stamped: the tree has not changed.)
+    const lead = local(doc.leadTaskId, doc.leadSession);
+    let changed = !!lead;
+    const nodes = doc.nodes.map((n) => {
+      const t = local(n.taskId, n.session);
+      if (!t) return n;
+      changed = true;
+      return { ...n, taskId: t };
+    });
+    return changed ? { ...doc, ...(lead ? { leadTaskId: lead } : {}), nodes } : doc;
   }
 
   /** For the page: once ready (an SSH host's research is fetched first). */
@@ -769,7 +800,7 @@ export class Workspace {
   }
 
   researchSave(projectId: string, doc: ResearchDoc, by?: string): ResearchDoc {
-    const before = this.researchFiles.doc(projectId);
+    const before = this.researchGet(projectId);
     this.researchFiles.saveDoc(projectId, doc);
     this.indexResearch(projectId, doc);
     if (before) this.reportUp(before, doc, by);
