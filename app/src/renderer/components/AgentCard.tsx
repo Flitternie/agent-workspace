@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { AttentionItem, Project, Task, TranscriptItem } from '../../shared/types';
+import type { AttentionItem, Project, Task, TranscriptItem, WorkspaceSnapshot } from '../../shared/types';
 import { call, errorText } from '../api';
 import { timeAgo } from '../state';
 import { diffStat } from '../../shared/content';
@@ -12,7 +12,7 @@ import { AttachmentStrip, useAttachments } from './Attachments';
 import { agentMention, dropMentions } from './Mentions';
 import { useDraft } from '../drafts';
 import { menuAt, useContextMenu } from './ContextMenu';
-import { agentMenuItems, EditableAgentName, type AgentField } from './AgentMenu';
+import { agentMenuItems, EditableAgentName, type AgentField, RemoveAgentDialog } from './AgentMenu';
 
 /** One participant tile in the meeting-style Overview. */
 export function AgentCard({
@@ -29,6 +29,7 @@ export function AgentCard({
   onOpen,
   onOpenSubtask,
   now,
+  snapshot,
 }: {
   task: Task;
   project?: Project;
@@ -45,6 +46,8 @@ export function AgentCard({
   onOpen: () => void;
   onOpenSubtask: (taskId: string, subtaskId: string) => void;
   now: number;
+  /** For the remove confirmation (whether its CLI's conversations can be continued here). */
+  snapshot: Pick<WorkspaceSnapshot, 'capabilities'>;
 }) {
   // The same unsent message as on the agent's page: started here, finished there, or the other way round.
   const [draft, setDraft] = useDraft(task.taskId);
@@ -53,6 +56,7 @@ export function AgentCard({
   const [error, setError] = useState('');
   const menu = useContextMenu();
   const [renaming, setRenaming] = useState<AgentField | null>(null);
+  const [removing, setRemoving] = useState(false);
   const [sending, setSending] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const urgent = items.filter((i) => i.kind !== 'completion');
@@ -93,7 +97,7 @@ export function AgentCard({
       onClick={(e) => !isControl(e.target) && onSelect()}
       onDoubleClick={(e) => !isControl(e.target) && onOpen()}
     >
-      <header className="tile-head" onContextMenu={(e) => renaming || menu.open(menuAt(e, agentMenuItems(task, { onRename: setRenaming, setAside: true, onOpen })))}>
+      <header className="tile-head" onContextMenu={(e) => renaming || menu.open(menuAt(e, agentMenuItems(task, { onRename: setRenaming, onOpen, onRemove: () => setRemoving(true) })))}>
         <Alias alias={task.alias} size="md" />
         <div className="tile-ident">
           <div className="tile-name">
@@ -113,6 +117,7 @@ export function AgentCard({
           <Icon name="expand" />
         </button>
         {menu.element}
+      {removing ? <RemoveAgentDialog task={task} snapshot={snapshot} onClose={() => setRemoving(false)} /> : null}
       </header>
       <div className="tile-meta mono">
         <span className="truncate" title={task.host ? `${task.host}:${task.cwd}` : task.cwd}>

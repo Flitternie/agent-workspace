@@ -19,6 +19,8 @@ export interface MenuItem {
   items?: MenuItem[];
   /** The current choice among its siblings: shown with a tick. */
   checked?: boolean;
+  /** Destructive (removes something): shown in the risk colour. */
+  danger?: boolean;
 }
 
 /** Where a menu opens and what is in it; `null` entries are dropped, `'-'` is a divider. */
@@ -220,7 +222,7 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () =>
             role="menuitem"
             tabIndex={-1}
             disabled={it.disabled}
-            className={i === active || sub?.index === i ? 'active' : undefined}
+            className={[i === active || sub?.index === i ? 'active' : '', it.danger ? 'danger' : ''].filter(Boolean).join(' ') || undefined}
             data-testid={`menu-${it.id}`}
             data-index={i}
             aria-haspopup={it.items ? 'menu' : undefined}

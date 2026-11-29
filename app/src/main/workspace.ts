@@ -1935,10 +1935,13 @@ export class Workspace {
     this.store.save();
   }
 
-  /** The user did something with this agent: it moves up in the sidebar (and is no longer set aside). */
-  private touched(t: Task): void {
+  /**
+   * The user did something with this agent: it moves up in the sidebar, and (unless it was only renamed)
+   * comes out of the archive.
+   */
+  private touched(t: Task, unarchive = true): void {
     t.lastUserActivityAt = now();
-    t.setAside = undefined;
+    if (unarchive) t.setAside = undefined;
     // An old role name: label the work now that it is in use again.
     if (t.labelStale) this.relabelFromHistory(t);
   }
@@ -1948,12 +1951,13 @@ export class Workspace {
    * (a click must not reshuffle the list under the pointer); an old name is relabelled now, though.
    */
   /**
-   * Set aside (or back): out of the Overview and folded into its team's idle row until it works,
-   * asks, fails or is messaged. Nothing is stopped; it is about what the user is paying attention to.
+   * Archive (or unarchive): out of the project's list and the Overview, into the sidebar's Archived
+   * section, until it asks, fails or is messaged. Nothing is stopped; it is about what the user is
+   * paying attention to. (Stored as `setAside`.)
    */
   setAside(taskId: string, on: boolean): void {
     const t = this.task(taskId);
-    if (this.store.data.mainAgent?.taskId === taskId) throw new Error('The main agent cannot be set aside.');
+    if (this.store.data.mainAgent?.taskId === taskId) throw new Error('The main agent cannot be archived.');
     t.setAside = on || undefined;
     this.changed();
   }
@@ -1970,7 +1974,7 @@ export class Workspace {
 
   rename(taskId: string, name: string): void {
     const t = this.task(taskId);
-    this.touched(t);
+    this.touched(t, false);
     t.name = name.trim() || t.alias;
     // Cleared, the name is the app's to choose again.
     t.nameSource = name.trim() ? 'user' : 'auto';
@@ -1996,7 +2000,7 @@ export class Workspace {
     t.alias = next;
     // Forks name where they came from by the name it has now.
     for (const o of this.store.data.tasks) if (o.forkedFrom?.taskId === taskId) o.forkedFrom = { ...o.forkedFrom, alias: next };
-    this.touched(t);
+    this.touched(t, false);
     t.updatedAt = now();
     this.changed();
   }
@@ -2014,11 +2018,8 @@ export class Workspace {
   async remove(taskId: string): Promise<string> {
     const t = this.task(taskId);
     await this.stop(taskId);
-    let note = 'Task removed.';
-    if (t.worktree) {
-      const r = await this.worktrees.removeIfClean(t.worktree);
-      note = r.removed ? 'Task removed; its clean worktree was deleted.' : `Task removed; worktree kept at ${t.worktree.path} because ${r.reason}.`;
-    }
+    // Its worktree stays (clean or not): the conversation is still in its CLI, and continuing it needs its folder.
+    const note = t.worktree ? `Task removed; its worktree is kept at ${t.worktree.path}.` : 'Task removed.';
     const d = this.store.data;
     d.tasks = d.tasks.filter((x) => x.taskId !== taskId);
     this.refreshSharedFolders();
@@ -3354,8 +3355,7 @@ export class Workspace {
         return this.changedThrottled();
       }
       case 'turnStarted':
-        // Working again: back among the active.
-        task.setAside = undefined;
+        // (Working stays archived if archived: it comes back when it needs the user, or is messaged.)
         task.suggestion = undefined;
         live.turnActive = true;
         if (!this.hasOpenNative(taskId)) task.status = 'running';
@@ -3912,7 +3912,7 @@ export class Workspace {
     const item: AttentionItem = { ...a, id: `a-${randomUUID().slice(0, 8)}`, state: 'open', createdAt: now() };
     this.store.data.attention.push(item);
     if (item.kind === 'approval' && this.delegateToLead(item)) return item;
-    // Anything but a finished report needs the user: an agent they set aside comes back.
+    // Anything but a finished report needs the user: an agent they archived comes back.
     const target = this.findTask(a.taskId);
     if (target && a.kind !== 'completion') target.setAside = undefined;
     // The main agent's conversation lists what workers need from the user (a note, not a model turn).

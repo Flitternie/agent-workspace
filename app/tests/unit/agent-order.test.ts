@@ -143,7 +143,7 @@ describe('agent order', () => {
     expect(fillSlots(['r1', 'r2', 'asking'], rank([r1, r2, asking], open), open, 1)).toEqual(['asking']);
   });
 
-  it('set aside: folded under idle and out of the Overview until it works or needs you', () => {
+  it('archived: in its own list and out of the Overview until it needs you', () => {
     const fresh = { updatedAt: ago(10 * 60_000), lastUserActivityAt: ago(10 * 60_000) };
     const tasks = [task('aside', { status: 'done', setAside: true, ...fresh }), task('kept', { status: 'done', ...fresh }), task('asking', { status: 'waiting_for_user', setAside: true, ...fresh }), task('working', { status: 'running', setAside: true, ...fresh })];
     const open = [ask('aside', 'completion', 5), ask('asking', 'question', 2)];
@@ -151,8 +151,12 @@ describe('agent order', () => {
     // Set aside means hidden, even with a question it ended on (asked before it was set aside):
     // not in "Needs you", not among the members, not on the Overview. The main process clears the
     // flag when something new happens, which is what brings an agent back.
-    expect(team.idle.map((t) => t.taskId).sort()).toEqual(['aside', 'asking', 'working']);
+    expect(team.archived.map((t) => t.taskId).sort()).toEqual(['aside', 'asking', 'working']);
+    expect(team.idle).toEqual([]);
     expect(team.members.map((t) => t.taskId)).toEqual(['kept']);
+    // The project stays in use (its other agent is), and archived agents add nothing to its counts.
+    expect(team.active).toBe(true);
+    expect(team.counts).toEqual({ waiting: 0, running: 0, failed: 0 });
     expect(overviewCandidates(tasks, open, NOW).map((t) => t.taskId)).toEqual(['kept']);
     expect(needsYou(tasks, open).map((t) => t.taskId)).toEqual([]);
     expect(isSetAside(tasks[2], open)).toBe(true);
