@@ -266,18 +266,20 @@ export function ImportDialog({ snapshot, onClose, onImported, onImportedResearch
   };
 
   const tabs = onImportedResearch ? (
-    <div className="segmented import-what" role="tablist" data-testid="import-what">
+    <div className="import-what" role="tablist" data-testid="import-what">
       <button role="tab" aria-selected={what === 'session'} className={what === 'session' ? 'on' : ''} onClick={() => setWhat('session')}>
+        <Icon name="history" size={14} />
         {t('Session')}
       </button>
       <button role="tab" aria-selected={what === 'research'} className={what === 'research' ? 'on' : ''} onClick={() => setWhat('research')} data-testid="import-what-research">
+        <Icon name="flask" size={14} />
         {t('Research')}
       </button>
     </div>
   ) : null;
   if (what === 'research' && onImportedResearch)
     return (
-      <Modal title={t('Continue an existing session')} onClose={onClose}>
+      <Modal title={t('Continue a research')} onClose={onClose}>
         {tabs}
         <ImportResearchPanel snapshot={snapshot} onClose={onClose} onImported={onImportedResearch} />
       </Modal>

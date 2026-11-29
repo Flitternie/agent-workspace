@@ -8994,3 +8994,41 @@ code.nowrap {
   overflow-wrap: anywhere;
   font-size: 12px;
 }
+/* What the Continue dialog brings in: a session or a research, as one pill of two equal halves. */
+.import-what {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  margin-bottom: 4px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel-2) 70%, var(--text) 5%);
+}
+.import-what button {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, box-shadow 0.12s;
+}
+.import-what button:not(.on):hover {
+  color: var(--text);
+}
+.import-what button.on {
+  background: var(--panel);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.1), 0 0 0 1px var(--border);
+}
+.import-what button .icon {
+  color: inherit;
+  opacity: 0.85;
+}

@@ -1295,6 +1295,7 @@ export const zh: Record<string, string> = {
   'Session': '会话',
   'Continuing a research you already have?': '接着做已有的研究？',
   'Continue a research…': '接入已有研究…',
+  'Continue a research': '接入已有研究',
   'A research kept in a project’s files, with its agents’ conversations.': '项目文件里保存的研究，连同它的 agent 对话。',
   'Researches in this project': '这个项目里的研究',
   'No research in this project.': '这个项目里没有研究。',
