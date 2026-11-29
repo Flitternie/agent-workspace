@@ -59,6 +59,9 @@ export interface ResearchNode {
   provenance?: ResearchProvenance;
   /** An aspect's CLI: its agent's and its experiments' (else the research's). */
   provider?: AgentProvider;
+  /** Where this node's agent's questions and permission requests go: its research's lead or the user (unset: the
+   *  research's way, questions to the lead and requests as policy.approvals says). */
+  asks?: 'lead' | 'user';
   /** Aspect: more metrics watched besides the main one (shown, not used to judge). */
   metrics?: ResearchMetric[];
   /** Aspect: the row of cross-aspect combinations (validated end to end). */

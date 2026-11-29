@@ -799,7 +799,7 @@ describe('a research’s agents work through the research', () => {
 });
 
 describe('what an agent asked the user is not lost', () => {
-  it('the app’s own notices leave it open, another agent’s message answers it; after a restart a question stays, an approval expires', async () => {
+  it('the app’s own notices and other agents’ notes leave it open; after a restart a question stays, an approval expires', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'amw-test-data-'));
     const ws = open(dataDir);
     const p = await ws.addProject(repo(), 'shop');
@@ -814,12 +814,12 @@ describe('what an agent asked the user is not lost', () => {
     await until(() => ws.snapshot().tasks.find((x) => x.taskId === t.taskId)!.status !== 'running');
     await ws.send(t.taskId, 'Run 2 and 3.', 'text');
     expect(state('a-heur')).toBe('resolved');
-    // Its lead answers in the user's place.
+    // Another agent's message (not a lead answering a question passed to it) leaves it open too.
     await until(() => ws.snapshot().tasks.find((x) => x.taskId === t.taskId)!.status !== 'running');
-    const lead = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'Lead of leads', isolate: false });
+    const peer = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'Peer', isolate: false });
     ask('a-heur-2');
-    await ws.researchTell(lead.taskId, t.taskId, 'Go with run 3.');
-    expect(ws.snapshot().attention.find((a) => a.id === 'a-heur-2')).toMatchObject({ state: 'resolved', resolution: expect.stringMatching(new RegExp(`^Answered by ${lead.alias}`)) });
+    await ws.researchTell(peer.taskId, t.taskId, 'FYI: run 3 is done.');
+    expect(state('a-heur-2')).toBe('open');
     // A native question and a native approval, open when the app quits.
     await until(() => ws.snapshot().tasks.find((x) => x.taskId === t.taskId)!.status !== 'running');
     ask('a-native-q', { providerRequestId: 'r1', sessionLocalId: 's1', questions: [{ id: 'q', question: 'Which next?', options: [{ id: 'o', label: 'A' }] }] });

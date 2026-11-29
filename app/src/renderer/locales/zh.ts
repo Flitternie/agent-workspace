@@ -1424,4 +1424,5 @@ export const zh: Record<string, string> = {
   '{n} agents are working. Restart anyway?': '有 {n} 个 Agent 正在工作，仍要重启吗？',
   'What’s new in {version}': '{version} 更新内容',
   'Another agent': '另一个 agent',
+  'Questions and requests go to': '提问和权限请求交给',
 };

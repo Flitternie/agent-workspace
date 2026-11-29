@@ -245,6 +245,19 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
         ],
       });
     }
+    // On an agent's node: where its questions and permission requests go (the research's way, its lead, or the user).
+    if (n && (n.type === 'aspect' || n.type === 'experiment')) {
+      const set = (v: 'lead' | 'user' | undefined) => void call('research:save', { researchId, doc: { ...doc, nodes: doc.nodes.map((x) => (x.id === n.id ? { ...x, asks: v } : x)), updatedAt: new Date().toISOString() } }).catch((err) => setError(errorText(err)));
+      items.push({
+        id: 'asks',
+        label: t('Questions and requests go to'),
+        items: [
+          { id: 'asks-inherit', label: t('As the research'), checked: !n.asks, onSelect: () => set(undefined) },
+          { id: 'asks-lead', label: t('The research lead'), checked: n.asks === 'lead', disabled: !doc.leadTaskId, onSelect: () => set('lead') },
+          { id: 'asks-user', label: t('Me'), checked: n.asks === 'user', onSelect: () => set('user') },
+        ],
+      });
+    }
     if (task) items.push('-', { id: 'node-out', label: t('Take {alias} out of the research', { alias: task.alias }), onSelect: () => void call('research:save', { researchId, doc: { ...(n ? { ...doc, nodes: doc.nodes.map((x) => (x.id === n.id ? { ...x, taskId: undefined } : x)) } : { ...doc, leadTaskId: undefined }), updatedAt: new Date().toISOString() } }).catch((err) => setError(errorText(err))) });
     if (items.length) menu.open(menuAt(e, items, 'research-node-menu'));
   };

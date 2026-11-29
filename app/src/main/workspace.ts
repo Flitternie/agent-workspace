@@ -205,6 +205,8 @@ export class Workspace {
     this.retryPolicy = { ...DEFAULT_RETRY, ...opts.retry };
     this.applyModels();
     this.recoverAfterRestart();
+    // Questions a lead was dealing with when the app quit: its time to deal with them starts again.
+    for (const a of this.store.data.attention) if (a.state === 'open' && a.kind === 'question' && a.delegatedTo) this.armDelegation(a.id);
     // Agents left working on their hosts when the app last quit: their runs are read again.
     for (const t of this.store.data.tasks) if (t.awayRun) setTimeout(() => void this.watchAway(t.taskId), 0);
     this.migrateLabels();
@@ -1171,8 +1173,10 @@ export class Workspace {
     if (!to) throw new Error('That agent is gone.');
     const from = fromTaskId ? this.findTask(fromTaskId)?.alias : undefined;
     const zh = this.language() === 'zh';
-    // From an agent (its lead, a peer): what it asked is answered, in the user's place. From the app itself: left open.
-    const r = await this.send(to.taskId, `${from ? (zh ? `【来自 ${from}】` : `[From ${from}] `) : ''}${text}`, from ? 'agent' : 'text', from ? { answeredBy: from } : { keepAsks: true });
+    // Its lead replying to a question passed to it: that answers it, in the user's place. Anything else leaves what it
+    // asked open (another agent's note, the app's own notices).
+    const answers = !!fromTaskId && this.store.data.attention.some((a) => a.taskId === to.taskId && a.state === 'open' && a.kind === 'question' && a.delegatedTo === fromTaskId);
+    const r = await this.send(to.taskId, `${from ? (zh ? `【来自 ${from}】` : `[From ${from}] `) : ''}${text}`, from ? 'agent' : 'text', answers ? { answeredBy: from } : { keepAsks: true });
     if (!r.ok) throw new Error(r.error ?? 'Not delivered.');
     return r.queued ? `${to.alias} (its machine cannot be reached right now; the message goes out when it can)` : to.alias;
   }
@@ -3877,7 +3881,9 @@ export class Workspace {
     if (!place || place.role === 'lead') return false;
     const doc = this.researchGet(place.id);
     const lead = doc?.leadTaskId ? this.findTask(doc.leadTaskId) : undefined;
-    if (doc?.policy?.approvals !== 'lead' || !lead || lead === task) return false;
+    // Its own setting (the node's), else the research's.
+    const asks = doc?.nodes.find((n) => n.taskId === task.taskId)?.asks ?? (doc?.policy?.approvals === 'lead' ? 'lead' : 'user');
+    if (asks !== 'lead' || !lead || lead === task) return false;
     a.delegatedTo = lead.taskId;
     const zh = this.language() === 'zh';
     const what = [a.headline, ...(a.preview ?? []).flatMap((c) => (c.type === 'terminal' ? [`$ ${(c as { command?: string }).command ?? ''}`] : c.type === 'diff' ? [`(${(c as { diff?: { path?: string } }).diff?.path ?? 'file'})`] : []))].filter(Boolean).join('\n');
@@ -3893,6 +3899,41 @@ export class Workspace {
     return true;
   }
 
+  /**
+   * What one of a research's agents asks at the end of a turn goes to its lead first, as its permission requests
+   * may: the lead answers it (research_tell to that agent), or passes it to the user (research_approve ask_user).
+   * Not the lead's own questions; one the lead has not dealt with in a while goes to the user.
+   */
+  private questionToLead(a: AttentionItem): boolean {
+    const task = this.findTask(a.taskId);
+    if (!task) return false;
+    const place = this.researchPlace(task);
+    if (!place || place.role === 'lead') return false;
+    const doc = this.researchGet(place.id);
+    const lead = doc?.leadTaskId ? this.findTask(doc.leadTaskId) : undefined;
+    // To the lead, unless the user set this agent's to come to them.
+    if (!lead || lead === task || doc?.nodes.find((n) => n.taskId === task.taskId)?.asks === 'user') return false;
+    a.delegatedTo = lead.taskId;
+    const zh = this.language() === 'zh';
+    const title = doc?.nodes.find((n) => n.taskId === task.taskId)?.title ?? '';
+    const text = zh
+      ? `【提问 ${a.id}】${task.alias}${title ? `（${title}）` : ''}在问：\n${clip(a.details || a.headline, 1500)}\n\n能答就用 research_tell 回复 ${task.alias}（算你替用户答复了）；需要用户来定的，用 research_approve（request "${a.id}"，decision ask_user）交给用户。`
+      : `[Question ${a.id}] ${task.alias}${title ? ` (${title})` : ''} asks:\n${clip(a.details || a.headline, 1500)}\n\nAnswer it with research_tell to ${task.alias} (that answers it in the user's place), or pass it to the user with research_approve (request "${a.id}", decision ask_user) when it is theirs to decide.`;
+    void this.send(lead.taskId, text, 'agent', { keepAsks: true }).then((r) => {
+      if (!r.ok) this.undelegate(a.id, `The lead could not be told: ${r.error ?? ''}`);
+    });
+    this.armDelegation(a.id);
+    return true;
+  }
+
+  /** A request passed to a lead goes to the user if the lead has not dealt with it in a while. */
+  private armDelegation(attentionId: string): void {
+    clearTimeout(this.delegated.get(attentionId));
+    const timer = setTimeout(() => this.undelegate(attentionId, 'The lead did not deal with it in time.'), this.opts.delegateMs ?? 10 * 60_000);
+    timer.unref?.();
+    this.delegated.set(attentionId, timer);
+  }
+
   /** A delegated request goes to the user after all (the lead asked, could not be reached, or took too long). */
   private undelegate(attentionId: string, why: string): void {
     clearTimeout(this.delegated.get(attentionId));
@@ -3900,7 +3941,8 @@ export class Workspace {
     const a = this.store.data.attention.find((x) => x.id === attentionId);
     if (!a || a.state !== 'open' || !a.delegatedTo) return;
     a.delegatedTo = undefined;
-    this.appendSystem(a.taskId, `${this.language() === 'zh' ? '权限请求交给你决定' : 'Permission request passed to you'}: ${why}`);
+    const zh = this.language() === 'zh';
+    this.appendSystem(a.taskId, `${a.kind === 'question' ? (zh ? '提问交给你回答' : 'Question passed to you') : zh ? '权限请求交给你决定' : 'Permission request passed to you'}: ${why}`);
     this.changed();
   }
 
@@ -3915,6 +3957,7 @@ export class Workspace {
       this.undelegate(attentionId, zh ? `负责人 ${lead?.alias ?? ''} 交给你${note ? `：${note}` : ''}` : `the lead ${lead?.alias ?? ''} passed it on${note ? `: ${note}` : ''}`);
       return 'Passed to the user.';
     }
+    if (a.kind === 'question') throw new Error(`Request ${attentionId} is a question: answer it with research_tell to ${this.findTask(a.taskId)?.alias ?? 'the agent'}, or pass it on with ask_user.`);
     const opt = decision === 'allow' ? (a.options?.find((o) => o.kind === 'allow_once') ?? a.options?.find((o) => !declinedOption(o))) : (a.options?.find((o) => o.kind === 'reject_once') ?? a.options?.find((o) => declinedOption(o)));
     if (!opt) throw new Error(`Request ${attentionId} has no ${decision} option; use ask_user.`);
     clearTimeout(this.delegated.get(attentionId));
@@ -3932,6 +3975,7 @@ export class Workspace {
     const item: AttentionItem = { ...a, id: `a-${randomUUID().slice(0, 8)}`, state: 'open', createdAt: now() };
     this.store.data.attention.push(item);
     if (item.kind === 'approval' && this.delegateToLead(item)) return item;
+    if (item.kind === 'question' && !item.providerRequestId && this.questionToLead(item)) return item;
     // Anything but a finished report needs the user: an agent they archived comes back.
     const target = this.findTask(a.taskId);
     if (target && a.kind !== 'completion') target.setAside = undefined;
