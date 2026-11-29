@@ -2,6 +2,18 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.20.0](https://github.com/Flitternie/agent-workspace/compare/v0.19.0...v0.20.0) (2026-11-29)
+
+
+### Features
+
+* **ssh:** keep agents on SSH hosts working while the app is closed ([#124](https://github.com/Flitternie/agent-workspace/issues/124)) ([75c3001](https://github.com/Flitternie/agent-workspace/commit/75c300110320f953518ffe67615a02f5bbca57fe))
+
+
+### Bug Fixes
+
+* **research:** give agents on an SSH host their research tools after a restart ([#121](https://github.com/Flitternie/agent-workspace/issues/121)) ([e23e749](https://github.com/Flitternie/agent-workspace/commit/e23e7498df597d12fda1945db8ab6b185d356f06))
+
 ## [0.19.0](https://github.com/Flitternie/agent-workspace/compare/v0.18.2...v0.19.0) (2026-11-29)
 
 ### Features
