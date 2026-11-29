@@ -94,8 +94,19 @@ interface LiveSession {
   resumeNote?: string;
   /** Its place in a research when it connected (research:role); a new place means connecting again (roleInstructions). */
   role?: string;
+  /** Started with its project's research tools. Without them while the project has a research (its tree had not
+   *  arrived from the host yet), it connects again with its next message to get them. */
+  researchTools?: boolean;
   /** When it was last connected to or sent to (ms): a research agent idle for long is disconnected. */
   lastUsed?: number;
+}
+
+/** How long an agent starting on an SSH host waits for its project's research tree before starting without its tools. */
+const RESEARCH_FETCH_MS = 20_000;
+
+/** Resolves with `p`, or rejects after `ms`. */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([p, new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timed out')), ms))]);
 }
 
 /** A `!command` the user typed is stopped after this long. */
@@ -1937,8 +1948,12 @@ export class Workspace {
 
     const isMain = task === this.store.data.mainAgent;
     const skills = isMain ? undefined : await this.skillsFor(task);
-    // Its project's researches are known before it starts (a host's are listed first), so it gets their tools.
-    if (!isMain) await this.researchFiles.listed(task.projectId).catch(() => {});
+    // Its project's researches are known before it starts, so it gets their tools: a host's are listed, then
+    // their trees fetched (right after the app starts, none is in memory yet, and the agent would start without).
+    if (!isMain) {
+      await this.researchFiles.listed(task.projectId).catch(() => {});
+      await Promise.all(this.researchFiles.ids(task.projectId).map((id) => withTimeout(this.researchFiles.ready(id), RESEARCH_FETCH_MS).catch(() => {})));
+    }
     const inResearch = !isMain && this.researchSummaries().some((r) => r.projectId === task.projectId);
     // A research's lead and aspect agents hand work out through the research (research_try: agents the page shows
     // and the user can talk to), so they go without the CLI's own hidden sub-agents.
@@ -1996,7 +2011,7 @@ export class Workspace {
         this.handleEvent(taskId, record.localId, event);
       },
     );
-    const live: LiveSession = { localId: record.localId, session, turnActive: false, lastUsed: Date.now(), ...(before ? { warm: { status: before.status } } : {}), ...(place ? { role: this.placeKey(task, place) } : {}) };
+    const live: LiveSession = { localId: record.localId, session, turnActive: false, lastUsed: Date.now(), researchTools: inResearch, ...(before ? { warm: { status: before.status } } : {}), ...(place ? { role: this.placeKey(task, place) } : {}) };
     this.live.set(taskId, live);
     try {
       await session.start();
@@ -2717,12 +2732,13 @@ export class Workspace {
     // A new message carries on from a failed turn by itself; no retry on top of it.
     this.cancelRetry(taskId);
     try {
-      // Its place in a research changed since it connected (an earlier conversation attached, a lead let edit files):
-      // it connects again to be told it.
+      // Its place in a research changed since it connected (an earlier conversation attached, a lead let edit files),
+      // or it started without its project's research tools (the tree had not arrived): it connects again.
       const was = this.live.get(taskId);
       if (was && !was.turnActive && !this.hasOpenNative(taskId) && task !== this.store.data.mainAgent) {
         const place = this.researchPlace(task);
-        if ((place ? this.placeKey(task, place) : undefined) !== was.role) {
+        const missingTools = !was.researchTools && this.researchSummaries().some((r) => r.projectId === task.projectId);
+        if ((place ? this.placeKey(task, place) : undefined) !== was.role || missingTools) {
           this.live.delete(taskId);
           await was.session.close().catch(() => {});
         }
