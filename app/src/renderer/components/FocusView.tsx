@@ -1,8 +1,8 @@
 import { Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { SideSlot } from '../side-slot';
-import { accountKey } from '../../shared/types';
-import type { AttentionItem, MemoryRecord, PermissionMode, Task, TranscriptItem, WorkspaceSnapshot, BtwEntry, ImageRef } from '../../shared/types';
+import { accountKey, commandsFor } from '../../shared/types';
+import type { AttentionItem, MemoryRecord, PermissionMode, SlashCommand, Task, TranscriptItem, WorkspaceSnapshot, BtwEntry, ImageRef } from '../../shared/types';
 import { PERMISSION_MODES } from './Settings';
 import { call, errorText } from '../api';
 import { AttentionView } from './AttentionView';
@@ -34,7 +34,7 @@ import { AttachButton, AttachmentStrip, MessageImages, useAttachments } from './
 import { findAgentIn } from '../../shared/agent-ref';
 import { agentMention, dropMentions, MentionHighlight, MentionMenu, useMentions } from './Mentions';
 import { CommandMenu, useCommandMenu } from './CommandMenu';
-import { commandsHint, composerCommands } from '../../shared/commandMenu';
+import { composerMenu } from '../../shared/commandMenu';
 import { savedPreview, savePreview, type PreviewState } from '../preview-store';
 import { useDraft } from '../drafts';
 
@@ -580,6 +580,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
               key={task.taskId}
               task={task}
               isAgent={isAgentRef}
+              commands={commandsFor(snapshot.commands, task)}
               onBtw={isMainAgent(task) || snapshot.capabilities.find((c) => c.provider === task.provider)?.sideQuestions === false ? undefined : askBtw}
               btwCount={btw.length}
               inject={inject}
@@ -1189,6 +1190,7 @@ export function Composer({
   under,
   isAgent,
   voiceKey,
+  commands,
 }: {
   /** The agent the box is for (on the research page: the one a message would reach, if it exists yet). */
   /** Whose spoken drafts this box shows (default: its agent's; the research page names its own box). */
@@ -1207,6 +1209,8 @@ export function Composer({
   onClearAbout?: () => void;
   /** Whether an @name in the box is another agent (dropped from the sidebar): marked like a file. */
   isAgent?: (ref: string) => boolean;
+  /** The "/" commands the agent's CLI accepts (`commandsFor`). */
+  commands?: SlashCommand[];
 }) {
   // The unsent message is the agent's, not the box's: it is still there after the Overview or another
   // agent, and the agent's Overview tile shows the same text.
@@ -1275,8 +1279,12 @@ export function Composer({
   // @ lists the files in the agent's folder (the main agent has none: only @~/ and @/ browse there).
   const mention = useMentions(task?.taskId, box, draft, setDraft, { browseOnly: !task || isMainAgent(task), isAgent });
   // The "/" menu: the CLI's own commands (it runs them), plus /btw where side questions work.
-  const commandList = useMemo(() => composerCommands(task.commands, { btw: !!onBtw }), [task.commands, onBtw]);
-  const command = useCommandMenu(commandList, box, draft, setDraft, commandsHint(task.provider, task.commands));
+  // Only in an agent's own box: the research page's box sends through the research.
+  const menu = useMemo(
+    () => composerMenu(task && !target && !isMainAgent(task) ? { provider: task.provider, commands } : undefined, { btw: !!onBtw }),
+    [task, commands, onBtw, target],
+  );
+  const command = useCommandMenu(menu.commands, box, draft, setDraft, menu.hint);
   // Other files dropped here are mentioned with @, as if picked from the list.
   const attach = useAttachments(async (files) => {
     const text = task ? await dropMentions(task.taskId, files) : '';

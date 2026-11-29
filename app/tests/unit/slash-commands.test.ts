@@ -1,15 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { isSlashCommand, slashCommands } from '../../src/shared/types';
+import { commandsFor, isSlashCommand, slashCommandName, slashCommands } from '../../src/shared/types';
 
 describe('slash commands', () => {
-  it('recognizes "/name args" but not paths or plain text', () => {
-    expect(isSlashCommand('/goal finish the audit')).toBe(true);
-    expect(isSlashCommand('  /compact  ')).toBe(true);
-    expect(isSlashCommand('/review:security')).toBe(true);
-    expect(isSlashCommand('/home/ys/BrandConcept is the folder')).toBe(false);
-    expect(isSlashCommand('please run /compact')).toBe(false);
-    expect(isSlashCommand('/')).toBe(false);
-    expect(isSlashCommand('/ goal')).toBe(false);
+  it('recognizes "/name args" only for a command the CLI accepts, never paths or plain text', () => {
+    const known = [{ name: 'goal' }, { name: 'compact' }, { name: 'review:security' }];
+    expect(isSlashCommand('/goal finish the audit', known)).toBe(true);
+    expect(isSlashCommand('  /compact  ', known)).toBe(true);
+    expect(isSlashCommand('/review:security', known)).toBe(true);
+    expect(isSlashCommand('/tmp is full, clean it', known)).toBe(false);
+    expect(isSlashCommand('/goal finish the audit', undefined)).toBe(false);
+    expect(isSlashCommand('/home/ys/BrandConcept is the folder', known)).toBe(false);
+    expect(isSlashCommand('please run /compact', known)).toBe(false);
+    expect(isSlashCommand('/', known)).toBe(false);
+    expect(isSlashCommand('/ goal', known)).toBe(false);
+    expect(slashCommandName('/tmp is full')).toBe('tmp');
+    expect(slashCommandName('/home/ys')).toBeUndefined();
   });
 
   it('normalizes a CLI command list', () => {
@@ -27,30 +32,25 @@ describe('slash commands', () => {
   });
 });
 
-import { withKnownCommands } from '../../src/main/workspace';
-import { commandsHint, typingCommand } from '../../src/shared/commandMenu';
+import { commandsHint, composerMenu, typingCommand } from '../../src/shared/commandMenu';
 
 describe('commands known before a session starts', () => {
   const live = [{ name: 'compact' }, { name: 'review' }];
-  const task = (id: string, provider: string, host?: string, commands?: { name: string }[]) =>
-    ({ taskId: id, provider, host, commands }) as never;
+  const agent = (provider: string, projectId: string, host?: string) => ({ provider, projectId, host }) as never;
 
-  it('an idle task of the same provider and machine shows the cached list; other machines do not', () => {
-    const [a, b, c, d] = withKnownCommands(
-      [task('a', 'claude'), task('b', 'claude', 'UT'), task('c', 'codex'), task('d', 'claude', undefined, [{ name: 'own' }])],
-      { claude: live, 'claude@UT': [{ name: 'ut-skill' }] },
-    ) as { commands?: { name: string }[] }[];
-    expect(a.commands).toEqual(live);
-    expect(b.commands).toEqual([{ name: 'ut-skill' }]);
-    expect(c.commands).toBeUndefined();
-    expect(d.commands).toEqual([{ name: 'own' }]); // a live list wins
+  it('an agent lists what its CLI reported in its project, else anywhere on the same account; other machines do not', () => {
+    const known = { 'claude#p1': [{ name: 'project-skill' }], claude: live, 'claude@UT': [{ name: 'ut-skill' }] };
+    expect(commandsFor(known, agent('claude', 'p1'))).toEqual([{ name: 'project-skill' }]);
+    expect(commandsFor(known, agent('claude', 'p2'))).toEqual(live);
+    expect(commandsFor(known, agent('claude', 'p1', 'UT'))).toEqual([{ name: 'ut-skill' }]);
+    expect(commandsFor(known, agent('codex', 'p1'))).toBeUndefined();
+    expect(commandsFor(undefined, agent('claude', 'p1'))).toBeUndefined();
   });
 
-  it('without a cache, a live task seeds the list for idle tasks of the same account', () => {
-    const [, idle] = withKnownCommands([task('a', 'claude', undefined, live), task('b', 'claude')], undefined) as {
-      commands?: unknown;
-    }[];
-    expect(idle.commands).toEqual(live);
+  it('a box with no agent behind it (the research page) has no menu', () => {
+    expect(composerMenu(undefined, { btw: true })).toEqual({ commands: [] });
+    expect(composerMenu({ provider: 'claude', commands: live }, { btw: true }).commands.map((c) => c.name)).toEqual(['compact', 'review', 'btw']);
+    expect(composerMenu({ provider: 'claude' }).hint).toMatch(/once this agent has started/);
   });
 
   it('explains an empty menu instead of showing nothing', () => {

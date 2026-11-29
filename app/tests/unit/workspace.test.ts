@@ -1081,6 +1081,35 @@ describe('scoped memory', () => {
     expect(replies()[2]).toMatch(/Memory update received: .*Always run integration tests/);
   });
 
+  it('a message starting with "/" that names no command of the CLI is an ordinary message', async () => {
+    const ws = open();
+    const p = await ws.addProject(repo(), 'shop');
+    const t = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'api', isolate: false, instruction: 'go' });
+    const replies = () => ws.transcript(t.taskId).filter((i) => i.role === 'assistant').map((i) => i.text);
+    const idle = () => ws.snapshot().tasks.find((x) => x.taskId === t.taskId)!.status !== 'running';
+    await until(() => replies().length === 1 && idle());
+    // The commands the CLI reported are kept once for its project, not on each agent.
+    expect(ws.snapshot().commands?.[`mock#${p.projectId}`]?.map((c) => c.name)).toEqual(['compact', 'review']);
+    expect('commands' in ws.snapshot().tasks.find((x) => x.taskId === t.taskId)!).toBe(false);
+    ws.addMemory({ scope: 'project', scopeId: p.projectId, body: 'Always run integration tests', approvedForReuse: true, source: 'test' });
+
+    expect((await ws.send(t.taskId, '/tmp is full, clean it', 'text')).ok).toBe(true);
+    await until(() => replies().length === 2 && idle());
+    expect(replies()[1]).toMatch(/Memory update received: .*Always run integration tests/);
+  });
+
+  it('a slash command does not become what the agent is working on', async () => {
+    const ws = open();
+    const p = await ws.addProject(repo(), 'shop');
+    const t = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'api', isolate: false, instruction: 'go' });
+    const replies = () => ws.transcript(t.taskId).filter((i) => i.role === 'assistant').map((i) => i.text);
+    const task = () => ws.snapshot().tasks.find((x) => x.taskId === t.taskId)!;
+    await until(() => replies().length === 1 && task().status !== 'running');
+    expect((await ws.send(t.taskId, '/compact', 'text')).ok).toBe(true);
+    expect(task().summary ?? '').not.toMatch(/compact/);
+    expect(task().title).toBe('api');
+  });
+
   it('voice "remember … for this project" saves to the focused project scope', async () => {
     const { ws, A, project } = await demo(open());
     const r = await ws.dispatch('记住：这个项目总是先跑集成测试', { kind: 'coordinator' }, A.taskId);

@@ -25,6 +25,15 @@ export function commandsHint(provider: string, cli: SlashCommand[] | undefined):
   return cli?.length ? undefined : 'Commands appear once this agent has started';
 }
 
+/**
+ * A box's menu and the line under it: none where the box has no agent's CLI behind it (the research
+ * page's box, which may have no agent yet and sends through the research; the main agent).
+ */
+export function composerMenu(agent: { provider: string; commands?: SlashCommand[] } | undefined, opts: { btw?: boolean } = {}): { commands: SlashCommand[]; hint?: string } {
+  if (!agent) return { commands: [] };
+  return { commands: composerCommands(agent.commands, opts), hint: commandsHint(agent.provider, agent.commands) };
+}
+
 /** Whether the message is "/" plus a name being typed (the menu may show). */
 export const typingCommand = (value: string) => /^\/\S*$/.test(value);
 

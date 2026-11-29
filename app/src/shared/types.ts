@@ -97,8 +97,6 @@ export interface Task {
   researchManager?: boolean;
   /** Started by a research (its lead, an aspect's or an experiment's agent): it does not write the CLI's own memory. */
   researchAgent?: boolean;
-  /** Slash commands the native CLI says this session accepts (latest list it sent); for the composer's "/" menu. */
-  commands?: SlashCommand[];
   /** Overrides settings.permissionMode for this agent. */
   permissionMode?: PermissionMode;
   /** The agent whose conversation this one was forked from (alias at the time). */
@@ -616,9 +614,26 @@ export interface SlashCommand {
   hint?: string;
 }
 
-/** A message the CLI should run as a slash command: "/name" first, then optional arguments. Paths ("/home/…") are not. */
-export function isSlashCommand(text: string): boolean {
-  return /^\/[A-Za-z0-9][\w:.-]*(\s|$)/.test(text.trim());
+/** The command a message starts with ("/name", then optional arguments); paths ("/home/…") have none. */
+export function slashCommandName(text: string): string | undefined {
+  return /^\/([A-Za-z0-9][\w:.-]*)(\s|$)/.exec(text.trim())?.[1];
+}
+
+/**
+ * A message the CLI should run as a slash command: it starts with one of the commands the CLI said it
+ * accepts. Anything else that starts with "/" ("/tmp is full, clean it") is an ordinary message.
+ */
+export function isSlashCommand(text: string, known: SlashCommand[] | undefined): boolean {
+  const name = slashCommandName(text);
+  return !!name && !!known?.some((c) => c.name === name);
+}
+
+/** Where the "/" commands a CLI reported are kept: its account in one project (project commands and skills differ). */
+export const commandsKey = (t: { provider: AgentProvider; host?: string; projectId: string }) => `${accountKey(t)}#${t.projectId}`;
+
+/** The "/" commands an agent's CLI accepts, as last reported in its project, else anywhere on its account. */
+export function commandsFor(known: Record<string, SlashCommand[]> | undefined, t: { provider: AgentProvider; host?: string; projectId: string }): SlashCommand[] | undefined {
+  return known?.[commandsKey(t)] ?? known?.[accountKey(t)];
 }
 
 /** Normalizes a CLI's command list: names without "/", no blanks or duplicates, bounded. */
@@ -685,6 +700,8 @@ export interface WorkspaceSnapshot {
   /** Per provider: its account's usage limits as last seen (Claude Code: after a turn; Codex: also at start). */
   /** Usage limits per account, keyed by `accountKey` (a provider on a machine: accounts differ between machines). */
   limits: Record<string, ProviderLimits>;
+  /** The "/" commands each CLI last reported, keyed by `commandsKey` and by `accountKey` (see `commandsFor`). */
+  commands?: Record<string, SlashCommand[]>;
   /** Updating the app (packaged builds only). */
   update?: UpdateState;
 }

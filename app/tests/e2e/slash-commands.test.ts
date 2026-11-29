@@ -79,7 +79,7 @@ it('/ shows a note before any list exists, then the commands another agent of th
     mkdirSync(dir, { recursive: true });
     execFileSync('git', ['init', '-q'], { cwd: dir });
     const p = await inv('project:add', { rootPath: dir, name: 'shop' });
-    const idle = await inv('task:create', { projectId: p.projectId, provider: 'mock', title: 'idle', name: 'idle', mockScript: 'quick', isolate: false });
+    await inv('task:create', { projectId: p.projectId, provider: 'mock', title: 'idle', name: 'idle', mockScript: 'quick', isolate: false });
     await page.getByTestId('agent-card').first().dblclick();
     const box = page.getByTestId('composer-input');
     await box.click();
@@ -91,7 +91,7 @@ it('/ shows a note before any list exists, then the commands another agent of th
     // Another agent of the same provider starts and reports its list.
     const other = await inv('task:create', { projectId: p.projectId, provider: 'mock', title: 'other', name: 'other', mockScript: 'quick', isolate: false });
     await inv('task:send', { taskId: other.taskId, text: 'hello', via: 'text' });
-    await expect.poll(async () => ((await inv('workspace:snapshot', {})) as any)?.tasks?.find((t: any) => t.taskId === idle.taskId)?.commands?.length ?? 0, { timeout: 15000 }).toBeGreaterThan(0);
+    await expect.poll(async () => ((await inv('workspace:snapshot', {})) as any)?.commands?.[`mock#${p.projectId}`]?.length ?? 0, { timeout: 15000 }).toBeGreaterThan(0);
     await box.click();
     await box.pressSequentially('/');
     await expect.poll(() => page.getByTestId('command-item').allInnerTexts(), { timeout: 10000 }).toEqual(

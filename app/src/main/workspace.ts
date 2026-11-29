@@ -26,8 +26,8 @@ import type { ModelOption,
   ToolCallInfo,
   TranscriptItem,
   TransientKind,
-  WorkspaceSnapshot, SlashCommand, BtwEntry, ImageRef, AgentStatus, TaskUsage, ProviderLimits, LimitWindow } from '../shared/types';
-import { accountKey, CODING_PROVIDERS, isSlashCommand, type CodingProvider, type UpdateState } from '../shared/types';
+  WorkspaceSnapshot, BtwEntry, ImageRef, AgentStatus, TaskUsage, ProviderLimits, LimitWindow } from '../shared/types';
+import { accountKey, CODING_PROVIDERS, commandsFor, commandsKey, isSlashCommand, type CodingProvider, type UpdateState } from '../shared/types';
 import { acpAgent, isAcpProvider } from '../shared/acp-agents';
 import { clipOutput } from '../shared/content';
 import { CARRY_NOTE, conversationCopy, parseCopy, type SaidLine } from '../shared/conversation-copy';
@@ -1201,7 +1201,7 @@ export class Workspace {
         return atRoot ? { ...r, atRoot } : r;
       }),
       projects: d.projects,
-      tasks: withKnownCommands(d.tasks, d.commandsByAccount),
+      tasks: d.tasks,
       sessions: d.sessions,
       // A research agent's request its lead is deciding is the lead's for now, not the user's.
       attention: d.attention.filter((a) => !(a.state === 'open' && a.delegatedTo)),
@@ -1231,6 +1231,7 @@ export class Workspace {
       codexRemote: Object.fromEntries(this.liveRemote().flatMap(([id, r]) => (r.codex ? [[id, r.codex]] : []))),
       // Read from the cached groupings only: nothing is asked of a model to fill it.
       limits: d.limits ?? {},
+      commands: d.commandsByAccount,
       update: this.updateState,
       workTitles: Object.fromEntries(Object.entries(d.sessionMaps ?? {}).flatMap(([id, g]) => (g.version === GROUPING_VERSION && g.tasks.length ? [[id, g.tasks.at(-1)!.title]] : []))),
     };
@@ -2683,9 +2684,10 @@ export class Workspace {
       const live = await this.connect(taskId);
       live.lastUsed = Date.now();
       const busy = live.turnActive;
-      // A slash command ("/goal …") must reach the CLI as the whole message, or it is read as plain text:
-      // memory updates, `!` output, hand-overs and carried history wait for the next ordinary message.
-      const slash = isSlashCommand(text) && !images && task !== this.store.data.mainAgent;
+      // A slash command ("/goal …", one the CLI said it accepts) must reach the CLI as the whole message, or
+      // it is read as plain text: memory updates, `!` output, hand-overs and carried history wait for the
+      // next ordinary message.
+      const slash = !images && task !== this.store.data.mainAgent && isSlashCommand(text, commandsFor(this.store.data.commandsByAccount, task));
       // Memory saved, changed or removed since the session was given its notes reaches it with this message.
       const given = this.memoryGiven(task);
       const delta = memoryDelta(given, task.memorySeen ?? seenOf(given.filter((m) => task.injectedMemoryIds?.includes(m.id))));
@@ -2708,7 +2710,7 @@ export class Workspace {
       const carried = slash ? undefined : this.store.data.carried?.[taskId];
       // An agent mentioned by name (@结账页方案, dropped from the sidebar) reaches the CLI as the file its
       // conversation is in, to read; the conversation here keeps the short name.
-      const message = slash ? text.trim() : [handover, update, ...ran, openNote, await this.expandAgentMentions(task, text)].filter(Boolean).join('\n\n');
+      const message = slash ? await this.expandAgentMentions(task, text.trim()) : [handover, update, ...ran, openNote, await this.expandAgentMentions(task, text)].filter(Boolean).join('\n\n');
       const delivery = await live.session.send(carried ? conversationCopy(carried, `${CARRY_NOTE}\n\n${message}`) : message, {
         interrupt: opts.interrupt,
         ...(images ? { images: images.map((r) => ({ path: this.attachments.path(r.id), mediaType: r.mediaType })) } : {}),
@@ -2729,13 +2731,13 @@ export class Workspace {
       this.untrouble(taskId);
       live.turnActive = true;
       if (!this.hasOpenNative(taskId)) task.status = 'running';
-      // Steering adds to the work in progress; the summary keeps describing it.
-      if (delivery !== 'steer') task.summary = `Working on: ${clip(about, 120)}`;
+      // Steering adds to the work in progress; the summary keeps describing it (as does a slash command).
+      if (delivery !== 'steer' && !slash) task.summary = `Working on: ${clip(about, 120)}`;
       task.updatedAt = now();
       // Everything sent here comes from the user (typed, spoken, the main agent on their behalf).
       this.touched(task);
       // Started without saying what for: this first message is what the task is, and what its label describes.
-      if (!task.title.trim() && delivery !== 'steer') {
+      if (!task.title.trim() && delivery !== 'steer' && !slash) {
         task.title = clip(about.replace(/\s+/g, ' ').trim(), 80);
         if (task.nameSource !== 'user' && text.trim()) this.autoLabel(task, task.title, text);
       }
@@ -3099,10 +3101,14 @@ export class Workspace {
       case 'model':
         task.activeModel = event.model;
         break;
-      case 'commands':
-        task.commands = event.commands.length ? event.commands : undefined;
-        if (event.commands.length) (this.store.data.commandsByAccount ??= {})[accountKey(task)] = event.commands;
+      case 'commands': {
+        // Kept once per account and project (not on each agent): every agent there lists them, even before its session starts.
+        if (!event.commands.length || task === this.store.data.mainAgent) return;
+        const known = (this.store.data.commandsByAccount ??= {});
+        if (JSON.stringify(known[commandsKey(task)]) === JSON.stringify(event.commands) && known[accountKey(task)]) return;
+        known[commandsKey(task)] = known[accountKey(task)] = event.commands;
         return this.changedThrottled();
+      }
       case 'suggestion':
         task.suggestion = clip(event.text, 500);
         break;
@@ -4758,15 +4764,4 @@ export function carriedTool(i: Pick<TranscriptItem, 'text' | 'toolLabel' | 'tool
   if (!parts.length && i.text.trim() && i.text.trim() !== title) parts.push(clipMiddle(i.text, failed ? 600 : 300, failed ? 1800 : 300));
   const body = parts.filter((p) => p.trim()).join('\n');
   return [head, body].filter(Boolean).join('\n');
-}
-
-/**
- * A CLI reports its "/" commands only once a session runs, so idle and resumed tasks would list none.
- * Such a task shows the latest list its provider reported on the same machine (skills differ by host);
- * older data without a cache is seeded from any task that has a live list.
- */
-export function withKnownCommands(tasks: Task[], cache: Record<string, SlashCommand[]> | undefined): Task[] {
-  const known: Record<string, SlashCommand[]> = { ...cache };
-  for (const t of tasks) if (t.commands?.length && !known[accountKey(t)]) known[accountKey(t)] = t.commands;
-  return tasks.map((t) => (t.commands?.length || !known[accountKey(t)] ? t : { ...t, commands: known[accountKey(t)] }));
 }
