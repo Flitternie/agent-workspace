@@ -778,10 +778,22 @@ export class Workspace {
         this.researchSave(id, doc);
         this.changed();
       }
+      // Its agents' conversations shown before they are resumed (as a continued session's are): those taken up
+      // here, and any not shown yet. Once each per run; read on their machine, in the background.
+      for (const taskId of taskIdsOf(doc)) {
+        const t = this.findTask(taskId);
+        const native = t ? this.currentSession(t)?.nativeSessionId : undefined;
+        if (!t || !native || this.previewed.has(taskId) || this.live.has(taskId) || this.store.transcript(taskId).length) continue;
+        this.previewed.add(taskId);
+        void this.previewHistory(t, t.provider, native);
+      }
     } finally {
       this.sessionsBusy.delete(id);
     }
   }
+
+  /** Research agents whose conversation has been read for showing in this run. */
+  private previewed = new Set<string>();
 
   /** An agent of a research started a conversation (or a new one): noted in the research, where any app can find it. */
   private noteSession(task: Task): void {

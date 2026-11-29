@@ -547,6 +547,8 @@ describe('a research opened in another app', () => {
     expect(leadB.researchManager).toBe(true);
     expect(agentB.name).toBe(agent.name);
     expect(b.snapshot().sessions.find((x) => x.localId === agentB.sessionLocalId)!.nativeSessionId).toBe(noted.nodes[0].session!.id);
+    // Its conversation shows before it is resumed, as a continued session's does.
+    await until(() => b.transcript(agentB.taskId).some((i) => i.role === 'user'));
     // Once: opened again, nothing more is made.
     await b.researchLoad(pb.projectId);
     expect(b.snapshot().tasks).toHaveLength(2);
