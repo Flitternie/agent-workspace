@@ -2,6 +2,12 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.18.2](https://github.com/Flitternie/agent-workspace/compare/v0.18.1...v0.18.2) (2026-11-29)
+
+
+### Improvements
+- **Voice on the research page.** The mic now sits beside the research page's box: what you say is written into it, ready to check and send to the agent of the node you have selected. ([#108](https://github.com/Flitternie/agent-workspace/pull/108))
+
 ## [0.18.1](https://github.com/Flitternie/agent-workspace/compare/v0.18.0...v0.18.1) (2026-11-29)
 
 
