@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { AgentProvider, ForkPoint, NativeSessionInfo, Task, WorkspaceSnapshot } from '../../shared/types';
+import { ImportResearchPanel } from './Research';
+import { CODING_PROVIDERS, type AgentProvider, type CodingProvider, type ForkPoint, type NativeSessionInfo, type Task, type WorkspaceSnapshot } from '../../shared/types';
+import { ACP_IDS, isAcpProvider } from '../../shared/acp-agents';
 import { call, errorText } from '../api';
 import { setDraftText } from '../drafts';
 import { timeAgo } from '../state';
-import { Icon, PROVIDER_LABEL, ProviderTag, shortVersion } from './bits';
+import { Icon, PROVIDER_LABEL, ProviderTag } from './bits';
+import { ProviderPicker } from './ProviderPicker';
+import { choiceControl } from '../choice-layout';
 import { t } from '../i18n';
 import { defaultProject, ProjectChooser } from './ProjectChooser';
 
@@ -90,11 +94,9 @@ export function ConfirmDialog({
 
 /** `onContinue`: switch to Continue a session… instead, for someone who meant to pick up an existing conversation. */
 export function NewTaskDialog({ snapshot, onClose, onCreated, onContinue }: { snapshot: WorkspaceSnapshot; onClose: () => void; onCreated: (taskId: string) => void; onContinue?: () => void }) {
-  const providers = snapshot.demo ? (['claude', 'codex', 'mock'] as const) : (['claude', 'codex'] as const);
-  const firstAvailable = providers.find((p) => snapshot.capabilities.find((c) => c.provider === p)?.available) ?? providers[0];
   // The project used most recently (most of the time the right one); the chooser lists the rest.
   const [projectId, setProjectId] = useState(() => defaultProject(snapshot));
-  const [provider, setProvider] = useState<AgentProvider>(firstAvailable);
+  const [provider, setProvider] = useState<AgentProvider>(() => (['claude', 'codex', ...ACP_IDS] as AgentProvider[]).find((p) => snapshot.capabilities.find((c) => c.provider === p)?.available) ?? 'claude');
   // No title, name or instruction here: the agent opens with its reply box focused, and its first message says what it is for.
   const [isolate, setIsolate] = useState(true);
   const [mockScript, setMockScript] = useState('ask:Should I keep backwards compatibility?');
@@ -105,6 +107,8 @@ export function NewTaskDialog({ snapshot, onClose, onCreated, onContinue }: { sn
   // On a remote folder, what counts is the CLI installed on that machine.
   const capOf = (p: AgentProvider) => (project?.host ? remote?.capabilities.find((c) => c.provider === p) : snapshot.capabilities.find((c) => c.provider === p));
   const usable = (p: AgentProvider) => !!capOf(p)?.available && (!project?.host || remote?.ssh === 'ok');
+  // Claude Code and Codex always; an ACP CLI (OpenCode, Antigravity…) once it is installed where the agent would run.
+  const providers: AgentProvider[] = [...CODING_PROVIDERS.filter((p) => !isAcpProvider(p) || !!capOf(p)?.available), ...(snapshot.demo ? (['mock'] as const) : [])];
   const cap = capOf(provider);
   useEffect(() => {
     if (!usable(provider)) {
@@ -138,7 +142,7 @@ export function NewTaskDialog({ snapshot, onClose, onCreated, onContinue }: { sn
       {/* For people who meant to pick up a conversation they already have: first, before choosing anything. */}
       {onContinue ? (
         <div className="hint new-continue" data-testid="new-continue-hint">
-          {t('Continuing a conversation from Claude Code or Codex?')}{' '}
+          {t('Continuing an earlier conversation?')}{' '}
           <button className="link" onClick={onContinue} data-testid="new-continue-session">
             {t('Continue a session…')}
           </button>
@@ -147,17 +151,14 @@ export function NewTaskDialog({ snapshot, onClose, onCreated, onContinue }: { sn
       <ProjectChooser snapshot={snapshot} value={projectId} onChange={setProjectId} />
       <div className="field">
         <label>{t('Agent')}</label>
-        <div className="row">
-          {providers.map((p) => {
-            const c = capOf(p);
-            return (
-              <label key={p} className={`radio${usable(p) ? '' : ' disabled'}${provider === p ? ' selected' : ''}`} title={c?.detail}>
-                <input type="radio" name="provider" checked={provider === p} disabled={!usable(p)} onChange={() => setProvider(p)} /> {PROVIDER_LABEL[p]}
-                {c?.version ? <span className="muted small"> {shortVersion(c.version)}</span> : null}
-              </label>
-            );
-          })}
-        </div>
+        <ProviderPicker
+          providers={providers}
+          value={provider}
+          onChange={setProvider}
+          capOf={capOf}
+          usable={usable}
+          note={(p) => (project?.host && remote?.ssh !== 'ok' ? t('not connected') : capOf(p)?.available ? t('unavailable') : t('not installed'))}
+        />
         {project?.host && remote?.ssh !== 'ok' ? (
           <div className="warn-text small">{t('{host} is not connected. Check it in Settings › Remote machines.', { host: project.host })}</div>
         ) : cap && !(cap.available && cap.auth?.loggedIn !== false) ? (
@@ -201,11 +202,15 @@ export function NewTaskDialog({ snapshot, onClose, onCreated, onContinue }: { sn
   );
 }
 
-/** Recent Claude Code / Codex sessions from any folder on this computer (or one SSH host), newest first. */
-export function ImportDialog({ snapshot, onClose, onImported }: { snapshot: WorkspaceSnapshot; onClose: () => void; onImported: (taskId: string) => void }) {
+/** Recent sessions of the coding agents (Claude Code, Codex, the ACP CLIs) from any folder on this computer (or one SSH host), newest first. */
+export function ImportDialog({ snapshot, onClose, onImported, onImportedResearch, start = 'session' }: { snapshot: WorkspaceSnapshot; onClose: () => void; onImported: (taskId: string) => void; onImportedResearch?: (researchId: string) => void; start?: 'session' | 'research' }) {
+  // What is brought in: a conversation, or a research (kept in a project's files, with its agents).
+  const [what, setWhat] = useState<'session' | 'research'>(start);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
-  const [provider, setProvider] = useState<'all' | 'claude' | 'codex'>('all');
+  const [provider, setProvider] = useState<'all' | CodingProvider>('all');
+  // The CLIs installed here (Claude Code and Codex always offered, as before).
+  const offered = CODING_PROVIDERS.filter((p) => !isAcpProvider(p) || snapshot.capabilities.find((c) => c.provider === p)?.available);
   const [importing, setImporting] = useState('');
   const [showAutomated, setShowAutomated] = useState(() => readPref(AUTOMATED_KEY) === '1');
   // Sources: this computer plus the machines turned on in Settings › Remote machines.
@@ -251,7 +256,7 @@ export function ImportDialog({ snapshot, onClose, onImported }: { snapshot: Work
   const add = (s: NativeSessionInfo) => {
     setImporting(s.nativeSessionId);
     setError('');
-    call('task:importSession', { provider: s.provider as 'claude' | 'codex', nativeSessionId: s.nativeSessionId, cwd: s.cwd, host: s.host, title: s.title.slice(0, 500) || s.nativeSessionId })
+    call('task:importSession', { provider: s.provider as CodingProvider, nativeSessionId: s.nativeSessionId, cwd: s.cwd, host: s.host, title: s.title.slice(0, 500) || s.nativeSessionId })
       .then((t) => {
         onImported(t.taskId);
         onClose();
@@ -260,9 +265,29 @@ export function ImportDialog({ snapshot, onClose, onImported }: { snapshot: Work
       .finally(() => setImporting(''));
   };
 
+  const tabs = onImportedResearch ? (
+    <div className="import-what" role="tablist" data-testid="import-what">
+      <button role="tab" aria-selected={what === 'session'} className={what === 'session' ? 'on' : ''} onClick={() => setWhat('session')}>
+        <Icon name="history" size={14} />
+        {t('Session')}
+      </button>
+      <button role="tab" aria-selected={what === 'research'} className={what === 'research' ? 'on' : ''} onClick={() => setWhat('research')} data-testid="import-what-research">
+        <Icon name="flask" size={14} />
+        {t('Research')}
+      </button>
+    </div>
+  ) : null;
+  if (what === 'research' && onImportedResearch)
+    return (
+      <Modal title={t('Continue a research')} onClose={onClose}>
+        {tabs}
+        <ImportResearchPanel snapshot={snapshot} onClose={onClose} onImported={onImportedResearch} />
+      </Modal>
+    );
   return (
     <Modal title={t('Continue an existing session')} onClose={onClose}>
-      <p className="muted small">{t('Continues a Claude Code or Codex conversation here, with its history. Close it in the terminal first.')}</p>
+      {tabs}
+      <p className="muted small">{t('Continues a conversation from one of your coding agents here, with its history. Close it in the terminal first.')}</p>
       <div className="row">
         {hosts.length ? (
           <select className="input select" value={source} onChange={(e) => setSource(e.target.value)} title={t('Where the sessions are')} data-testid="session-host">
@@ -276,13 +301,24 @@ export function ImportDialog({ snapshot, onClose, onImported }: { snapshot: Work
           </select>
         ) : null}
         <input className="input grow" autoFocus placeholder={t('Search by title or folder')} value={query} onChange={(e) => setQuery(e.target.value)} data-testid="session-search" />
-        <div className="segmented">
-          {(['all', 'claude', 'codex'] as const).map((p) => (
-            <button key={p} className={provider === p ? 'on' : ''} onClick={() => setProvider(p)}>
-              {p === 'all' ? t('All') : PROVIDER_LABEL[p]}
-            </button>
-          ))}
-        </div>
+        {choiceControl(offered.length + 1) === 'grid' ? (
+          <div className="segmented">
+            {(['all', ...offered] as const).map((p) => (
+              <button key={p} className={provider === p ? 'on' : ''} onClick={() => setProvider(p)}>
+                {p === 'all' ? t('All') : PROVIDER_LABEL[p]}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <select className="input select" value={provider} onChange={(e) => setProvider(e.target.value as 'all' | CodingProvider)} title={t('Coding agent')} data-testid="session-provider">
+            <option value="all">{t('All agents')}</option>
+            {offered.map((p) => (
+              <option key={p} value={p}>
+                {PROVIDER_LABEL[p]}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
       {automatedCount || showAutomated ? (
         <label className="check small muted" title={t('Started by an agent for itself: claude -p, codex exec, Codex sub-agents.')}>
@@ -378,10 +414,24 @@ export function ForkDialog({ snapshot, task, onClose, onForked }: { snapshot: Wo
   const [points, setPoints] = useState<ForkPoint[] | null>(null);
   /** '' = the whole conversation as it is now. */
   const [upTo, setUpTo] = useState('');
-  const [isolate, setIsolate] = useState(!!project?.isGitRepo);
+  // On a host the conversation goes onto another CLI there, as it is now.
+  const remote = !!task.host;
+  // A worktree of the repository its folder is in (the project's, or one inside it, as on a host's project of several repositories).
+  const [isolate, setIsolate] = useState(!!project?.isGitRepo || remote);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // Which CLI continues it: its own, or another one installed here (given the conversation as text).
+  const hostCaps = remote ? (snapshot.remoteHosts.find((h) => h.host === task.host)?.capabilities ?? []) : null;
+  const capOf = (p: AgentProvider) => (hostCaps ?? snapshot.capabilities).find((c) => c.provider === p);
+  const usable = (p: AgentProvider) => (p === task.provider ? !remote && capOf(p)?.fork !== false : !!capOf(p)?.available && capOf(p)?.auth?.loggedIn !== false);
+  const ontoChoices: AgentProvider[] = snapshot.capabilities.find((c) => c.provider === task.provider)?.forkElsewhere
+    ? remote
+      ? (hostCaps ?? []).filter((c) => c.provider !== task.provider && c.available).map((c) => c.provider)
+      : [...new Set<AgentProvider>([...CODING_PROVIDERS.filter((p) => !isAcpProvider(p) || !!capOf(p)?.available), ...(snapshot.demo ? (['mock'] as const) : []), task.provider])]
+    : [];
+  const [onto, setOnto] = useState<AgentProvider>(() => (remote ? (ontoChoices.find(usable) ?? task.provider) : task.provider));
   useEffect(() => {
+    if (remote) return setPoints([]);
     call('task:forkPoints', { taskId: task.taskId })
       .then((p) => setPoints([...p].reverse()))
       .catch((e) => {
@@ -394,7 +444,7 @@ export function ForkDialog({ snapshot, task, onClose, onForked }: { snapshot: Wo
     setBusy(true);
     setError('');
     try {
-      const t = await call('task:fork', { taskId: task.taskId, upToMessageId: upTo || undefined, isolate: isolate && !!project?.isGitRepo });
+      const t = await call('task:fork', { taskId: task.taskId, upToMessageId: upTo || undefined, isolate, provider: onto !== task.provider ? onto : undefined });
       // Forked back to before a message: that message waits in the new agent's reply box, to edit and send.
       const prompt = upTo ? points?.find((p) => p.upToMessageId === upTo)?.prompt : undefined;
       if (prompt) setDraftText(t.taskId, prompt);
@@ -409,6 +459,12 @@ export function ForkDialog({ snapshot, task, onClose, onForked }: { snapshot: Wo
   return (
     <Modal title={t('Fork {name}', { name: task.alias })} onClose={onClose}>
       <div className="muted small">{t('A new agent continues from a copy; {name} stays as it is.', { name: task.alias })}</div>
+      {ontoChoices.length > 1 || remote ? (
+        <div className="field">
+          <label>{t('Continue in')}</label>
+          <ProviderPicker providers={ontoChoices} value={onto} onChange={setOnto} capOf={capOf} usable={usable} name="fork-onto" testId="fork-onto" />
+        </div>
+      ) : null}
       <div className="field">
         <label>{t('Fork from')}</label>
         <div className="fork-points" data-testid="fork-points">
@@ -423,12 +479,11 @@ export function ForkDialog({ snapshot, task, onClose, onForked }: { snapshot: Wo
             </label>
           ))}
         </div>
-        <div className="muted small">{t('Only the conversation goes back; files stay as they are now.')}</div>
+        <div className="muted small">{remote ? t('On {host} the conversation is carried over as it is now.', { host: task.host ?? '' }) : t('Only the conversation goes back; files stay as they are now.')}</div>
       </div>
       <label className="check">
-        <input type="checkbox" checked={isolate && !!project?.isGitRepo} disabled={!project?.isGitRepo} onChange={(e) => setIsolate(e.target.checked)} data-testid="fork-isolate" />
-        {t('Run in its own git worktree')}{' '}
-        {project?.isGitRepo ? t('(with {name}’s files as they are now, uncommitted changes included)', { name: task.alias }) : t('(not a git repo — will share the folder)')}
+        <input type="checkbox" checked={isolate} onChange={(e) => setIsolate(e.target.checked)} data-testid="fork-isolate" />
+        {t('Run in its own git worktree')} {t('(with {name}’s files as they are now, uncommitted changes included)', { name: task.alias })}
       </label>
       {error ? <div className="error-text">{error}</div> : null}
       <div className="modal-foot">

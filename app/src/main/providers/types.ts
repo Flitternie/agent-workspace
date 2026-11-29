@@ -1,4 +1,5 @@
 import type {
+  CodexRemoteControl,
   ForkPoint,
   PlanEntry,
   ToolCallInfo,
@@ -98,6 +99,8 @@ export type ProviderEvent =
   | { type: 'usage'; add?: Partial<UsageTokens> & { costUsd?: number }; context?: number; contextWindow?: number }
   /** The account's usage limits (rate-limit windows), as just reported. */
   | { type: 'limits'; windows: LimitWindow[]; plan?: string }
+  /** Codex Remote Control changed (paired, connection status, devices); undefined: off. */
+  | { type: 'remoteControl'; state?: CodexRemoteControl }
   | { type: 'sessionFailed'; error: string }
   | { type: 'sessionDisconnected'; reason: string };
 
@@ -113,11 +116,25 @@ export interface StartArgs {
   mockScript?: string;
   /** The model to run on; unset = the CLI's default. */
   model?: string;
+  /** Claude Code: drive the user's Chrome through the Claude in Chrome extension (--chrome). */
+  chrome?: boolean;
+  /** Claude Code: the Artifact tool (publish a page to claude.ai), off by default in the SDK. */
+  artifacts?: boolean;
   /** The workspace skill library, as paths on the machine the CLI runs on. */
   skills?: { pluginDir: string; root: string };
   permissionMode?: PermissionMode;
   /** Main agent only: workspace tools it may call; the session is limited to these plus read-only tools. */
   tools?: WorkspaceTool[];
+  /** Any agent: tools added to its own (the research tools of its project), pre-approved; nothing else changes. */
+  extraTools?: WorkspaceTool[];
+  /** Built-in tools this agent goes without (a research's lead and aspect agents hand work out through the research, not to hidden sub-agents). */
+  disallowedTools?: string[];
+  /** Folders (glob paths) it may read but not write: changed through tools instead (.research/). */
+  denyEdit?: string[];
+  /** Folders it also works in besides its own (a research's scratch space): edits there count as in its workspace. */
+  additionalDirectories?: string[];
+  /** Edits no files (a research's lead, unless the user asked it to do the work): looks, runs, hands out. */
+  noEdits?: boolean;
   title: string;
 }
 
@@ -158,10 +175,13 @@ export interface ProviderSession {
   /** Changes what the agent may do without asking; applies from the next action (Claude) or turn (Codex). */
   setPermissionMode?(mode: PermissionMode): Promise<void>;
   /**
-   * Remote Control (Claude Code): this live session also shows in the Claude app and at claude.ai/code,
-   * driven from the phone while it keeps running here. Resolves with the session's link when on.
+   * Remote Control: this live session driven from a phone while it keeps running here. Claude Code:
+   * the Claude app and claude.ai/code; resolves with the session's link when on. Codex: the ChatGPT
+   * app; resolves with a pairing code and the connection state, later changes come as `remoteControl` events.
    */
-  setRemoteControl?(on: boolean, name?: string): Promise<{ url?: string }>;
+  setRemoteControl?(on: boolean, name?: string): Promise<{ url?: string; codex?: CodexRemoteControl }>;
+  /** Codex Remote Control: unpairs a device (it can no longer reach this computer until paired again). */
+  revokeRemoteDevice?(clientId: string): Promise<void>;
   /**
    * A side question ("btw"): answered from this conversation without entering it or interrupting a
    * turn under way. `history` holds the earlier side questions and answers, oldest first.
@@ -202,6 +222,8 @@ export interface ProviderAdapter {
   oneShot?(system: string, prompt: string): Promise<string>;
   /** The user's earlier prompts in a saved session, oldest first: the session can be forked just before each. */
   forkPoints?(nativeSessionId: string, cwd: string): Promise<ForkPoint[]>;
+  /** The file the CLI keeps a saved conversation in (on `host`, as a path there), for another agent to read. */
+  sessionFile?(nativeSessionId: string, host?: string): Promise<string | undefined>;
   /**
    * Copies a saved session (all of it, or up to and including `upToMessageId`) into a new
    * session and returns its id; the original is left as it is. `cwd` is where the original is

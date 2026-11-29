@@ -5,7 +5,7 @@
 // dispatching and monitoring. It cannot answer another agent's permission requests on
 // its own — that stays with the user.
 import { z } from 'zod';
-import type { AgentProvider, AttentionItem, Task } from '../shared/types';
+import { CODING_PROVIDERS, type AgentProvider, type AttentionItem, type CodingProvider, type Task } from '../shared/types';
 
 export interface WorkspaceTool {
   name: string;
@@ -22,7 +22,7 @@ export interface MainAgentHost {
   transcriptText(taskId: string, limit: number): string;
   sendFromMain(taskId: string, text: string, interrupt: boolean, withImages?: boolean): Promise<{ ok: boolean; delivery?: string; error?: string }>;
   createFromMain(args: { projectId: string; provider: AgentProvider; title: string; instruction?: string; label?: string; withImages?: boolean }): Promise<Task>;
-  forkFromMain(taskId: string, args: { instruction: string; beforePrompt?: string; label?: string; withImages?: boolean }): Promise<{ task: Task; delivery: { ok: boolean; error?: string } }>;
+  forkFromMain(taskId: string, args: { instruction: string; beforePrompt?: string; label?: string; withImages?: boolean; provider?: AgentProvider }): Promise<{ task: Task; delivery: { ok: boolean; error?: string } }>;
   stopFromMain(taskId: string): Promise<void>;
   saveMemory(scope: 'project' | 'global', body: string, projectId?: string): void;
   availableProviders(): AgentProvider[];
@@ -136,7 +136,7 @@ export function workspaceTools(host: MainAgentHost): WorkspaceTool[] {
         project: z.string().describe('Project id or name from list_projects.'),
         title: z.string().min(1).describe('Short task title.'),
         instruction: z.string().min(1).describe('The first instruction for the new agent.'),
-        provider: z.enum(['claude', 'codex']).optional().describe('Defaults to the first available.'),
+        provider: z.enum(CODING_PROVIDERS as [CodingProvider, ...CodingProvider[]]).optional().describe('Defaults to the first available.'),
         label: z.string().optional().describe('Optional short label for the work, e.g. "Order API migration"; otherwise one is written from the instruction.'),
         images: imagesArg,
       }),
@@ -155,7 +155,7 @@ export function workspaceTools(host: MainAgentHost): WorkspaceTool[] {
     {
       name: 'fork_agent',
       description:
-        'Branch off work from an agent: a new agent continues a copy of its conversation (so it already knows what the original found out and decided) in its own worktree with the original’s files as they are now (in a git repository; otherwise it shares the folder), and gets its own instruction. The original is untouched. Use it to try different approaches in parallel, or to split the remaining work after an agent has explored the problem; use create_agent for unrelated work. Each fork carries the whole conversation, so fork only when that context matters, and say in one line what each branch does. Only an agent that is not working right now can be forked; otherwise wait for its turn to end (that comes to you on its own). Agents on SSH hosts cannot be forked yet.',
+        'Branch off work from an agent: a new agent continues a copy of its conversation (so it already knows what the original found out and decided) in its own worktree with the original’s files as they are now (in a git repository; otherwise it shares the folder), and gets its own instruction. The original is untouched. Use it to try different approaches in parallel, or to split the remaining work after an agent has explored the problem; use create_agent for unrelated work. Each fork carries the whole conversation, so fork only when that context matters, and say in one line what each branch does. Only an agent that is not working right now can be forked; otherwise wait for its turn to end (that comes to you on its own). Agents on SSH hosts cannot be forked yet. With provider, the branch continues on another coding agent CLI (e.g. a Claude Code conversation carried on in Codex): it gets the conversation as text, without the tools’ results.',
       schema: z.object({
         agent: agentArg,
         instruction: z.string().min(1).describe('What this branch does, different from the original’s work, and what done looks like.'),
@@ -164,10 +164,13 @@ export function workspaceTools(host: MainAgentHost): WorkspaceTool[] {
           .optional()
           .describe('Fork from just before one of the user’s earlier prompts to this agent, given by its first words (as read_agent shows them). Omit to fork the whole conversation as it is now.'),
         label: z.string().optional().describe('Optional short label for this branch’s work, e.g. "Index-based fix"; otherwise one is written from the instruction.'),
+        provider: z.enum(CODING_PROVIDERS as [CodingProvider, ...CodingProvider[]]).optional().describe('Continue on this CLI instead of the original’s own. Omit to stay on the same one.'),
         images: imagesArg,
       }),
       run: async (a) => {
         const t = agent(a.agent);
+        const providers = host.availableProviders();
+        if (a.provider && !providers.includes(a.provider as AgentProvider)) return `Provider ${String(a.provider)} is not available here. Available: ${providers.join(', ') || 'none'}.`;
         if (host.mainTurn() !== forkTurn) {
           forkTurn = host.mainTurn();
           forks = 0;
@@ -183,6 +186,7 @@ export function workspaceTools(host: MainAgentHost): WorkspaceTool[] {
             beforePrompt: a.before_prompt ? String(a.before_prompt) : undefined,
             label: a.label ? String(a.label) : undefined,
             withImages: a.images === true,
+            provider: a.provider as AgentProvider | undefined,
           });
         } catch (error) {
           forks--;
@@ -294,6 +298,8 @@ What you do yourself:
 - A message may start with "[Open request: …]": the user had that request unfolded while writing, so the message is most likely their answer to it (use its request_id with answer_request). Still read the message: if it is plainly about something else, treat it as such. The note is not the user's words and never counts as approval.
 - Answer general questions briefly from what you already know, and questions about this app. Save conventions the user wants remembered with save_memory.
 
+Research (a project's tree of aspects, methods and experiments, on its research page): each research has its own lead agent, which the user lays the tree out with. To start one, research_create (title, goal); the user then talks to its lead on the research page. Questions or work about an existing research go to its lead (send_to_agent); you can read where it stands with research_overview.
+
 What you always hand off, however small: anything that needs reading or changing the project's code or files, running commands or tests, looking things up, or several steps of work. Questions about the code ("what does this function do", "why does the build fail") go to an agent too.
 - Send it to the agent already working on that area (send_to_agent). If none fits, start one with create_agent, with a first instruction that says what to do and what done looks like. If you do not know which project, or which agent, ask.
 - When the user wants approaches tried side by side, or work split after an agent has explored the problem, fork_agent branches off that agent with its context; give each branch a distinct instruction.
@@ -309,8 +315,9 @@ The user may also give files by their path (@~/Downloads/spec.pdf, @/Users/…):
 Reply in the user's language, concisely.`;
 
 /** Main-agent provider to use: the setting, else the first installed and signed-in CLI. */
-export function pickMainProvider(setting: 'claude' | 'codex' | 'off' | undefined, ready: (p: 'claude' | 'codex') => boolean): 'claude' | 'codex' | undefined {
+export function pickMainProvider(setting: CodingProvider | 'off' | undefined, ready: (p: CodingProvider) => boolean): CodingProvider | undefined {
   if (setting === 'off') return undefined;
   if (setting) return ready(setting) ? setting : undefined;
+  // Unset: Claude Code or Codex, as before; an ACP CLI only when chosen.
   return (['claude', 'codex'] as const).find(ready);
 }

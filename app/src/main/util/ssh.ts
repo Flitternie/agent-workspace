@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { childEnv } from './exec';
@@ -93,6 +93,22 @@ function sshArgs(host: string, command: string, interactive = false): string[] {
 /** Commands on `host` over ssh, for a CLI run detached from its connection (util/detached). */
 export function sshRunner(host: string): import('./detached').RemoteRunner {
   return { spawn: (command) => sshSpawn(host, command), run: (command, timeoutMs) => sshRun(host, command, timeoutMs) };
+}
+
+/**
+ * A tunnel from `host` back to this computer's 127.0.0.1:`localPort`, on the shared connection: a port there
+ * (picked by sshd, on its loopback) that reaches the port here. For tools served here to a CLI running there.
+ */
+export async function sshForward(host: string, localPort: number): Promise<{ remotePort: number; cancel: () => void }> {
+  if (!HOST_RE.test(host)) throw new Error(`Not a usable SSH host alias: ${host}`);
+  // The shared connection first: forwards are added to it.
+  const up = await sshRun(host, 'true');
+  if (up.code !== 0) throw new Error(sshError(host, up.stderr));
+  const ctl = (op: string, spec: string) => run('ssh', [...baseOptions(false), '-O', op, '-R', spec, '--', host], childEnv(), 20_000);
+  const r = await ctl('forward', `0:127.0.0.1:${localPort}`);
+  const remotePort = Number(r.stdout.trim().split('\n').pop());
+  if (r.code !== 0 || !remotePort) throw new Error(`Could not open a tunnel from ${host}: ${r.stderr.trim() || 'no port given'}`);
+  return { remotePort, cancel: () => void ctl('cancel', `${remotePort}:127.0.0.1:${localPort}`) };
 }
 
 /** A long-lived remote process whose stdio is the SSH channel. */
@@ -212,6 +228,18 @@ export async function openInTerminal(host: string): Promise<void> {
   if (!HOST_RE.test(host)) throw new Error(`Not a usable SSH host alias: ${host}`);
   if (process.platform !== 'darwin') throw new Error('Only supported on macOS.');
   await run('/usr/bin/osascript', ['-e', 'on run argv', '-e', 'tell application "Terminal" to do script "ssh " & item 1 of argv', '-e', 'tell application "Terminal" to activate', '-e', 'end run', host], childEnv(), 15_000);
+}
+
+/**
+ * Opens Terminal running `command`: on this computer, or on `host` through `ssh -t` (a terminal there,
+ * for a CLI's interactive login). Tests set AMW_TERMINAL_LOG: the line is appended to that file instead.
+ */
+export async function openCommandInTerminal(command: string, host?: string): Promise<void> {
+  if (host !== undefined && !HOST_RE.test(host)) throw new Error(`Not a usable SSH host alias: ${host}`);
+  const line = host ? `ssh -t ${host} ${shq(command)}` : command;
+  if (process.env.AMW_TERMINAL_LOG) return void appendFileSync(process.env.AMW_TERMINAL_LOG, `${line}\n`);
+  if (process.platform !== 'darwin') throw new Error('Only supported on macOS.');
+  await run('/usr/bin/osascript', ['-e', 'on run argv', '-e', 'tell application "Terminal" to do script (item 1 of argv)', '-e', 'tell application "Terminal" to activate', '-e', 'end run', line], childEnv(), 15_000);
 }
 
 // ------------------------------------------------------------ diagnosis

@@ -299,3 +299,64 @@ describe('automatic retry of a turn the model was too busy for', () => {
     expect(errors().at(-1)!.details).toBe(long);
   });
 });
+
+describe('a session that ends when the connection drops', () => {
+  it('ends quietly when the agent had nothing to do: no error, and the next message connects it again', async () => {
+    const ws = open({});
+    const { t, task, errors, finished } = await start(ws, 'work');
+    await until(finished);
+    const was = task().status;
+    ws.handleEvent(t.taskId, task().sessionLocalId!, { type: 'sessionFailed', error: 'Claude Code on neptune ended unexpectedly: it was stopped on neptune, or the SSH connection closed.' });
+    expect(errors()).toEqual([]);
+    expect(task().status).toBe(was);
+    expect(ws.snapshot().connectedTaskIds).not.toContain(t.taskId);
+    await ws.send(t.taskId, 'go on', 'text');
+    await until(() => ws.transcript(t.taskId).filter((i) => i.role === 'assistant').length >= 2);
+  });
+
+  it('agents cut off mid-work on a host leave no error: they reconnect by themselves', async () => {
+    const ws = open({});
+    const a = await start(ws, 'work');
+    const b = await start(ws, 'work');
+    await until(() => a.finished() && b.finished());
+    const lost = 'Claude Code on neptune ended unexpectedly: it was stopped on neptune, or the SSH connection closed.';
+    for (const x of [a, b]) {
+      const task = (ws as unknown as { task(id: string): { host?: string; status: string } }).task(x.t.taskId);
+      task.host = 'neptune';
+      task.status = 'running';
+      ws.handleEvent(x.t.taskId, x.task().sessionLocalId!, { type: 'sessionFailed', error: lost });
+    }
+    // A lost connection is no error to handle: both reconnect by themselves.
+    expect(ws.snapshot().attention.filter((i) => i.state === 'open' && i.kind === 'error')).toEqual([]);
+    expect(a.task().status).toBe('disconnected');
+    expect(b.task().status).toBe('disconnected');
+  });
+});
+
+describe('a research reports its agents’ session troubles once', () => {
+  it('its agents are not each in the sidebar: their failures share one item, which goes when they are going again', async () => {
+    const ws = open({});
+    const project = await ws.addProject(repo());
+    await ws.researchCreate(project.projectId, 'Tuning', 'Raise accuracy', false);
+    const { researchTools } = await import('../../src/main/research-tools');
+    const main = Object.fromEntries(researchTools(ws, { kind: 'main' }).map((t) => [t.name, t]));
+    await main.research_add.run({ type: 'aspect', title: 'Data' });
+    await main.research_add.run({ type: 'aspect', title: 'Model' });
+    const [d, m] = ws.researchGet(project.projectId)!.nodes;
+    const a = await ws.researchStartAgent(project.projectId, d.id, { isolate: false });
+    const b = await ws.researchStartAgent(project.projectId, m.id, { isolate: false });
+    const status = (id: string) => ws.snapshot().tasks.find((t) => t.taskId === id)!;
+    await until(() => !['running', 'starting'].includes(status(a.taskId).status) && !['running', 'starting'].includes(status(b.taskId).status));
+    for (const t of [a, b]) {
+      (ws as unknown as { task(id: string): { status: string } }).task(t.taskId).status = 'running';
+      ws.handleEvent(t.taskId, status(t.taskId).sessionLocalId!, { type: 'sessionFailed', error: 'Claude Code process exited with code 1' });
+    }
+    const open_ = () => ws.snapshot().attention.filter((i) => i.state === 'open' && i.kind === 'error');
+    expect(open_()).toHaveLength(1);
+    expect(open_()[0].headline).toBe(`Research "Tuning": ${a.alias}, ${b.alias}: session failed`);
+    await ws.send(a.taskId, 'go on', 'text');
+    expect(open_()[0].headline).toBe(`Research "Tuning": ${b.alias}: session failed`);
+    await ws.send(b.taskId, 'go on', 'text');
+    expect(open_()).toEqual([]);
+  });
+});

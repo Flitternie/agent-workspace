@@ -1,18 +1,23 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, writeFileSync, statSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { app, BrowserWindow, dialog, ipcMain, powerMonitor, powerSaveBlocker, protocol, session, shell, systemPreferences } from 'electron';
+import { createHash, randomUUID } from 'node:crypto';
+import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, powerSaveBlocker, protocol, session, shell, systemPreferences } from 'electron';
 import { EVENT_TRANSCRIPT, EVENT_WORKSPACE, ipcSchemas, type IpcChannel } from '../shared/ipc';
 import { openableKind } from '../shared/preview';
-import type { ImageRef, PermissionMode, Settings, TranscriptItem } from '../shared/types';
+import type { AgentProvider, CodingProvider, ImageRef, PermissionMode, Settings, TranscriptItem } from '../shared/types';
 import { KeyStore } from './keystore';
 import { checkOpenAiKey, envOpenAiKey, loadOpenAiKey, OpenAiClient } from './openai';
 import { ClaudeAdapter } from './providers/claude';
 import { CodexAdapter } from './providers/codex';
+import { AcpAdapter } from './providers/acp';
+import { AcpLogins } from './providers/acp-login';
+import { ACP_AGENTS } from '../shared/acp-agents';
 import { MockAdapter } from './providers/mock';
 import { LocalStt } from './stt/local';
 import { Workspace } from './workspace';
+import { Updater } from './updater';
+import type { ResearchDoc } from '../shared/research';
 import { documentToHtml } from './documents';
 import { bundleIcon, installedApps, launch, launchCommand } from './open-in-app';
 import { cancelHostLogin, cancelLogin, desktopApps, installOnHost, loginWithApiKey, sendHostLoginCode, startHostLogin, startLogin, type LoginMethod } from './login';
@@ -26,7 +31,16 @@ const demoMode = process.env.AMW_MODE === 'demo';
 // Packaged builds live in a read-only bundle: their data goes to the OS app-data folder
 // (macOS: ~/Library/Application Support/Agent Workspace). From source it stays in app/.
 const userBase = app.isPackaged ? join(app.getPath('appData'), 'Agent Workspace') : appRoot;
-const dataDir = process.env.AMW_DATA_DIR ?? join(userBase, app.isPackaged ? (demoMode ? 'Demo' : 'Workspace') : demoMode ? '.data-demo' : '.data');
+// A test build can carry its own data folder (electron-builder `-c.extraMetadata.amwDataDir=…`), so it
+// never touches the real workspace however macOS starts it (translocated apps drop their environment).
+const builtDataDir = (() => {
+  try {
+    return (JSON.parse(readFileSync(join(appRoot, 'package.json'), 'utf8')) as { amwDataDir?: string }).amwDataDir;
+  } catch {
+    return undefined;
+  }
+})();
+const dataDir = process.env.AMW_DATA_DIR ?? builtDataDir ?? join(userBase, app.isPackaged ? (demoMode ? 'Demo' : 'Workspace') : demoMode ? '.data-demo' : '.data');
 mkdirSync(dataDir, { recursive: true });
 app.setPath('userData', join(dataDir, 'electron'));
 app.setName('Agent Workspace');
@@ -58,12 +72,20 @@ const key = loadOpenAiKey(appRoot);
 let notifyModels = () => {};
 const localStt = new LocalStt(process.env.AMW_MODELS_DIR ?? join(userBase, app.isPackaged ? 'Models' : '.models'), () => notifyModels());
 const openai = key ? new OpenAiClient(key) : undefined;
+// OpenCode, Antigravity…: one shared ACP adapter per registry entry (tests about Claude Code and Codex alone turn them off).
+const acpAdapters: Record<string, AcpAdapter> = process.env.AMW_ACP_OFF === '1' ? {} : Object.fromEntries(ACP_AGENTS.map((spec) => [spec.id, new AcpAdapter(spec)]));
+const acpOf = (provider: string): AcpAdapter => {
+  const a = acpAdapters[provider];
+  if (!a) throw new Error(`${provider} is not a coding agent reached through ACP.`);
+  return a;
+};
 const workspace = new Workspace({
   dataDir,
   adapters: {
     claude: new ClaudeAdapter(),
     codex: new CodexAdapter(),
     mock: new MockAdapter(join(dataDir, 'mock-sessions')),
+    ...acpAdapters,
   },
   openai,
   localStt,
@@ -74,6 +96,8 @@ const workspace = new Workspace({
   ...(process.env.AMW_BACKGROUND_ANSWER ? { backgroundModel: async () => readFileSync(process.env.AMW_BACKGROUND_ANSWER!, 'utf8') } : {}),
 });
 notifyModels = () => workspace.notifyChanged();
+// Signing in to an ACP CLI, its own way (providers/acp-login.ts); the machine is rechecked when it ends.
+const acpLogins = new AcpLogins((_provider, host) => void (host ? workspace.checkHost(host, { quiet: true }) : workspace.refreshCapabilities({ localOnly: true })).catch(() => {}));
 const keySource = (): 'env' | 'file' | null => (envOpenAiKey() ? 'env' : key ? 'file' : null);
 if (key) workspace.setOpenAi(openai, { source: keySource(), last4: key.slice(-4) });
 
@@ -89,6 +113,32 @@ function useBestKey(): void {
 }
 
 let win: BrowserWindow | null = null;
+
+// Updating from inside the app: packaged builds (and tests, against a local release feed and a stated version).
+const updater =
+  app.isPackaged || process.env.AMW_UPDATE_API
+    ? new Updater({
+        version: process.env.AMW_UPDATE_VERSION ?? app.getVersion(),
+        platform: process.platform,
+        arch: process.arch,
+        exe: process.env.AMW_UPDATE_EXE ?? app.getPath('exe'),
+        mounts: () => (process.platform === 'darwin' ? execFileSync('/sbin/mount', { encoding: 'utf8' }) : ''),
+        pid: process.pid,
+        dir: join(dataDir, 'updates'),
+        fetch: (url, init) => net.fetch(String(url), init),
+        api: process.env.AMW_UPDATE_API,
+        onChange: (state) => workspace.setUpdate(state),
+        quit: () => app.quit(),
+        log,
+        // The new version opens on the same data folder when it is not the default one (tests, test builds).
+        env: {
+          ...Object.fromEntries(['AMW_UPDATE_API', 'AMW_NO_OPENAI', 'AMW_NO_AUTOLISTEN', 'AMW_MAIN_AGENT'].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : []))),
+          ...(process.env.AMW_DATA_DIR || builtDataDir ? { AMW_DATA_DIR: dataDir } : {}),
+        },
+        dryRun: process.env.AMW_UPDATE_DRY_RUN === '1',
+      })
+    : undefined;
+if (updater) workspace.setUpdate(updater.snapshot);
 
 function ensureDemoRepo(): string {
   const dir = join(dataDir, 'demo-repo');
@@ -135,17 +185,19 @@ function servePreviews(): void {
   });
 }
 
-/** Keeps the latest few documents (one per refresh); older frames show "expired". */
-function addPreviewDoc(body: string | Uint8Array, type = 'text/html; charset=utf-8', csp: string | undefined = PREVIEW_CSP): string {
-  const key = randomUUID();
+/** Keeps the latest few documents (one per refresh); older frames show "expired". `key`: the same document keeps its address. */
+function addPreviewDoc(body: string | Uint8Array, type = 'text/html; charset=utf-8', csp: string | undefined = PREVIEW_CSP, key: string = randomUUID()): string {
+  previewDocs.delete(key);
   previewDocs.set(key, { body, type, csp });
-  for (const k of previewDocs.keys()) if (previewDocs.size > 8) previewDocs.delete(k);
+  for (const k of previewDocs.keys()) if (previewDocs.size > 40) previewDocs.delete(k);
   return `${PREVIEW_SCHEME}://doc/${key}`;
 }
 
 type Handler = (input: never) => unknown;
 const handlers: { [C in IpcChannel]: Handler } = {
   'workspace:snapshot': () => workspace.snapshot(),
+  'update:check': () => updater?.check(),
+  'update:install': () => updater?.install(),
   'transcript:get': (i: { taskId: string }) => workspace.transcript(i.taskId),
   'project:pickDirectory': async () => {
     const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory'] });
@@ -153,6 +205,22 @@ const handlers: { [C in IpcChannel]: Handler } = {
   },
   'project:rename': (i: { projectId: string; name: string }) => workspace.renameProject(i.projectId, i.name),
   'project:add': (i: { rootPath: string; name?: string; host?: string }) => workspace.addProject(i.rootPath, i.name, i.host),
+  'research:get': (i: { researchId: string }) => workspace.researchLoad(i.researchId),
+  'research:save': (i: { researchId: string; doc: ResearchDoc }) => workspace.researchSave(i.researchId, i.doc),
+  'research:notes': (i: { researchId: string }) => workspace.researchLoadNotes(i.researchId),
+  'research:message': (i: { researchId: string; nodeIds: string[]; text: string; images?: ImageRef[] }) => workspace.researchMessage(i.researchId, i.nodeIds, i.text, i.images),
+  'research:dissolve': (i: { researchId: string }) => workspace.researchDissolve(i.researchId),
+  'research:moveAgents': (i: { researchId: string }) => workspace.researchMoveAgents(i.researchId),
+  'research:folders': (i: { projectId: string }) => workspace.researchFolders(i.projectId),
+  'research:import': (i: { projectId: string; dir?: string }) => workspace.researchImport(i.projectId, i.dir),
+  'research:setProvider': (i: { researchId: string; nodeId?: string; provider: AgentProvider | null }) => workspace.researchSetProvider(i.researchId, i.nodeId, i.provider),
+  'research:switchAgent': (i: { researchId: string; taskId: string; provider: AgentProvider }) => workspace.researchSwitchAgent(i.researchId, i.taskId, i.provider).then((t) => ({ taskId: t.taskId, alias: t.alias })),
+  'research:fromTasks': (i: { projectId: string; taskIds: string[]; title?: string; dir?: string }) => workspace.researchFromTasks(i.projectId, i.taskIds, i.title, i.dir),
+  'research:addTasks': (i: { researchId: string; taskIds: string[] }) => workspace.researchAddTasks(i.researchId, i.taskIds),
+  // A research view's HTML block: served like a preview (its own CSP; the iframe's sandbox has no same-origin), by its content.
+  'research:html': (i: { html: string }) => addPreviewDoc(i.html, undefined, undefined, `v-${createHash('sha256').update(i.html).digest('hex').slice(0, 32)}`),
+  'research:view': (i: { researchId: string; key: string; text: string }) => workspace.researchSetView(i.researchId, i.key, i.text),
+  'research:create': (i: { projectId: string; dir?: string; title: string; goal: string; sample: boolean }) => workspace.researchCreate(i.projectId, i.title, i.goal, i.sample, i.dir),
   'ssh:hosts': () => workspace.sshHosts(),
   'ssh:setEnabled': (i: { host: string; enabled: boolean }) => workspace.setHostEnabled(i.host, i.enabled),
   'ssh:check': (i: { host: string; quiet?: boolean }) => workspace.checkHost(i.host, { quiet: i.quiet }),
@@ -166,18 +234,26 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'ssh:loginCode': (i: { host: string; provider: 'claude' | 'codex'; code: string }) => sendHostLoginCode(i.host, i.provider, i.code),
   'ssh:loginCancel': (i: { host: string; provider: 'claude' | 'codex' }) => cancelHostLogin(i.host, i.provider),
   'ssh:connect': (i: { host: string }) => workspace.connectHost(i.host),
+  // OpenCode, Antigravity…: here, or on an enabled host.
+  'acp:login': (i: { provider: string; host?: string; mode?: 'code' }) => {
+    if (i.host) workspace.requireHost(i.host);
+    return acpLogins.start(acpOf(i.provider), i.host, i.mode);
+  },
+  'acp:loginCode': (i: { provider: string; host?: string; code: string }) => acpLogins.sendCode(acpOf(i.provider), i.host, i.code),
+  'acp:loginWait': (i: { provider: string; host?: string }) => acpLogins.wait(acpOf(i.provider), i.host),
+  'acp:loginCancel': (i: { provider: string; host?: string }) => acpLogins.cancel(acpOf(i.provider), i.host),
   'ssh:terminal': (i: { host: string }) => workspace.openHostTerminal(i.host),
   'task:create': (i: Parameters<Workspace['createTask']>[0]) => workspace.createTask(i),
   'task:send': (i: { taskId: string; text: string; via: 'text' | 'card'; interrupt?: boolean; images?: ImageRef[]; about?: string }) => workspace.send(i.taskId, i.text, i.via, { interrupt: i.interrupt, images: i.images, openRequest: i.about }),
   'attachment:save': (i: { bytes: Uint8Array; name?: string }) => workspace.attachments.save(i.bytes, i.name),
   'task:interrupt': (i: { taskId: string }) => workspace.interrupt(i.taskId),
-  'task:models': (i: { taskId: string }) => workspace.listModels(i.taskId),
+  'task:models': (i: { taskId: string; fresh?: boolean }) => workspace.listModels(i.taskId, i.fresh),
   'task:setModel': (i: { taskId: string; model: string | null }) => workspace.setModel(i.taskId, i.model ?? undefined),
   'task:shell': (i: { taskId: string; command: string }) => workspace.runShell(i.taskId, i.command),
   'memory:linkPreview': (i: { host: string }) => workspace.linkPreview(i.host),
   'memory:link': (i: { host: string }) => workspace.linkMachine(i.host),
   'memory:unlink': (i: { host: string }) => workspace.unlinkMachine(i.host),
-  'memory:resolveShare': (i: { host: string; kind: 'claude-md' | 'claude-user' | 'codex-md'; how: 'resume' | 'adopt' }) => workspace.resolveShare(i.host, i.kind, i.how),
+  'memory:resolveShare': (i: { host: string; kind: 'claude-md' | 'claude-user' | 'codex-md' | 'opencode-md' | 'gemini-md'; how: 'resume' | 'adopt' }) => workspace.resolveShare(i.host, i.kind, i.how),
   'memory:resolveConflict': (i: { id: string; take: 'source' | 'mine' }) => workspace.resolveConflict(i.id, i.take),
   'memory:restoreNote': (i: { id: string }) => workspace.restoreNote(i.id),
   'memory:backups': (i: { host?: string }) => workspace.memoryBackups(i.host),
@@ -189,20 +265,21 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'skills:setEnabled': (i: { name: string; enabled: boolean }) => workspace.setSkillEnabled(i.name, i.enabled),
   'skills:remove': (i: { name: string }) => workspace.removeSkill(i.name),
   'task:forkPoints': (i: { taskId: string }) => workspace.forkPoints(i.taskId),
-  'task:fork': (i: { taskId: string; upToMessageId?: string; isolate: boolean; instruction?: string }) => workspace.forkTask(i.taskId, i),
+  'task:fork': (i: { taskId: string; upToMessageId?: string; isolate: boolean; instruction?: string; provider?: AgentProvider }) => workspace.forkTask(i.taskId, i),
   'task:retry': (i: { taskId: string }) => workspace.retry(i.taskId),
   'task:resume': (i: { taskId: string }) => workspace.resume(i.taskId),
   'task:warm': (i: { taskId: string }) => workspace.warm(i.taskId),
   'task:sync': (i: { taskId: string }) => workspace.sync(i.taskId),
   'task:setAside': (i: { taskId: string; on: boolean }) => workspace.setAside(i.taskId, i.on),
   'task:remoteControl': (i: { taskId: string; on: boolean }) => workspace.setRemoteControl(i.taskId, i.on),
+  'task:remoteControlRevoke': (i: { taskId: string; clientId: string }) => workspace.revokeRemoteDevice(i.taskId, i.clientId),
   'task:stop': (i: { taskId: string }) => workspace.stop(i.taskId),
   'task:rename': (i: { taskId: string; name: string }) => workspace.rename(i.taskId, i.name),
   'task:renameAgent': (i: { taskId: string; alias: string }) => workspace.renameAgent(i.taskId, i.alias),
   'task:viewed': (i: { taskId: string }) => workspace.markViewed(i.taskId),
   'task:setPermissionMode': (i: { taskId: string; mode: PermissionMode }) => workspace.setPermissionMode(i.taskId, i.mode),
   'task:remove': (i: { taskId: string }) => workspace.remove(i.taskId),
-  'sessions:discover': (i: { projectId: string; provider: 'claude' | 'codex' }) => workspace.discoverSessions(i.projectId, i.provider),
+  'sessions:discover': (i: { projectId: string; provider: CodingProvider }) => workspace.discoverSessions(i.projectId, i.provider),
   'sessions:discoverAll': () => workspace.discoverAllSessions(),
   // Side questions ("btw"): never part of the agent's conversation.
   // The session map: an agent's turns grouped into tasks by a model (null: group by structure).
@@ -212,6 +289,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'btw:clear': (i: { taskId: string }) => workspace.clearBtw(i.taskId),
   // Typing a folder path in the project chooser: its subfolders, here or on a machine.
   'files:search': (i: { taskId: string; query: string }) => workspace.searchFiles(i.taskId, i.query),
+  'files:agent': (i: { taskId: string; otherTaskId: string }) => workspace.agentReference(i.taskId, i.otherTaskId),
   'files:dropped': (i: { taskId: string; paths: string[] }) => workspace.droppedFiles(i.taskId, i.paths),
   'fs:listDirs': (i: { dir: string; host?: string }) => workspace.listDirs(i.dir, i.host),
   'sessions:discoverHost': (i: { host: string }) => workspace.discoverHostSessions(i.host),
@@ -446,6 +524,7 @@ app.whenReady().then(() => {
   wireEvents();
   createWindow();
   void workspace.refreshCapabilities();
+  if (!demoMode) updater?.start(process.env.AMW_UPDATE_API ? 500 : 15_000);
   // Demo runs (and the tests built on them) leave the real native memory alone unless asked.
   if (!demoMode || process.env.AMW_MEMORY_SYNC === '1') workspace.startMemorySync();
   if (demoMode && workspace.snapshot().tasks.length === 0) void workspace.seedDemo(ensureDemoRepo());

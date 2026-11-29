@@ -2,7 +2,7 @@ import { Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef
 import { createPortal } from 'react-dom';
 import { SideSlot } from '../side-slot';
 import { accountKey } from '../../shared/types';
-import type { AttentionItem, MemoryRecord, PermissionMode, Task, TranscriptItem, WorkspaceSnapshot, BtwEntry } from '../../shared/types';
+import type { AttentionItem, MemoryRecord, PermissionMode, Task, TranscriptItem, WorkspaceSnapshot, BtwEntry, ImageRef } from '../../shared/types';
 import { PERMISSION_MODES } from './Settings';
 import { call, errorText } from '../api';
 import { AttentionView } from './AttentionView';
@@ -13,7 +13,7 @@ import { Markdown } from './Markdown';
 import { ModelPicker } from './ModelPicker';
 import { AgentMemoryPanel, MemoryChip, RememberButton, RememberDialog } from './SessionMemory';
 import { menuAt, useContextMenu } from './ContextMenu';
-import { agentMenuItems, EditableAgentName, type AgentField } from './AgentMenu';
+import { agentMenuItems, canFork, EditableAgentName, type AgentField } from './AgentMenu';
 import { RetryNotice } from './Retry';
 import { UsageChips } from './SessionUsage';
 import { FindBar } from './FindBar';
@@ -31,11 +31,33 @@ import { resolvePosix } from '../../shared/preview';
 import { t, language } from '../i18n';
 import { OpenInApp } from './OpenInApp';
 import { AttachButton, AttachmentStrip, MessageImages, useAttachments } from './Attachments';
-import { dropMentions, MentionHighlight, MentionMenu, useMentions } from './Mentions';
+import { findAgentIn } from '../../shared/agent-ref';
+import { agentMention, dropMentions, MentionHighlight, MentionMenu, useMentions } from './Mentions';
 import { savedPreview, savePreview, type PreviewState } from '../preview-store';
 import { useDraft } from '../drafts';
 
 export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapshot: WorkspaceSnapshot; task: Task; transcript: TranscriptItem[]; now: number; onOpen?: (taskId: string) => void }) {
+  /** An @name that is another agent (dropped from the sidebar), and that agent's name as shown. */
+  const isAgentRef = (ref: string) => !!findAgentIn(snapshot.tasks, ref);
+  const agentNamed = (ref: string) => {
+    const other = findAgentIn(snapshot.tasks, ref);
+    return other ? displayName(other) : undefined;
+  };
+  /** Opens the agent a chip names: by name (@结账页方案), or by the session file its conversation is in. */
+  const openAgent = (refOrPath: string) => {
+    const other = findAgentIn(snapshot.tasks, refOrPath) ?? sessionOwner(refOrPath);
+    if (other) onOpen?.(other.taskId);
+  };
+  /** A mentioned file that holds another agent's conversation (its CLI's session file): that agent's name. */
+  const sessionOwner = (path: string) => {
+    const id = /([A-Za-z0-9-]{8,80})\.jsonl$/.exec(path)?.[1];
+    const session = id ? snapshot.sessions.find((s) => s.nativeSessionId && id.endsWith(s.nativeSessionId)) : undefined;
+    return session ? snapshot.tasks.find((t) => t.taskId === session.taskId) : undefined;
+  };
+  const agentFor = (path: string) => {
+    const other = sessionOwner(path);
+    return other ? displayName(other) : undefined;
+  };
   // Completion reports duplicate the last transcript message here; only show what needs a decision.
   const open = snapshot.attention.filter((a) => a.taskId === task.taskId && a.state === 'open' && a.kind !== 'completion');
   // A question the agent asked in its own words is its message right above: only the newest
@@ -181,6 +203,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
     jumpedAt.current = Date.now();
     setCurrentTask(mapTasks.find((x) => x.turnIds.includes(turnId))?.startItemId ?? null);
     const el = threadRef.current?.querySelector<HTMLElement>(`.msg.user[data-item-id="${turnId}"]`);
+    window.dispatchEvent(new Event('amw:transcript-leave-end'));
     el?.scrollIntoView({ block: 'start', behavior: 'smooth' });
   };
   /**
@@ -263,7 +286,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   const [syncing, setSyncing] = useState(false);
   const [removing, setRemoving] = useState(false);
   // Conversations on this computer can be forked once saved, when their provider supports it.
-  const canFork = !isMainAgent(task) && !task.host && !!snapshot.capabilities.find((c) => c.provider === task.provider)?.fork && !!session?.nativeSessionId;
+  const forkable = canFork(snapshot, task);
   const [error, setError] = useState('');
   const run = (fn: () => Promise<unknown>) => {
     setError('');
@@ -439,7 +462,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 <Icon name="refresh" />
               </button>
             ) : null}
-            {canFork ? (
+            {forkable ? (
               <button
                 className="btn btn-icon"
                 aria-label={t('Fork')}
@@ -451,8 +474,10 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 <Icon name="branch" />
               </button>
             ) : null}
-            {/* Claude Code's Remote Control: this agent in the Claude app on a phone, still running here. */}
-            {(task.provider === 'claude' || task.provider === 'mock') && !task.host && !isMainAgent(task) ? <RemoteControlButton task={task} url={snapshot.remoteControl?.[task.taskId]} /> : null}
+            {/* Remote Control: this agent on a phone, still running here (Claude Code: the Claude app; Codex: the ChatGPT app, with a ChatGPT login). */}
+            {(task.provider === 'claude' || task.provider === 'mock' || (task.provider === 'codex' && snapshot.capabilities.find((c) => c.provider === 'codex')?.remoteControl)) && !task.host && !isMainAgent(task) ? (
+              <RemoteControlButton task={task} url={snapshot.remoteControl?.[task.taskId]} codex={snapshot.codexRemote?.[task.taskId]} />
+            ) : null}
             {/* The main agent: start a new chapter (a fresh session, handed over what is going on now). */}
             {isMainAgent(task) ? (
               <button className="btn btn-icon" data-tip={t('New chapter')} aria-label={t('New chapter')} data-testid="new-chapter" onClick={() => run(() => call('main:newChapter', {}))}>
@@ -499,7 +524,9 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
             message={
               task.worktree
                 ? t('Stops the agent and removes it from the workspace. Its worktree is deleted if nothing in it is uncommitted, and then its conversation cannot be continued; otherwise the worktree is kept on disk.')
-                : t('Stops the agent and removes it from the workspace. Its conversation stays in {provider}: bring it back any time with Continue a session… (the history button next to + in the sidebar)', { provider: PROVIDER_LABEL[task.provider] ?? task.provider })
+                : snapshot.capabilities.find((c) => c.provider === task.provider)?.importHistory === false
+                  ? t('Stops the agent and removes it from the workspace. Its conversation stays in {provider}.', { provider: PROVIDER_LABEL[task.provider] ?? task.provider })
+                  : t('Stops the agent and removes it from the workspace. Its conversation stays in {provider}: bring it back any time with Continue a session… (the history button next to + in the sidebar)', { provider: PROVIDER_LABEL[task.provider] ?? task.provider })
             }
             confirmLabel={t('Remove')}
             danger
@@ -528,7 +555,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 <SessionMiniMap tasks={mapTasks} current={currentTask} onOpen={() => { setShowMap(true); setPreview(null); setShowBtw(false); }} />
               )
             ) : null}
-            <PreviewContext.Provider value={{ preview: setPreview, openExternal }}>
+            <PreviewContext.Provider value={{ preview: setPreview, openExternal, agentFor, agentNamed, openAgent }}>
               <Transcript items={transcript} main={isMainAgent(task)} task={task} snapshot={snapshot} />
             </PreviewContext.Provider>
             {/* Requests wait at the end of the conversation, where the agent asked, above the reply box. */}
@@ -550,7 +577,8 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
             <Composer
               key={task.taskId}
               task={task}
-              onBtw={isMainAgent(task) ? undefined : askBtw}
+              isAgent={isAgentRef}
+              onBtw={isMainAgent(task) || snapshot.capabilities.find((c) => c.provider === task.provider)?.sideQuestions === false ? undefined : askBtw}
               btwCount={btw.length}
               inject={inject}
               about={about}
@@ -600,8 +628,8 @@ function restored(taskId: string): ShownPreview | null {
   return saved ? { ...saved, nonce: 1, again: false } : null;
 }
 
-/** The bar between the conversation and the preview: drag to resize, double-click for the default width. */
-function PanelResizer({ width, room, onChange }: { width: number; room: number; onChange: (w: number) => void }) {
+/** The bar between the conversation and the preview: drag to resize, double-click for the default width. Other pages' side columns use it too. */
+export function PanelResizer({ width, room, onChange, reset, min = PREVIEW_MIN }: { width: number; room: number; onChange: (w: number) => void; reset?: number; min?: number }) {
   // A drag in progress ends with the bar too: if the panel goes while dragging, the pointer is not left as a resize cursor.
   const stop = useRef<(() => void) | null>(null);
   useEffect(() => () => stop.current?.(), []);
@@ -613,7 +641,7 @@ function PanelResizer({ width, room, onChange }: { width: number; room: number; 
       aria-label={t('Resize the side column')}
       title={t('Drag to resize; double-click to reset')}
       data-testid="panel-resizer"
-      onDoubleClick={() => onChange(room ? room * PREVIEW_SHARE : PREVIEW_WIDTH)}
+      onDoubleClick={() => onChange(reset ?? (room ? room * PREVIEW_SHARE : PREVIEW_WIDTH))}
       onPointerDown={(e) => {
         e.preventDefault();
         const startX = e.clientX;
@@ -622,7 +650,7 @@ function PanelResizer({ width, room, onChange }: { width: number; room: number; 
         // On the window, so a fast drag that outruns the thin bar (or outlives it) still ends.
         const move = (ev: PointerEvent) => {
           // Room for the conversation stays; the preview never gets too narrow to read.
-          onChange(Math.min(previewMaxWidth(room), Math.max(PREVIEW_MIN, startW + (startX - ev.clientX))));
+          onChange(Math.min(previewMaxWidth(room), Math.max(min, startW + (startX - ev.clientX))));
         };
         const up = () => {
           window.removeEventListener('pointermove', move);
@@ -653,6 +681,7 @@ export function WaitingOnYou({
   limit,
   bar,
   onPick,
+  only,
 }: {
   snapshot: WorkspaceSnapshot;
   now: number;
@@ -662,12 +691,14 @@ export function WaitingOnYou({
   bar?: boolean;
   /** The row the user unfolded themselves (not one opened by itself), or null. */
   onPick?: (attentionId: string | null) => void;
+  /** Only these agents' requests (the research page: its agents). */
+  only?: (taskId: string) => boolean;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [unfolded, setUnfolded] = useState(false);
   // The bar's open row: undefined = automatic (the only one, when there is one), null = none.
   const [picked, setPicked] = useState<string | null | undefined>(undefined);
-  const open = snapshot.attention.filter((a) => a.state === 'open' && a.kind !== 'completion' && snapshot.tasks.some((t) => t.taskId === a.taskId));
+  const open = snapshot.attention.filter((a) => a.state === 'open' && a.kind !== 'completion' && snapshot.tasks.some((t) => t.taskId === a.taskId) && (!only || only(a.taskId)));
   // Folds again once everything is answered, so the next request arrives as one line.
   useEffect(() => {
     if (!open.length) setUnfolded(false);
@@ -907,10 +938,28 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot }: { i
     const el = ref.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [task.taskId]);
+  // A message the user just sent: back to the end, following what the agent does with it.
+  const lastSent = [...items].reverse().find((i) => i.role === 'user' && i.via !== 'main')?.id;
+  const seenSent = useRef(lastSent);
   useLayoutEffect(() => {
     const el = ref.current;
+    if (lastSent !== seenSent.current) {
+      seenSent.current = lastSent;
+      stick.current = true;
+    }
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [items]);
+  // Only the reader scrolling up leaves the end: a wheel, a touch, the scrollbar or a key, just before
+  // the scroll. Scrolls the view makes itself (keeping to the end while content grows, code
+  // highlighted a moment later) never do, however far they move.
+  const userScrolledAt = useRef(0);
+  const byUser = () => (userScrolledAt.current = Date.now());
+  // A jump elsewhere (the session map) is the reader's too.
+  useEffect(() => {
+    const leave = () => (stick.current = false);
+    window.addEventListener('amw:transcript-leave-end', leave);
+    return () => window.removeEventListener('amw:transcript-leave-end', leave);
+  }, []);
   // Also when the size changes (the preview opens or is resized, the window, images loading):
   // a conversation that was at its end stays at its end.
   useEffect(() => {
@@ -1022,9 +1071,15 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot }: { i
       className="transcript"
       ref={ref}
       data-testid="transcript"
+      onWheel={byUser}
+      onTouchMove={byUser}
+      onPointerDown={byUser}
+      onKeyDown={byUser}
       onScroll={(e) => {
         const el = e.currentTarget;
-        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+        const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+        if (atEnd) stick.current = true;
+        else if (Date.now() - userScrolledAt.current < 800) stick.current = false;
       }}
     >
       <div className="transcript-inner" ref={inner}>
@@ -1104,8 +1159,25 @@ function NoticeGroup({ notices }: { notices: TranscriptItem[] }) {
   );
 }
 
-function Composer({
+/**
+ * Where a box sends when it is not an agent's own (the research page): who it goes to, what to show,
+ * and how to send. The box is the same; what only fits one agent's conversation (commands, side
+ * questions, suggestions, stop and send) is left out.
+ */
+export interface ComposerTarget {
+  label: ReactNode;
+  placeholder: string;
+  send: (text: string, images: ImageRef[]) => Promise<{ ok: boolean; error?: string }>;
+  disabled?: boolean;
+  /** A chip above the box: what the message is about, with a way to take it back. */
+  about?: { label: string; text: string; clearLabel: string; onClear: () => void };
+  /** Questions that fit here, offered while the box is empty: a click puts one in the box (to edit or send). */
+  chips?: string[];
+}
+
+export function Composer({
   task,
+  target,
   onBtw,
   btwCount = 0,
   inject,
@@ -1113,8 +1185,11 @@ function Composer({
   onClearAbout,
   side,
   under,
+  isAgent,
 }: {
-  task: Task;
+  /** The agent the box is for (on the research page: the one a message would reach, if it exists yet). */
+  task?: Task;
+  target?: ComposerTarget;
   /** Beside the box, outside it on the right, level with its bottom (the context used). */
   side?: ReactNode;
   /** Shown under the box, on the right (the account's limits, when close). */
@@ -1125,10 +1200,14 @@ function Composer({
   /** The request the message is likely about (unfolded above): sent along as a hint, shown here. */
   about?: { id: string; alias: string; headline: string };
   onClearAbout?: () => void;
+  /** Whether an @name in the box is another agent (dropped from the sidebar): marked like a file. */
+  isAgent?: (ref: string) => boolean;
 }) {
   // The unsent message is the agent's, not the box's: it is still there after the Overview or another
   // agent, and the agent's Overview tile shows the same text.
-  const [draft, setDraft] = useDraft(task.taskId);
+  // (On the research page the box may have no agent yet: its draft is the page's.)
+  const draftKey = task?.taskId ?? 'research';
+  const [draft, setDraft] = useDraft(draftKey);
   const box = useRef<HTMLTextAreaElement>(null);
   // Back to a message left half-written: ready to go on where it ended.
   useLayoutEffect(() => {
@@ -1163,7 +1242,7 @@ function Composer({
     const join = (a: string, b: string) => (a.trim() && b ? `${a.trimEnd()} ${b}` : a || b);
     const onDraft = (ev: Event) => {
       const { taskId, text, phase } = (ev as CustomEvent<{ taskId: string; text: string; phase: 'listening' | 'keep' | 'drop' }>).detail;
-      if (taskId !== task.taskId) return;
+      if (!task || taskId !== task.taskId) return;
       // A new spoken draft starts after whatever is in the box now.
       if (voiceRef.current === null) base.current = draftRef.current;
       if (phase === 'listening') {
@@ -1178,30 +1257,34 @@ function Composer({
     };
     window.addEventListener('amw:voice-draft', onDraft);
     return () => window.removeEventListener('amw:voice-draft', onDraft);
-  }, [task.taskId]);
+  }, [task?.taskId]);
   /** Typing into, or sending, a box that holds a spoken draft takes it over: it is not sent again. */
   const takeVoice = () => {
     if (voiceRef.current === null) return;
     setVoice(null);
-    window.dispatchEvent(new CustomEvent('amw:voice-taken', { detail: { taskId: task.taskId } }));
+    window.dispatchEvent(new CustomEvent('amw:voice-taken', { detail: { taskId: task?.taskId } }));
   };
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
   // Images pasted, dropped or picked go with the next message (the main agent passes them on when the work is about them).
   // @ lists the files in the agent's folder (the main agent has none: only @~/ and @/ browse there).
-  const mention = useMentions(task.taskId, box, draft, setDraft, { browseOnly: isMainAgent(task) });
+  const mention = useMentions(task?.taskId, box, draft, setDraft, { browseOnly: !task || isMainAgent(task), isAgent });
   // Other files dropped here are mentioned with @, as if picked from the list.
   const attach = useAttachments(async (files) => {
-    const text = await dropMentions(task.taskId, files);
+    const text = task ? await dropMentions(task.taskId, files) : '';
     if (text) mention.insert(text);
     box.current?.focus();
-  }, task.taskId);
+  }, draftKey, task ? async (other) => {
+    // Another agent dragged from the sidebar: the file its conversation is in, for this agent to read.
+    mention.insert(await agentMention(task.taskId, other));
+    box.current?.focus();
+  } : undefined);
   // While the agent works, Enter adds to what it is doing (read at its next step);
   // ⌘Enter stops the current turn and starts over with this message.
-  const working = task.status === 'running' || task.status === 'starting';
+  const working = !target && !!task && (task.status === 'running' || task.status === 'starting');
   // `!command` runs a command in the agent's folder, as in the CLIs.
-  const shell = draft.trimStart().startsWith('!') && !isMainAgent(task);
-  const suggestion = !draft && task.suggestion ? task.suggestion : '';
+  const shell = !target && !!task && draft.trimStart().startsWith('!') && !isMainAgent(task);
+  const suggestion = !target && !draft && task?.suggestion ? task.suggestion : '';
   /**
    * A side question ("btw"): the same box, another way to send (⌥↵, the bubble button, or a message
    * starting /btw). It goes to the side column, never into the conversation, and interrupts nothing.
@@ -1223,7 +1306,7 @@ function Composer({
   const send = async (interrupt = false) => {
     const text = draft.trim();
     const images = shell ? [] : attach.refs;
-    if ((!text && !images.length) || sending || attach.busy) return;
+    if ((!text && !images.length) || sending || attach.busy || target?.disabled) return;
     takeVoice();
     if (onBtw && /^\/btw\b/i.test(text)) return btw();
     setSending(true);
@@ -1234,9 +1317,13 @@ function Composer({
       // A command can run for a while (its row shows it running): the box is free at once, and
       // gets the command back if it could not run.
       if (shell) setDraft('');
-      const r = shell
-        ? await call('task:shell', { taskId: task.taskId, command })
-        : await call('task:send', { taskId: task.taskId, text, via: 'text', interrupt, ...(images.length ? { images } : {}), ...(about ? { about: about.id } : {}) });
+      const r = target
+        ? await target.send(text, images)
+        : !task
+          ? { ok: false, error: t('Not delivered') }
+          : shell
+            ? await call('task:shell', { taskId: task.taskId, command })
+            : await call('task:send', { taskId: task.taskId, text, via: 'text', interrupt, ...(images.length ? { images } : {}), ...(about ? { about: about.id } : {}) });
       if (r.ok) {
         if (!shell) {
           setDraft('');
@@ -1255,6 +1342,15 @@ function Composer({
   };
   return (
     <div className="composer">
+      {target?.about ? (
+        <div className="composer-about" data-testid="composer-about">
+          <span className="composer-about-label">{target.about.label}</span>
+          <span className="composer-about-text">{target.about.text}</span>
+          <button className="composer-about-clear" onClick={target.about.onClear} aria-label={target.about.clearLabel} title={target.about.clearLabel} data-testid="composer-about-clear">
+            <Icon name="x" size={11} />
+          </button>
+        </div>
+      ) : null}
       {about ? (
         <div className="composer-about" data-testid="composer-about">
           <span className="composer-about-label">{t('About {name}’s request', { name: about.alias })}</span>
@@ -1262,6 +1358,22 @@ function Composer({
           <button className="composer-about-clear" onClick={onClearAbout} aria-label={t('Not about this request')} title={t('Not about this request')} data-testid="composer-about-clear">
             <Icon name="x" size={11} />
           </button>
+        </div>
+      ) : null}
+      {target?.chips?.length && !draft.trim() && !target.disabled ? (
+        <div className="composer-chips" data-testid="composer-chips">
+          {target.chips.map((c) => (
+            <button
+              key={c}
+              className="composer-chip"
+              onClick={() => {
+                setDraft(c);
+                box.current?.focus();
+              }}
+            >
+              {c}
+            </button>
+          ))}
         </div>
       ) : null}
       <MentionMenu m={mention} />
@@ -1272,15 +1384,16 @@ function Composer({
       >
         <AttachmentStrip items={attach.items} busy={attach.busy} onRemove={attach.remove} />
         <div className="composer-field">
-        <MentionHighlight text={draft} box={box} />
+        <MentionHighlight text={draft} box={box} isAgent={isAgent} />
         <textarea
           ref={box}
           className="composer-input"
           rows={3}
           // A new agent with nothing asked yet: ready for its first message.
-          autoFocus={!task.title.trim()}
+          autoFocus={!!task && !target && !task.title.trim()}
           value={draft}
-          placeholder={btwHint ? t('Type a side question, then ⌥↵') : suggestion || t('Message {alias}…', { alias: isMainAgent(task) ? t('Main agent') : task.alias })}
+          disabled={target?.disabled}
+          placeholder={target ? target.placeholder : btwHint ? t('Type a side question, then ⌥↵') : suggestion || t('Message {alias}…', { alias: task && isMainAgent(task) ? t('Main agent') : (task?.alias ?? '') })}
           onChange={(e) => {
             takeVoice();
             setDraft(e.target.value);
@@ -1324,7 +1437,7 @@ function Composer({
               </>
             ) : (
               <>
-                {t('To: {alias}', { alias: isMainAgent(task) ? t('Main agent') : task.alias })} · {PROVIDER_LABEL[task.provider]}
+                {target ? target.label : task ? `${t('To: {alias}', { alias: isMainAgent(task) ? t('Main agent') : task.alias })} · ${PROVIDER_LABEL[task.provider]}` : null}
               </>
             )}
           </span>
@@ -1354,7 +1467,7 @@ function Composer({
               <Icon name="btw" />
             </button>
           ) : null}
-          <button className="send-btn" aria-label={t('Send')} disabled={(!draft.trim() && !(attach.items.length && !shell)) || sending || attach.busy} onClick={() => void send()}>
+          <button className="send-btn" aria-label={t('Send')} disabled={(!draft.trim() && !(attach.items.length && !shell)) || sending || attach.busy || !!target?.disabled} onClick={() => void send()} data-testid="composer-send">
             <Icon name="send" />
           </button>
         </div>

@@ -1,10 +1,16 @@
 // Normalized application types shared by the main process and the renderer.
 // These are NOT provider wire formats; provider ids are carried alongside.
 import type { PermissionKind, PlanInfo, ToolCallInfo, ToolContent } from './content';
+import type { ResearchSummary } from './research';
+import { ACP_IDS, type AcpProvider } from './acp-agents';
 
 export type { DiffHunk, FileDiff, PermissionKind, PlanEntry, PlanInfo, ToolCallInfo, ToolContent, ToolKind } from './content';
 
-export type AgentProvider = 'claude' | 'codex' | 'mock';
+/** The real coding agents: Claude Code and Codex natively, and the CLIs reached through ACP (shared/acp-agents.ts). */
+export type CodingProvider = 'claude' | 'codex' | AcpProvider;
+export type AgentProvider = CodingProvider | 'mock';
+/** Every real coding agent, in the order they are offered. */
+export const CODING_PROVIDERS: CodingProvider[] = ['claude', 'codex', ...ACP_IDS];
 export type AgentStatus =
   | 'idle'
   | 'starting'
@@ -32,6 +38,8 @@ export interface WorktreeInfo {
   branch: string;
   baseRef: string;
   parentRepo: string;
+  /** On this SSH host (made and removed there). */
+  host?: string;
 }
 
 export interface Task {
@@ -66,6 +74,8 @@ export interface Task {
   /** SSH alias the agent runs on (its project's host); unset = this computer. */
   host?: string;
   worktree?: WorktreeInfo;
+  /** A research's lead the user asked to do the work itself: it may edit files (otherwise a lead plans and hands work out). */
+  handsOn?: boolean;
   /** Set when another task shares this writable directory, or when the task has no worktree (cwdNote). */
   sharedCwdWarning?: string;
   /** Why the task edits its folder directly (no worktree on an SSH host, or creating one failed). */
@@ -83,6 +93,10 @@ export interface Task {
   memorySeen?: Record<string, { at: string; body: string }>;
   /** Mock-provider script name; ignored by native providers. */
   mockScript?: string;
+  /** Started as a research's lead or an aspect's agent: it hands work out through the research (no hidden sub-agents). */
+  researchManager?: boolean;
+  /** Started by a research (its lead, an aspect's or an experiment's agent): it does not write the CLI's own memory. */
+  researchAgent?: boolean;
   /** Overrides settings.permissionMode for this agent. */
   permissionMode?: PermissionMode;
   /** The agent whose conversation this one was forked from (alias at the time). */
@@ -135,6 +149,8 @@ export interface LimitWindow {
   usedPercent: number;
   /** When it resets, ms since the epoch. */
   resetsAt?: number;
+  /** Which models it covers, when an account has windows per group of models (Antigravity: "Gemini", "Claude and GPT"). */
+  label?: string;
 }
 
 /** A provider account's usage limits as last seen, and when. */
@@ -247,6 +263,15 @@ export interface AttentionItem {
   transient?: TransientKind;
   /** kind 'signin': a command waits on a browser sign-in (link, one-time code). */
   signIn?: SignInLink;
+  /**
+   * One item for several agents' session troubles (Workspace.trouble): a research's agents (one item per research,
+   * as they are not each in the sidebar), or the agents on a host whose connection was lost.
+   */
+  group?: string;
+  /** A research agent's permission request its lead decides (the lead's taskId): not shown to the user meanwhile. */
+  delegatedTo?: string;
+  /** Who is in it, and what happened to each (lost: its host's connection, it carries on when it is back). */
+  members?: Array<{ taskId: string; why: 'lost' | 'failed'; reason: string; host?: string }>;
   createdAt: string;
   resolvedAt?: string;
   resolution?: string;
@@ -288,7 +313,7 @@ export interface TranscriptItem {
   /** Structured tool call (role 'tool'). */
   tool?: ToolCallInfo;
   /** A decision the user made here (role 'system'): an approval given or a question answered. */
-  decision?: { kind: 'approval' | 'answer'; label: string; about?: string; /** Every option offered, the chosen ones marked: the decision space. */ options?: Array<{ label: string; chosen: boolean }> };
+  decision?: { kind: 'approval' | 'answer'; label: string; about?: string; /** An approval refused (the option chosen is a reject / deny / decline). */ declined?: boolean; /** Every option offered, the chosen ones marked: the decision space. */ options?: Array<{ label: string; chosen: boolean }> };
   streaming?: boolean;
   /** A system item that starts a new chapter of the main agent's conversation (and why). */
   chapter?: { reason: 'manual' | 'idle' | 'long' };
@@ -384,8 +409,34 @@ export interface ProviderCapabilities {
   structuredQuestions: boolean;
   /** Saved conversations on this computer can be forked (the adapter implements forkPoints / forkSession). */
   fork?: boolean;
+  /** Its saved conversations can be forked onto another CLI (the adapter reads them back: readHistory). */
+  forkElsewhere?: boolean;
+  /** Answers side questions ("btw") without entering the conversation; unset = yes. */
+  sideQuestions?: boolean;
   /** Login state read from the CLI's own status command (never its credentials). */
   auth?: { loggedIn: boolean; method?: string };
+  /** Codex: Remote Control (pairing with the ChatGPT app) can be offered here (signed in with ChatGPT). */
+  remoteControl?: boolean;
+}
+
+/**
+ * Codex Remote Control for one live agent: its app-server paired (or pairing) with the ChatGPT app.
+ * `code` is the short-lived manual pairing code, shown until a device claims it or it expires.
+ */
+export interface CodexRemoteControl {
+  /** The app-server's link to the ChatGPT service (Codex's RemoteControlConnectionStatus). */
+  status: 'connecting' | 'connected' | 'errored' | 'disabled';
+  /** A device claimed the current code. */
+  paired: boolean;
+  code?: string;
+  /** What the QR code carries (scanned in the ChatGPT app instead of typing `code`). */
+  qr?: string;
+  /** When `code` stops working (ISO). */
+  expiresAt?: string;
+  /** This computer, as the ChatGPT app lists it. */
+  serverName?: string;
+  /** Devices paired with this computer (Codex's remote-control clients). */
+  devices?: Array<{ id: string; name: string; lastSeenAt?: string }>;
 }
 
 export interface NativeSessionInfo {
@@ -409,7 +460,7 @@ export type RouteDecision =
       kind: 'create';
       proposedTitle: string;
       projectId?: string;
-      provider?: 'claude' | 'codex';
+      provider?: CodingProvider;
       reason: string;
     }
   | { kind: 'coordinator'; reason: string }
@@ -449,7 +500,8 @@ export interface Settings {
   /** Default permission mode for new agents. */
   permissionMode?: PermissionMode;
   /** Which CLI runs the main agent; unset = the first one installed and signed in. */
-  mainAgent?: 'claude' | 'codex' | 'off';
+  /** The main agent's CLI (any coding provider), or off. */
+  mainAgent?: CodingProvider | 'off';
   /** Start a new chapter of the main agent's conversation by itself after a long pause or a long chapter (default on). */
   mainChapters?: 'auto' | 'off';
   /** Speech-to-text model (OpenAI id). */
@@ -536,9 +588,28 @@ export interface LocalModelState {
  */
 export type PermissionMode = 'auto' | 'edits' | 'ask';
 
+/** Updating the app from inside it (main/updater.ts). */
+export interface UpdateState {
+  current: string;
+  status: 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'ready' | 'installing' | 'error';
+  /** The latest release's version, once looked up. */
+  latest?: string;
+  /** Its release notes (Markdown) and page. */
+  notes?: string;
+  url?: string;
+  /** 0–1 while downloading. */
+  progress?: number;
+  /** It cannot be installed from inside the app here: the release page instead. */
+  manual?: boolean;
+  error?: string;
+  checkedAt?: string;
+}
+
 export interface WorkspaceSnapshot {
   /** Demo entry: mock agents are offered and seeded. */
   demo: boolean;
+  /** Projects with a research (.research/ in their repo), and the agents working in it. */
+  research: ResearchSummary[];
   /** The main agent the user talks to by default (not one of `tasks`). */
   main?: Task;
   projects: Project[];
@@ -572,6 +643,8 @@ export interface WorkspaceSnapshot {
   connectedTaskIds: string[];
   /** Live Claude sessions with Remote Control on: taskId → the session's link (claude.ai/code, the Claude app). */
   remoteControl: Record<string, string>;
+  /** Live Codex agents with Remote Control on: taskId → pairing and connection state (the ChatGPT app). */
+  codexRemote: Record<string, CodexRemoteControl>;
   /**
    * Per agent: the title of the last task on its session map (the model's grouping, as cached). What an
    * agent is on, for the sidebar row and the agent's header; absent until a map has been made.
@@ -580,6 +653,8 @@ export interface WorkspaceSnapshot {
   /** Per provider: its account's usage limits as last seen (Claude Code: after a turn; Codex: also at start). */
   /** Usage limits per account, keyed by `accountKey` (a provider on a machine: accounts differ between machines). */
   limits: Record<string, ProviderLimits>;
+  /** Updating the app (packaged builds only). */
+  update?: UpdateState;
 }
 
 export interface DispatchResult {
@@ -588,6 +663,8 @@ export interface DispatchResult {
   error?: string;
   /** turn: started work; steer: added to the running turn; interrupt: stopped it and started over. */
   delivery?: 'turn' | 'steer' | 'interrupt';
+  /** Its host could not be reached: a research message waits and goes out when it answers. */
+  queued?: boolean;
 }
 
 /** A model an agent's CLI offers (Claude Code's supportedModels, Codex's model/list). */
