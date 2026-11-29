@@ -82,6 +82,8 @@ export const ipcSchemas = {
   'research:view': z.object({ researchId: id, key: id, text: z.string().min(1).max(100_000) }),
   'research:create': z.object({ projectId: id, dir: z.string().max(200).optional(), title: z.string().min(1).max(300), goal: text, sample: z.boolean() }),
   'workspace:snapshot': z.object({}),
+  'update:check': z.object({}),
+  'update:install': z.object({}),
   'transcript:get': z.object({ taskId: id }),
   'project:pickDirectory': z.object({}),
   'project:add': z.object({ rootPath: z.string().min(1).max(4096), name: z.string().max(200).optional(), host: host.optional() }),

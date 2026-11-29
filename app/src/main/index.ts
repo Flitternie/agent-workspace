@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync, statSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { app, BrowserWindow, dialog, ipcMain, powerMonitor, powerSaveBlocker, protocol, session, shell, systemPreferences } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, powerSaveBlocker, protocol, session, shell, systemPreferences } from 'electron';
 import { EVENT_TRANSCRIPT, EVENT_WORKSPACE, ipcSchemas, type IpcChannel } from '../shared/ipc';
 import { openableKind } from '../shared/preview';
 import type { AgentProvider, CodingProvider, ImageRef, PermissionMode, Settings, TranscriptItem } from '../shared/types';
@@ -16,6 +16,7 @@ import { ACP_AGENTS } from '../shared/acp-agents';
 import { MockAdapter } from './providers/mock';
 import { LocalStt } from './stt/local';
 import { Workspace } from './workspace';
+import { Updater } from './updater';
 import type { ResearchDoc } from '../shared/research';
 import { documentToHtml } from './documents';
 import { bundleIcon, installedApps, launch, launchCommand } from './open-in-app';
@@ -30,7 +31,16 @@ const demoMode = process.env.AMW_MODE === 'demo';
 // Packaged builds live in a read-only bundle: their data goes to the OS app-data folder
 // (macOS: ~/Library/Application Support/Agent Workspace). From source it stays in app/.
 const userBase = app.isPackaged ? join(app.getPath('appData'), 'Agent Workspace') : appRoot;
-const dataDir = process.env.AMW_DATA_DIR ?? join(userBase, app.isPackaged ? (demoMode ? 'Demo' : 'Workspace') : demoMode ? '.data-demo' : '.data');
+// A test build can carry its own data folder (electron-builder `-c.extraMetadata.amwDataDir=…`), so it
+// never touches the real workspace however macOS starts it (translocated apps drop their environment).
+const builtDataDir = (() => {
+  try {
+    return (JSON.parse(readFileSync(join(appRoot, 'package.json'), 'utf8')) as { amwDataDir?: string }).amwDataDir;
+  } catch {
+    return undefined;
+  }
+})();
+const dataDir = process.env.AMW_DATA_DIR ?? builtDataDir ?? join(userBase, app.isPackaged ? (demoMode ? 'Demo' : 'Workspace') : demoMode ? '.data-demo' : '.data');
 mkdirSync(dataDir, { recursive: true });
 app.setPath('userData', join(dataDir, 'electron'));
 app.setName('Agent Workspace');
@@ -104,6 +114,32 @@ function useBestKey(): void {
 
 let win: BrowserWindow | null = null;
 
+// Updating from inside the app: packaged builds (and tests, against a local release feed and a stated version).
+const updater =
+  app.isPackaged || process.env.AMW_UPDATE_API
+    ? new Updater({
+        version: process.env.AMW_UPDATE_VERSION ?? app.getVersion(),
+        platform: process.platform,
+        arch: process.arch,
+        exe: process.env.AMW_UPDATE_EXE ?? app.getPath('exe'),
+        mounts: () => (process.platform === 'darwin' ? execFileSync('/sbin/mount', { encoding: 'utf8' }) : ''),
+        pid: process.pid,
+        dir: join(dataDir, 'updates'),
+        fetch: (url, init) => net.fetch(String(url), init),
+        api: process.env.AMW_UPDATE_API,
+        onChange: (state) => workspace.setUpdate(state),
+        quit: () => app.quit(),
+        log,
+        // The new version opens on the same data folder when it is not the default one (tests, test builds).
+        env: {
+          ...Object.fromEntries(['AMW_UPDATE_API', 'AMW_NO_OPENAI', 'AMW_NO_AUTOLISTEN', 'AMW_MAIN_AGENT'].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : []))),
+          ...(process.env.AMW_DATA_DIR || builtDataDir ? { AMW_DATA_DIR: dataDir } : {}),
+        },
+        dryRun: process.env.AMW_UPDATE_DRY_RUN === '1',
+      })
+    : undefined;
+if (updater) workspace.setUpdate(updater.snapshot);
+
 function ensureDemoRepo(): string {
   const dir = join(dataDir, 'demo-repo');
   if (!existsSync(join(dir, '.git'))) {
@@ -160,6 +196,8 @@ function addPreviewDoc(body: string | Uint8Array, type = 'text/html; charset=utf
 type Handler = (input: never) => unknown;
 const handlers: { [C in IpcChannel]: Handler } = {
   'workspace:snapshot': () => workspace.snapshot(),
+  'update:check': () => updater?.check(),
+  'update:install': () => updater?.install(),
   'transcript:get': (i: { taskId: string }) => workspace.transcript(i.taskId),
   'project:pickDirectory': async () => {
     const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory'] });
@@ -480,6 +518,7 @@ app.whenReady().then(() => {
   wireEvents();
   createWindow();
   void workspace.refreshCapabilities();
+  if (!demoMode) updater?.start(process.env.AMW_UPDATE_API ? 500 : 15_000);
   // Demo runs (and the tests built on them) leave the real native memory alone unless asked.
   if (!demoMode || process.env.AMW_MEMORY_SYNC === '1') workspace.startMemorySync();
   if (demoMode && workspace.snapshot().tasks.length === 0) void workspace.seedDemo(ensureDemoRepo());

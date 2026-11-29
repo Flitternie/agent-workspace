@@ -578,6 +578,23 @@ export interface LocalModelState {
  */
 export type PermissionMode = 'auto' | 'edits' | 'ask';
 
+/** Updating the app from inside it (main/updater.ts). */
+export interface UpdateState {
+  current: string;
+  status: 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'ready' | 'installing' | 'error';
+  /** The latest release's version, once looked up. */
+  latest?: string;
+  /** Its release notes (Markdown) and page. */
+  notes?: string;
+  url?: string;
+  /** 0–1 while downloading. */
+  progress?: number;
+  /** It cannot be installed from inside the app here: the release page instead. */
+  manual?: boolean;
+  error?: string;
+  checkedAt?: string;
+}
+
 export interface WorkspaceSnapshot {
   /** Demo entry: mock agents are offered and seeded. */
   demo: boolean;
@@ -626,6 +643,8 @@ export interface WorkspaceSnapshot {
   /** Per provider: its account's usage limits as last seen (Claude Code: after a turn; Codex: also at start). */
   /** Usage limits per account, keyed by `accountKey` (a provider on a machine: accounts differ between machines). */
   limits: Record<string, ProviderLimits>;
+  /** Updating the app (packaged builds only). */
+  update?: UpdateState;
 }
 
 export interface DispatchResult {

@@ -667,6 +667,37 @@ body.resizing .sidebar-resizer {
 .sidebar-warn {
   color: var(--needs);
 }
+.sidebar-update {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft, rgba(37, 99, 235, 0.1));
+  color: var(--accent, #2563eb);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  min-width: 0;
+  text-decoration: none;
+}
+.sidebar-update.quiet {
+  background: transparent;
+  color: var(--text-2);
+  font-weight: 400;
+  cursor: default;
+}
+.sidebar-update:not(.quiet):hover {
+  filter: brightness(0.97);
+}
+.update-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
 .sidebar-settings:hover,
 .sidebar-warn:hover {
   background: var(--hover);
