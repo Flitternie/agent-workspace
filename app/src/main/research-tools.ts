@@ -56,7 +56,7 @@ export interface ResearchHost {
   /** One of the research's agents goes on in another CLI (its conversation and its place in the tree). */
   researchSwitchAgent(id: string, taskId: string, provider: CodingProvider): Promise<Task>;
   /** The lead's decision on a permission request of one of its agents, delegated to it. */
-  researchApprove(leadTaskId: string, attentionId: string, decision: 'allow' | 'deny' | 'ask_user', note?: string): Promise<string>;
+  researchApprove(holderTaskId: string, attentionId: string, decision: 'allow' | 'deny' | 'ask_user' | 'not_a_question', note?: string): Promise<string>;
   /** A conversation as text (its recent items): for the lead bringing conversations into the research. */
   transcriptText(taskId: string, limit: number): string;
   researchNotes(projectId: string): ResearchNotes;
@@ -185,9 +185,13 @@ export function roleInstructions(doc: ResearchDoc, role: 'lead' | 'aspect' | 'ex
       : '',
     role === 'lead'
       ? zh
-        ? '这个研究里各 agent 的提问会先交给你（以「【提问 …】」发给你）：能答就用 research_tell 回复那个 agent；需要用户来定的，用 research_approve（decision ask_user）交给用户。用户只和你沟通，尽快处理，对方在等。'
-        : 'Questions this research’s agents ask come to you first (as "[Question …]"): answer them with research_tell to that agent, or pass the ones that are the user’s to decide to the user with research_approve (decision ask_user). The user talks to you; deal with them promptly, the agent waits.'
-      : '',
+        ? '这个研究里各方面 agent 的提问会交给你（以「【提问 …】」发给你；实验 agent 的先交给它所在方面的 agent，答不了才到你这里）：能答就用 research_tell 回复那个 agent；需要用户来定的，用 research_approve（decision ask_user）交给用户，同一件事几个 agent 都问时合起来问一次；其实不是提问的用 not_a_question 关掉。用户只和你沟通。要用户定的事别让别人干等：先给一个默认做法，能撤回的工作照常推进。'
+        : 'Questions from this research’s aspect agents come to you (as "[Question …]"; an experiment’s agent asks its aspect’s agent first, which passes on what it cannot settle): answer with research_tell to that agent; pass what is the user’s to decide to the user with research_approve (decision ask_user), once for an ask several agents share; close a report that only looked like a question with not_a_question. The user talks to you. Do not leave others blocked on the user: give a default and let reversible work go on meanwhile.'
+      : role === 'aspect'
+        ? zh
+          ? '这个方面里实验 agent 的提问和权限请求会先交给你（以「【提问 …】」「【权限请求 …】」发给你）：本方面内的事你直接定，用 research_tell 回复或 research_approve 批准、拒绝；超出这个方面、或者要用户来定的，用 research_approve（decision ask_user）交给负责人；其实不是提问的用 not_a_question 关掉。'
+          : 'Questions and permission requests from this aspect’s experiment agents come to you first (as "[Question …]", "[Permission request …]"): settle what is within this aspect yourself, with research_tell or research_approve; pass what goes beyond it, or is the user’s to decide, to the lead with research_approve (decision ask_user); close a report that only looked like a question with not_a_question.'
+        : '',
     memoryIn(notes, lang),
     replyIn(lang),
   ]
@@ -588,11 +592,11 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
     },
     {
       name: 'research_approve',
-      description: 'Decides a permission request one of the research’s agents made, when the research leaves them to you (they reach you as "[Permission request <id>]"): allow, deny (say why: the agent is told, so it can do otherwise), or ask_user when it is not yours to decide (risky, irreversible, outside the research, spending money). A question an agent asks reaches you as "[Question <id>]": answer it with research_tell to that agent, or pass it to the user here with ask_user. Act promptly: the agent waits, and what you leave goes to the user after a while.',
-      schema: z.object({ request: z.string().describe('The id in the request.'), decision: z.enum(['allow', 'deny', 'ask_user']), note: z.string().max(1000).optional() }),
+      description: 'Deals with what an agent of the research passed to you: questions come up the tree as "[Question <id>]" (an experiment’s agent asks its aspect’s agent, an aspect’s agent asks the lead), permission requests as "[Permission request <id>]". For a permission request: allow, deny (say why: the agent is told, so it can do otherwise), or ask_user when it is not yours to decide (risky, irreversible, outside the research, spending money). For a question: answer it with research_tell to that agent, or ask_user to pass it up (to the lead, or from the lead to the user), or not_a_question to close a report that only looked like a question. Act promptly: the agent waits, and what you leave goes further up after a while.',
+      schema: z.object({ request: z.string().describe('The id in the request.'), decision: z.enum(['allow', 'deny', 'ask_user', 'not_a_question']), note: z.string().max(1000).optional() }),
       run: async (a) => {
-        if (caller.kind !== 'agent') throw new Error('Permission requests are decided by a research’s lead.');
-        return host.researchApprove(caller.taskId, String(a.request), a.decision as 'allow' | 'deny' | 'ask_user', a.note ? String(a.note) : undefined);
+        if (caller.kind !== 'agent') throw new Error('Requests are dealt with by the research’s agents they were passed to.');
+        return host.researchApprove(caller.taskId, String(a.request), a.decision as 'allow' | 'deny' | 'ask_user' | 'not_a_question', a.note ? String(a.note) : undefined);
       },
     },
     {

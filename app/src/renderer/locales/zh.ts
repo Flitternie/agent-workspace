@@ -1435,5 +1435,6 @@ export const zh: Record<string, string> = {
   'Another agent': '另一个 agent',
   'Questions and requests go to': '提问和权限请求交给',
   'Its questions and requests come to you': '它的提问和权限请求直接给你',
-  'Its questions and requests go to the lead': '它的提问和权限请求交给负责人',
+  'Up the research': '按研究结构往上交',
+  'Its questions and requests go up the research': '它的提问和权限请求按研究结构往上交',
 };

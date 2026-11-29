@@ -243,7 +243,7 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
         id: 'approvals',
         label: t('Questions and requests go to'),
         items: [
-          { id: 'approvals-lead', label: t('The research lead'), checked: !apart && now === 'lead', onSelect: () => set('lead') },
+          { id: 'approvals-lead', label: t('Up the research'), checked: !apart && now === 'lead', onSelect: () => set('lead') },
           { id: 'approvals-user', label: t('Me'), checked: !apart && now === 'user', onSelect: () => set('user') },
         ],
       });
@@ -257,7 +257,7 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
         id: 'asks',
         label: t('Questions and requests go to'),
         items: [
-          { id: 'asks-lead', label: t('The research lead'), checked: mine === 'lead', onSelect: () => set('lead') },
+          { id: 'asks-lead', label: t('Up the research'), checked: mine === 'lead', onSelect: () => set('lead') },
           { id: 'asks-user', label: t('Me'), checked: mine === 'user', onSelect: () => set('user') },
         ],
       });
@@ -664,7 +664,7 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
   const apart = (n: ResearchNode) =>
     n.asks && n.asks !== asksTo(doc) ? (
       <g transform="translate(3,3)" className={`rg-asks to-${n.asks}`} data-testid="research-asks">
-        <title>{n.asks === 'user' ? t('Its questions and requests come to you') : t('Its questions and requests go to the lead')}</title>
+        <title>{n.asks === 'user' ? t('Its questions and requests come to you') : t('Its questions and requests go up the research')}</title>
         <circle r={9} />
         <svg x={-6} y={-6} width={12} height={12} viewBox="0 0 24 24">
           <path d={iconPath('approve')} />

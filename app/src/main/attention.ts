@@ -59,3 +59,12 @@ export function summaryFor(finalText: string): string {
   const parts = sentences(finalText);
   return clip(parts.slice(0, 2).join(' ') || 'Finished.', 200);
 }
+
+// What only the user can decide: money, accounts and access, their machines, other people's work.
+const USER_DECIDES =
+  /\$\s?\d|\b\d+\s?(?:usd|dollars?|su|gpu[- ]?hours?)\b|\b(budget|spend|pay|purchase|buy|cost|credits?|billing|quota|api key|password|credentials?|login|log in|sign in|ssh key|authorized_keys|access to|permission to|sudo|root access|their branch|colleague|someone else'?s|shared (?:gpu|machine|server)|merge into)\b|预算|花钱|费用|付费|购买|买|美元|额度|账号|密码|登录|授权|秘钥|密钥|权限|sudo|别人的|同事|共享的?(?:GPU|机器|服务器)|合并到|合进/i;
+
+/** Does a question or request look like one only the user can decide (spending, accounts, access, others' work)? */
+export function userDecides(text: string): boolean {
+  return USER_DECIDES.test(text);
+}
