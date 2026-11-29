@@ -415,7 +415,20 @@ export class CodexAdapter implements ProviderAdapter {
     return findSessionFile(local, '"${CODEX_HOME:-$HOME/.codex}/sessions"', nativeSessionId, 4, host);
   }
 
-  async deleteSession(nativeSessionId: string, _cwd: string, host?: string): Promise<void> {
+  /**
+   * Codex's own thread/delete, which clears its records (its thread database as well as the rollout), run where
+   * the thread is. An older Codex without it, or one that no longer knows the thread: its rollout file.
+   */
+  async deleteSession(nativeSessionId: string, cwd: string, host?: string): Promise<void> {
+    const server = AppServer.spawn(host || existsSync(cwd) ? cwd : homedir(), host);
+    try {
+      await server.initialize();
+      await server.rpc('thread/delete', { threadId: nativeSessionId });
+    } catch {
+      /* the file below */
+    } finally {
+      await server.stop();
+    }
     const file = await this.sessionFile(nativeSessionId, host);
     if (file) await removePaths([file], host);
   }

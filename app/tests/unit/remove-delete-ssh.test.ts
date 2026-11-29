@@ -17,7 +17,7 @@ const exists = async (path: string) => (await sh(`test -e ${path} && echo yes ||
 
 describe.skipIf(!host)('deleting saved conversations on an SSH host', () => {
   afterAll(async () => {
-    await sh(`rm -rf "$HOME/.claude/projects/-tmp-${tag}" "$HOME/.codex/sessions/2099" "/tmp/${tag}" "$HOME/${tag}"; cd "$HOME/.gemini/antigravity-cli" 2>/dev/null && rm -rf conversations/${ID}.db brain/${ID} annotations/${ID}.pbtxt`);
+    await sh(`rm -rf "$HOME/.claude/projects/-tmp-${tag}" "$HOME/.claude/file-history/${ID}" "$HOME/.claude/session-env/${ID}" "$HOME/.codex/sessions/2099" "/tmp/${tag}" "$HOME/${tag}"; cd "$HOME/.gemini/antigravity-cli" 2>/dev/null && rm -rf conversations/${ID}.db brain/${ID} annotations/${ID}.pbtxt presence/${ID}.lock`);
   });
 
   it('removes absolute and home-relative paths, files and folders', async () => {
@@ -31,10 +31,14 @@ describe.skipIf(!host)('deleting saved conversations on an SSH host', () => {
 
   it('Claude Code: the session file and its folder', async () => {
     const dir = `"$HOME/.claude/projects/-tmp-${tag}"`;
-    await sh(`mkdir -p ${dir}/${ID}/subagents && echo '{}' > ${dir}/${ID}.jsonl`);
+    await sh(`mkdir -p ${dir}/${ID}/subagents "$HOME/.claude/file-history/${ID}" "$HOME/.claude/session-env/${ID}" && echo '{}' > ${dir}/${ID}.jsonl`);
     await new ClaudeAdapter().deleteSession(ID, `/tmp/${tag}`, host);
+    expect(await exists(`"$HOME/.claude/file-history/${ID}"`)).toBe(false);
+    expect(await exists(`"$HOME/.claude/session-env/${ID}"`)).toBe(false);
     expect(await exists(`${dir}/${ID}.jsonl`)).toBe(false);
     expect(await exists(`${dir}/${ID}`)).toBe(false);
+    // The folder held only this session: gone too.
+    expect(await exists(dir)).toBe(false);
   });
 
   it('Codex: the rollout file', async () => {
@@ -44,10 +48,10 @@ describe.skipIf(!host)('deleting saved conversations on an SSH host', () => {
     expect(await exists(`${day}/rollout-2099-01-01T00-00-00-${ID}.jsonl`)).toBe(false);
   });
 
-  it('Antigravity: its files there', async () => {
+  it('Antigravity: the conversation there, with its folder (its index row too)', async () => {
     const base = `"$HOME/.gemini/antigravity-cli"`;
-    await sh(`mkdir -p ${base}/conversations ${base}/brain/${ID} ${base}/annotations && touch ${base}/conversations/${ID}.db ${base}/brain/${ID}/plan.md ${base}/annotations/${ID}.pbtxt`);
+    await sh(`mkdir -p ${base}/conversations ${base}/brain/${ID}/.system_generated/logs ${base}/annotations ${base}/presence && touch ${base}/conversations/${ID}.db ${base}/brain/${ID}/plan.md ${base}/brain/${ID}/.system_generated/logs/transcript.jsonl ${base}/annotations/${ID}.pbtxt ${base}/presence/${ID}.lock`);
     await new AcpAdapter(ACP_AGENTS.find((a) => a.id === 'antigravity')!).deleteSession(ID, '/tmp', host);
-    for (const f of [`conversations/${ID}.db`, `brain/${ID}`, `annotations/${ID}.pbtxt`]) expect(await exists(`${base}/${f}`)).toBe(false);
+    for (const f of [`conversations/${ID}.db`, `brain/${ID}`, `annotations/${ID}.pbtxt`, `presence/${ID}.lock`]) expect(await exists(`${base}/${f}`)).toBe(false);
   });
 }, 120_000);

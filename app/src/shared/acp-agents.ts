@@ -32,8 +32,11 @@ export interface AcpAgentSpec {
   forkBefore?: (sessionId: string, messageId: string) => string[];
   /** Session titles the CLI gives sessions nothing was said in yet (left out of "Continue a session"). */
   emptyTitle?: RegExp;
-  /** Deleting a saved session: the CLI's own command (its arguments, run in the session's folder), or the files it keeps it in (`~/…`). */
-  deleteSession?: { command: (sessionId: string) => string[] } | { files: (sessionId: string) => string[] };
+  /**
+   * Deleting a saved session: the CLI's own command (its arguments, run in the session's folder), or a Python
+   * script (given the session id as argv[1]) that removes what the CLI keeps of it.
+   */
+  deleteSession?: { command: (sessionId: string) => string[] } | { script: string };
   /**
    * Its global rules file, where the app keeps a marked section of the user memory when memory is
    * shared with the CLIs (main/memory-writeback.ts `kind`; `file` as written in import keys).
@@ -60,6 +63,78 @@ export interface AcpAgentSpec {
    */
   signIn?: { status: 'opencode' | 'antigravity'; terminal?: boolean; acpMethod?: string; codeLogin?: readonly string[] };
 }
+
+/**
+ * Removes an Antigravity conversation: its database (with journal), lock, annotations, its folder (brain/<id>:
+ * transcript logs, plans, scratch files, uploads), its row in the summaries index (and search index) and in the
+ * summaries' backup the CLI refills that index from, and its entries in the CLI's caches.
+ */
+const ANTIGRAVITY_DELETE = String.raw`
+import json, os, shutil, sqlite3, sys
+cid = sys.argv[1]
+base = os.path.join(os.environ.get('AMW_SESSION_HOME') or os.path.expanduser('~'), '.gemini', 'antigravity-cli')
+for rel in ['conversations/%s.db' % cid, 'conversations/%s.db-wal' % cid, 'conversations/%s.db-shm' % cid, 'presence/%s.lock' % cid, 'annotations/%s.pbtxt' % cid]:
+    try: os.remove(os.path.join(base, rel))
+    except FileNotFoundError: pass
+shutil.rmtree(os.path.join(base, 'brain', cid), ignore_errors=True)
+# The summaries' backup (a map of id to summary), from which the CLI refills the index when it starts: the entry
+# whose key is this id, kept byte for byte otherwise; left as it is unless all of it reads as expected.
+def varint(b, i):
+    r = s = 0
+    while True:
+        c = b[i]; i += 1; r |= (c & 0x7f) << s; s += 7
+        if c < 0x80: return r, i
+def drop_entry(path):
+    try:
+        with open(path, 'rb') as f: b = f.read()
+    except FileNotFoundError: return
+    want = cid.encode()
+    keep, i, gone = [], 0, False
+    try:
+        while i < len(b):
+            start = i
+            tag, i = varint(b, i)
+            if tag != 0x0a: return
+            n, i = varint(b, i)
+            entry, i = b[i:i + n], i + n
+            if len(entry) < n: return
+            if entry[:1] == b'\x0a':
+                k, j = varint(entry, 1)
+                if entry[j:j + k] == want and j + k <= len(entry): gone = True; continue
+            keep.append(b[start:i])
+    except IndexError: return
+    if gone:
+        tmp = path + '.amw-tmp'
+        with open(tmp, 'wb') as f: f.write(b''.join(keep))
+        os.replace(tmp, path)
+drop_entry(os.path.join(base, 'jetbox_summaries_proto.pb'))
+db = os.path.join(base, 'conversation_summaries.db')
+if os.path.exists(db):
+    con = sqlite3.connect(db, timeout=15)
+    for table in ['conversation_summaries', 'conversation_parents', 'conversations_fts']:
+        try: con.execute('DELETE FROM %s WHERE conversation_id = ?' % table, (cid,))
+        except sqlite3.OperationalError as e:
+            if 'no such table' not in str(e): raise
+    con.commit()
+    con.close()
+def rewrite(path, change):
+    try:
+        with open(path) as f: data = json.load(f)
+    except (FileNotFoundError, ValueError): return
+    if change(data):
+        tmp = path + '.amw-tmp'
+        with open(tmp, 'w') as f: json.dump(data, f)
+        os.replace(tmp, path)
+def last(d):
+    gone = [k for k, v in d.items() if v == cid] if isinstance(d, dict) else []
+    for k in gone: del d[k]
+    return bool(gone)
+def meta(d):
+    c = d.get('conversations') if isinstance(d, dict) else None
+    return isinstance(c, dict) and c.pop(cid, None) is not None
+rewrite(os.path.join(base, 'cache', 'last_conversations.json'), last)
+rewrite(os.path.join(base, 'cache', 'conversation_metadata.json'), meta)
+`;
 
 export const ACP_AGENTS = [
   {
@@ -94,10 +169,7 @@ export const ACP_AGENTS = [
     mark: 'A',
     memory: { kind: 'gemini-md', file: '~/.gemini/GEMINI.md' },
     skills: 'workspace',
-    // The conversation (SQLite, with its journal), its artifacts and annotations; the summaries index updates itself.
-    deleteSession: {
-      files: (id: string) => ['conversations/' + id + '.db', 'conversations/' + id + '.db-wal', 'conversations/' + id + '.db-shm', 'brain/' + id, 'annotations/' + id + '.pbtxt'].map((p) => '~/.gemini/antigravity-cli/' + p),
-    },
+    deleteSession: { script: ANTIGRAVITY_DELETE },
     limits: ['-p', '/usage', '--output-format', 'json'],
     // `agy models` fails at once when signed out ("Please sign in…"); `-p /usage` would wait a minute for a login.
     signIn: { status: 'antigravity', acpMethod: 'oauth-personal', codeLogin: ['acp', '--login'] },

@@ -1,4 +1,5 @@
 import { readdir, rm } from 'node:fs/promises';
+import { readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { shq, sshRun } from '../util/ssh';
@@ -44,4 +45,21 @@ export async function removePaths(paths: string[], host?: string): Promise<void>
     return;
   }
   for (const p of ok) await rm(p.startsWith('~/') ? join(process.env.AMW_SESSION_HOME || homedir(), p.slice(2)) : p, { recursive: true, force: true });
+}
+
+/** Deletes a folder that holds no files any more (only empty folders, if any): here, or on `host`. */
+export async function removeIfNoFiles(dir: string, host?: string): Promise<void> {
+  if (!isAbsolute(dir) || dir.split('/').filter(Boolean).length < 3) return;
+  if (host) {
+    await sshRun(host, `d=${shq(dir)}; [ -d "$d" ] && [ -z "$(find "$d" -type f -print -quit)" ] && rm -rf -- "$d"; true`, 20_000);
+    return;
+  }
+  const hasFile = (d: string): boolean => {
+    try {
+      return readdirSync(d, { withFileTypes: true }).some((e) => !e.isDirectory() || hasFile(join(d, e.name)));
+    } catch {
+      return true;
+    }
+  };
+  if (!hasFile(dir)) await rm(dir, { recursive: true, force: true });
 }

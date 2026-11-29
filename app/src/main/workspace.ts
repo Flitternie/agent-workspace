@@ -2062,11 +2062,12 @@ export class Workspace {
       const failed: string[] = [];
       for (const s of this.ownSessions(t))
         await this.opts.adapters[s.provider]!.deleteSession!(s.nativeSessionId, s.cwd, t.host).catch((e) => failed.push(`${providerName(s.provider)} session ${s.nativeSessionId}: ${(e instanceof Error ? e.message : String(e))}`));
+      // The worktree and its branch go too, changes and all (the confirmation said how many).
       const own = this.ownWorktree(t);
-      if (own) await this.worktrees.removeForce(own).catch((e) => failed.push(`worktree ${own.path}: ${(e instanceof Error ? e.message : String(e))}`));
+      if (own) await this.worktrees.removeForce(own).catch((e) => failed.push(`worktree ${own.path}: ${e instanceof Error ? e.message : String(e)}`));
       d.sessions = d.sessions.filter((s) => s.taskId !== taskId);
       this.store.dropTranscript(taskId);
-      note = failed.length ? `Task deleted, except: ${failed.join('; ')}.` : 'Task deleted, with its worktree and saved conversation.';
+      note = `Task deleted with its saved conversation${own ? ' and its worktree' : ''}${failed.length ? `. Not deleted: ${failed.join('; ')}` : ''}.`;
     }
     d.tasks = d.tasks.filter((x) => x.taskId !== taskId);
     this.refreshSharedFolders();

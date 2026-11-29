@@ -1,14 +1,13 @@
 // Removing an agent keeps its worktree and saved conversation (it can be continued); deleting it
 // (remove with `purge`) takes both, here and in the CLI's own records. Temporary folders only.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ACP_AGENTS } from '../../src/shared/acp-agents';
 import { AcpAdapter } from '../../src/main/providers/acp';
 import { ClaudeAdapter } from '../../src/main/providers/claude';
-import { CodexAdapter } from '../../src/main/providers/codex';
 import { MockAdapter } from '../../src/main/providers/mock';
 import { Workspace } from '../../src/main/workspace';
 
@@ -70,8 +69,7 @@ describe('remove or delete an agent', () => {
     writeFileSync(join(gone.cwd, 'draft.txt'), 'unsaved work');
     writeFileSync(join(gone.cwd, 'README.md'), '# changed\n');
     expect(await ws.removeInfo(gone.taskId)).toEqual({ canDelete: true, changes: 2, commits: 0 });
-    expect(branches(p.rootPath)).toContain(gone.worktree!.branch);
-    expect(await ws.remove(gone.taskId, { purge: true })).toBe('Task deleted, with its worktree and saved conversation.');
+    expect(await ws.remove(gone.taskId, { purge: true })).toBe('Task deleted with its saved conversation and its worktree.');
     expect(existsSync(gone.cwd)).toBe(false);
     expect(branches(p.rootPath)).not.toContain(gone.worktree!.branch);
     expect(existsSync(join(sessions, `${goneId}.json`))).toBe(false);
@@ -114,34 +112,54 @@ describe("deleting a CLI's saved conversation", () => {
     mkdirSync(join(dir, ID, 'subagents'), { recursive: true });
     writeFileSync(join(dir, `${ID}.jsonl`), '{}\n');
     writeFileSync(join(dir, 'other-0000-0000.jsonl'), '{}\n');
+    for (const d of [`file-history/${ID}`, `session-env/${ID}`, 'file-history/other-0000-0000']) mkdirSync(join(root, d), { recursive: true });
+    writeFileSync(join(root, 'file-history', ID, 'abc@v1'), 'checkpoint');
     await new ClaudeAdapter().deleteSession(ID, '/tmp/some-project');
+    expect(existsSync(join(root, 'file-history', ID))).toBe(false);
+    expect(existsSync(join(root, 'session-env', ID))).toBe(false);
+    expect(existsSync(join(root, 'file-history', 'other-0000-0000'))).toBe(true);
     expect(existsSync(join(dir, `${ID}.jsonl`))).toBe(false);
     expect(existsSync(join(dir, ID))).toBe(false);
     expect(existsSync(join(dir, 'other-0000-0000.jsonl'))).toBe(true);
+    // Its folder still holds another session: kept. Once that one goes too, the folder (only an empty memory/ left) goes.
+    expect(existsSync(dir)).toBe(true);
+    const last = '1c6a4d2e-2222-4333-8444-955556666777';
+    writeFileSync(join(dir, `${last}.jsonl`), '{}\n');
+    (await import('node:fs')).rmSync(join(dir, 'other-0000-0000.jsonl'));
+    mkdirSync(join(dir, 'memory'));
+    await new ClaudeAdapter().deleteSession(last, '/tmp/some-project');
+    expect(existsSync(dir)).toBe(false);
   });
 
-  it('Codex: the rollout file', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'amw-del-codex-'));
-    process.env.CODEX_HOME = root;
-    const day = join(root, 'sessions', '2026', '11', '29');
-    mkdirSync(day, { recursive: true });
-    writeFileSync(join(day, `rollout-2026-11-29T10-00-00-${ID}.jsonl`), '{}\n');
-    writeFileSync(join(day, 'rollout-2026-11-29T10-00-00-another.jsonl'), '{}\n');
-    await new CodexAdapter().deleteSession(ID, '/tmp');
-    expect(existsSync(join(day, `rollout-2026-11-29T10-00-00-${ID}.jsonl`))).toBe(false);
-    expect(existsSync(join(day, 'rollout-2026-11-29T10-00-00-another.jsonl'))).toBe(true);
-  });
-
-  it('Antigravity: the conversation, its journal, artifacts and annotations', async () => {
+  it('Antigravity: the conversation, its folder and its index entries', async () => {
     const home = mkdtempSync(join(tmpdir(), 'amw-del-agy-'));
     process.env.AMW_SESSION_HOME = home;
     const base = join(home, '.gemini', 'antigravity-cli');
-    for (const d of ['conversations', `brain/${ID}`, 'annotations']) mkdirSync(join(base, d), { recursive: true });
-    const files = [`conversations/${ID}.db`, `conversations/${ID}.db-wal`, `brain/${ID}/plan.md`, `annotations/${ID}.pbtxt`, 'conversations/other.db'];
-    for (const f of files) writeFileSync(join(base, f), 'x');
+    for (const d of ['conversations', 'presence', 'annotations', 'cache', `brain/${ID}/.system_generated/logs`, `brain/${ID}/scratch`]) mkdirSync(join(base, d), { recursive: true });
+    const gone = [`conversations/${ID}.db`, `conversations/${ID}.db-wal`, `presence/${ID}.lock`, `annotations/${ID}.pbtxt`, `brain/${ID}/.system_generated/logs/transcript.jsonl`, `brain/${ID}/implementation_plan.md`, `brain/${ID}/scratch/probe.py`];
+    const kept = ['conversations/other.db'];
+    for (const f of [...gone, ...kept]) writeFileSync(join(base, f), 'x');
+    const db = join(base, 'conversation_summaries.db');
+    execFileSync('sqlite3', [db, `CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, title text); CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL); CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, body); INSERT INTO conversation_summaries VALUES ('${ID}', 'gone'), ('other', 'kept'); INSERT INTO conversation_parents VALUES ('${ID}', 'p'); INSERT INTO conversations_fts VALUES ('${ID}', 'hello'), ('other', 'hi');`]);
+    // The summaries' backup: a map of id to summary (field 1 entries of {1: id, 2: summary}).
+    const entry = (id: string, body: string) => {
+      const inner = Buffer.concat([Buffer.from([0x0a, id.length]), Buffer.from(id), Buffer.from([0x12, body.length]), Buffer.from(body)]);
+      return Buffer.concat([Buffer.from([0x0a, inner.length]), inner]);
+    };
+    writeFileSync(join(base, 'jetbox_summaries_proto.pb'), Buffer.concat([entry('other', 'kept'), entry(ID, 'gone'), entry('third', 'kept too')]));
+    writeFileSync(join(base, 'cache', 'last_conversations.json'), JSON.stringify({ '/a': ID, '/b': 'other' }));
+    writeFileSync(join(base, 'cache', 'conversation_metadata.json'), JSON.stringify({ conversations: { [ID]: { summary: {} }, other: { summary: {} } } }));
     await new AcpAdapter(ACP_AGENTS.find((a) => a.id === 'antigravity')!).deleteSession(ID, '/tmp');
-    expect(files.filter((f) => existsSync(join(base, f)))).toEqual(['conversations/other.db']);
+    expect(gone.filter((f) => existsSync(join(base, f)))).toEqual([]);
+    expect(kept.filter((f) => existsSync(join(base, f)))).toEqual(kept);
     expect(existsSync(join(base, 'brain', ID))).toBe(false);
+    expect(readFileSync(join(base, 'jetbox_summaries_proto.pb'))).toEqual(Buffer.concat([entry('other', 'kept'), entry('third', 'kept too')]));
+    const q = (sql: string) => execFileSync('sqlite3', [db, sql], { encoding: 'utf8' }).trim();
+    expect(q('SELECT conversation_id FROM conversation_summaries')).toBe('other');
+    expect(q('SELECT count(*) FROM conversation_parents')).toBe('0');
+    expect(q('SELECT conversation_id FROM conversations_fts')).toBe('other');
+    expect(JSON.parse(readFileSync(join(base, 'cache', 'last_conversations.json'), 'utf8'))).toEqual({ '/b': 'other' });
+    expect(Object.keys(JSON.parse(readFileSync(join(base, 'cache', 'conversation_metadata.json'), 'utf8')).conversations)).toEqual(['other']);
   });
 
   it('refuses an id that is not a session id', async () => {

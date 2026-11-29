@@ -113,3 +113,37 @@ describe('Codex forking through app-server', () => {
     await expect(new CodexAdapter().forkSession('thread-a', { cwd: '/tmp' })).rejects.toThrow(/did not return/);
   });
 });
+
+describe('deleting a Codex conversation', () => {
+  it('asks Codex to delete the thread (its own records), and removes the rollout if one is left', async () => {
+    const { mkdirSync, mkdtempSync, writeFileSync, existsSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { CodexAdapter } = await import('../../src/main/providers/codex');
+    const home = mkdtempSync(`${tmpdir()}/amw-cx-del-`);
+    const before = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = home;
+    try {
+      const day = `${home}/sessions/2026/11/29`;
+      mkdirSync(day, { recursive: true });
+      const id = '0b5f3c1e-1111-4222-8333-944445555666';
+      const file = `${day}/rollout-2026-11-29T10-00-00-${id}.jsonl`;
+      writeFileSync(file, '{}');
+      writeFileSync(`${day}/rollout-2026-11-29T10-00-00-another-0000.jsonl`, '{}');
+      calls.length = 0;
+      handlers = { initialize: () => ({}), 'thread/delete': () => ({}) };
+      await new CodexAdapter().deleteSession(id, '/tmp');
+      expect(calls.map((c) => c.method)).toEqual(['initialize', 'thread/delete']);
+      expect(calls[1].params).toEqual({ threadId: id });
+      expect(existsSync(file)).toBe(false);
+      expect(existsSync(`${day}/rollout-2026-11-29T10-00-00-another-0000.jsonl`)).toBe(true);
+      // An older Codex without thread/delete: the rollout file still goes.
+      writeFileSync(file, '{}');
+      handlers = { initialize: () => ({}) };
+      await new CodexAdapter().deleteSession(id, '/tmp');
+      expect(existsSync(file)).toBe(false);
+    } finally {
+      if (before === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = before;
+    }
+  });
+});

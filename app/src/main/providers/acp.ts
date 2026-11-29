@@ -12,7 +12,7 @@ import { transientKind } from '../retry';
 import { detachedSpawn, leaveRun, type RemoteRunner, type RunHandle } from '../util/detached';
 import { childEnv, findExecutable, needsShell, run } from '../util/exec';
 import { realpathFrom, shq, sshError, sshRun, sshRunner } from '../util/ssh';
-import { removePaths, SAFE_ID } from './session-file';
+import { SAFE_ID } from './session-file';
 import type { WorkspaceTool } from '../main-agent';
 import { MCP_TOOLS_NOTE, RESEARCH_TOOLS_NOTE, startMcpBridge, startRemoteBridge, type McpBridge } from './acp-mcp';
 import { AcpLimitsReader, planOf } from './acp-limits';
@@ -594,7 +594,13 @@ export class AcpAdapter implements ProviderAdapter {
   async deleteSession(nativeSessionId: string, cwd: string, host?: string): Promise<void> {
     const how = this.spec.deleteSession;
     if (!how || !SAFE_ID.test(nativeSessionId)) throw new Error(`${this.spec.label} conversations cannot be deleted from here.`);
-    if ('files' in how) return removePaths(how.files(nativeSessionId), host);
+    if ('script' in how) {
+      const r = host
+        ? await sshRun(host, `python3 - ${shq(nativeSessionId)} <<'AMW_PY'\n${how.script}\nAMW_PY`, 60_000)
+        : await run('python3', ['-c', how.script, nativeSessionId], { timeoutMs: 60_000 });
+      if (r.code !== 0) throw new Error(r.stderr.trim().split('\n').pop() || `${this.spec.label}: could not delete the conversation`);
+      return;
+    }
     const args = how.command(nativeSessionId);
     if (host) {
       const r = await sshRun(host, `cd ${shq(cwd)} 2>/dev/null; ${shq(this.spec.command)} ${args.map(shq).join(' ')}`, 60_000);
