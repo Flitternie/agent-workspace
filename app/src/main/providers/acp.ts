@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { accessSync, constants, existsSync, mkdirSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
@@ -324,6 +324,29 @@ export class AcpAdapter implements ProviderAdapter {
     return this.opts.runner ? this.opts.runner(host) : sshRunner(host);
   }
 
+  private physical = new Map<string, Promise<string>>();
+  /**
+   * The folder with symlinks resolved. Agents such as Antigravity take their workspace root from the
+   * session's cwd (and $PWD); through a symlinked folder every edit's real path then looks outside
+   * the workspace, so Auto and Accept-edits still ask. Worked out once per host and folder; on any
+   * failure the folder as given.
+   */
+  physicalCwd(cwd: string, host?: string): Promise<string> {
+    if (cwd === '~') return Promise.resolve(cwd);
+    const key = `${host ?? ''}\0${cwd}`;
+    let found = this.physical.get(key);
+    if (!found) {
+      found = host
+        ? this.runner(host)
+            .run(`cd -P -- ${shq(cwd)} 2>/dev/null && pwd -P`, 20_000)
+            .then((r) => (r.code === 0 && r.stdout.trim().startsWith('/') ? r.stdout.trim().split('\n').pop()!.trim() : cwd))
+            .catch(() => cwd)
+        : Promise.resolve((() => { try { return realpathSync(cwd); } catch { return cwd; } })());
+      this.physical.set(key, found);
+    }
+    return found;
+  }
+
   /** On a host: its login shell's PATH plus the installers' folders. */
   remotePath(): string {
     return `export PATH="${[...new Set(this.spec.dirs)].map((d) => `$HOME/${d}`).join(':')}:$PATH"`;
@@ -340,7 +363,8 @@ export class AcpAdapter implements ProviderAdapter {
       const argv = (override ?? [this.spec.command, ...this.spec.args]).map(shq).join(' ');
       // (The host's own value of a merged variable is not known here: ours, as given.)
       const env = Object.entries(this.agentEnv({}, extraEnv)).map(([k, v]) => `export ${k}=${shq(v)}; `).join('');
-      const command = `${this.remotePath()}; ${env}cd ${cwd === '~' ? '' : shq(cwd)} 2>/dev/null; exec ${argv}`;
+      // `cd -P`: a logical $PWD through a symlinked folder would make the agent's workspace root the link.
+      const command = `${this.remotePath()}; ${env}cd -P ${cwd === '~' ? '' : `-- ${shq(cwd)}`} 2>/dev/null; exec ${argv}`;
       const proc = detachedSpawn(this.runner(host), command, { backoff: this.opts.backoff, giveUpMs: this.opts.giveUpMs, onLink: (s) => console.warn(`[ssh] ${host}: connection ${s}`) });
       return new AcpConnection(proc, this.spec.label, host);
     }
@@ -351,7 +375,9 @@ export class AcpAdapter implements ProviderAdapter {
     })();
     const [exe, ...args] = argv;
     const base = childEnv();
-    const proc = spawn(needsShell(exe) ? `"${exe}"` : exe, args, { cwd, env: { ...base, ...this.agentEnv(base, extraEnv) }, stdio: 'pipe', detached: process.platform !== 'win32', shell: needsShell(exe) });
+    // $PWD set to the real folder too: some agents read it instead of the process's cwd.
+    const real = (() => { try { return realpathSync(cwd); } catch { return cwd; } })();
+    const proc = spawn(needsShell(exe) ? `"${exe}"` : exe, args, { cwd, env: { ...base, ...this.agentEnv(base, extraEnv), PWD: real }, stdio: 'pipe', detached: process.platform !== 'win32', shell: needsShell(exe) });
     return new AcpConnection(proc, this.spec.label);
   }
 
@@ -449,18 +475,27 @@ export class AcpAdapter implements ProviderAdapter {
   /** Saved sessions (ACP session/list): of one folder, or every folder. Sessions nothing was said in yet are left out. */
   async discoverSessions(filter: { cwd?: string; limit?: number; host?: string }): Promise<NativeSessionInfo[]> {
     const limit = filter.limit ?? 100;
+    // Sessions started in the real folder (symlinks resolved) and older ones under the folder as given.
+    const real = filter.cwd ? await this.physicalCwd(filter.cwd, filter.host) : undefined;
+    const folders = new Set([filter.cwd, real].filter(Boolean));
     return this.oneOff(filter.cwd ?? (filter.host ? '~' : homedir()), filter.host, async (conn, caps) => {
       if (!rec(caps.sessionCapabilities).list) return [];
       const out: NativeSessionInfo[] = [];
       let cursor: string | undefined;
       for (let page = 0; page < 10 && out.length < limit; page++) {
         const r = rec(await conn.rpc('session/list', { ...(filter.cwd ? { cwd: filter.cwd } : {}), ...(cursor ? { cursor } : {}) }));
-        for (const x of arr(r.sessions).map(rec)) {
+        const listed = [...arr(r.sessions).map(rec)];
+        // The CLI may filter by the exact folder: ask for the real one too.
+        if (real && real !== filter.cwd && page === 0) listed.push(...arr(rec(await conn.rpc('session/list', { cwd: real })).sessions).map(rec));
+        const seen = new Set(out.map((o) => o.nativeSessionId));
+        for (const x of listed) {
           const id = str(x.sessionId);
           const cwd = str(x.cwd);
           const title = str(x.title);
-          if (!id || (filter.cwd && cwd && cwd !== filter.cwd) || (this.spec.emptyTitle && this.spec.emptyTitle.test(title))) continue;
-          out.push({ provider: this.provider, nativeSessionId: id, cwd: cwd || filter.cwd || '', ...(filter.host ? { host: filter.host } : {}), title: title || id, ...(str(x.updatedAt) ? { updatedAt: str(x.updatedAt) } : {}) });
+          if (!id || seen.has(id) || (filter.cwd && cwd && !folders.has(cwd)) || (this.spec.emptyTitle && this.spec.emptyTitle.test(title))) continue;
+          seen.add(id);
+          // Reported under the folder the app knows the project by.
+          out.push({ provider: this.provider, nativeSessionId: id, cwd: (cwd && cwd === real ? filter.cwd : cwd) || filter.cwd || '', ...(filter.host ? { host: filter.host } : {}), title: title || id, ...(str(x.updatedAt) ? { updatedAt: str(x.updatedAt) } : {}) });
         }
         cursor = str(r.nextCursor) || undefined;
         if (!cursor) break;
@@ -611,6 +646,11 @@ export function formQuestions(schema: Rec): { questions: AttentionQuestion[]; fi
 }
 
 class AcpSession implements ProviderSession {
+  /** The session's folder as the agent sees it: symlinks resolved (paths it reports are relative to this). */
+  private realCwd?: string;
+  private get workdir(): string {
+    return this.realCwd ?? this.args.cwd;
+  }
   readonly provider: AgentProvider;
   private conn?: AcpConnection;
   private sessionId?: string;
@@ -723,19 +763,30 @@ class AcpSession implements ProviderSession {
             ? { _meta: { antigravity: { systemPrompt: { append: instructions } } } }
             : {};
       const dirs = sessionCaps.additionalDirectories && native.additionalDirectories.length ? { additionalDirectories: native.additionalDirectories } : {};
-      const base = { cwd: this.args.cwd, mcpServers: this.bridge ? [this.bridge.server] : [], ...systemPrompt, ...dirs };
+      const cwd = await this.adapter.physicalCwd(this.args.cwd, this.args.host);
+      this.realCwd = cwd;
+      const base = { cwd, mcpServers: this.bridge ? [this.bridge.server] : [], ...systemPrompt, ...dirs };
       const resumeId = this.args.resumeNativeSessionId;
       let result: Rec | undefined;
       let resumed = false;
       if (resumeId && (this.agentCaps.loadSession === true || sessionCaps.resume)) {
         this.sessionId = resumeId;
         try {
+          // A conversation saved under the folder as given (before folders were resolved): retried with it.
+          const reopen = async (method: 'session/load' | 'session/resume') => {
+            try {
+              return rec(await conn.rpc(method, { ...base, sessionId: resumeId }, 180_000));
+            } catch (error) {
+              if (cwd === this.args.cwd || conn.closed) throw error;
+              return rec(await conn.rpc(method, { ...base, cwd: this.args.cwd, sessionId: resumeId }, 180_000));
+            }
+          };
           if (this.agentCaps.loadSession === true) {
             // The agent replays the conversation as session/update notifications before it answers.
             this.replaying = true;
-            result = rec(await conn.rpc('session/load', { ...base, sessionId: resumeId }, 180_000));
+            result = await reopen('session/load');
             this.endReplay();
-          } else result = rec(await conn.rpc('session/resume', { ...base, sessionId: resumeId }, 180_000));
+          } else result = await reopen('session/resume');
           resumed = true;
         } catch (error) {
           this.replaying = false;
@@ -1083,7 +1134,7 @@ class AcpSession implements ProviderSession {
     let sideId: string;
     let text: string;
     if (caps.fork) {
-      sideId = str(rec(await conn.rpc('session/fork', { sessionId: this.sessionId, cwd: this.args.cwd, mcpServers: [] })).sessionId);
+      sideId = str(rec(await conn.rpc('session/fork', { sessionId: this.sessionId, cwd: this.workdir, mcpServers: [] })).sessionId);
       text = ask;
     } else {
       // Not in the agent's folder (nothing to change there, and kept out of its list of sessions there).
@@ -1166,11 +1217,11 @@ class AcpSession implements ProviderSession {
     if (allow && this.autoAllowed(tool)) return void this.conn?.reply(rpcId, { outcome: { outcome: 'selected', optionId: allow.optionId } });
     const requestId = `acp-${String(rpcId)}-${toolCallId ?? randomUUID().slice(0, 6)}`;
     this.requests.set(requestId, { rpcId, options, toolCallId });
-    const info = acpToolInfo(tool, this.args.cwd);
+    const info = acpToolInfo(tool, this.workdir);
     this.emit({
       type: 'approvalRequested',
       requestId,
-      headline: acpApprovalHeadline(tool, this.args.cwd),
+      headline: acpApprovalHeadline(tool, this.workdir),
       details: '',
       options: options.map((o) => ({ id: o.optionId, label: o.name || o.optionId, kind: PERMISSION_KINDS.find((k) => k === o.kind) })),
       highRisk: tool.kind === 'delete',
@@ -1209,7 +1260,7 @@ class AcpSession implements ProviderSession {
     if (tool.kind === 'execute') return mode === 'auto' && readOnlyCommand(commandOf(tool));
     if (tool.kind !== 'edit' || mode === 'ask') return false;
     const paths = [...arr(tool.content).map(rec).filter((c) => c.type === 'diff').map((c) => str(c.path)), ...arr(tool.locations).map((l) => str(rec(l).path))].filter(Boolean);
-    return paths.length > 0 && paths.every((path) => inside(path, this.args.cwd));
+    return paths.length > 0 && paths.every((path) => inside(path, this.workdir));
   }
 
   // ---------------------------------------------------------------- session/update
@@ -1357,7 +1408,7 @@ class AcpSession implements ProviderSession {
     this.lastUpdateAt = Date.now();
     this.stallSaid = false;
     const step = (u: Rec) => {
-      const info = acpToolInfo(mergeAcpTool(undefined, u), this.args.cwd);
+      const info = acpToolInfo(mergeAcpTool(undefined, u), this.workdir);
       // OpenCode titles a sub-agent's tool "<its title>: <tool>".
       const prefix = `${str(p.title)}: `;
       const title = info.title.startsWith(prefix) ? info.title.slice(prefix.length) : info.title;
@@ -1369,7 +1420,7 @@ class AcpSession implements ProviderSession {
 
   private emitTool(tool: AcpTool, status = acpToolStatus(tool.status)): void {
     const toolStatus = this.declined.has(tool.id) && status === 'failed' ? 'declined' : status;
-    this.emit({ type: 'transcriptItem', itemId: tool.id, role: 'tool', text: '', toolStatus, tool: acpToolInfo(tool, this.args.cwd), history: this.replaying || undefined });
+    this.emit({ type: 'transcriptItem', itemId: tool.id, role: 'tool', text: '', toolStatus, tool: acpToolInfo(tool, this.workdir), history: this.replaying || undefined });
   }
 
   /** The replay is over: tool calls it left open were cut short back then. */
