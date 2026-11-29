@@ -1389,6 +1389,12 @@ export const zh: Record<string, string> = {
   'Another agent already has this name.': '已有别的 Agent 叫这个名字。',
   'This word already means something to the workspace; pick another name.': '这个词在工作区里已有用途，换一个名字吧。',
   'A project name cannot be empty.': '项目名称不能为空。',
+  // Browser sign-ins a command waits on
+  'Sign-in needed': '需要登录',
+  'Sign-in': '登录',
+  'Sign in at {host}': '在 {host} 登录',
+  'Code': '验证码',
+  'Copy code': '复制验证码',
   'To sign in, run in a terminal:': '登录：在终端运行',
   'Install it in a terminal, then click Recheck:': '在终端安装后点“重新检测”：',
   'Stops the agent and removes it from the workspace. Its conversation stays in {provider}.': '停止这个 agent 并把它从工作区移除。对话仍保留在 {provider} 里。',
