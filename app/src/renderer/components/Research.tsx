@@ -37,7 +37,7 @@ import {
 import { call, errorText } from '../api';
 import { language as currentLanguage, t } from '../i18n';
 import { SideSlot } from '../side-slot';
-import { Alias, Icon, PROVIDER_LABEL, STATUS_LABEL as AGENT_STATUS } from './bits';
+import { Alias, Icon, iconPath, PROVIDER_LABEL, STATUS_LABEL as AGENT_STATUS } from './bits';
 import { Markdown } from './Markdown';
 import { timeAgo } from '../state';
 import { Modal } from './Dialogs';
@@ -660,14 +660,15 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
   const isFresh = it.kind === 'runs' ? it.runs!.some((e) => fresh.has(e.id)) : it.node ? fresh.has(it.node.id) || (!it.children.length && under(it.node.id).some((id) => fresh.has(id))) : false;
   const freshDot = isFresh ? <circle cx={W - 1} cy={H - 1} r={4.5} className="rg-fresh" /> : null;
   const at = `translate(${it.x},${it.y})`;
-  /** An agent set apart from its research (its questions and requests go elsewhere): a small mark at its top left. */
+  /** An agent set apart from its research (its questions and requests go elsewhere): a small round mark at its top left. */
   const apart = (n: ResearchNode) =>
     n.asks && n.asks !== asksTo(doc) ? (
-      <g transform="translate(8,-7)" className={`rg-asks to-${n.asks}`} data-testid="research-asks">
-        <rect width={n.asks === 'user' ? 40 : 52} height={14} rx={7} />
-        <text x={n.asks === 'user' ? 20 : 26} y={10.5} textAnchor="middle">
-          {n.asks === 'user' ? t('Asks me') : t('To the lead')}
-        </text>
+      <g transform="translate(6,-6)" className={`rg-asks to-${n.asks}`} data-testid="research-asks">
+        <title>{n.asks === 'user' ? t('Its questions and requests come to you') : t('Its questions and requests go to the lead')}</title>
+        <circle r={9} />
+        <svg x={-6} y={-6} width={12} height={12} viewBox="0 0 24 24">
+          <path d={iconPath('approve')} />
+        </svg>
       </g>
     ) : null;
   const badge = (n: number) =>

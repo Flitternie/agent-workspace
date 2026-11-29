@@ -1424,6 +1424,6 @@ export const zh: Record<string, string> = {
   'What’s new in {version}': '{version} 更新内容',
   'Another agent': '另一个 agent',
   'Questions and requests go to': '提问和权限请求交给',
-  'Asks me': '问我',
-  'To the lead': '交给负责人',
+  'Its questions and requests come to you': '它的提问和权限请求直接给你',
+  'Its questions and requests go to the lead': '它的提问和权限请求交给负责人',
 };
