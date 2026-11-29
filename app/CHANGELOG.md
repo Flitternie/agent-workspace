@@ -2,6 +2,14 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.20.0](https://github.com/Flitternie/agent-workspace/compare/v0.19.0...v0.20.0) (2026-11-29)
+
+### Features
+- **Remote agents keep working while the app is closed.** An agent on an SSH host that is in the middle of a turn keeps working on the host when you quit the app. When you open the app again, its conversation catches up with what it did, and anything it is waiting for you to approve appears on its card; approving it lets the agent carry on there. Messages you send meanwhile go to it as soon as it finishes. ([#124](https://github.com/Flitternie/agent-workspace/pull/124))
+
+### Bug Fixes
+- **Research tools after a restart.** Agents in a research on an SSH host keep their research tools when the app restarts, instead of reopening without them. ([#121](https://github.com/Flitternie/agent-workspace/pull/121))
+
 ## [0.19.0](https://github.com/Flitternie/agent-workspace/compare/v0.18.2...v0.19.0) (2026-11-29)
 
 ### Features
@@ -37,16 +45,12 @@ Entries from v0.16.2 on are written by release-please from the Conventional Comm
 
 ## [0.17.0](https://github.com/Flitternie/agent-workspace/compare/v0.16.1...v0.17.0) (2026-11-28)
 
-
 ### Features
-
-* **composer:** refer an agent to another agent's conversation ([#101](https://github.com/Flitternie/agent-workspace/issues/101)) ([041e6f4](https://github.com/Flitternie/agent-workspace/commit/041e6f444702436fe54766135c5d6e2d30ab70ea))
-
+- **Refer an agent to another's work.** Drag an agent from the sidebar onto another agent's message box, or type `@` and its name, to point it at that agent's conversation; it reads the conversation itself. The mention shows as a chip with the agent's name, and clicking it opens that agent. ([#101](https://github.com/Flitternie/agent-workspace/pull/101))
 
 ### Bug Fixes
-
-* **agent-view:** keep following the end of the conversation while the agent works ([#100](https://github.com/Flitternie/agent-workspace/issues/100)) ([242b132](https://github.com/Flitternie/agent-workspace/commit/242b132e0601163bb4ff1a0d45c144990f14017a))
-* **agent-view:** list a written file once in its tool row ([#99](https://github.com/Flitternie/agent-workspace/issues/99)) ([7a68386](https://github.com/Flitternie/agent-workspace/commit/7a68386cd0c83ac11f499504c9a1acdce710e3f0))
+- **Follows the agent to the end.** While an agent works, its conversation stays at the latest output, including right after you send a message; it stays put only when you scroll up yourself. ([#100](https://github.com/Flitternie/agent-workspace/pull/100))
+- **One preview per file.** A file an agent wrote shows a single Preview link in its tool row instead of two. ([#99](https://github.com/Flitternie/agent-workspace/pull/99))
 
 ## [0.16.1](https://github.com/Flitternie/agent-workspace/compare/v0.16.0...v0.16.1) (2026-11-27)
 

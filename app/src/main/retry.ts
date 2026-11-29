@@ -56,5 +56,7 @@ const retryPrompt = (why: string) => `<agent-workspace-retry>${why} Continue fro
 export const RETRY_PROMPT = retryPrompt('Your previous turn stopped because the model was temporarily unavailable.');
 /** After the connection to the agent's host came back by itself. */
 export const RECONNECT_PROMPT = retryPrompt('Your previous turn stopped because the connection to this machine was lost.');
+/** An agent that kept working on its host while the app was closed, and stopped at a tool only the app provides. */
+export const AWAY_PROMPT = retryPrompt('Your previous turn stopped while the app was closed, at a call to tools the app provides; they are available again.');
 /** The Retry button, which any failed turn offers. */
 export const CONTINUE_PROMPT = retryPrompt('Your previous turn failed.');

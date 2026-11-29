@@ -1,3 +1,4 @@
+import type { RunHandle } from '../util/detached';
 import type {
   CodexRemoteControl,
   ForkPoint,
@@ -188,6 +189,11 @@ export interface ProviderSession {
    */
   askSide?(question: string, history: Array<{ question: string; response: string }>): Promise<string>;
   close(): Promise<void>;
+  /**
+   * The app quits while this session's CLI works on an SSH host: lets go of it without stopping it, and
+   * says which run it is (picked up when the app is back). Undefined when it cannot be left running.
+   */
+  leave?(): RunHandle | undefined;
 }
 
 export interface ForkSessionOpts {
