@@ -40,13 +40,14 @@ import type { LocalStt } from './stt/local';
 import { STT_MODEL, ROUTER_MODEL } from './openai';
 import type { HistoryImage, ProviderAdapter, ProviderEvent, ProviderSession } from './providers/types';
 import { AttachmentStore, MAX_IMAGES } from './attachments';
+import { planLimited } from './retry';
 import { CONTINUE_PROMPT, DEFAULT_RETRY, RECONNECT_PROMPT, RETRY_LABEL, RETRY_PROMPT, retryDelayMs, type RetryPolicy } from './retry';
 import { decideDeterministic, decideRoute, type RouteContext } from './router';
 import { aliasFor, JsonStore } from './store';
 import { ALIAS_PROBLEM_TEXT, aliasProblem, normalizeAlias } from '../shared/agent-name';
 import { cleanLabel, labelLang, labelPrompt, labelRequest, labelRetry, needsNewLabel, titleLabel } from './label';
 import { MAIN_AGENT_PROMPT, pickMainProvider, workspaceTools } from './main-agent';
-import { gitRoot, WorktreeService } from './worktree';
+import { gitRoot, repoOf, WorktreeService } from './worktree';
 import { GROUPING_PROMPT, GROUPING_UPDATE_NOTE, GROUPING_VERSION, mergeGrouping, parseGrouping, turnsDigest, turnsOf, type MapGrouping } from '../shared/session-map';
 import { localPath, readLocal, readRemote, workDirs, type PreviewWhere } from './preview';
 import { run } from './util/exec';
@@ -56,6 +57,11 @@ import { browsePath, matchFiles, mentionText, splitMentions, type FileMatch } fr
 import { agentRefName, findAgentIn } from '../shared/agent-ref';
 import { MemoryWriteback, notesFor, ownerOf, plan as planWriteback, renderNotes, type BackupEntry, type TargetKind, type TargetState, type WriteResult } from './memory-writeback';
 import { parseRemoteScan, remoteScanScript, scanLocal, SkillLibrary, type FoundSkill } from './skills';
+import { readResearch, sampleResearch, writeResearch, writeSampleNotes } from './research';
+import { ResearchFiles } from './research-files';
+import { aboutPrefix, leadBrief, researchBrief, researchTools, roleInstructions } from './research-tools';
+import { moveClaudeSession } from './research-move';
+import { aspectOf, childrenOf, formatValue, isResearchDir, nextResearchColor, parseResearchId, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, updateNode, type ResearchDoc, type ResearchNotes, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
 import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, unlockKeys, type SshHostEntry } from './util/ssh';
 import { settleStops } from './util/detached';
 
@@ -85,6 +91,10 @@ interface LiveSession {
   warm?: { status: AgentStatus };
   /** The "Resumed native session" note of a background connect, held back until the session is used. */
   resumeNote?: string;
+  /** Its place in a research when it connected (research:role); a new place means connecting again (roleInstructions). */
+  role?: string;
+  /** When it was last connected to or sent to (ms): a research agent idle for long is disconnected. */
+  lastUsed?: number;
 }
 
 /** A `!command` the user typed is stopped after this long. */
@@ -115,6 +125,10 @@ export interface WorkspaceOptions {
   hiddenSessionDirs?: string[];
   /** Automatic retries of turns that failed because the model was busy (tests use short waits). */
   retry?: Partial<RetryPolicy>;
+  /** A research's agent with nothing to do is disconnected after this long (it connects again when used). */
+  researchIdleMs?: number;
+  /** A permission request left to a research's lead goes to the user if not decided in this long. */
+  delegateMs?: number;
   /** Home folder whose native memory files this computer's scan reads (tests); default $HOME. */
   home?: string;
   /** Replaces the CLIs' one-shot answers for background jobs (tests). */
@@ -178,6 +192,33 @@ export class Workspace {
     // Relabelling waits for the CLIs to be detected (refreshCapabilities), so the user's own Claude Code
     // or Codex writes the labels rather than a fallback; tests hand in a model directly.
     if (opts.backgroundModel) setTimeout(() => this.relabelStale(), 0);
+    this.idleSweep = setInterval(() => void this.closeIdleResearchAgents(), Math.min(60_000, Math.max(20, (opts.researchIdleMs ?? 15 * 60_000) / 4)));
+    this.idleSweep.unref?.();
+  }
+
+  private idleSweep?: NodeJS.Timeout;
+
+  /**
+   * A research has many agents, most of them done most of the time: each kept connected holds a CLI process (and
+   * on a host an SSH session: sshd allows 10 per connection) and goes down with the connection. One with nothing to
+   * do for a while is disconnected quietly; it keeps its status, and the next message (or research message)
+   * connects it again with its conversation.
+   */
+  private async closeIdleResearchAgents(): Promise<void> {
+    const idleMs = this.opts.researchIdleMs ?? 15 * 60_000;
+    const cutoff = Date.now() - idleMs;
+    for (const [taskId, live] of [...this.live]) {
+      const t = this.findTask(taskId);
+      if (!t || t === this.store.data.mainAgent || live.turnActive || this.connecting.has(taskId) || this.hasOpenNative(taskId)) continue;
+      if (['running', 'starting'].includes(t.status) || t.retry) continue;
+      if (!(t.researchAgent || t.researchManager || this.researchPlace(t))) continue;
+      if (Date.parse(t.updatedAt) > cutoff || (live.lastUsed ?? 0) > cutoff) continue;
+      this.live.delete(taskId);
+      await live.session.close().catch(() => {});
+      if (t.status === 'idle') t.status = 'disconnected';
+      this.log('closed idle research agent', taskId);
+      this.changed();
+    }
   }
 
   /**
@@ -323,6 +364,15 @@ export class Workspace {
   /** Nothing is connected after a restart: be honest about it. */
   private recoverAfterRestart(): void {
     const d = this.store.data;
+    // A question the agent asked (natively) stays open: it is answered in a message now, which the resumed
+    // session reads with what it asked; the agent still waits on the user. (Approvals expire below.)
+    for (const a of d.attention)
+      if (a.state === 'open' && a.providerRequestId && a.kind === 'question') {
+        a.providerRequestId = undefined;
+        a.sessionLocalId = undefined;
+        a.questions = undefined;
+        a.options = undefined;
+      }
     for (const t of [...d.tasks, ...(d.mainAgent ? [d.mainAgent] : [])]) {
       this.handBackRetry(t);
       this.endSubtasks(t, 'The app restarted.');
@@ -351,7 +401,7 @@ export class Workspace {
     // A side question still unanswered when the app quit will not be answered now.
     for (const list of Object.values(d.btw ?? {}))
       for (const e of list) if (!e.answer && !e.error) e.error = 'The app quit before this was answered.';
-    // Native approvals/questions die with the provider process: never show them as still answerable.
+    // Native approvals die with the provider process: never shown as still answerable.
     for (const a of d.attention) {
       if (a.state === 'open' && a.providerRequestId) {
         a.state = 'expired';
@@ -485,6 +535,7 @@ export class Workspace {
     // Detach first so close-time events are dropped; restart recovery then marks state honestly.
     for (const r of this.retries.values()) clearTimeout(r.timer);
     this.retries.clear();
+    clearInterval(this.idleSweep);
     for (const r of this.reconnects.values()) clearTimeout(r.timer);
     this.reconnects.clear();
     const sessions = [...this.live.values()];
@@ -541,14 +592,616 @@ export class Workspace {
     this.changed();
   }
 
+  // ---------------------------------------------------------------- research (trees kept in a project's repos)
+  // A research is named by its id (shared/research.ts researchId): its project's for the one at the
+  // project's root, "<project>::<folder>" for one in a folder (a project holding several repositories).
+
+  /** The research files: .research/ on this Mac, or fetched from and written to the project's SSH host. */
+  private researchFiles = new ResearchFiles(
+    (id) => this.researchProject(id),
+    (projectId) => this.project(projectId),
+    () => {
+      this.researchIndex.clear();
+      this.researchIds.clear();
+      this.changed();
+    },
+    (...args) => this.log(...args),
+  );
+  /** Each research's summary (who is in it), read once and kept current on save. */
+  private researchIndex = new Map<string, ResearchSummary | null>();
+  /** Each project's researches, found once. */
+  private researchIds = new Map<string, string[]>();
+
+  /** The project a research id names, its root moved to the research's folder. */
+  private researchProject(id: string): Project {
+    const { projectId, dir } = parseResearchId(id);
+    const p = this.project(projectId);
+    if (!dir) return p;
+    if (!isResearchDir(dir)) throw new Error(`Not a folder a research can be in: ${dir}`);
+    return { ...p, projectId: id, rootPath: p.host ? `${p.rootPath.replace(/\/+$/, '')}/${dir}` : join(p.rootPath, dir) };
+  }
+
+  private summarize(id: string, doc: ResearchDoc | null): ResearchSummary | null {
+    if (!doc) return null;
+    const n = this.researchFiles.notes(id);
+    const notesAt = [n.summary?.updatedAt, n.ui?.updatedAt, n.memory?.updatedAt, ...Object.values(n.aspects).map((x) => x.updatedAt), ...Object.values(n.views ?? {}).map((x) => x.updatedAt)].filter((x): x is string => !!x).sort().at(-1);
+    const { projectId, dir } = parseResearchId(id);
+    return { id, projectId, ...(dir ? { dir } : {}), ...(doc.color != null ? { color: doc.color } : {}), title: doc.title, taskIds: taskIdsOf(doc), updatedAt: doc.updatedAt, notesAt };
+  }
+
+  private researchSummaries(): ResearchSummary[] {
+    const out: ResearchSummary[] = [];
+    for (const p of this.store.data.projects) {
+      let ids = this.researchIds.get(p.projectId);
+      if (!ids) {
+        ids = this.researchFiles.ids(p.projectId);
+        this.researchIds.set(p.projectId, ids);
+      }
+      for (const id of ids) {
+        if (!this.researchIndex.has(id)) this.researchIndex.set(id, this.summarize(id, this.researchFiles.doc(id)));
+        const r = this.researchIndex.get(id);
+        if (r) out.push(r);
+      }
+    }
+    return out;
+  }
+
+  private indexResearch(projectId: string, doc: ResearchDoc | null): void {
+    this.researchIndex.set(projectId, this.summarize(projectId, doc));
+    this.changed();
+  }
+
+  /** Resolves when the research can be read as it is (pending writes done; an SSH host's fetched). */
+  researchReady(projectId: string): Promise<void> {
+    return this.researchFiles.ready(projectId);
+  }
+
+  researchGet(projectId: string): ResearchDoc | null {
+    return this.researchFiles.doc(projectId);
+  }
+
+  /** For the page: once ready (an SSH host's research is fetched first). */
+  async researchLoad(projectId: string): Promise<ResearchDoc | null> {
+    await this.researchReady(projectId);
+    // Its agents' conversations noted where they are known here, and taken up again where they are not.
+    await this.researchSessions(projectId).catch((error) => this.log('research sessions', projectId, error));
+    const doc = this.researchGet(projectId);
+    this.researchIndex.set(projectId, this.summarize(projectId, doc));
+    return doc;
+  }
+
+  /** An agent's conversation as any app can find it, or none until it has one. */
+  private sessionRef(t: Task): ResearchSessionRef | undefined {
+    const id = this.currentSession(t)?.nativeSessionId;
+    return id ? { provider: t.provider, id, ...(t.host ? { host: t.host } : {}), cwd: t.cwd, name: t.name, title: t.title } : undefined;
+  }
+
+  private sessionsBusy = new Set<string>();
+
+  /**
+   * A research's agents and their conversations, kept together in its files so it can be opened in another app
+   * (another computer, a newer version): a node's agent known here gets its conversation noted (when it has none
+   * noted); one not known here is taken up again from its noted conversation (an agent here already on that
+   * conversation, or a new one continuing it), on this computer or on the project's host alike.
+   */
+  async researchSessions(id: string): Promise<void> {
+    if (this.sessionsBusy.has(id)) return;
+    this.sessionsBusy.add(id);
+    try {
+      let doc = this.researchGet(id);
+      if (!doc) return;
+      const { projectId } = parseResearchId(id);
+      const project = this.project(projectId);
+      const bySession = (ref: ResearchSessionRef) =>
+        this.store.data.tasks.find((t) => t.provider === ref.provider && (t.host ?? undefined) === (ref.host ?? undefined) && this.currentSession(t)?.nativeSessionId === ref.id);
+      const takeUp = (ref: ResearchSessionRef, manager: boolean): Task | undefined => {
+        // Only a conversation on the machine the project is on, with a CLI this app has.
+        if ((ref.host ?? undefined) !== (project.host ?? undefined) || !this.opts.adapters[ref.provider]) return undefined;
+        const found = bySession(ref);
+        if (found) return found;
+        const ids = this.newTaskIds();
+        const t = this.addTask(ids, {
+          projectId,
+          provider: ref.provider,
+          host: project.host,
+          cwd: ref.cwd,
+          name: ref.name?.trim() || ids.alias,
+          nameSource: ref.name ? 'user' : 'auto',
+          title: ref.title?.trim() || ids.alias,
+          status: 'disconnected',
+          summary: 'Taken up again from the research. Send a message to continue.',
+          session: { nativeSessionId: ref.id, integrationMode: 'resumed' },
+          keepsOriginalFolder: true,
+        });
+        t.researchAgent = true;
+        if (manager) t.researchManager = true;
+        return t;
+      };
+      // (Only an agent the research still names and this app does not know is taken up; one taken out stays out.)
+      const differs = (a: ResearchSessionRef | undefined, b: ResearchSessionRef) => a?.id !== b.id || a.provider !== b.provider || a.cwd !== b.cwd;
+      let next = doc;
+      const lead = doc.leadTaskId ? this.findTask(doc.leadTaskId) : undefined;
+      if (lead) {
+        const ref = this.sessionRef(lead);
+        if (ref && differs(doc.leadSession, ref)) next = { ...next, leadSession: ref };
+      } else if (doc.leadTaskId && doc.leadSession) {
+        const t = takeUp(doc.leadSession, true);
+        if (t) next = { ...next, leadTaskId: t.taskId };
+      }
+      for (const n of doc.nodes) {
+        if (!n.taskId) continue;
+        const t = this.findTask(n.taskId);
+        if (t) {
+          const ref = this.sessionRef(t);
+          if (ref && differs(n.session, ref)) next = updateNode(next, n.id, { session: ref });
+        } else if (n.session) {
+          const back = takeUp(n.session, n.type === 'aspect');
+          if (back) next = updateNode(next, n.id, { taskId: back.taskId });
+        }
+      }
+      if (next !== doc) {
+        doc = { ...next, updatedAt: new Date().toISOString() };
+        this.researchSave(id, doc);
+        this.changed();
+      }
+    } finally {
+      this.sessionsBusy.delete(id);
+    }
+  }
+
+  /** An agent of a research started a conversation (or a new one): noted in the research, where any app can find it. */
+  private noteSession(task: Task): void {
+    const place = this.researchPlace(task);
+    const ref = this.sessionRef(task);
+    if (!place || !ref) return;
+    const doc = this.researchGet(place.id);
+    if (!doc) return;
+    const same = (r?: ResearchSessionRef) => r?.id === ref.id && r.provider === ref.provider && r.cwd === ref.cwd;
+    if (place.role === 'lead') {
+      if (!same(doc.leadSession)) this.researchSave(place.id, { ...doc, leadSession: ref, updatedAt: new Date().toISOString() });
+      return;
+    }
+    const n = doc.nodes.find((x) => x.taskId === task.taskId);
+    if (n && !same(n.session)) this.researchSave(place.id, updateNode(doc, n.id, { session: ref }));
+  }
+
+  researchSave(projectId: string, doc: ResearchDoc, by?: string): ResearchDoc {
+    const before = this.researchFiles.doc(projectId);
+    this.researchFiles.saveDoc(projectId, doc);
+    this.indexResearch(projectId, doc);
+    if (before) this.reportUp(before, doc, by);
+    return doc;
+  }
+
+  /**
+   * What happens in one part of a research reaches the agent over it, by itself: an experiment's result goes
+   * to its aspect's agent; an aspect's changed takeaway goes to the lead. Never to the agent that made the change.
+   */
+  private reportUp(before: ResearchDoc, after: ResearchDoc, by?: string): void {
+    const zh = this.language() === 'zh';
+    const done = (s: string) => s === 'pass' || s === 'fail' || s === 'unclear' || s === 'error';
+    const tell = (taskId: string | undefined, text: string) => {
+      if (!taskId || taskId === by || !this.findTask(taskId)) return;
+      void this.send(taskId, text, 'text', { keepAsks: true }).catch(() => {});
+    };
+    const byAspect = new Map<string, string[]>();
+    for (const e of after.nodes.filter((n) => n.type === 'experiment' && done(n.status))) {
+      const was = before.nodes.find((n) => n.id === e.id);
+      if (was && done(was.status) && was.value === e.value && was.takeaway === e.takeaway) continue;
+      const method = after.nodes.find((n) => n.id === e.parent);
+      const aspect = after.nodes.find((n) => n.id === method?.parent);
+      if (!aspect || !method) continue;
+      const result = [e.status, e.value != null ? formatValue(aspect.metric, e.value) : '', e.takeaway ?? e.findings?.at(-1)?.text ?? ''].filter(Boolean).join(' · ');
+      byAspect.set(aspect.id, [...(byAspect.get(aspect.id) ?? []), `[${e.id}] ${method.title} / ${e.title}: ${result}`]);
+    }
+    for (const [aspectId, lines] of byAspect) {
+      const aspect = after.nodes.find((n) => n.id === aspectId)!;
+      // A method whose experiments all have their results now (some were still running before): time for the notes, unless the policy says not to.
+      const whole = after.policy?.autoNotes === false ? [] : after.nodes.filter((m) => m.type === 'method' && m.parent === aspectId).filter((m) => {
+        const now = childrenOf(after, m.id);
+        return now.length > 0 && now.every((e) => done(e.status)) && childrenOf(before, m.id).some((e) => e.status === 'running');
+      });
+      const notes = whole.map((m) => (zh ? `「${m.title}」这一批 ${childrenOf(after, m.id).length} 个实验都有结果了。可以用 research_notes 更新「${aspect.title}」的笔记。` : `All ${childrenOf(after, m.id).length} experiments of "${m.title}" have their results. You may want to update the notes for "${aspect.title}" (research_notes).`));
+      // To the aspect's agent; with none (the lead runs this aspect itself), to the lead.
+      const to = aspect.taskId && this.findTask(aspect.taskId) ? aspect.taskId : after.leadTaskId;
+      tell(to, [`${zh ? `「${aspect.title}」里有实验出结果了：` : `Results came in under "${aspect.title}":`}`, ...lines, zh ? '据此决定下一步（再试什么、是否已有结论），并保持这个方面和对应方法的一句话结论是最新的（research_update）。' : 'Decide what follows (what to try next, whether there is a conclusion yet), and keep this aspect’s and the method’s takeaways current (research_update).', ...notes].join('\n'));
+    }
+    for (const a of after.nodes.filter((n) => n.type === 'aspect' && n.takeaway)) {
+      if (before.nodes.find((n) => n.id === a.id)?.takeaway === a.takeaway) continue;
+      tell(after.leadTaskId, zh ? `「${a.title}」的结论更新了：${a.takeaway}` : `The takeaway of "${a.title}" changed: ${a.takeaway}`);
+    }
+  }
+
+  // Notes: .research/summary.md (the lead's) and notes/<aspect>.md (each aspect's agent's).
+  researchNotes(projectId: string): ResearchNotes {
+    return this.researchFiles.notes(projectId);
+  }
+
+  async researchLoadNotes(projectId: string): Promise<ResearchNotes> {
+    await this.researchReady(projectId);
+    return this.researchNotes(projectId);
+  }
+
+  /** When the summary was last asked for, per research (the research's policy says how often at most). */
+  private summaryAsked = new Map<string, number>();
+
+  researchWriteNote(projectId: string, scope: string, text: string): void {
+    this.researchFiles.saveNote(projectId, scope, text);
+    const doc = this.researchFiles.doc(projectId);
+    this.indexResearch(projectId, doc);
+    if (scope === 'summary' || scope === 'ui' || scope === 'memory' || scope.startsWith('view:') || !doc) return;
+    // An aspect's notes moved: the lead folds them into the summary, as often as the policy allows.
+    const every = (doc.policy?.summaryEvery ?? 30) * 60_000;
+    const lead = doc.leadTaskId ? this.findTask(doc.leadTaskId) : undefined;
+    const last = this.summaryAsked.get(projectId) ?? 0;
+    if (!every || !lead || Date.now() - last < every) return;
+    this.summaryAsked.set(projectId, Date.now());
+    const zh = this.language() === 'zh';
+    const aspect = doc.nodes.find((n) => n.id === scope)?.title ?? scope;
+    void this.send(lead.taskId, zh ? `「${aspect}」的笔记更新了。请用 research_overview 看各方面的笔记，再用 research_notes 把总结（scope "summary"）更新成现在的情况。` : `The notes for "${aspect}" changed. Read the aspects' notes (research_overview) and bring the summary up to date with research_notes (scope "summary").`, 'text', { keepAsks: true }).catch(() => {});
+  }
+
+  // ResearchHost: what the research tools need.
+  researchList(): Array<{ id: string; projectId: string; project: string; dir?: string; title: string; taskIds: string[] }> {
+    return this.researchSummaries().map((r) => ({ id: r.id, projectId: r.projectId, project: this.store.data.projects.find((p) => p.projectId === r.projectId)?.name ?? r.projectId, ...(r.dir ? { dir: r.dir } : {}), title: r.title, taskIds: r.taskIds }));
+  }
+
+  allProjects(): Array<{ projectId: string; name: string }> {
+    return this.store.data.projects.map((p) => ({ projectId: p.projectId, name: p.name }));
+  }
+
+  findTaskById(taskId: string): Task | undefined {
+    return this.findTask(taskId);
+  }
+
+  language(): 'en' | 'zh' {
+    return this.store.data.settings.language === 'zh' ? 'zh' : 'en';
+  }
+
+  /** The provider a research starts agents with: mock agents in the demo or a workspace with nothing else; else the first signed-in CLI. */
+  private async researchProvider(id?: string, nodeId?: string): Promise<AgentProvider> {
+    // Right after launch the CLIs may not be checked yet: checked now rather than refused.
+    if (!this.capabilities.length) await this.refreshCapabilities({ localOnly: true });
+    // The one chosen for its aspect, else for the research (the user's choice; whether it can start there is checked then).
+    const doc = id ? this.researchGet(id) : null;
+    const node = doc && nodeId ? doc.nodes.find((n) => n.id === nodeId) : undefined;
+    const aspect = node && doc ? (node.type === 'aspect' ? node : aspectOf(doc, node)) : undefined;
+    const wanted = aspect?.provider ?? doc?.policy?.provider;
+    if (wanted && this.opts.adapters[wanted]) return wanted;
+    const onlyMock = Object.keys(this.opts.adapters).every((k) => k === 'mock');
+    const order: AgentProvider[] = this.opts.demo || onlyMock ? ['mock', 'claude', 'codex'] : ['claude', 'codex'];
+    const p = order.find((x) => this.opts.adapters[x] && (x === 'mock' || this.capabilities.find((c) => c.provider === x)?.available));
+    if (!p) throw new Error('No signed-in Claude Code or Codex to start an agent.');
+    return p;
+  }
+
+  /** Whether an agent is one of a research's (its lead, an aspect's or an experiment's agent). */
+  private inAnyResearch(taskId: string): boolean {
+    return this.researchSummaries().some((r) => r.taskIds.includes(taskId));
+  }
+
+  /** An agent's place in a research: its lead, an aspect's agent, an experiment's, or none. */
+  private researchRole(id: string, taskId: string): 'lead' | 'aspect' | 'experiment' | 'none' {
+    const doc = this.researchGet(id);
+    if (!doc) return 'none';
+    if (doc.leadTaskId === taskId) return 'lead';
+    const n = doc.nodes.find((x) => x.taskId === taskId);
+    return n ? (n.type === 'aspect' ? 'aspect' : 'experiment') : 'none';
+  }
+
+  /** What a session is told of its place (a new one connects again): the research, the role, a lead's leave to edit. */
+  private placeKey(task: Task, place: { id: string; role: string }): string {
+    return `${place.id}:${place.role}${place.role === 'lead' && task.handsOn ? ':hands-on' : ''}`;
+  }
+
+  /** The code an agent's folder holds now: its commit, branch and whether it has uncommitted changes (here or on its host). */
+  async codeAt(taskId: string): Promise<{ commit?: string; branch?: string; dirty?: boolean; cwd: string; host?: string } | undefined> {
+    const t = this.findTask(taskId);
+    if (!t) return undefined;
+    const script = `cd ${shq(t.cwd)} 2>/dev/null || exit 3; git rev-parse --short HEAD 2>/dev/null || echo; git rev-parse --abbrev-ref HEAD 2>/dev/null || echo; git status --porcelain 2>/dev/null | head -n 1`;
+    const r = t.host ? await sshRun(t.host, `sh -c ${shq(script)}`, 20_000) : await run('sh', ['-c', script]);
+    const base = { cwd: t.cwd, ...(t.host ? { host: t.host } : {}) };
+    if (r.code !== 0) return base;
+    const [commit, branch, dirty] = r.stdout.split('\n');
+    return { ...base, ...(commit?.trim() ? { commit: commit.trim() } : {}), ...(branch?.trim() && branch.trim() !== 'HEAD' ? { branch: branch.trim() } : {}), ...(commit?.trim() ? { dirty: !!dirty?.trim() } : {}) };
+  }
+
+  /** A research's lead the user asked to do the work itself (or done with it): from its next message. */
+  researchHandsOn(taskId: string, on: boolean): string {
+    const t = this.task(taskId);
+    t.handsOn = on || undefined;
+    this.changed();
+    return on ? 'From your next message you can edit files. Turn it off when the work the user asked for is done.' : 'From your next message you edit no files again.';
+  }
+
+  /** The agent's place in its project's research, if it has one: which research, and as what. */
+  private researchPlace(task: Task): { id: string; role: 'lead' | 'aspect' | 'experiment' } | undefined {
+    for (const r of this.researchSummaries()) {
+      if (r.projectId !== task.projectId) continue;
+      const role = this.researchRole(r.id, task.taskId);
+      if (role !== 'none') return { id: r.id, role };
+    }
+    return undefined;
+  }
+
+  /** One agent of a research tells another something (research_tell): delivered as a message, marked with who sent it. */
+  async researchTell(fromTaskId: string | undefined, toTaskId: string, text: string): Promise<string> {
+    const to = this.findTask(toTaskId);
+    if (!to) throw new Error('That agent is gone.');
+    const from = fromTaskId ? this.findTask(fromTaskId)?.alias : undefined;
+    const zh = this.language() === 'zh';
+    const r = await this.send(to.taskId, `${from ? (zh ? `【来自 ${from}】` : `[From ${from}] `) : ''}${text}`, 'text', { keepAsks: true });
+    if (!r.ok) throw new Error(r.error ?? 'Not delivered.');
+    return r.queued ? `${to.alias} (its machine cannot be reached right now; the message goes out when it can)` : to.alias;
+  }
+
+  /** For a research kept in a folder of its project: which folder its agents work on. */
+  private researchWhere(id: string): string {
+    const { dir } = parseResearchId(id);
+    if (!dir) return '';
+    return this.language() === 'zh' ? `这个研究是关于项目里的 ${dir}/ 目录的，你就在这个目录里工作（项目根目录是上一级）。\n\n` : `This research is about the folder ${dir}/ of the project, and you work in it (the project's root is one level up).\n\n`;
+  }
+
+  /** Starts an agent for a node (an aspect's, or an experiment's in its own worktree), briefed, and links it. */
+  async researchStartAgent(projectId: string, nodeId: string, opts: { isolate: boolean; message?: string; provider?: AgentProvider }): Promise<Task> {
+    await this.researchReady(projectId);
+    const doc = this.researchGet(projectId);
+    const node = doc?.nodes.find((n) => n.id === nodeId);
+    if (!doc || !node) throw new Error('That node is not in the research.');
+    // The CLI asked for (a variant meant for one), else its aspect's or the research's.
+    const provider = opts.provider && this.opts.adapters[opts.provider] ? opts.provider : await this.researchProvider(projectId, nodeId);
+    const aspect = node.type === 'aspect' ? node : doc.nodes.find((n) => n.id === doc.nodes.find((m) => m.id === node.parent)?.parent);
+    const zh = this.language() === 'zh';
+    const task = await this.createTask({
+      projectId: parseResearchId(projectId).projectId,
+      provider,
+      title: node.type === 'aspect' ? (zh ? `${node.title}（研究）` : `${node.title} (research)`) : `${aspect?.title ?? ''} · ${node.title}`,
+      isolate: opts.isolate,
+      researchAgent: true,
+      ...(node.type === 'aspect' ? { researchManager: true } : {}),
+      ...(parseResearchId(projectId).dir ? { subdir: parseResearchId(projectId).dir } : {}),
+      ...(provider === 'mock' ? { mockScript: 'work' } : {}),
+    });
+    // Linked before its first message, so its session starts knowing its place (roleInstructions); on the freshest
+    // copy, as the tree may have changed while the agent was made.
+    const fresh = this.researchGet(projectId)!;
+    this.researchSave(projectId, updateNode(fresh, nodeId, { taskId: task.taskId, ...(node.status === 'idea' ? { status: 'running' as const } : {}) }));
+    const r = await this.send(task.taskId, `${this.researchWhere(projectId)}${researchBrief(doc, node, this.language(), opts.message, this.researchNotes(projectId))}`, 'initial');
+    if (!r.ok) throw new Error(r.error);
+    return task;
+  }
+
+  /** The research's lead: the agent the user lays the tree out with and talks to about all of it. Started by the first message to it. */
+  async researchStartLead(projectId: string, message: string): Promise<Task> {
+    await this.researchReady(projectId);
+    const doc = this.researchGet(projectId);
+    if (!doc) throw new Error('This project has no research.');
+    const zh = this.language() === 'zh';
+    const leadProvider = await this.researchProvider(projectId);
+    const task = await this.createTask({
+      projectId: parseResearchId(projectId).projectId,
+      provider: leadProvider,
+      title: zh ? `${doc.title}（研究负责人）` : `${doc.title} (research lead)`,
+      isolate: false,
+      researchManager: true,
+      ...(parseResearchId(projectId).dir ? { subdir: parseResearchId(projectId).dir } : {}),
+      ...(leadProvider === 'mock' ? { mockScript: 'work' } : {}),
+    });
+    // The lead before its first message: its session starts knowing it leads (roleInstructions).
+    this.researchSave(projectId, { ...this.researchGet(projectId)!, leadTaskId: task.taskId, updatedAt: new Date().toISOString() });
+    const r = await this.send(task.taskId, `${this.researchWhere(projectId)}${leadBrief(doc, this.language(), message, this.researchNotes(projectId))}`, 'initial');
+    if (!r.ok) throw new Error(r.error);
+    return task;
+  }
+
+  /**
+   * The box on the research page: to the agent of the nearest node over what is selected (an aspect
+   * with no agent yet: this message starts it), or to the research's lead (started by its first message).
+   */
+  async researchMessage(projectId: string, nodeIds: string[], text: string, images?: ImageRef[]): Promise<{ taskId: string; alias: string }> {
+    await this.researchReady(projectId);
+    const doc = this.researchGet(projectId);
+    if (!doc) throw new Error('This project has no research.');
+    const nodes = nodeIds.map((id) => doc.nodes.find((n) => n.id === id)).filter((n): n is NonNullable<typeof n> => !!n);
+    const route = routeFor(doc, nodes);
+    const lang = this.language();
+    const deliver = async (taskId: string, body: string) => {
+      const r = await this.send(taskId, body, 'text', { images });
+      if (!r.ok) throw new Error(r.error ?? 'Not delivered.');
+      return { taskId, alias: this.findTask(taskId)?.alias ?? '' };
+    };
+    if (route.kind === 'experiment') return deliver(route.node.taskId!, text);
+    const start = async (t: Task) => {
+      // Images come with a first message only through send: right after it starts.
+      if (images?.length) await this.send(t.taskId, '', 'text', { images });
+      return { taskId: t.taskId, alias: t.alias };
+    };
+    if (route.kind === 'aspect') {
+      const prefix = aboutPrefix(route.about, doc, lang, false);
+      const agent = route.aspect.taskId ? this.findTask(route.aspect.taskId) : undefined;
+      if (!agent) return start(await this.researchStartAgent(projectId, route.aspect.id, { isolate: false, message: `${prefix}${text}` }));
+      return deliver(agent.taskId, `${prefix}${text}`);
+    }
+    const prefix = aboutPrefix(route.about, doc, lang, false);
+    const lead = doc.leadTaskId ? this.findTask(doc.leadTaskId) : undefined;
+    if (!lead) return start(await this.researchStartLead(projectId, `${prefix}${text}`));
+    return deliver(lead.taskId, `${prefix}${text}`);
+  }
+
+  /** Ends a research: its agents are ordinary agents of the project again; its files stay, renamed (ResearchFiles.dissolve). */
+  async researchDissolve(id: string): Promise<{ kept: string }> {
+    await this.researchReady(id);
+    if (!this.researchGet(id)) throw new Error('No research.');
+    const kept = await this.researchFiles.dissolve(id);
+    this.researchIndex.delete(id);
+    this.researchIds.delete(parseResearchId(id).projectId);
+    this.changed();
+    return { kept };
+  }
+
+  /** The CLI a research's agents start on, or an aspect's (null: back to the research's, or the default). */
+  async researchSetProvider(id: string, nodeId: string | undefined, provider: AgentProvider | null): Promise<void> {
+    await this.researchReady(id);
+    const doc = this.researchGet(id);
+    if (!doc) throw new Error('No research.');
+    if (provider && !this.opts.adapters[provider]) throw new Error(`${providerName(provider)} is not available here.`);
+    if (nodeId) {
+      const n = doc.nodes.find((x) => x.id === nodeId && x.type === 'aspect');
+      if (!n) throw new Error('A CLI is chosen for the research or one of its aspects.');
+      this.researchSave(id, updateNode(doc, nodeId, { provider: provider ?? undefined }));
+    } else this.researchSave(id, { ...doc, policy: { ...doc.policy, provider: provider ?? undefined }, updatedAt: new Date().toISOString() });
+  }
+
+  /**
+   * A research's agent goes on in another CLI: a new agent there continues its conversation (the fork onto
+   * another CLI, in the same folder) and takes its place in the tree; the old one is set aside.
+   */
+  async researchSwitchAgent(id: string, taskId: string, provider: AgentProvider): Promise<Task> {
+    await this.researchReady(id);
+    const role = this.researchRole(id, taskId);
+    if (role === 'none') throw new Error('That agent is not in this research.');
+    const src = this.task(taskId);
+    if (src.provider === provider) return src;
+    if (src.host) this.requireOnHost(provider, src.host);
+    const t = await this.forkTask(taskId, { provider, isolate: false, name: src.name });
+    t.title = src.title;
+    t.researchAgent = true;
+    if (src.researchManager) t.researchManager = true;
+    // The folder (its worktree, if it had one) is the new agent's now.
+    t.worktree = src.worktree;
+    src.worktree = undefined;
+    const doc = this.researchGet(id)!;
+    const node = doc.nodes.find((n) => n.taskId === taskId);
+    this.researchSave(id, role === 'lead' ? { ...doc, leadTaskId: t.taskId, updatedAt: new Date().toISOString() } : updateNode(doc, node!.id, { taskId: t.taskId }));
+    await this.stop(taskId).catch(() => {});
+    src.setAside = true;
+    const zh = this.language() === 'zh';
+    this.appendSystem(taskId, zh ? `已换到 ${providerName(provider)}：由 ${t.alias} 接着做。` : `Moved to ${providerName(provider)}: ${t.alias} carries on.`);
+    this.changed();
+    return t;
+  }
+
+  /** A folder research's agents that still work at the project root (started before its agents ran in its folder). */
+  researchAgentsAtRoot(id: string): Task[] {
+    const { projectId, dir } = parseResearchId(id);
+    const doc = this.researchGet(id);
+    if (!dir || !doc) return [];
+    const root = this.project(projectId).rootPath.replace(/\/+$/, '');
+    return taskIdsOf(doc)
+      .map((t) => this.findTask(t))
+      .filter((t): t is Task => !!t && !t.worktree && t.cwd.replace(/\/+$/, '') === root);
+  }
+
+  /**
+   * Moves them into the research's folder with their conversations: a Claude session is copied to the folder's
+   * place, without the root's memory it was given (research-move.ts); a Codex thread just resumes there. One that is
+   * working, or that a question of its CLI waits on, is left for later.
+   */
+  async researchMoveAgents(id: string): Promise<{ moved: string[]; busy: string[] }> {
+    await this.researchReady(id);
+    const { projectId, dir } = parseResearchId(id);
+    if (!dir) throw new Error('This research is the whole project: its agents already work there.');
+    const project = this.project(projectId);
+    const root = project.rootPath.replace(/\/+$/, '');
+    const target = project.host ? `${root}/${dir}` : join(root, dir);
+    const moved: string[] = [];
+    const busy: string[] = [];
+    for (const task of this.researchAgentsAtRoot(id)) {
+      const live = this.live.get(task.taskId);
+      if (this.connecting.has(task.taskId) || live?.turnActive || ['running', 'starting'].includes(task.status) || this.hasOpenNative(task.taskId)) {
+        busy.push(task.alias);
+        continue;
+      }
+      const native = this.currentSession(task)?.nativeSessionId;
+      if (task.provider === 'claude' && native) await moveClaudeSession(task.host, native, task.cwd, target);
+      if (live) {
+        this.live.delete(task.taskId);
+        await live.session.close().catch(() => {});
+      }
+      task.cwd = target;
+      const s = this.currentSession(task);
+      if (s) s.cwd = target;
+      this.appendSystem(task.taskId, this.language() === 'zh' ? `已移到研究文件夹 ${target}，对话保留；项目根目录的记忆不再带上。` : `Moved into the research's folder ${target} with its conversation; the project root's memory no longer comes with it.`);
+      moved.push(task.alias);
+      if (live) this.warm(task.taskId);
+    }
+    this.changed();
+    return { moved, busy };
+  }
+
+  /** The conversations as the lead is asked to bring them in: read each, lay out a few broad aspects, attach. */
+  private bringIn(tasks: Task[]): string {
+    const names = tasks.map((t) => `${t.alias}${t.title ? ` (${t.title})` : ''}`).join(', ');
+    return this.language() === 'zh'
+      ? `请把这些已有的对话整理进这个研究：${names}。先用 research_read 读每个对话，按内容定出少数几个大的方面和各自的方法（同类的放在一起；为某个方法做的前期验证放在该方法下面），把得到的数字和结论记到实验上（research_record，含一句话结论），再用 research_attach 把每个对话挂到它对应的节点。最后写一份总结（research_notes，scope "summary"），并用一两句话告诉我整理成了什么样。`
+      : `Bring these existing conversations into this research: ${names}. Read each with research_read; lay out a few broad aspects and their methods from what they did (things of one kind together; an early check for a method goes under that method); record the numbers and conclusions on experiments (research_record, with a one-line takeaway); attach each conversation to its node with research_attach. Then write the summary (research_notes, scope "summary") and tell me in a line or two what it came to.`;
+  }
+
+  /** A research made from conversations the user picked: created, then its lead reads them and builds the tree. */
+  async researchFromTasks(projectId: string, taskIds: string[], title?: string, dir?: string): Promise<{ researchId: string }> {
+    const tasks = taskIds.map((id) => this.findTask(id)).filter((t): t is Task => !!t);
+    if (!tasks.length) throw new Error('Pick at least one conversation.');
+    if (tasks.some((t) => t.projectId !== projectId)) throw new Error('A research holds conversations of one project.');
+    const name = title?.trim() || tasks[0].title || tasks[0].alias;
+    await this.researchCreate(projectId, name, '', false, dir);
+    const d = dir?.trim().replace(/^\.\/+|\/+$/g, '');
+    const id = researchId(projectId, d || undefined);
+    await this.researchStartLead(id, this.bringIn(tasks));
+    return { researchId: id };
+  }
+
+  /** More conversations into a research that exists: its lead is asked (and started if it has none yet). */
+  async researchAddTasks(id: string, taskIds: string[]): Promise<void> {
+    await this.researchReady(id);
+    const doc = this.researchGet(id);
+    if (!doc) throw new Error('No research.');
+    const taken = new Set(taskIdsOf(doc));
+    const tasks = taskIds.map((t) => this.findTask(t)).filter((t): t is Task => !!t && !taken.has(t.taskId) && t.projectId === parseResearchId(id).projectId);
+    if (!tasks.length) throw new Error('Those conversations are already in it, or belong to another project.');
+    const lead = doc.leadTaskId ? this.findTask(doc.leadTaskId) : undefined;
+    if (!lead) await this.researchStartLead(id, this.bringIn(tasks));
+    else {
+      const r = await this.send(lead.taskId, this.bringIn(tasks), 'text');
+      if (!r.ok) throw new Error(r.error ?? 'Not delivered.');
+    }
+  }
+
+  /** The page puts a template in place as a node's view (to be edited from there, by an agent or by hand). */
+  async researchSetView(id: string, key: string, text: string): Promise<void> {
+    await this.researchReady(id);
+    const doc = this.researchGet(id);
+    if (!doc) throw new Error('No research.');
+    if (key !== 'goal' && !doc.nodes.some((n) => n.id === key)) throw new Error('That node is not in the research.');
+    this.researchWriteNote(id, `view:${key}`, text);
+  }
+
+  /** A research at the project's root, or in one of its folders (`dir`, relative). */
+  async researchCreate(projectId: string, title: string, goal: string, sample: boolean, dir?: string): Promise<ResearchDoc> {
+    const d = dir?.trim().replace(/^\.\/+|\/+$/g, '');
+    if (d && !isResearchDir(d)) throw new Error(`Not a folder in the project: ${dir}`);
+    const id = researchId(projectId, d || undefined);
+    const used = this.researchSummaries().map((r) => (r.color != null ? r.color : RESEARCH_COLORS.indexOf(researchColor(r) as (typeof RESEARCH_COLORS)[number])));
+    const created = await this.researchFiles.create(id, title, goal, sample, this.language());
+    const doc = { ...created, color: nextResearchColor(used) };
+    this.researchFiles.saveDoc(id, doc);
+    this.researchIds.delete(projectId);
+    this.indexResearch(id, doc);
+    return doc;
+  }
+
   snapshot(): WorkspaceSnapshot {
     this.stampStatus();
     const d = this.store.data;
     return {
+      research: this.researchSummaries().map((r) => {
+        const atRoot = this.researchAgentsAtRoot(r.id).length;
+        return atRoot ? { ...r, atRoot } : r;
+      }),
       projects: d.projects,
       tasks: d.tasks,
       sessions: d.sessions,
-      attention: d.attention,
+      // A research agent's request its lead is deciding is the lead's for now, not the user's.
+      attention: d.attention.filter((a) => !(a.state === 'open' && a.delegatedTo)),
       memory: d.memory,
       memorySync: { running: this.memSync.running, last: d.memorySync },
       memoryShare: Object.fromEntries(Object.entries(d.settings.memoryLinks ?? {}).map(([h, l]) => [h, { ...l, ...this.shareResults.get(h), paused: this.writeback.targets(h).filter((t) => t.paused).map((t) => ({ kind: t.kind, why: t.paused! })) }])),
@@ -747,6 +1400,12 @@ export class Workspace {
     instruction?: string;
     isolate: boolean;
     mockScript?: string;
+    /** A research's lead or an aspect's agent (Task.researchManager). */
+    researchManager?: boolean;
+    /** A folder of the project to work in (a research kept in a folder: its agents work there, with their own CLI memory). */
+    subdir?: string;
+    /** Started by a research (Task.researchAgent). */
+    researchAgent?: boolean;
     /** Images that go with the first instruction (the main agent passing on the user's). */
     images?: ImageRef[];
   }): Promise<Task> {
@@ -755,17 +1414,24 @@ export class Workspace {
     if (project.host) this.requireOnHost(args.provider, project.host);
     const ids = this.newTaskIds();
     const { taskId } = ids;
-    let cwd = project.rootPath;
+    if (args.subdir && !isResearchDir(args.subdir)) throw new Error(`Not a folder of the project: ${args.subdir}`);
+    const at = (base: string, sub?: string) => (!sub ? base : project.host ? `${base.replace(/\/+$/, '')}/${sub}` : join(base, sub));
+    // Where it works: the project's folder, or one of its folders (a research's); isolated, a worktree of the
+    // repository that folder is in (the project's own, or one inside it), here or on the project's host.
+    const target = at(project.rootPath, args.subdir);
+    let cwd = target;
     let worktree: Task['worktree'];
     let sharedCwdWarning: string | undefined;
-    if (args.isolate && project.isGitRepo && project.host) {
-      sharedCwdWarning = `Worktrees are not created on SSH hosts yet; this task edits ${cwd} on ${project.host} directly.`;
-    } else if (args.isolate && project.isGitRepo) {
+    if (args.isolate) {
+      const slug = `${slugify(args.name || args.title || args.instruction?.slice(0, 60) || 'agent')}-${taskId.slice(2)}`;
       try {
-        worktree = await this.worktrees.create(project.rootPath, project.projectId, `${slugify(args.name || args.title || args.instruction?.slice(0, 60) || 'agent')}-${taskId.slice(2)}`);
-        cwd = worktree.path;
+        const repo = await repoOf(project.host, target);
+        if (repo) {
+          worktree = project.host ? await this.worktrees.createRemote(project.host, repo.root, slug) : await this.worktrees.create(repo.root, project.projectId, slug);
+          cwd = at(worktree.path, repo.prefix || undefined);
+        }
       } catch (error) {
-        sharedCwdWarning = `Worktree not created (${(error as Error).message}); this task edits ${cwd} directly.`;
+        sharedCwdWarning = `Worktree not created (${(error as Error).message}); this task edits ${cwd}${project.host ? ` on ${project.host}` : ''} directly.`;
       }
     }
     const title = (args.title ?? '').trim() || (args.instruction ?? '').trim().slice(0, 80);
@@ -784,6 +1450,8 @@ export class Workspace {
       label: !args.name?.trim() && title ? { title: args.title ?? '', instruction: args.instruction } : undefined,
       mockScript: args.mockScript,
     });
+    if (args.researchManager) task.researchManager = true;
+    if (args.researchAgent || args.researchManager) task.researchAgent = true;
     this.changed();
     if (args.instruction?.trim()) {
       const r = await this.send(taskId, args.instruction, 'initial', { images: args.images });
@@ -1219,6 +1887,17 @@ export class Workspace {
 
     const isMain = task === this.store.data.mainAgent;
     const skills = isMain ? undefined : await this.skillsFor(task);
+    // Its project's researches are known before it starts (a host's are listed first), so it gets their tools.
+    if (!isMain) await this.researchFiles.listed(task.projectId).catch(() => {});
+    const inResearch = !isMain && this.researchSummaries().some((r) => r.projectId === task.projectId);
+    // A research's lead and aspect agents hand work out through the research (research_try: agents the page shows
+    // and the user can talk to), so they go without the CLI's own hidden sub-agents.
+    // (Known from how it was started, or, for a conversation attached later, from its place in the tree.)
+    const manages = inResearch && (!!task.researchManager || this.researchSummaries().some((r) => r.projectId === task.projectId && ['lead', 'aspect'].includes(this.researchRole(r.id, task.taskId))));
+    // Its place in a research and how it works there, with every connect (an attached conversation never had a brief).
+    const place = isMain ? undefined : this.researchPlace(task);
+    const doc = place ? this.researchGet(place.id) : null;
+    const roleText = place && doc ? roleInstructions(doc, place.role, task.taskId, this.language(), this.researchNotes(place.id)) : undefined;
     const history: TranscriptItem[] = [];
     let replaying = true;
     const session = adapter.createSession(
@@ -1228,11 +1907,22 @@ export class Workspace {
         title: task.title,
         resumeNativeSessionId: resumeId,
         // The main agent gets its role and the workspace tools; it never edits code itself.
-        developerInstructions: isMain ? [MAIN_AGENT_PROMPT, instructionsFor(task, injected)].filter(Boolean).join('\n\n') : instructionsFor(task, injected),
+        developerInstructions: isMain ? [MAIN_AGENT_PROMPT, instructionsFor(task, injected)].filter(Boolean).join('\n\n') : [roleText, instructionsFor(task, injected)].filter(Boolean).join('\n\n') || undefined,
         mockScript: task.mockScript,
         model: task.model,
         permissionMode: isMain ? 'ask' : this.permissionModeOf(task),
-        tools: isMain ? workspaceTools(this) : undefined,
+        tools: isMain ? [...workspaceTools(this), ...researchTools(this, { kind: 'main' })] : undefined,
+        // In a project with a research, any agent may read the tree; what it may change is decided per call (its place in it).
+        extraTools: inResearch ? researchTools(this, { kind: 'agent', taskId: task.taskId }) : undefined,
+        ...(manages ? { disallowedTools: ['Agent', 'Task'] } : {}),
+        // A research's lead plans and hands work out; it edits files only when the user asked it to (research_hands_on).
+        ...(place?.role === 'lead' && !task.handsOn ? { noEdits: true } : {}),
+        // The tree, notes and views are changed through the research tools, never by editing the files; and a
+        // research's agents never write the CLI's own memory (kept by folder, read by every session there):
+        // what holds for the research goes in its memory (research_memory).
+        // Folders its research works in besides its own (scratch space on another disk).
+        ...(place && doc?.policy?.extraDirs?.length ? { additionalDirectories: doc.policy.extraDirs } : {}),
+        ...(inResearch ? { denyEdit: ['**/.research/**', ...(task.researchAgent || manages || this.inAnyResearch(task.taskId) ? ['~/.claude/projects/**/memory/**', '~/.claude/**/CLAUDE.md', '~/.codex/**', '~/.gemini/**', '~/.config/opencode/**'] : [])] } : {}),
         skills,
         // As the interactive CLI has them (each use still asks first). The browser is the user's own
         // Chrome, on this Mac; the main agent only coordinates.
@@ -1256,7 +1946,7 @@ export class Workspace {
         this.handleEvent(taskId, record.localId, event);
       },
     );
-    const live: LiveSession = { localId: record.localId, session, turnActive: false, ...(before ? { warm: { status: before.status } } : {}) };
+    const live: LiveSession = { localId: record.localId, session, turnActive: false, lastUsed: Date.now(), ...(before ? { warm: { status: before.status } } : {}), ...(place ? { role: this.placeKey(task, place) } : {}) };
     this.live.set(taskId, live);
     try {
       await session.start();
@@ -1280,7 +1970,7 @@ export class Workspace {
       }
       task.status = 'failed';
       task.summary = `Could not ${resumeId ? 'resume' : 'start'} the ${providerName(task.provider)} session: ${clip(message, 140)}`;
-      this.addAttention({ taskId, kind: 'error', headline: task.summary, details: message });
+      if (!this.trouble(task, 'failed', message)) this.addAttention({ taskId, kind: 'error', headline: task.summary, details: message });
       this.changed();
       throw error;
     } finally {
@@ -1589,6 +2279,51 @@ export class Workspace {
     return { dir: resolved.trim() || dir, names: rest.map((l) => l.replace(/\/$/, '')).filter(Boolean) };
   }
 
+  /**
+   * A project's folders a research can be kept in (one level down): which are repositories, which have one
+   * already. For choosing where a new research goes; one round trip on a host.
+   */
+  async researchFolders(projectId: string): Promise<Array<{ name: string; git: boolean; research: boolean }>> {
+    const p = this.project(projectId);
+    if (!p.host) {
+      const own = existsSync(join(p.rootPath, '.research', 'research.json')) ? [{ name: '', git: existsSync(join(p.rootPath, '.git')), research: true }] : [];
+      try {
+        return own.concat(readdirSync(p.rootPath, { withFileTypes: true })
+          .filter((e) => !e.name.startsWith('.') && isResearchDir(e.name) && (e.isDirectory() || (e.isSymbolicLink() && (() => { try { return statSync(join(p.rootPath, e.name)).isDirectory(); } catch { return false; } })())))
+          .map((e) => ({ name: e.name, git: existsSync(join(p.rootPath, e.name, '.git')), research: existsSync(join(p.rootPath, e.name, '.research', 'research.json')) }))
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .slice(0, 500));
+      } catch {
+        return own;
+      }
+    }
+    this.requireHost(p.host);
+    const script = `cd ${shq(p.rootPath)} 2>/dev/null || exit 0; [ -f .research/research.json ] && { g=0; [ -e .git ] && g=1; printf '%s\\t1\\t.\\n' "$g"; }; for d in */; do d="\${d%/}"; [ -d "$d" ] || continue; g=0; r=0; [ -e "$d/.git" ] && g=1; [ -f "$d/.research/research.json" ] && r=1; printf '%s\\t%s\\t%s\\n' "$g" "$r" "$d"; done | head -500`;
+    const r = await sshRun(p.host, `sh -c ${shq(script)}`, 20_000);
+    if (r.code !== 0) throw new Error(sshError(p.host, r.stderr));
+    return r.stdout
+      .split('\n')
+      .map((l) => l.split('\t'))
+      .filter((x) => x.length === 3 && (x[2] === '.' || isResearchDir(x[2])))
+      .map(([g, rs, name]) => ({ name: name === '.' ? '' : name, git: g === '1', research: rs === '1' }));
+  }
+
+  /**
+   * A research already in a project's files (made elsewhere: another computer, another app, an earlier version):
+   * the project looked at again, the research opened, its agents taken up again from its files.
+   */
+  async researchImport(projectId: string, dir?: string): Promise<{ researchId: string }> {
+    const d = dir?.trim().replace(/^\.\/+|\/+$/g, '') || undefined;
+    if (d && !isResearchDir(d)) throw new Error(`Not a folder a research can be in: ${d}`);
+    this.researchFiles.forget(projectId);
+    await this.researchFiles.listed(projectId);
+    const id = researchId(projectId, d);
+    if (!this.researchFiles.ids(projectId).includes(id)) throw new Error(d ? `${d} has no research.` : 'The project’s folder has no research.');
+    await this.researchLoad(id);
+    this.changed();
+    return { researchId: id };
+  }
+
   async discoverHostSessions(host: string): Promise<NativeSessionInfo[]> {
     this.requireHost(host);
     // Tests: the fixture's sessions on this host (see discoverAllSessions).
@@ -1683,7 +2418,8 @@ export class Workspace {
     if (!adapter?.forkPoints || !(elsewhere ? adapter.readHistory : adapter.forkSession))
       throw new Error(`${providerName(task.provider)} conversations cannot be forked${elsewhere ? ' onto another CLI' : ''} yet.`);
     if (elsewhere && !this.opts.adapters[onto]) throw new Error(`${providerName(onto)} is not available here.`);
-    if (task.host) throw new Error('Conversations on SSH hosts cannot be forked yet.');
+    // Onto another CLI the conversation is read and passed on as text, which works on a host too.
+    if (task.host && !elsewhere) throw new Error('Conversations on SSH hosts can be forked onto another CLI only.');
     const nativeSessionId = this.currentSession(task)?.nativeSessionId;
     if (!nativeSessionId) throw new Error(`${task.alias} has no saved conversation to fork yet.`);
     return { task, adapter: adapter as Required<Pick<typeof adapter, 'forkPoints'>> & typeof adapter, nativeSessionId };
@@ -1717,8 +2453,8 @@ export class Workspace {
     const lines = items.flatMap((i): SaidLine[] => {
       if (i.role === 'user' || i.role === 'assistant') return i.text.trim() ? [{ role: i.role, text: i.text }] : [];
       if (i.role === 'tool') {
-        const title = i.tool?.title || i.toolLabel || i.text.split('\n')[0];
-        return title?.trim() ? [{ role: 'tool', text: title }] : [];
+        const text = carriedTool(i);
+        return text ? [{ role: 'tool', text }] : [];
       }
       return [];
     });
@@ -1728,6 +2464,8 @@ export class Workspace {
 
   /** Where the task's conversation can be forked: before each of the user's earlier prompts, oldest first. */
   async forkPoints(taskId: string): Promise<ForkPoint[]> {
+    // On a host a conversation is carried over as it is now (onto another CLI): no earlier points.
+    if (this.task(taskId).host) return [];
     const { task, adapter, nativeSessionId } = this.forkSource(taskId);
     return adapter.forkPoints(nativeSessionId, task.cwd);
   }
@@ -1745,6 +2483,7 @@ export class Workspace {
     const { task: src, adapter, nativeSessionId } = this.forkSource(taskId, opts.provider);
     // Onto another CLI: a new agent there, given the conversation as text with its first message.
     const onto = opts.provider && opts.provider !== src.provider ? opts.provider : undefined;
+    if (src.host && onto) this.requireOnHost(onto, src.host);
     // Mid-turn, the saved conversation can end on a tool call with no result yet.
     if (this.live.get(src.taskId)?.turnActive || ['running', 'starting'].includes(src.status))
       throw new Error(`${src.alias} is still working. Fork it once this turn ends.`);
@@ -1752,14 +2491,16 @@ export class Workspace {
     const title = clip(`${src.title} (fork)`, 120);
     let cwd = src.cwd;
     let worktree: Task['worktree'];
-    if (opts.isolate && project.isGitRepo) {
-      const head = await run('git', ['-C', src.cwd, 'rev-parse', '--verify', 'HEAD']);
-      if (head.code !== 0) throw new Error(`Could not read ${src.alias}'s last commit: ${head.stderr.trim()}`);
-      const id = randomUUID().slice(0, 8);
-      worktree = await this.worktrees.create(project.rootPath, project.projectId, `${slugify(`${src.name} fork`)}-${id}`, head.stdout.trim());
+    // Its own worktree of the repository the original works in (the project's, or one inside it; here or on its host).
+    const repo = opts.isolate ? await repoOf(src.host, src.cwd) : null;
+    if (repo) {
+      const head = await this.worktrees.headOf(src.host, src.cwd).catch((e: Error) => {
+        throw new Error(`${src.alias}: ${e.message}`);
+      });
+      const slug = `${slugify(`${src.name} fork`)}-${randomUUID().slice(0, 8)}`;
+      worktree = src.host ? await this.worktrees.createRemote(src.host, repo.root, slug, head) : await this.worktrees.create(repo.root, project.projectId, slug, head);
       // The same subfolder as the original (an imported session can work in one), so its paths still hold.
-      const prefix = (await run('git', ['-C', src.cwd, 'rev-parse', '--show-prefix'])).stdout.trim().replace(/\/+$/, '');
-      cwd = prefix ? join(worktree.path, prefix) : worktree.path;
+      cwd = repo.prefix ? (src.host ? `${worktree.path}/${repo.prefix}` : join(worktree.path, repo.prefix)) : worktree.path;
     }
     let forkId = '';
     let carried: { items: TranscriptItem[]; lines: SaidLine[] } | undefined;
@@ -1772,7 +2513,7 @@ export class Workspace {
     }
     // After the fork exists, so a failed fork still leaves a clean worktree to remove. Its conversation
     // remembers the original's edits, so its files must have them too.
-    const copied = worktree ? await this.worktrees.copyChanges(src.cwd, worktree.path) : undefined;
+    const copied = worktree ? (src.host ? await this.worktrees.copyChangesRemote(src.host, src.cwd, worktree.path) : await this.worktrees.copyChanges(src.cwd, worktree.path)) : undefined;
     const ids = this.newTaskIds();
     const { taskId: newId, alias } = ids;
     const point = opts.upToMessageId ? 'from an earlier point' : 'as it is now';
@@ -1909,7 +2650,8 @@ export class Workspace {
   }
 
   /** Delivers text to exactly this task's native session. Never re-routed. */
-  async send(taskId: string, text: string, via: TranscriptItem['via'], opts: { interrupt?: boolean; images?: ImageRef[]; openRequest?: string } = {}): Promise<DispatchResult> {
+  /** `keepAsks`: not the user's reply (a research's own message between its agents): what the agent asked the user stays open. */
+  async send(taskId: string, text: string, via: TranscriptItem['via'], opts: { interrupt?: boolean; images?: ImageRef[]; openRequest?: string; keepAsks?: boolean } = {}): Promise<DispatchResult> {
     const task = this.task(taskId);
     const images = opts.images?.length ? opts.images.slice(0, MAX_IMAGES) : undefined;
     const missing = images?.find((r) => !this.attachments.has(r.id));
@@ -1925,7 +2667,18 @@ export class Workspace {
     // A new message carries on from a failed turn by itself; no retry on top of it.
     this.cancelRetry(taskId);
     try {
+      // Its place in a research changed since it connected (an earlier conversation attached, a lead let edit files):
+      // it connects again to be told it.
+      const was = this.live.get(taskId);
+      if (was && !was.turnActive && !this.hasOpenNative(taskId) && task !== this.store.data.mainAgent) {
+        const place = this.researchPlace(task);
+        if ((place ? this.placeKey(task, place) : undefined) !== was.role) {
+          this.live.delete(taskId);
+          await was.session.close().catch(() => {});
+        }
+      }
       const live = await this.connect(taskId);
+      live.lastUsed = Date.now();
       const busy = live.turnActive;
       // Memory saved, changed or removed since the session was given its notes reaches it with this message.
       const given = this.memoryGiven(task);
@@ -1964,8 +2717,10 @@ export class Workspace {
       // A delivered reply answers this task's heuristic asks (not native approvals, which need their own decision),
       // and takes the place of retrying a failed turn.
       for (const a of this.store.data.attention)
-        if (a.taskId === taskId && a.state === 'open' && !a.providerRequestId && (a.kind !== 'error' || a.retryable))
+        if (!opts.keepAsks && a.taskId === taskId && a.state === 'open' && !a.providerRequestId && !a.members && (a.kind !== 'error' || a.retryable))
           this.closeAttention(a, 'resolved', `Replied: ${clip(about, 80)}`);
+      // Going again: no longer among its group's troubles.
+      this.untrouble(taskId);
       live.turnActive = true;
       if (!this.hasOpenNative(taskId)) task.status = 'running';
       // Steering adds to the work in progress; the summary keeps describing it.
@@ -1984,6 +2739,14 @@ export class Workspace {
       return { ok: true, taskId, delivery };
     } catch (error) {
       const message = (error as Error).message;
+      // A research's own message (a result reported up, research_tell) to an agent whose host cannot be reached:
+      // it waits, and goes out when the host answers.
+      if (opts.keepAsks && this.connectionLost(task, message)) {
+        this.queued.set(taskId, [...(this.queued.get(taskId) ?? []), text]);
+        if (!this.live.has(taskId)) this.scheduleReconnect(task, false);
+        this.changed();
+        return { ok: true, taskId, queued: true };
+      }
       this.appendSystem(taskId, `Message not delivered: ${message}`);
       this.changed();
       return { ok: false, taskId, error: message };
@@ -2296,6 +3059,8 @@ export class Workspace {
           rec.nativeSessionId = event.nativeSessionId;
           rec.integrationMode = event.resumed ? 'resumed' : 'managed';
         }
+        // A research's agent: its conversation noted in the research's files.
+        if (task.researchAgent || task.researchManager || this.inAnyResearch(taskId)) this.noteSession(task);
         break;
       }
       case 'transcriptItem': {
@@ -2461,17 +3226,38 @@ export class Workspace {
       }
       case 'sessionFailed':
       case 'sessionDisconnected': {
+        const reason = event.type === 'sessionFailed' ? event.error : event.reason;
+        // Waiting on the user's answer to its question is not working: the question stays, answered in a message
+        // the resumed session reads (as after a restart).
+        const natives = this.store.data.attention.filter((a) => a.taskId === taskId && a.state === 'open' && a.providerRequestId);
+        const asking = task.status === 'waiting_for_user' && natives.length > 0 && natives.every((a) => a.kind === 'question');
+        if (asking)
+          for (const a of natives) {
+            a.providerRequestId = undefined;
+            a.sessionLocalId = undefined;
+            a.questions = undefined;
+            a.options = undefined;
+          }
+        const working = !asking && (live.turnActive || ['running', 'starting'].includes(task.status) || !!task.retry);
         this.endSubtasks(task, 'The agent disconnected.');
         this.live.delete(taskId);
-        const reason = event.type === 'sessionFailed' ? event.error : event.reason;
-        if (event.type === 'sessionFailed' && this.connectionLost(task, reason)) {
+        if (this.connectionLost(task, reason)) {
           // The connection to its host went (not the agent): reconnected by itself, and a turn it was in
           // carries on then. No error to dismiss meanwhile.
-          const working = live.turnActive || task.retry?.by === 'app';
+          const carry = !asking && (live.turnActive || task.retry?.by === 'app');
           this.cancelRetry(taskId);
           task.lastError = reason;
           this.expireNative(taskId, sessionLocalId, `Provider session ended: ${reason}`);
-          this.scheduleReconnect(task, working);
+          this.scheduleReconnect(task, carry);
+          if (asking) task.status = 'waiting_for_user';
+          break;
+        }
+        // Its session ended while it had nothing to do: nothing for the user to handle; the next message connects it again.
+        if (!working && !this.hasOpenNative(taskId)) {
+          this.cancelRetry(taskId);
+          task.lastError = reason;
+          if (task.status === 'idle') task.status = 'disconnected';
+          this.log('idle session ended', taskId, reason);
           break;
         }
         this.handBackRetry(task);
@@ -2479,7 +3265,7 @@ export class Workspace {
         task.lastError = reason;
         task.summary = `${event.type === 'sessionFailed' ? 'Session failed' : 'Disconnected'}: ${clip(reason, 140)}`;
         this.expireNative(taskId, sessionLocalId, `Provider session ended: ${reason}`);
-        if (event.type === 'sessionFailed') this.addAttention({ taskId, kind: 'error', headline: task.summary, details: reason });
+        if (event.type === 'sessionFailed' && !this.trouble(task, 'failed', reason)) this.addAttention({ taskId, kind: 'error', headline: task.summary, details: reason });
         break;
       }
     }
@@ -2574,6 +3360,10 @@ export class Workspace {
           r.tasks.delete(taskId);
           this.resolveConnectionErrors(taskId);
           this.appendSystem(taskId, `Reconnected to ${host}.`);
+          // Research messages that waited for it go out now.
+          const waiting = this.queued.get(taskId);
+          this.queued.delete(taskId);
+          for (const text of waiting ?? []) await this.send(taskId, text, 'text', { keepAsks: true }).catch(() => {});
           if (working) {
             // Carries on with the turn the connection cut short.
             this.claim(taskId, live);
@@ -2690,15 +3480,184 @@ export class Workspace {
     task.summary = attempts > 1 ? `Turn failed after ${attempts} attempts: ${why}` : `Turn failed: ${why}`;
     // The full message only when the headline had to shorten it.
     this.addAttention({ taskId: task.taskId, kind: 'error', headline: task.summary, details: error && why !== error.replace(/\s+/g, ' ').trim() ? error : '', retryable: true, transient });
+    // A research agent stopped by its plan's limit: its lead hears of it, to move it to another CLI, wait, or ask.
+    if (planLimited(error)) this.tellLeadOfLimit(task, why);
+  }
+
+  private tellLeadOfLimit(task: Task, why: string): void {
+    const place = this.researchPlace(task);
+    if (!place || place.role === 'lead') return;
+    const lead = this.researchGet(place.id)?.leadTaskId;
+    if (!lead || !this.findTask(lead)) return;
+    const zh = this.language() === 'zh';
+    const cli = providerName(task.provider);
+    void this.send(
+      lead,
+      zh
+        ? `【额度用尽】${task.alias} 在 ${cli} 上因为额度用完停下了（${why}）。用 research_usage 看各 CLI 的余量，如果用户允许过你自己换（对话里说过，或研究约定里写着），就用 research_switch 换到还有余量的 CLI，再告诉用户；否则告诉用户并建议怎么办（换到哪个 CLI，或等额度重置），用户同意后再换。`
+        : `[Plan limit] ${task.alias} stopped on ${cli}: its plan's limit is reached (${why}). See what each CLI has left with research_usage, if the user has let you switch on your own (said so, or the research's memory says so), move it to a CLI with room with research_switch and tell them; otherwise tell them and suggest what to do (a CLI with room, or waiting for the reset), and move it once they agree.`,
+      'text',
+      { keepAsks: true },
+    ).catch(() => {});
+  }
+
+  /** What each CLI account on the research's machine has left (as last seen), and what its agents have used. For research_usage. */
+  researchUsage(id: string): string {
+    const { projectId } = parseResearchId(id);
+    const host = this.project(projectId).host;
+    const nowMs = Date.now();
+    const dur = (ms: number) => (ms < 3600_000 ? `${Math.max(1, Math.round(ms / 60_000))} min` : ms < 48 * 3600_000 ? `${Math.round(ms / 3600_000)} h` : `${Math.round(ms / 86_400_000)} d`);
+    const span = (w: LimitWindow) => (w.mins === 300 ? '5-hour' : w.mins === 10080 ? 'weekly' : w.mins ? dur(w.mins * 60_000) : w.key);
+    const lines: string[] = [`Usage limits on ${host ?? 'this computer'} (as each CLI last reported them):`];
+    const accounts = Object.values(this.store.data.limits ?? {}).filter((l) => (l.host ?? undefined) === host && l.provider);
+    for (const l of accounts) {
+      lines.push(`- ${providerName(l.provider!)}${l.plan ? ` (${l.plan})` : ''}, seen ${dur(nowMs - Date.parse(l.at))} ago:`);
+      for (const w of l.windows) {
+        const resets = w.resetsAt ? (w.resetsAt > nowMs ? `, resets in ${dur(w.resetsAt - nowMs)}` : ', reset since') : '';
+        lines.push(`  ${span(w)}${w.label ? ` [${w.label}]` : ''}${w.overage ? ' (beyond the plan)' : ''}: ${w.usedPercent}% used${resets}`);
+      }
+    }
+    const seen = new Set(accounts.map((l) => l.provider));
+    const caps = host ? (this.hostStatus.get(host)?.capabilities ?? []) : this.capabilities;
+    const unseen = caps.filter((c) => c.available && c.provider !== 'mock' && !seen.has(c.provider)).map((c) => providerName(c.provider));
+    if (unseen.length) lines.push(`- No usage reported yet: ${unseen.join(', ')}.`);
+    if (!accounts.length && !unseen.length) lines.push('- Nothing reported yet.');
+    const doc = this.researchGet(id);
+    const agents = doc ? taskIdsOf(doc).map((t) => this.findTask(t)).filter((t): t is Task => !!t) : [];
+    if (agents.length) {
+      lines.push('', 'Used by this research’s agents (tokens: input + output; cache reads apart):');
+      for (const t of agents) {
+        const u = t.usage;
+        const used = u ? `${Math.round((u.input + u.cacheWrite + u.output) / 1000)}k${u.cacheRead ? `, ${Math.round(u.cacheRead / 1000)}k cached` : ''}${u.costUsd ? `, ~$${u.costUsd.toFixed(2)} at API prices` : ''}` : 'nothing yet';
+        lines.push(`- ${t.alias} (${providerName(t.provider)}): ${used}`);
+      }
+    }
+    return lines.join('\n');
   }
 
   // ---------------------------------------------------------------- attention
+
+  /** Research messages (results reported up, research_tell) to agents whose host could not be reached: sent once reconnected. */
+  private queued = new Map<string, string[]>();
+
+  /** Where an agent's session troubles are reported: its research's one item, its host's (connection lost), or its own. */
+  private troubleGroup(task: Task, lost: boolean): string | undefined {
+    const place = this.researchPlace(task);
+    if (place) return `research:${place.id}`;
+    if (task.researchAgent || task.researchManager) return `research:${task.projectId}`;
+    return lost && task.host ? `host:${task.host}` : undefined;
+  }
+
+  /**
+   * An agent's session trouble, into its group's one item (made if there is none): lost (cut off from its host while it
+   * worked: it carries on when the host is back) or failed. Returns false when it has no group (reported on its own).
+   */
+  private trouble(task: Task, why: 'lost' | 'failed', reason: string): boolean {
+    const group = this.troubleGroup(task, why === 'lost');
+    if (!group) return false;
+    let item = this.store.data.attention.find((a) => a.state === 'open' && a.group === group);
+    if (!item) item = this.addAttention({ taskId: task.taskId, kind: 'error', group, members: [], headline: '', details: '' });
+    item.members = [...(item.members ?? []).filter((m) => m.taskId !== task.taskId), { taskId: task.taskId, why, reason, ...(task.host ? { host: task.host } : {}) }];
+    this.retitle(item);
+    return true;
+  }
+
+  /** A group item's headline and details from who is in it. */
+  private retitle(item: AttentionItem): void {
+    const zh = this.language() === 'zh';
+    const members = item.members ?? [];
+    const names = (why: 'lost' | 'failed') => members.filter((m) => m.why === why).map((m) => this.findTask(m.taskId)?.alias ?? m.taskId).join(zh ? '、' : ', ');
+    const research = item.group?.startsWith('research:') ? this.researchGet(item.group.slice('research:'.length))?.title : undefined;
+    const host = members.find((m) => m.why === 'lost')?.host ?? (item.group?.startsWith('host:') ? item.group.slice(5) : '');
+    const parts: string[] = [];
+    if (names('lost')) parts.push(zh ? `与 ${host} 的连接断开，${names('lost')} 的工作被打断，恢复后自动继续` : `lost the connection to ${host}; ${names('lost')} will carry on when it is back`);
+    if (names('failed')) parts.push(zh ? `${names('failed')} 的会话出错` : `${names('failed')}: session failed`);
+    const what = parts.join(zh ? '；' : '; ');
+    item.headline = research ? (zh ? `研究「${research}」：${what}` : `Research "${research}": ${what}`) : zh ? what : what.charAt(0).toUpperCase() + what.slice(1);
+    item.details = members.map((m) => `${this.findTask(m.taskId)?.alias ?? m.taskId}: ${m.reason}`).join('\n');
+    if (!members.some((m) => m.taskId === item.taskId) && members.length) item.taskId = members[0].taskId;
+  }
+
+  /** Drops an agent from its group's item (it carried on, or the user sent it something); the item closes when empty. */
+  private untrouble(taskId: string, why?: 'lost' | 'failed'): void {
+    for (const a of this.store.data.attention) {
+      if (a.state !== 'open' || !a.members?.some((m) => m.taskId === taskId && (!why || m.why === why))) continue;
+      a.members = a.members.filter((m) => !(m.taskId === taskId && (!why || m.why === why)));
+      if (a.members.length) this.retitle(a);
+      else this.closeAttention(a, 'resolved', 'All carried on.');
+    }
+  }
+
+  /** Requests a lead is deciding, given back to the user if it has not in time. */
+  private delegated = new Map<string, NodeJS.Timeout>();
+
+  /**
+   * A research agent's permission request, when its research leaves them to its lead: sent to the lead to decide
+   * (research_approve) instead of being put to the user. Not the lead's own, nor a high-risk one; one the lead has
+   * not decided in a while goes to the user.
+   */
+  private delegateToLead(a: AttentionItem): boolean {
+    const task = this.findTask(a.taskId);
+    if (!task || a.highRisk || !a.providerRequestId) return false;
+    const place = this.researchPlace(task);
+    if (!place || place.role === 'lead') return false;
+    const doc = this.researchGet(place.id);
+    const lead = doc?.leadTaskId ? this.findTask(doc.leadTaskId) : undefined;
+    if (doc?.policy?.approvals !== 'lead' || !lead || lead === task) return false;
+    a.delegatedTo = lead.taskId;
+    const zh = this.language() === 'zh';
+    const what = [a.headline, ...(a.preview ?? []).flatMap((c) => (c.type === 'terminal' ? [`$ ${(c as { command?: string }).command ?? ''}`] : c.type === 'diff' ? [`(${(c as { diff?: { path?: string } }).diff?.path ?? 'file'})`] : []))].filter(Boolean).join('\n');
+    const text = zh
+      ? `【权限请求 ${a.id}】${task.alias}（${this.researchGet(place.id)?.nodes.find((n) => n.taskId === task.taskId)?.title ?? ''}）想要：\n${clip(what, 1500)}\n\n用 research_approve（request "${a.id}"）决定：allow 批准、deny 拒绝（说明理由，它会收到），拿不准就 ask_user 交给用户。`
+      : `[Permission request ${a.id}] ${task.alias} (${this.researchGet(place.id)?.nodes.find((n) => n.taskId === task.taskId)?.title ?? ''}) wants to:\n${clip(what, 1500)}\n\nDecide with research_approve (request "${a.id}"): allow, deny (say why; it is told), or ask_user when unsure.`;
+    void this.send(lead.taskId, text, 'text', { keepAsks: true }).then((r) => {
+      if (!r.ok) this.undelegate(a.id, `The lead could not be told: ${r.error ?? ''}`);
+    });
+    const timer = setTimeout(() => this.undelegate(a.id, 'The lead did not decide in time.'), this.opts.delegateMs ?? 10 * 60_000);
+    timer.unref?.();
+    this.delegated.set(a.id, timer);
+    return true;
+  }
+
+  /** A delegated request goes to the user after all (the lead asked, could not be reached, or took too long). */
+  private undelegate(attentionId: string, why: string): void {
+    clearTimeout(this.delegated.get(attentionId));
+    this.delegated.delete(attentionId);
+    const a = this.store.data.attention.find((x) => x.id === attentionId);
+    if (!a || a.state !== 'open' || !a.delegatedTo) return;
+    a.delegatedTo = undefined;
+    this.appendSystem(a.taskId, `${this.language() === 'zh' ? '权限请求交给你决定' : 'Permission request passed to you'}: ${why}`);
+    this.changed();
+  }
+
+  /** The lead's decision on a request delegated to it (research_approve). */
+  async researchApprove(leadTaskId: string, attentionId: string, decision: 'allow' | 'deny' | 'ask_user', note?: string): Promise<string> {
+    const a = this.store.data.attention.find((x) => x.id === attentionId);
+    if (!a || a.delegatedTo !== leadTaskId) throw new Error(`No request ${attentionId} waiting on you.`);
+    if (a.state !== 'open') throw new Error(`Request ${attentionId} is already ${a.state}.`);
+    const lead = this.findTask(leadTaskId);
+    const zh = this.language() === 'zh';
+    if (decision === 'ask_user') {
+      this.undelegate(attentionId, zh ? `负责人 ${lead?.alias ?? ''} 交给你${note ? `：${note}` : ''}` : `the lead ${lead?.alias ?? ''} passed it on${note ? `: ${note}` : ''}`);
+      return 'Passed to the user.';
+    }
+    const opt = decision === 'allow' ? (a.options?.find((o) => o.kind === 'allow_once') ?? a.options?.find((o) => !declinedOption(o))) : (a.options?.find((o) => o.kind === 'reject_once') ?? a.options?.find((o) => declinedOption(o)));
+    if (!opt) throw new Error(`Request ${attentionId} has no ${decision} option; use ask_user.`);
+    clearTimeout(this.delegated.get(attentionId));
+    this.delegated.delete(attentionId);
+    await this.respondAttention(attentionId, opt.id);
+    this.appendSystem(a.taskId, zh ? `负责人 ${lead?.alias ?? ''}${decision === 'allow' ? '批准' : '拒绝'}了：${clip(a.headline, 200)}${note ? `（${note}）` : ''}` : `The lead ${lead?.alias ?? ''} ${decision === 'allow' ? 'allowed' : 'denied'}: ${clip(a.headline, 200)}${note ? ` (${note})` : ''}`);
+    // A refusal's reason reaches the agent, so it can do otherwise.
+    if (decision === 'deny' && note) await this.send(a.taskId, zh ? `【来自 ${lead?.alias ?? '负责人'}】没有批准「${clip(a.headline, 120)}」：${note}` : `[From ${lead?.alias ?? 'the lead'}] Not allowed (${clip(a.headline, 120)}): ${note}`, 'text', { keepAsks: true }).catch(() => {});
+    return decision === 'allow' ? 'Allowed.' : 'Denied.';
+  }
 
   private addAttention(a: Omit<AttentionItem, 'id' | 'state' | 'createdAt'>): AttentionItem {
     // One error per agent: the latest says what is wrong now.
     if (a.kind === 'error') for (const o of this.store.data.attention) if (o.taskId === a.taskId && o.state === 'open' && o.kind === 'error') this.closeAttention(o, 'resolved', 'Superseded by a newer error.');
     const item: AttentionItem = { ...a, id: `a-${randomUUID().slice(0, 8)}`, state: 'open', createdAt: now() };
     this.store.data.attention.push(item);
+    if (item.kind === 'approval' && this.delegateToLead(item)) return item;
     // Anything but a finished report needs the user: an agent they set aside comes back.
     const target = this.findTask(a.taskId);
     if (target && a.kind !== 'completion') target.setAside = undefined;
@@ -3579,6 +4538,13 @@ export class Workspace {
   /** Creates a self-contained demo repo and three mock agents matching the spec's script. */
   async seedDemo(demoRepoPath: string): Promise<void> {
     const project = await this.addProject(demoRepoPath, 'demo-shop');
+    // A filled-in research to look at (no agents behind it).
+    if (!readResearch(project)) {
+      const sample = sampleResearch(this.language());
+      writeResearch(project, sample);
+      writeSampleNotes(project, sample, this.language());
+      this.researchIndex.delete(project.projectId);
+    }
     // Labels come from the titles (the demo asks no model).
     const mk = (provider: AgentProvider, title: string, mockScript: string, instruction: string) =>
       this.createTask({ projectId: project.projectId, provider, title, mockScript, instruction, isolate: true });
@@ -3671,4 +4637,45 @@ export function forkCut(items: Pick<TranscriptItem, 'role' | 'text'>[], points: 
   const nth = points.slice(0, at).filter((p) => same(p.prompt, prompt)).length;
   const users = items.flatMap((i, n) => (i.role === 'user' ? [n] : []));
   return users.slice(1).filter((n) => same(items[n].text, prompt))[nth];
+}
+
+/** The start and end of a long text (an error is at the end of a command's output, a file's gist at its start). */
+function clipMiddle(text: string, head: number, tail: number): string {
+  const t = text.trim();
+  if (t.length <= head + tail + 20) return t;
+  return `${t.slice(0, head)}\n[… ${t.length - head - tail} characters left out …]${tail ? `\n${t.slice(-tail)}` : ''}`;
+}
+
+/**
+ * A tool call as carried to another CLI: its title and status, and what it produced, shortened. What
+ * went wrong is kept most (a failed command's output, an error), then what changed (diffs, command
+ * output); a file read is its first lines only, since the file can be read again as it is now.
+ */
+export function carriedTool(i: Pick<TranscriptItem, 'text' | 'toolLabel' | 'toolStatus' | 'tool'>): string {
+  const title = (i.tool?.title || i.toolLabel || i.text.split('\n')[0] || '').trim();
+  const failed = i.toolStatus === 'failed';
+  const head = [title, failed ? '(failed)' : i.toolStatus === 'declined' ? '(declined by the user)' : i.toolStatus === 'interrupted' ? '(interrupted)' : ''].filter(Boolean).join(' ');
+  const parts: string[] = [];
+  for (const c of i.tool?.content ?? []) {
+    if (c.type === 'terminal') {
+      const bad = failed || (c.exitCode !== undefined && c.exitCode !== 0);
+      const out = c.output.trim() ? clipMiddle(c.output, bad ? 600 : 300, bad ? 2400 : 500) : '';
+      parts.push([c.exitCode !== undefined ? `exit code ${c.exitCode}` : '', out].filter(Boolean).join('\n'));
+    } else if (c.type === 'diff') {
+      const d = c.diff;
+      const lines = d.hunks.flatMap((h) => [`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`, ...h.lines]);
+      parts.push(clipMiddle(`${d.operation} ${d.path} (+${d.added} -${d.removed})\n${lines.join('\n')}`, 1500, 300));
+    } else if (c.type === 'text') {
+      const read = i.tool?.kind === 'read' && !failed;
+      parts.push(read ? clipMiddle(c.text, 300, 0) : clipMiddle(c.text, failed ? 600 : 400, failed ? 1800 : 400));
+    } else if (c.type === 'search') {
+      parts.push(`${c.total ?? c.files.length} file(s) for "${c.query}"${c.files.length ? `: ${c.files.slice(0, 10).join(', ')}` : ''}`);
+    } else if (c.type === 'fetch') {
+      parts.push([c.url, c.status ? `status ${c.status}` : '', c.summary ? clipMiddle(c.summary, 500, 0) : ''].filter(Boolean).join('\n'));
+    }
+  }
+  // Providers that put the result in the item's text instead (titles aside).
+  if (!parts.length && i.text.trim() && i.text.trim() !== title) parts.push(clipMiddle(i.text, failed ? 600 : 300, failed ? 1800 : 300));
+  const body = parts.filter((p) => p.trim()).join('\n');
+  return [head, body].filter(Boolean).join('\n');
 }
