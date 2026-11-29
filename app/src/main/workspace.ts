@@ -48,6 +48,7 @@ import { aliasFor, JsonStore } from './store';
 import { ALIAS_PROBLEM_TEXT, aliasProblem, normalizeAlias } from '../shared/agent-name';
 import { cleanLabel, labelLang, labelPrompt, labelRequest, labelRetry, needsNewLabel, titleLabel } from './label';
 import { MAIN_AGENT_PROMPT, pickMainProvider, workspaceTools } from './main-agent';
+import { DISPATCH_NOTE, PEER_TOOLS_NOTE, peerTools } from './peer-tools';
 import { gitRoot, repoOf, WorktreeService } from './worktree';
 import { GROUPING_PROMPT, GROUPING_UPDATE_NOTE, GROUPING_VERSION, mergeGrouping, parseGrouping, turnsDigest, turnsOf, type MapGrouping } from '../shared/session-map';
 import { localPath, readLocal, readRemote, workDirs, type PreviewWhere } from './preview';
@@ -1889,6 +1890,10 @@ export class Workspace {
     this.changed();
 
     const isMain = task === this.store.data.mainAgent;
+    // Peer tools: only for agents the embedding app opted in, and only on the CLIs that take extra tools next to their own.
+    const peersOn = !isMain && this.peersFor(task) && (task.provider === 'claude' || task.provider === 'codex' || task.provider === 'mock');
+    const dispatch = peersOn && this.canDispatch(task);
+    const instructions = instructionsFor(task, injected);
     const skills = isMain ? undefined : await this.skillsFor(task);
     // Its project's researches are known before it starts (a host's are listed first), so it gets their tools.
     if (!isMain) await this.researchFiles.listed(task.projectId).catch(() => {});
@@ -1910,11 +1915,14 @@ export class Workspace {
         title: task.title,
         resumeNativeSessionId: resumeId,
         // The main agent gets its role and the workspace tools; it never edits code itself.
-        developerInstructions: isMain ? [MAIN_AGENT_PROMPT, instructionsFor(task, injected)].filter(Boolean).join('\n\n') : [roleText, instructionsFor(task, injected)].filter(Boolean).join('\n\n') || undefined,
+        developerInstructions: isMain
+          ? [MAIN_AGENT_PROMPT, instructions].filter(Boolean).join('\n\n')
+          : [roleText, instructions, peersOn ? PEER_TOOLS_NOTE : '', peersOn && dispatch ? DISPATCH_NOTE : ''].filter(Boolean).join('\n\n') || undefined,
         mockScript: task.mockScript,
         model: task.model,
         permissionMode: isMain ? 'ask' : this.permissionModeOf(task),
         tools: isMain ? [...workspaceTools(this), ...researchTools(this, { kind: 'main' })] : undefined,
+        peerTools: peersOn ? peerTools(this, { ...task, canDispatch: dispatch }) : undefined,
         // In a project with a research, any agent may read the tree; what it may change is decided per call (its place in it).
         extraTools: inResearch ? researchTools(this, { kind: 'agent', taskId: task.taskId }) : undefined,
         ...(manages ? { disallowedTools: ['Agent', 'Task'] } : {}),
@@ -3210,6 +3218,7 @@ export class Workspace {
           break;
         }
         const text = event.finalText?.trim() ?? '';
+        this.reportToPeer(task, text);
         if (task === this.store.data.mainAgent) {
           task.status = 'done';
           task.unread = true;
@@ -4462,6 +4471,95 @@ export class Workspace {
         return `[${who}] ${clip(i.text, 1500)}`;
       })
       .join('\n\n');
+  }
+
+  // ---------------------------------------------------------------- peer tools (peer-tools.ts)
+
+  /** Callers waiting for an agent's next finished turn (send_to_agent with report_back). */
+  private peerReports = new Map<string, Set<string>>();
+
+  sendFromPeer(fromId: string, toId: string, text: string, opts: { interrupt?: boolean; reportBack?: boolean }) {
+    const from = this.task(fromId);
+    if (fromId === toId) return Promise.resolve({ ok: false, error: 'An agent cannot message itself.' });
+    if (toId === this.store.data.mainAgent?.taskId) return Promise.resolve({ ok: false, error: 'The main agent takes messages from the user only.' });
+    if (opts.reportBack) {
+      const set = this.peerReports.get(toId) ?? new Set<string>();
+      set.add(fromId);
+      this.peerReports.set(toId, set);
+    }
+    return this.send(toId, `[Message from agent "${from.name}"; reply in your normal way, it reads your answer]\n${text}`, 'main', { interrupt: opts.interrupt });
+  }
+
+  /** Sends an agent's finished turn back to the callers that asked for a report (each report is sent once). */
+  private reportToPeer(task: Task, text: string): void {
+    const callers = this.peerReports.get(task.taskId);
+    if (!callers?.size) return;
+    this.peerReports.delete(task.taskId);
+    for (const id of callers)
+      if (this.findTask(id)) void this.send(id, `[Report from agent "${task.name}"]\n${clip(text || task.summary || 'Finished the turn.', 6000)}`, 'main').catch(() => undefined);
+  }
+
+  async waitForTurn(taskId: string, timeoutMs: number): Promise<string | undefined> {
+    const since = Date.now();
+    const busy = () => {
+      const t = this.findTask(taskId);
+      return !!t && (['running', 'starting'].includes(t.status) || this.connecting.has(taskId));
+    };
+    let started = false;
+    while (Date.now() - since < timeoutMs) {
+      if (busy()) started = true;
+      else if (started || Date.now() - since > 5000) {
+        const t = this.findTask(taskId);
+        const reply = this.store
+          .transcript(taskId)
+          .filter((i) => i.role === 'assistant' && Date.parse(i.createdAt) >= since - 1000)
+          .map((i) => i.text)
+          .join('\n\n')
+          .trim();
+        return clip(reply || t?.summary || '', 8000);
+      }
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    return undefined;
+  }
+
+  /** Peer tools: set for this agent by an embedding app, else the workspace setting. */
+  peersFor(task: Task): boolean {
+    return task.peers ?? this.store.data.settings.peerAgents === 'on';
+  }
+  /** Starting workers: never for a worker itself; set for this agent, else the workspace setting. */
+  canDispatch(task: Task): boolean {
+    if (task.dispatchedBy) return false;
+    return task.canDispatch ?? (this.peersFor(task) && this.store.data.settings.agentDispatch === 'on');
+  }
+
+  /**
+   * A lead agent starts a worker in its own project folder (same host). The worker inherits the lead's
+   * current permission mode (approvals still go through the worker's own CLI), answers through
+   * report-back and does not dispatch further.
+   */
+  async createFromPeer(callerId: string, args: { name: string; provider: AgentProvider }): Promise<Task> {
+    const caller = this.task(callerId);
+    if (!this.canDispatch(caller)) throw new Error('This agent may not start other agents.');
+    const task = await this.createTask({ projectId: caller.projectId, provider: args.provider, title: args.name, name: args.name, isolate: false });
+    if (task.cwd !== caller.cwd) task.cwd = caller.cwd;
+    task.dispatchedBy = callerId;
+    task.permissionMode = this.permissionModeOf(caller);
+    this.store.save();
+    this.changed();
+    return task;
+  }
+
+  /** A reused worker follows its lead's current permission mode (not while it is mid-turn). */
+  async inheritPermission(callerId: string, workerId: string): Promise<void> {
+    const mode = this.permissionModeOf(this.task(callerId));
+    const worker = this.task(workerId);
+    if (worker.permissionMode === mode || ['running', 'starting'].includes(worker.status)) return;
+    await this.setPermissionMode(workerId, mode);
+  }
+
+  turnOf(taskId: string): number {
+    return this.store.transcript(taskId).filter((i) => i.role === 'user').length;
   }
 
   sendFromMain(taskId: string, text: string, interrupt: boolean, withImages = false) {

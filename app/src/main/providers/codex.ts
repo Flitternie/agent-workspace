@@ -611,8 +611,10 @@ class CodexSession implements ProviderSession {
       : {
           ...codexPolicy(this.args.permissionMode ?? 'auto'),
           ...(this.args.noEdits ? { sandbox: 'read-only' } : workspaceSandbox(this.args.cwd, this.args.host, this.args.additionalDirectories)),
-          // A worker in a project with a research: those tools too (answered via item/tool/call).
-          ...(this.args.extraTools?.length ? { dynamicTools: this.args.extraTools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })) } : {}),
+          // Tools next to Codex's own: a research's tools and the peer tools for calling other agents (answered via item/tool/call).
+          ...(this.args.extraTools?.length || this.args.peerTools?.length
+            ? { dynamicTools: [...(this.args.extraTools ?? []), ...(this.args.peerTools ?? [])].map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })) }
+            : {}),
         };
     const instructions = this.args.developerInstructions
       ? { developerInstructions: this.args.developerInstructions }
@@ -900,7 +902,7 @@ class CodexSession implements ProviderSession {
     const requestId = `codex-${String(rpcId)}-${str(p.itemId) || Date.now()}`;
     if (method === 'item/tool/call') {
       // A workspace tool call from the main agent: run it here and answer.
-      const tool = [...(this.args.tools ?? []), ...(this.args.extraTools ?? [])].find((t) => t.name === str(p.tool));
+      const tool = [...(this.args.tools ?? []), ...(this.args.extraTools ?? []), ...(this.args.peerTools ?? [])].find((t) => t.name === str(p.tool));
       const reply = (text: string, success: boolean) => this.server?.reply(rpcId, { contentItems: [{ type: 'inputText', text }], success });
       if (!tool) return reply(`Unknown tool ${str(p.tool)}`, false);
       void tool

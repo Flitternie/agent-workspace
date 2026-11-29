@@ -125,6 +125,8 @@ export interface StartArgs {
   permissionMode?: PermissionMode;
   /** Main agent only: workspace tools it may call; the session is limited to these plus read-only tools. */
   tools?: WorkspaceTool[];
+  /** A working agent's tools for calling other agents, added next to its own (Claude Code and Codex). */
+  peerTools?: WorkspaceTool[];
   /** Any agent: tools added to its own (the research tools of its project), pre-approved; nothing else changes. */
   extraTools?: WorkspaceTool[];
   /** Built-in tools this agent goes without (a research's lead and aspect agents hand work out through the research, not to hidden sub-agents). */
