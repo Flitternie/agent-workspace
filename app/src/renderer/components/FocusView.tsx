@@ -1186,8 +1186,11 @@ export function Composer({
   side,
   under,
   isAgent,
+  voiceKey,
 }: {
   /** The agent the box is for (on the research page: the one a message would reach, if it exists yet). */
+  /** Whose spoken drafts this box shows (default: its agent's; the research page names its own box). */
+  voiceKey?: string;
   task?: Task;
   target?: ComposerTarget;
   /** Beside the box, outside it on the right, level with its bottom (the context used). */
@@ -1242,7 +1245,7 @@ export function Composer({
     const join = (a: string, b: string) => (a.trim() && b ? `${a.trimEnd()} ${b}` : a || b);
     const onDraft = (ev: Event) => {
       const { taskId, text, phase } = (ev as CustomEvent<{ taskId: string; text: string; phase: 'listening' | 'keep' | 'drop' }>).detail;
-      if (!task || taskId !== task.taskId) return;
+      if (taskId !== (voiceKey ?? task?.taskId)) return;
       // A new spoken draft starts after whatever is in the box now.
       if (voiceRef.current === null) base.current = draftRef.current;
       if (phase === 'listening') {
@@ -1257,12 +1260,12 @@ export function Composer({
     };
     window.addEventListener('amw:voice-draft', onDraft);
     return () => window.removeEventListener('amw:voice-draft', onDraft);
-  }, [task?.taskId]);
+  }, [task?.taskId, voiceKey]);
   /** Typing into, or sending, a box that holds a spoken draft takes it over: it is not sent again. */
   const takeVoice = () => {
     if (voiceRef.current === null) return;
     setVoice(null);
-    window.dispatchEvent(new CustomEvent('amw:voice-taken', { detail: { taskId: task?.taskId } }));
+    window.dispatchEvent(new CustomEvent('amw:voice-taken', { detail: { taskId: voiceKey ?? task?.taskId } }));
   };
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
