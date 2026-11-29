@@ -11,7 +11,7 @@ import type { AgentProvider, AttentionQuestion, ForkPoint, ModelOption, Permissi
 import { transientKind } from '../retry';
 import { detachedSpawn, type RemoteRunner } from '../util/detached';
 import { childEnv, findExecutable, needsShell, run } from '../util/exec';
-import { shq, sshError, sshRunner } from '../util/ssh';
+import { realpathFrom, shq, sshError, sshRunner } from '../util/ssh';
 import type { WorkspaceTool } from '../main-agent';
 import { MCP_TOOLS_NOTE, RESEARCH_TOOLS_NOTE, startMcpBridge, startRemoteBridge, type McpBridge } from './acp-mcp';
 import { AcpLimitsReader, planOf } from './acp-limits';
@@ -195,6 +195,8 @@ export interface AcpAdapterOptions {
   stallMs?: number;
   /** Silence that ends a round the agent started by itself (default 15 s). */
   idleMs?: number;
+  /** How long reopening a saved conversation may take (default three minutes). */
+  openMs?: number;
 }
 
 /** The agent's permission modes (ACP session modes) that match the app's, when it has them (Antigravity: default / accept-edits / auto). */
@@ -275,6 +277,13 @@ export function deniedPath(path: string, globs: string[], cwd: string): boolean 
   });
 }
 
+/** `path` under folder `from`, as the same path under `to`; undefined when it is not under `from` (or the two are one). */
+function swapRoot(path: string, from: string, to: string): string | undefined {
+  const f = from.replace(/\/+$/, '');
+  if (f === to.replace(/\/+$/, '') || !f || (path !== f && !path.startsWith(`${f}/`))) return undefined;
+  return to.replace(/\/+$/, '') + path.slice(f.length);
+}
+
 function inside(path: string, cwd: string): boolean {
   const abs = isAbsolute(path) ? path : resolve(cwd, path);
   const rel = relative(cwd, abs);
@@ -351,20 +360,28 @@ export class AcpAdapter implements ProviderAdapter {
   /**
    * The folder with symlinks resolved. Agents such as Antigravity take their workspace root from the
    * session's cwd (and $PWD); through a symlinked folder every edit's real path then looks outside
-   * the workspace, so Auto and Accept-edits still ask. Worked out once per host and folder; on any
-   * failure the folder as given.
+   * the workspace, so Auto and Accept-edits still ask. On a host worked out once per folder; on any
+   * failure the folder as given, and asked again next time (a dropped connection is not remembered).
    */
   physicalCwd(cwd: string, host?: string): Promise<string> {
     if (cwd === '~') return Promise.resolve(cwd);
-    const key = `${host ?? ''}\0${cwd}`;
+    if (!host) {
+      try {
+        return Promise.resolve(realpathSync(cwd));
+      } catch {
+        return Promise.resolve(cwd);
+      }
+    }
+    const key = `${host}\0${cwd}`;
     let found = this.physical.get(key);
     if (!found) {
-      found = host
-        ? this.runner(host)
-            .run(`cd -P -- ${shq(cwd)} 2>/dev/null && pwd -P`, 20_000)
-            .then((r) => (r.code === 0 && r.stdout.trim().startsWith('/') ? r.stdout.trim().split('\n').pop()!.trim() : cwd))
-            .catch(() => cwd)
-        : Promise.resolve((() => { try { return realpathSync(cwd); } catch { return cwd; } })());
+      const forget = () => {
+        this.physical.delete(key);
+        return cwd;
+      };
+      found = this.runner(host)
+        .run(`cd -P -- ${shq(cwd)} 2>/dev/null && pwd -P`, 20_000)
+        .then((r) => realpathFrom(r) ?? forget(), forget);
       this.physical.set(key, found);
     }
     return found;
@@ -679,6 +696,16 @@ class AcpSession implements ProviderSession {
   private get workdir(): string {
     return this.realCwd ?? this.args.cwd;
   }
+  /** A path under the folder as given, under the real folder instead (a link: where it points). */
+  private realPath(path: string): string {
+    return swapRoot(path, this.args.cwd, this.workdir) ?? path;
+  }
+  /** Whether a path may not be written: matched against the globs by both the real folder and the folder as given. */
+  private denied(path: string, globs: string[]): boolean {
+    const real = this.workdir;
+    const abs = path.startsWith('/') || path.startsWith('~') ? path : `${real.replace(/\/+$/, '')}/${path}`;
+    return [abs, swapRoot(abs, real, this.args.cwd), swapRoot(abs, this.args.cwd, real)].some((p) => p !== undefined && deniedPath(p, globs, real));
+  }
   readonly provider: AgentProvider;
   private conn?: AcpConnection;
   private sessionId?: string;
@@ -794,7 +821,8 @@ class AcpSession implements ProviderSession {
           : agyAppend
             ? { _meta: { antigravity: { systemPrompt: { append: instructions } } } }
             : {};
-      const extra = [...native.additionalDirectories, ...(this.args.additionalDirectories ?? [])];
+      // Symlinks resolved here too, as the agent sees its folder.
+      const extra = await Promise.all([...native.additionalDirectories, ...(this.args.additionalDirectories ?? [])].map((d) => this.adapter.physicalCwd(d, this.args.host)));
       const dirs = sessionCaps.additionalDirectories && extra.length ? { additionalDirectories: [...new Set(extra)] } : {};
       const cwd = await this.adapter.physicalCwd(this.args.cwd, this.args.host);
       this.realCwd = cwd;
@@ -807,11 +835,13 @@ class AcpSession implements ProviderSession {
         try {
           // A conversation saved under the folder as given (before folders were resolved): retried with it.
           const reopen = async (method: 'session/load' | 'session/resume') => {
+            const wait = this.adapter.opts.openMs ?? 180_000;
             try {
-              return rec(await conn.rpc(method, { ...base, sessionId: resumeId }, 180_000));
+              return rec(await conn.rpc(method, { ...base, sessionId: resumeId }, wait));
             } catch (error) {
-              if (cwd === this.args.cwd || conn.closed) throw error;
-              return rec(await conn.rpc(method, { ...base, cwd: this.args.cwd, sessionId: resumeId }, 180_000));
+              // Only when the agent answered (not found): a timeout or a lost connection is not retried.
+              if (!(error instanceof RpcError) || cwd === this.args.cwd || conn.closed) throw error;
+              return rec(await conn.rpc(method, { ...base, cwd: this.args.cwd, sessionId: resumeId }, wait));
             }
           };
           if (this.agentCaps.loadSession === true) {
@@ -934,7 +964,7 @@ class AcpSession implements ProviderSession {
     if (body.trim() || !images.length || !acceptsImages) blocks.push({ type: 'text', text: body });
     if (acceptsImages) for (const img of images) blocks.push({ type: 'image', mimeType: img.mediaType, data: (await readFile(img.path)).toString('base64') });
     // @-mentioned files (as the message box writes them) also go as resource links, every ACP agent's baseline: the agent knows which files are meant.
-    if (!this.args.host) for (const path of mentionedFiles(text, this.args.cwd)) blocks.push({ type: 'resource_link', uri: pathToFileURL(path).href, name: relative(this.args.cwd, path) || path });
+    if (!this.args.host) for (const path of mentionedFiles(text, this.workdir).map((p) => this.realPath(p))) blocks.push({ type: 'resource_link', uri: pathToFileURL(path).href, name: relative(this.workdir, path) || path });
     return blocks;
   }
 
@@ -1252,7 +1282,7 @@ class AcpSession implements ProviderSession {
     // Files it may not write (a research's tree and notes, the CLIs' own memory): refused, whatever its mode.
     if (this.args.denyEdit?.length && (tool.kind === 'edit' || tool.kind === 'delete' || tool.kind === 'move')) {
       const paths = [...arr(tool.content).map(rec).filter((c) => c.type === 'diff').map((c) => str(c.path)), ...arr(tool.locations).map((l) => str(rec(l).path))].filter(Boolean);
-      if (paths.some((p) => deniedPath(p, this.args.denyEdit!, this.args.cwd))) {
+      if (paths.some((p) => this.denied(p, this.args.denyEdit!))) {
         const reject = options.find((o) => o.kind === 'reject_once') ?? options.find((o) => o.kind.startsWith('reject'));
         return void this.conn?.reply(rpcId, { outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } });
       }
