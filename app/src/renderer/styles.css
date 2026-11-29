@@ -9101,3 +9101,10 @@ code.nowrap {
 .rg-asks.to-user path {
   stroke: var(--needs);
 }
+
+/* The selected node, whatever its kind (their own border colours come later and are as specific): the accent, and a soft halo. */
+.rg-node.sel.sel .box {
+  stroke: var(--accent);
+  stroke-width: 2;
+  filter: drop-shadow(0 0 4px rgba(37, 99, 235, 0.45));
+}

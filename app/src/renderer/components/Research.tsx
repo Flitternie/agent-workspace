@@ -663,7 +663,7 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
   /** An agent set apart from its research (its questions and requests go elsewhere): a small round mark at its top left. */
   const apart = (n: ResearchNode) =>
     n.asks && n.asks !== asksTo(doc) ? (
-      <g transform="translate(6,-6)" className={`rg-asks to-${n.asks}`} data-testid="research-asks">
+      <g transform="translate(3,3)" className={`rg-asks to-${n.asks}`} data-testid="research-asks">
         <title>{n.asks === 'user' ? t('Its questions and requests come to you') : t('Its questions and requests go to the lead')}</title>
         <circle r={9} />
         <svg x={-6} y={-6} width={12} height={12} viewBox="0 0 24 24">
