@@ -4,17 +4,13 @@ Entries from v0.16.2 on are written by release-please from the Conventional Comm
 
 ## [0.19.0](https://github.com/Flitternie/agent-workspace/compare/v0.18.2...v0.19.0) (2026-11-29)
 
-
 ### Features
-
-* **agent-view:** render equations in replies, offline ([#114](https://github.com/Flitternie/agent-workspace/issues/114)) ([63055dd](https://github.com/Flitternie/agent-workspace/commit/63055dd5907c0f0d14f6c105742c25b57cdcacf2))
-
+- **Equations in replies.** Maths in replies renders as typeset equations, inline and displayed, offline; dollar signs in prose, shell variables and prices stay as text, and copying an equation gives its TeX. ([#114](https://github.com/Flitternie/agent-workspace/pull/114))
 
 ### Bug Fixes
-
-* **antigravity:** resolve symlinked project folders so Auto stops asking ([#110](https://github.com/Flitternie/agent-workspace/issues/110)) ([9913281](https://github.com/Flitternie/agent-workspace/commit/9913281c17d50ce6c0332366d83c963280fe0908))
-* **research:** keep a research's agents on its page in every app ([#116](https://github.com/Flitternie/agent-workspace/issues/116)) ([4d8f10b](https://github.com/Flitternie/agent-workspace/commit/4d8f10b3cded7a90073654310e950602b43ada6d))
-* **settings:** read the saved OpenAI key without blocking the app ([#115](https://github.com/Flitternie/agent-workspace/issues/115)) ([6f66c9b](https://github.com/Flitternie/agent-workspace/commit/6f66c9b052e7fd709b115627bcc1785bccbf7047))
+- **Research agents stay on their page.** With a research open in two apps at once (such as the installed app and another computer's), each shows its own agents on the research page instead of in the sidebar, and agents brought back from a research's files show their conversation right away. ([#116](https://github.com/Flitternie/agent-workspace/pull/116))
+- **Antigravity in linked folders.** Antigravity agents in a project folder that is a symbolic link no longer ask for approval for every edit in Auto mode. ([#110](https://github.com/Flitternie/agent-workspace/pull/110))
+- **No freeze on the Keychain prompt.** The app stays usable while macOS asks for access to the saved OpenAI key, and voice keeps working meanwhile. ([#115](https://github.com/Flitternie/agent-workspace/pull/115))
 
 ## [0.18.2](https://github.com/Flitternie/agent-workspace/compare/v0.18.1...v0.18.2) (2026-11-29)
 
