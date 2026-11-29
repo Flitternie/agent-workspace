@@ -297,6 +297,8 @@ export interface ImageRef {
 }
 
 export interface TranscriptItem {
+  /** Copied from an earlier conversation when it was rewound: history the new session gets as quoted context. */
+  inherited?: boolean;
   /** Stable id (provider item id where available) used for upsert / dedup. */
   id: string;
   taskId: string;

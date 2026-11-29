@@ -264,6 +264,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'skills:import': (i: { key: string }) => workspace.importSkill(i.key),
   'skills:setEnabled': (i: { name: string; enabled: boolean }) => workspace.setSkillEnabled(i.name, i.enabled),
   'skills:remove': (i: { name: string }) => workspace.removeSkill(i.name),
+  'task:rewind': (i: { taskId: string; messageId: string }) => workspace.rewindTask(i.taskId, i.messageId),
   'task:forkPoints': (i: { taskId: string }) => workspace.forkPoints(i.taskId),
   'task:fork': (i: { taskId: string; upToMessageId?: string; isolate: boolean; instruction?: string; provider?: AgentProvider }) => workspace.forkTask(i.taskId, i),
   'task:retry': (i: { taskId: string }) => workspace.retry(i.taskId),

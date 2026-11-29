@@ -9081,3 +9081,6 @@ code.nowrap {
   color: inherit;
   opacity: 0.85;
 }
+
+/* Rewind to an earlier message. */
+.message-rewind { display: inline-flex; align-items: center; gap: 4px; }
