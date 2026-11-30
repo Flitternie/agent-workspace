@@ -1,0 +1,79 @@
+// The app back after the research runtime worked on its own: an agent the runtime started becomes the app's
+// (under its name, watched in its run until its turn ends), and what only the app can do is done. The host is
+// a local shell with its own HOME.
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import { MockAdapter } from '../../src/main/providers/mock';
+import { detachedSpawn, leaveRun, stopRun, type RemoteRunner } from '../../src/main/util/detached';
+import { Workspace } from '../../src/main/workspace';
+
+const home = mkdtempSync(join(tmpdir(), 'amw-rto-'));
+const env = { ...process.env, HOME: home };
+const runner: RemoteRunner = {
+  spawn: (command) => spawn('sh', ['-c', command], { env, stdio: 'pipe' }),
+  run: (command) =>
+    new Promise((resolve) => {
+      const p = spawn('sh', ['-c', command], { env, stdio: 'pipe' });
+      let stdout = '';
+      let stderr = '';
+      p.stdout.on('data', (d) => (stdout += d));
+      p.stderr.on('data', (d) => (stderr += d));
+      p.on('close', (code) => resolve({ code: code ?? 255, stdout, stderr }));
+    }),
+};
+const opened: Workspace[] = [];
+const runs: string[] = [];
+afterAll(async () => {
+  for (const ws of opened) await ws.shutdown();
+  for (const id of runs) await stopRun(runner, id).catch(() => {});
+});
+
+describe.runIf(process.platform !== 'win32')('the app taking over what the research runtime did', () => {
+  it('makes an agent the runtime started its own, watched in its run until its turn ends, and tells the lead', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-rto-data-'));
+    const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(join(dataDir, 'mock'), 5) }, backgroundModel: async () => '', remoteRunner: () => runner, awayPollMs: 200, health: { everyMs: 0 } });
+    opened.push(ws);
+    const repo = mkdtempSync(join(tmpdir(), 'amw-rto-repo-'));
+    writeFileSync(join(repo, 'README.md'), 'x');
+    execFileSync('git', ['init', '-q'], { cwd: repo });
+    const p = await ws.addProject(repo, 'shop');
+    await ws.researchCreate(p.projectId, 'Tuning', 'Raise accuracy', false);
+    const lead = await ws.researchStartLead(p.projectId, 'Lead this research.');
+    // A run the runtime started for a node, working its first turn.
+    const proc = detachedSpawn(runner, ['echo \'{"type":"assistant","message":{"content":[{"type":"text","text":"Training the bigger model"}]}}\'', 'sleep 1', 'echo \'{"type":"result","subtype":"success","result":"done"}\'', 'while read l; do :; done'].join('\n'));
+    await new Promise((r) => setTimeout(r, 300));
+    const run = leaveRun(proc)!;
+    runs.push(run.runId);
+    const base = join(home, '.agent-workspace', 'runtime');
+    mkdirSync(base, { recursive: true });
+    const now = new Date().toISOString();
+    writeFileSync(
+      join(base, 'launched.json'),
+      JSON.stringify([{ researchId: p.projectId, nodeId: 'n-model', runId: run.runId, protocol: 'claude', sessionId: 'mock-sess-1', createdAt: now, task: { taskId: 't-fromhost', alias: lead.alias, name: 'Model', title: 'Model', projectId: p.projectId, provider: 'claude', status: 'running', summary: '', cwd: repo, researchAgent: true, createdAt: now, updatedAt: now } }]),
+    );
+    writeFileSync(join(base, 'inbox.jsonl'), `${JSON.stringify({ at: now, researchId: p.projectId, kind: 'ask_user', taskId: lead.taskId, request: 'run:t-x:claude:p1' })}\n`);
+
+    await (ws as unknown as { takeOver(host: string, r: RemoteRunner): Promise<void> }).takeOver('testhost', runner);
+    const t = ws.snapshot().tasks.find((x) => x.taskId === 't-fromhost')!;
+    expect(t).toBeTruthy();
+    // Its name was taken (the lead's): it gets another.
+    expect(t.alias).not.toBe(lead.alias);
+    expect(t).toMatchObject({ host: 'testhost', name: 'Model', status: 'running' });
+    expect(ws.snapshot().sessions.find((s) => s.localId === t.sessionLocalId)?.nativeSessionId).toBe('mock-sess-1');
+    // The lead hears what happened.
+    expect(ws.transcript(lead.taskId).some((i) => i.role === 'system' && /research runtime on the host: started .* \(Model\)/.test(i.text) && /permission request/.test(i.text))).toBe(true);
+    // Taken: the host's files are emptied.
+    expect(JSON.parse(readFileSync(join(base, 'launched.json'), 'utf8'))).toEqual([]);
+    expect(readFileSync(join(base, 'inbox.jsonl'), 'utf8').trim()).toBe('');
+    // Watched in its run until its turn ends.
+    const end = Date.now() + 15_000;
+    while (!ws.transcript('t-fromhost').some((i) => /finished on testhost/.test(i.text))) {
+      if (Date.now() > end) throw new Error(`not finished: ${JSON.stringify(ws.snapshot().tasks.find((x) => x.taskId === 't-fromhost'))}`);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(ws.snapshot().tasks.find((x) => x.taskId === 't-fromhost')!.awayRun).toBeUndefined();
+  }, 30_000);
+});

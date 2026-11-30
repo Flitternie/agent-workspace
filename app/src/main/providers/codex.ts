@@ -279,7 +279,7 @@ function isSubAgentThread(thread: Rec): boolean {
 }
 
 /** auto: Codex's auto_review approves or denies escalations; otherwise they come to the user. */
-function codexPolicy(mode: PermissionMode): { approvalPolicy: string; approvalsReviewer: string } {
+export function codexPolicy(mode: PermissionMode): { approvalPolicy: string; approvalsReviewer: string } {
   if (mode === 'ask') return { approvalPolicy: 'untrusted', approvalsReviewer: 'user' };
   return { approvalPolicy: 'on-request', approvalsReviewer: mode === 'auto' ? 'auto_review' : 'user' };
 }
@@ -347,7 +347,7 @@ const MAIN_AGENT_CONFIG = {
  * permissions profile on top of `:workspace` that also keeps the private folders unreadable
  * (an explicit `sandbox` would override the profile).
  */
-function workspaceSandbox(cwd: string, host?: string, extra: string[] = []): Record<string, unknown> {
+export function workspaceSandbox(cwd: string, host?: string, extra: string[] = []): Record<string, unknown> {
   const deny = host ? [] : privateFolders(cwd);
   // Folders it also works in (a research's scratch space) are writable too.
   const roots = extra.length ? { sandbox_workspace_write: { writable_roots: extra } } : {};

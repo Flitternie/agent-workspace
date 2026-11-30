@@ -56,11 +56,11 @@ import { DISTILL_SYSTEM, distillPrompt, parseDistill } from './memory-distill';
 import { chapterDue, chapterStart, IDLE_NEW } from '../shared/chapters';
 import { browsePath, matchFiles, mentionText, splitMentions, type FileMatch } from '../shared/file-match';
 import { agentRefName, findAgentIn } from '../shared/agent-ref';
-import { peekRun, stopRun, writeRun, type RemoteRunner } from './util/detached';
+import { peekRun, runAnswered, stopRun, writeRun, type RemoteRunner } from './util/detached';
 import { protocolOf, readLine, readOutput } from './away-run';
 import { HEALTH_DEFAULTS, judgeAgent, leadReport, type AgentLook, type HealthConfig, type HealthFinding, type HealthKind } from '../shared/research-health';
 import type { WatchFile } from '../runtime/research-runtime';
-import { ensureRuntime, readHealth, runtimeBundle, writeWatch } from './research-watch';
+import { clearRuntimeState, ensureRuntime, readHealth, runtimeBundle, takeRuntimeState, writeWatch } from './research-watch';
 import { MemoryWriteback, notesFor, ownerOf, plan as planWriteback, renderNotes, type BackupEntry, type TargetKind, type TargetState, type WriteResult } from './memory-writeback';
 import { parseRemoteScan, remoteScanScript, scanLocal, SkillLibrary, type FoundSkill } from './skills';
 import { readResearch, sampleResearch, writeResearch, writeSampleNotes } from './research';
@@ -697,9 +697,12 @@ export class Workspace {
     // lead something): it is over when its last turn is.
     let ended: { ok: boolean; text?: string } | undefined;
     let worked = false;
+    // Calls the research runtime there answered while the app was away are not a stop.
+    const answered = read.events.some((e) => e.kind === 'blocked' && e.key) ? await runAnswered(this.runnerFor(away.host), away.runId).catch(() => new Set<string>()) : new Set<string>();
     for (const e of read.events) {
       if (e.kind === 'activity') (task.summary = `On ${away.host}: ${e.text}`), (ended = undefined), (worked = true);
       else if (e.kind === 'request') (ended = undefined), (worked = true);
+      else if (e.kind === 'blocked' && e.key && answered.has(e.key)) (ended = undefined), (worked = true);
       else if (e.kind === 'blocked') return void this.finishAway(taskId, 'blocked', e.what);
       else if (e.kind === 'done') ended = e;
     }
@@ -1552,13 +1555,13 @@ export class Workspace {
   }
 
   /** Each research and where it is: its host (or undefined: this computer), its folder there, its lead. */
-  private healthResearches(): Array<{ id: string; host?: string; dir: string; lead?: string; taskIds: string[] }> {
+  private healthResearches(): Array<{ id: string; projectId: string; host?: string; dir: string; lead?: string; taskIds: string[] }> {
     return this.researchSummaries().flatMap((r) => {
       const p = this.store.data.projects.find((x) => x.projectId === r.projectId);
       if (!p) return [];
       const doc = this.researchGet(r.id);
       const dir = r.dir ? (p.host ? `${p.rootPath.replace(/\/+$/, '')}/${r.dir}` : join(p.rootPath, r.dir)) : p.rootPath;
-      return [{ id: r.id, ...(p.host ? { host: p.host } : {}), dir, ...(doc?.leadTaskId ? { lead: doc.leadTaskId } : {}), taskIds: r.taskIds }];
+      return [{ id: r.id, projectId: r.projectId, ...(p.host ? { host: p.host } : {}), dir, ...(doc?.leadTaskId ? { lead: doc.leadTaskId } : {}), taskIds: r.taskIds }];
     });
   }
 
@@ -1602,6 +1605,7 @@ export class Workspace {
           this.log('research runtime not started', host, error);
           return;
         }
+        if (read) await this.takeOver(host, runner).catch((error) => this.log('research runtime take over', host, error));
         await writeWatch(runner, this.watchFile(researches)).catch((error) => this.log('research runtime watch', host, error));
         if (!read) return;
         const offsets = (this.store.data.healthOffsets ??= {});
@@ -1616,22 +1620,113 @@ export class Workspace {
     );
   }
 
+  /**
+   * What the research runtime on a host did while the app was away, taken over now: agents it started become
+   * agents here (watched in their runs until their turn ends, then connected as usual), agents it started again
+   * go on here; what only the app can do (switching an agent's CLI, the lead going hands-on) is done; the lead is
+   * told what happened.
+   */
+  private async takeOver(host: string, runner: RemoteRunner): Promise<void> {
+    const { launched, inbox } = await takeRuntimeState(runner);
+    if (!launched.length && !inbox.length) return;
+    const zh = this.language() === 'zh';
+    const notes = new Map<string, string[]>();
+    const say = (researchId: string, line: string) => notes.set(researchId, [...(notes.get(researchId) ?? []), line]);
+    const taken: string[] = [];
+    for (const l of launched) {
+      const protocol = protocolOf(l.task.provider);
+      if (!protocol) continue;
+      let task = this.findTask(l.task.taskId);
+      if (task) {
+        // Started again there on its conversation: it goes on in that run, watched until its turn ends.
+        const live = this.live.get(task.taskId);
+        if (live?.turnActive) continue;
+        if (live) {
+          this.live.delete(task.taskId);
+          await live.session.close().catch(() => {});
+        }
+        const s = this.currentSession(task);
+        if (s && l.sessionId && s.nativeSessionId !== l.sessionId) s.nativeSessionId = l.sessionId;
+      } else {
+        // Started there for a node: an agent here now, under the name it was given (unless it is taken).
+        const free = !aliasProblem(l.task.alias, this.store.data.tasks, l.task.taskId);
+        task = this.addTask(
+          { taskId: l.task.taskId, alias: free ? l.task.alias : this.newTaskIds().alias },
+          {
+            projectId: l.task.projectId,
+            provider: l.task.provider,
+            host,
+            cwd: l.task.cwd,
+            ...(l.task.worktree ? { worktree: l.task.worktree } : {}),
+            name: l.task.name,
+            title: l.task.title,
+            status: 'running',
+            summary: zh ? `在 ${host} 上开始的（桌面端不在时）` : `Started on ${host} while the app was away`,
+            ...(l.sessionId ? { session: { nativeSessionId: l.sessionId, integrationMode: 'resumed' as const } } : {}),
+          },
+        );
+        task.researchAgent = true;
+        say(l.researchId, zh ? `开了 ${task.alias}（${task.name}）` : `started ${task.alias} (${task.name})`);
+      }
+      task.awayRun = { host, runId: l.runId, offset: 0, protocol, since: l.createdAt };
+      task.status = 'running';
+      taken.push(l.runId);
+      setTimeout(() => void this.watchAway(task!.taskId), 0);
+    }
+    for (const item of inbox) {
+      const t = this.findTask(item.taskId);
+      if (!t) continue;
+      try {
+        if (item.kind === 'switch' && item.provider) {
+          await this.researchSwitchAgent(item.researchId, item.taskId, item.provider);
+          say(item.researchId, zh ? `${t.alias} 换到了 ${providerName(item.provider)}` : `moved ${t.alias} to ${providerName(item.provider)}`);
+        } else if (item.kind === 'hands_on') {
+          this.researchHandsOn(item.taskId, !!item.on);
+          say(item.researchId, zh ? `${t.alias} ${item.on ? '开始亲自动手' : '不再亲自动手'}` : `${t.alias} ${item.on ? 'now works hands-on' : 'no longer works hands-on'}`);
+        } else if (item.kind === 'ask_user') say(item.researchId, zh ? `${t.alias} 的一个权限请求留给了用户` : `left a permission request of ${t.alias} for the user`);
+      } catch (error) {
+        this.log('research runtime inbox', item, error);
+      }
+    }
+    await clearRuntimeState(runner, taken, inbox.length);
+    for (const [researchId, lines] of notes) {
+      const lead = this.researchGet(researchId)?.leadTaskId;
+      if (lead && this.findTask(lead)) this.appendSystem(lead, (zh ? '桌面端不在时，研究运行时在主机上：' : 'While the app was away, the research runtime on the host: ') + lines.join(zh ? '；' : '; '));
+    }
+    this.store.save();
+    this.changed();
+  }
+
   /** What a host's runtime looks after: its researches' agents there, with their runs and sessions. */
   private watchFile(researches: ReturnType<Workspace['healthResearches']>): WatchFile {
+    const d = this.store.data;
     return {
       version: 1,
       language: this.language() === 'zh' ? 'zh' : 'en',
       config: this.healthConfig(),
+      ...(researches[0]?.host ? { host: researches[0].host } : {}),
+      aliases: d.tasks.map((t) => t.alias),
+      defaults: { permissionMode: d.settings.permissionMode ?? 'auto' },
       researches: researches.map((r) => ({
         id: r.id,
         dir: r.dir,
+        projectId: r.projectId,
+        project: d.projects.find((p) => p.projectId === r.projectId)?.name ?? r.projectId,
+        ...(parseResearchId(r.id).dir ? { sub: parseResearchId(r.id).dir } : {}),
+        usage: (() => {
+          try {
+            return this.researchUsage(r.id);
+          } catch {
+            return undefined;
+          }
+        })(),
         agents: [...new Set([...(r.lead ? [r.lead] : []), ...r.taskIds])].flatMap((taskId) => {
           const t = this.findTask(taskId);
           const protocol = t ? protocolOf(t.provider) : undefined;
           if (!t || !protocol || t.host !== r.host) return [];
           const runId = this.live.get(taskId)?.session.run?.()?.runId ?? t.awayRun?.runId;
           const sessionId = this.currentSession(t)?.nativeSessionId;
-          return [{ taskId, alias: t.alias, protocol, ...(runId ? { runId } : {}), ...(sessionId ? { sessionId } : {}), ...(taskId === r.lead ? { lead: true } : {}) }];
+          return [{ taskId, alias: t.alias, protocol, ...(runId ? { runId } : {}), ...(sessionId ? { sessionId } : {}), ...(taskId === r.lead ? { lead: true } : {}), task: { ...t, awayRun: undefined, memorySeen: undefined, injectedMemoryIds: undefined, subtasks: undefined, usage: undefined } }];
         }),
       })),
     };
@@ -1781,7 +1876,9 @@ export class Workspace {
   /** A new agent's id and alias, taken when its caller first needs them (create names a worktree after the id). */
   private newTaskIds(): { taskId: string; alias: string } {
     const d = this.store.data;
-    const alias = aliasFor(d.aliasCounter++, d.settings.language);
+    const used = new Set(d.tasks.map((t) => t.alias));
+    let alias = aliasFor(d.aliasCounter++, d.settings.language);
+    for (let i = 0; used.has(alias) && i < 1000; i++) alias = aliasFor(d.aliasCounter++, d.settings.language);
     return { taskId: `t-${randomUUID().slice(0, 8)}`, alias };
   }
 
@@ -2426,6 +2523,7 @@ export class Workspace {
     const session = adapter.createSession(
       {
         cwd: task.cwd,
+        taskId: task.taskId,
         host: task.host,
         title: task.title,
         resumeNativeSessionId: resumeId,

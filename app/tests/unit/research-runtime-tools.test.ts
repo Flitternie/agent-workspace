@@ -1,0 +1,212 @@
+// The research tools served by the research runtime on the research's machine while the app is away: calls made
+// in Claude Code and Codex runs answered there, a permission request passed to the lead and decided by it, messages
+// delivered or queued, an agent started there, and the tool server the MCP bridges fall back to. CLIs in miniature
+// (shell scripts), runs laid out by util/detached.ts, everything in a temporary HOME.
+import { spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createResearch, writeResearch } from '../../src/main/research';
+import { detachedSpawn, leaveRun, stopRun } from '../../src/main/util/detached';
+import { HostResearch } from '../../src/runtime/host';
+import { localRunner } from '../../src/runtime/launch';
+import { defaultPaths, type WatchFile } from '../../src/runtime/research-runtime';
+import { serveTools } from '../../src/runtime/tools-http';
+import type { Project, Task } from '../../src/shared/types';
+
+const home = mkdtempSync(join(tmpdir(), 'amw-rtt-'));
+const oldHome = process.env.HOME;
+const runs: string[] = [];
+beforeAll(() => {
+  process.env.HOME = home;
+});
+afterAll(async () => {
+  for (const id of runs) await stopRun(localRunner, id).catch(() => {});
+  process.env.HOME = oldHome;
+});
+
+const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+/** A run of `script` left as the app left it; returns its id. */
+async function leftRun(script: string): Promise<string> {
+  const proc = detachedSpawn(localRunner, script);
+  await new Promise((r) => setTimeout(r, 300));
+  const run = leaveRun(proc)!;
+  runs.push(run.runId);
+  // The app has been gone a few minutes (not days: runs untouched that long are cleared).
+  const ago = (Date.now() - 5 * 60_000) / 1000;
+  utimesSync(join(home, '.cache', 'agent-workspace', 'run', run.runId, 'alive'), ago, ago);
+  return run.runId;
+}
+const out = (runId: string) => readFileSync(join(home, '.cache', 'agent-workspace', 'run', runId, 'out'), 'utf8');
+async function until(pred: () => boolean, what: string, ms = 10_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!pred()) {
+    if (Date.now() > end) throw new Error(`timed out: ${what}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+/** Echoes every line it is given back as assistant text (so the test sees what reached the CLI), after `first`. */
+const echoCli = (first: string[]) => [...first.map((l) => `echo ${sq(l)}`), 'while read -r line; do printf \'{"type":"assistant","message":{"content":[{"type":"text","text":%s}]}}\\n\' "$(printf %s "$line" | python3 -c \'import json,sys; print(json.dumps(sys.stdin.read()))\')"; done'].join('\n');
+
+const asked = (payload: object) => `{"type":"control_request","request_id":"m1","request":{"subtype":"mcp_message","server_name":"research","message":${JSON.stringify(payload)}}}`;
+const done = '{"type":"result","subtype":"success","result":"ok"}';
+
+describe.runIf(process.platform !== 'win32')('the research tools on the research’s machine', () => {
+  let host: HostResearch;
+  let watch: WatchFile;
+  const paths = () => defaultPaths(home);
+  const dir = join(home, 'shop');
+  const task = (taskId: string, alias: string, provider: Task['provider'] = 'claude') => ({ taskId, alias, name: alias, title: alias, projectId: 'p1', provider, status: 'idle', summary: '', cwd: dir, host: 'neptune', createdAt: '', updatedAt: '' }) as Task;
+
+  beforeAll(() => {
+    mkdirSync(dir, { recursive: true });
+    const project = { projectId: 'p1', name: 'shop', rootPath: dir } as Project;
+    const doc = createResearch(project, 'Tuning', 'Raise accuracy', false, 'en');
+    writeResearch(project, { ...doc, leadTaskId: 't-lead', nodes: [{ id: 'n-data', type: 'aspect', parent: undefined, title: 'Data', status: 'active', taskId: 't-ada', createdAt: '', updatedAt: '' } as never] });
+    mkdirSync(paths().base, { recursive: true });
+  });
+
+  const setWatch = (agents: WatchFile['researches'][number]['agents']) => {
+    watch = { version: 1, language: 'en', host: 'neptune', aliases: ['Alice', 'Bob', 'Lead', 'Ada', 'Bo'], researches: [{ id: 'p1', projectId: 'p1', project: 'shop', dir, agents }] };
+    writeFileSync(join(paths().base, 'watch.json'), JSON.stringify(watch));
+  };
+
+  it('answers a research tool call made in a Claude Code run (an SDK MCP server), with the research’s own files', async () => {
+    const ada = await leftRun(echoCli([asked({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'research_notes', arguments: { markdown: 'Batch size stays at 64.' } } })]));
+    setWatch([
+      { taskId: 't-lead', alias: 'Lead', protocol: 'claude', sessionId: 's-lead', lead: true, task: task('t-lead', 'Lead') },
+      { taskId: 't-ada', alias: 'Ada', protocol: 'claude', runId: ada, sessionId: 's-ada', task: task('t-ada', 'Ada') },
+    ]);
+    host = new HostResearch(paths(), () => watch);
+    host.tick();
+    await until(() => out(ada).includes('control_response'), 'the answer reached the run');
+    const answer = JSON.parse(JSON.parse(out(ada).trim().split('\n').at(-1)!).message.content[0].text);
+    expect(answer).toMatchObject({ type: 'control_response', response: { request_id: 'm1', response: { mcp_response: { jsonrpc: '2.0', id: 7, result: { isError: false } } } } });
+    expect(readFileSync(join(dir, '.research', 'notes', 'n-data.md'), 'utf8')).toContain('Batch size stays at 64.');
+    // Answered once, and noted for the app.
+    host.tick();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(out(ada).split('control_response').length - 1).toBe(1);
+    expect(readFileSync(join(home, '.cache', 'agent-workspace', 'run', ada, 'answered'), 'utf8').trim()).toBe('claude:m1');
+  });
+
+  it('answers a Codex dynamic tool call', async () => {
+    const bo = await leftRun(echoCli([JSON.stringify({ id: 41, method: 'item/tool/call', params: { tool: 'research_overview', arguments: {} } })]));
+    setWatch([{ taskId: 't-bo', alias: 'Bo', protocol: 'codex', runId: bo, sessionId: 'th-bo', task: task('t-bo', 'Bo', 'codex') }]);
+    host.tick();
+    await until(() => out(bo).includes('contentItems'), 'the answer reached the run');
+    const answer = JSON.parse(JSON.parse(out(bo).trim().split('\n').at(-1)!).message.content[0].text);
+    expect(answer).toMatchObject({ id: 41, result: { success: true } });
+    expect(answer.result.contentItems[0].text).toContain('Tuning');
+  });
+
+  it('passes a permission request to the lead, whose decision is answered in the run', async () => {
+    const lead = await leftRun(echoCli([done]));
+    const ada = await leftRun(echoCli([JSON.stringify({ type: 'control_request', request_id: 'p1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'rm -rf old-runs' } } })]));
+    setWatch([
+      { taskId: 't-lead', alias: 'Lead', protocol: 'claude', runId: lead, sessionId: 's-lead', lead: true, task: task('t-lead', 'Lead') },
+      { taskId: 't-ada', alias: 'Ada', protocol: 'claude', runId: ada, sessionId: 's-ada', task: task('t-ada', 'Ada') },
+    ]);
+    host.tick();
+    await until(() => out(lead).includes('Permission request'), 'the lead was told');
+    expect(out(lead)).toContain('Ada wants to: Bash: rm -rf old-runs');
+    expect(out(lead)).toContain('run:t-ada:claude:p1');
+    // Told once.
+    host.tick();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(out(lead).split('Permission request').length - 1).toBe(1);
+    expect(await host.researchApprove('t-lead', 'run:t-ada:claude:p1', 'allow')).toMatch(/^Allowed \(Lead's decision\)/);
+    await until(() => out(ada).includes('"behavior'), 'the decision reached the run');
+    expect(out(ada)).toContain('allow');
+    await expect(host.researchApprove('t-lead', 'run:t-ada:claude:p1', 'deny')).rejects.toThrow(/no longer waiting/);
+  });
+
+  it('delivers a message to an agent between turns, and queues one for an agent at work until its turn ends', async () => {
+    const idle = await leftRun(echoCli([done]));
+    // Busy: its turn ends when it is told "finish".
+    const busy = await leftRun(['echo \'{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}\'', 'while read line; do case "$line" in *finish*) echo \'{"type":"result","subtype":"success","result":"ok"}\';; *) printf \'{"type":"assistant","message":{"content":[{"type":"text","text":"got: %s"}]}}\\n\' "$(printf %s "$line" | head -c 200 | tr -d \'"\\\\\')";; esac; done'].join('\n'));
+    setWatch([
+      { taskId: 't-lead', alias: 'Lead', protocol: 'claude', runId: idle, sessionId: 's-lead', lead: true, task: task('t-lead', 'Lead') },
+      { taskId: 't-bo', alias: 'Bo', protocol: 'claude', runId: busy, sessionId: 's-bo', task: task('t-bo', 'Bo') },
+    ]);
+    expect(await host.researchTell('t-bo', 't-lead', 'The sweep is done.')).toBe('Lead');
+    await until(() => out(idle).includes('[From Bo] The sweep is done.'), 'delivered at once');
+    expect(await host.researchTell('t-lead', 't-bo', 'Then summarise.')).toMatch(/busy now/);
+    host.tick();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(out(busy)).not.toContain('Then summarise');
+    // Its turn ends: the queued message goes.
+    await localRunner.run(`printf '%s\\n' 'finish' > "$HOME/.cache/agent-workspace/run/${busy}/in"`);
+    await until(() => (host.tick(), out(busy).includes('Then summarise')), 'delivered when its turn ended');
+  });
+
+  it('starts an agent for a node in a new run, linked in the tree with its conversation, for the app to take over', async () => {
+    setWatch([{ taskId: 't-lead', alias: 'Lead', protocol: 'claude', sessionId: 's-lead', lead: true, task: task('t-lead', 'Lead') }]);
+    // A Claude Code in miniature: answers the initialize, says its session, and works a turn on the brief.
+    const cli = ['while read line; do case "$line" in', `*'"subtype":"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"amw-init","response":{}}}'; echo '{"type":"system","subtype":"init","session_id":"sess-new-1"}';;`, `*'"type":"user"'*) echo '{"type":"assistant","message":{"content":[{"type":"text","text":"On it"}]}}'; echo '${done}';;`, 'esac; done'].join('\n');
+    const h = new HostResearch(paths(), () => watch, { launchCommand: () => `sh -c ${sq(cli)}` });
+    const doc = h.researchGet('p1')!;
+    h.researchSave('p1', { ...doc, nodes: [...doc.nodes, { id: 'n-model', type: 'aspect', title: 'Model', status: 'active', createdAt: '', updatedAt: '' } as never] });
+    const t = await h.researchStartAgent('p1', 'n-model', { isolate: false, message: 'Try a bigger model.' });
+    expect(t.alias).toBe('Charlie'); // the next name not in use
+    const node = h.researchGet('p1')!.nodes.find((n) => n.id === 'n-model')!;
+    expect(node).toMatchObject({ taskId: t.taskId, session: { provider: 'claude', id: 'sess-new-1', host: 'neptune', cwd: dir, name: 'Charlie' } });
+    const launched = h.launched().find((l) => l.task.taskId === t.taskId)!;
+    expect(launched).toMatchObject({ researchId: 'p1', nodeId: 'n-model', sessionId: 'sess-new-1', protocol: 'claude' });
+    runs.push(launched.runId);
+    await until(() => out(launched.runId).includes('"result":"ok"'), 'its first turn');
+    // It is one of the research's agents now, for the tools too.
+    expect(h.researchList()[0].taskIds).toContain(t.taskId);
+    expect(h.findAgent('Charlie')?.taskId).toBe(t.taskId);
+    // The lead's CLI is not running here: told something, it is started again on its conversation.
+    expect(h.tell('t-lead', 'Charlie has started.')).toBe('started');
+    await until(() => h.launched().some((l) => l.task.taskId === 't-lead'), 'the lead started again');
+    const again = h.launched().find((l) => l.task.taskId === 't-lead')!;
+    runs.push(again.runId);
+    expect(again).toMatchObject({ resumed: true, researchId: 'p1' });
+    await until(() => out(again.runId).includes('"result":"ok"'), 'the lead worked its turn');
+    // From now on the lead is that run.
+    expect(h.agents().find((a) => a.task.taskId === 't-lead')?.runId).toBe(again.runId);
+  });
+
+  it('serves the tools over HTTP for the MCP bridges, by agent', async () => {
+    setWatch([{ taskId: 't-ada', alias: 'Ada', protocol: 'acp', task: task('t-ada', 'Ada', 'antigravity') }]);
+    const file = join(paths().base, 'tools.json');
+    const server = await serveTools(host, file);
+    try {
+      const { port, token } = JSON.parse(readFileSync(file, 'utf8'));
+      const auth = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+      const list = await (await fetch(`http://127.0.0.1:${port}/tools?task=t-ada`, { headers: auth })).json();
+      expect(list.map((t: { name: string }) => t.name)).toContain('research_record');
+      expect((await fetch(`http://127.0.0.1:${port}/tools?task=t-ada`, { headers: { authorization: 'Bearer nope' } })).status).toBe(401);
+      const r = await (await fetch(`http://127.0.0.1:${port}/call`, { method: 'POST', headers: auth, body: JSON.stringify({ task: 't-ada', name: 'research_overview', arguments: {} }) })).json();
+      expect(r.text).toContain('Tuning');
+      const stranger = await (await fetch(`http://127.0.0.1:${port}/call`, { method: 'POST', headers: auth, body: JSON.stringify({ task: 't-nobody', name: 'research_overview', arguments: {} }) })).json();
+      expect(stranger.isError).toBe(true);
+      // The Python MCP bridge with the app out of reach (its tunnel gone) falls back to this server, as the agent.
+      const { PY_BRIDGE } = await import('../../src/main/providers/acp-mcp');
+      const bridge = join(home, 'bridge.py');
+      writeFileSync(bridge, PY_BRIDGE);
+      const replies = await new Promise<string>((resolve) => {
+        const p = spawn('python3', [bridge], { env: { ...process.env, HOME: home, AMW_MCP_URL: 'http://127.0.0.1:9', AMW_MCP_TOKEN: 'x', AMW_TASK_ID: 't-ada' } });
+        let got = '';
+        p.stdout.on('data', (d) => (got += d));
+        p.on('close', () => resolve(got));
+        p.stdin.end(
+          [
+            JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+            JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'research_overview', arguments: {} } }),
+          ].join('\n') + '\n',
+        );
+      });
+      const [listed, called] = replies.trim().split('\n').map((l) => JSON.parse(l));
+      expect(listed.result.tools.map((t: { name: string }) => t.name)).toContain('research_tell');
+      expect(called.result).toMatchObject({ isError: false });
+      expect(called.result.content[0].text).toContain('Tuning');
+    } finally {
+      server.close();
+    }
+  });
+});

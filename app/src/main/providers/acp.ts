@@ -525,8 +525,8 @@ export class AcpAdapter implements ProviderAdapter {
 
   /** A folder for sessions that are not about the agent's folder (side questions without session/fork). */
   /** A research's tools for an agent of this CLI: here, or on its host through a tunnel back. */
-  researchBridge(tools: WorkspaceTool[], host?: string): Promise<McpBridge> {
-    return host ? startRemoteBridge(host, tools, 'research') : startMcpBridge(tools, { name: 'research' });
+  researchBridge(tools: WorkspaceTool[], host?: string, taskId?: string): Promise<McpBridge> {
+    return host ? startRemoteBridge(host, tools, 'research', taskId) : startMcpBridge(tools, { name: 'research' });
   }
 
   scratchDir(host?: string): string {
@@ -868,7 +868,7 @@ class AcpSession implements ProviderSession {
       // Main agent: the workspace tools, as an MCP server this app serves (acp-mcp.ts), and where to find them.
       if (this.args.tools?.length && !this.args.host) this.bridge = await startMcpBridge(this.args.tools);
       // A research's agent: its research tools, the same way (on its host, through a tunnel back here).
-      if (this.args.extraTools?.length && !this.bridge) this.toolBridge = await this.adapter.researchBridge(this.args.extraTools, this.args.host);
+      if (this.args.extraTools?.length && !this.bridge) this.toolBridge = await this.adapter.researchBridge(this.args.extraTools, this.args.host, this.args.taskId);
       const instructions = [this.args.developerInstructions?.trim(), this.bridge ? MCP_TOOLS_NOTE : '', this.toolBridge ? RESEARCH_TOOLS_NOTE : '', native.instructions].filter(Boolean).join('\n\n') || undefined;
       // System prompts: ACP's own field, or Antigravity's `_meta.antigravity.systemPrompt.append`; else with the first prompt.
       const agyAppend = rec(rec(rec(this.agentCaps._meta).antigravity).systemPrompt).append === true;

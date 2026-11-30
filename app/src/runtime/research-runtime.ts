@@ -1,12 +1,19 @@
 // The research runtime: runs on the machine a research is on (an SSH host), under node, and looks after
-// that research's agents there, whether or not the app is connected. Every few minutes it reads each
-// agent's run (look.ts) and judges it (shared/research-health.ts); a problem is written to the research's
-// .research/health.jsonl, where the app reads it. While the app is away it also acts: an agent stopped by
-// a passing model or network error is told to carry on; anything else is told to the research's lead, if
-// the lead's CLI is still running there. While the app is connected, the app does that itself.
+// that research's agents there, whether or not the app is connected.
 //
-// The app keeps ~/.agent-workspace/runtime/watch.json up to date (WatchFile): which researches are here,
-// and the runs of their agents. The runtime keeps state.json beside it (what it has reported).
+// Health: every few minutes it reads each agent's run (look.ts) and judges it (shared/research-health.ts); a
+// problem is written to the research's .research/health.jsonl, where the app reads it. While the app is away it
+// also acts: an agent stopped by a passing model or network error is told to carry on; anything else is told to
+// the research's lead (started again on its conversation if its CLI has stopped).
+//
+// Tools: while the app is away it serves the research tools to the agents here (host.ts): answering the calls
+// they make in their own runs (Claude Code, Codex), and through the MCP bridge (ACP CLIs, tools.json); passing
+// their permission requests to the lead; delivering messages; starting agents. While the app is connected,
+// the app does all that itself.
+//
+// The app keeps ~/.agent-workspace/runtime/watch.json up to date (WatchFile): which researches are here, their
+// agents and runs. The runtime keeps state.json beside it (what it has reported), and what the app takes over
+// when it is back: launched.json (agents it started), inbox.jsonl (what only the app can do).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +21,8 @@ import type { RunProtocol } from '../main/away-run';
 import { RETRY_PROMPT, transientKind } from '../main/retry';
 import { HEALTH_DEFAULTS, judgeAgent, leadReport, type HealthConfig, type HealthFinding } from '../shared/research-health';
 import { lookAtRun, turnLine, writeToRun, type RunLook } from './look';
+import { HostResearch } from './host';
+import { serveTools } from './tools-http';
 
 export interface WatchAgent {
   taskId: string;
@@ -24,12 +33,20 @@ export interface WatchAgent {
   /** Its session in its CLI (to write it a turn). */
   sessionId?: string;
   lead?: boolean;
+  /** The agent as the app has it (for the tools: its name, CLI, folder…). */
+  task?: import('../shared/types').Task;
 }
 
 export interface WatchResearch {
   id: string;
   /** The research's folder on this machine (holding .research/). */
   dir: string;
+  /** Its project (id and name), and its folder in it, if it is not at the project's root. */
+  projectId?: string;
+  project?: string;
+  sub?: string;
+  /** What each CLI account has left, as the app last read it (research_usage). */
+  usage?: string;
   agents: WatchAgent[];
 }
 
@@ -38,6 +55,12 @@ export interface WatchFile {
   language: 'zh' | 'en';
   config?: Partial<HealthConfig>;
   researches: WatchResearch[];
+  /** The SSH alias the app knows this machine by (for the agents started here). */
+  host?: string;
+  /** Every agent name in use in the app (a new agent here gets another). */
+  aliases?: string[];
+  /** What a new agent starts with: CLI, permission mode, model per CLI. */
+  defaults?: { provider?: import('../shared/types').AgentProvider; permissionMode?: import('../shared/types').PermissionMode; models?: Partial<Record<string, string>> };
 }
 
 interface State {
@@ -72,10 +95,18 @@ const writeJson = (file: string, value: unknown) => {
   renameSync(`${file}.tmp`, file);
 };
 
-/** One check of every research here. Returns what it found (also written to each research's health log). */
-export function check(paths: Paths, now = Date.now()): HealthFinding[] {
+/**
+ * One check of every research here. Returns what it found (also written to each research's health log). With
+ * `host`, the agents started here are checked too, and the lead is told through it (started again if need be).
+ */
+export function check(paths: Paths, now = Date.now(), host?: HostResearch): HealthFinding[] {
   const watch = readJson<WatchFile | null>(join(paths.base, 'watch.json'), null);
   if (!watch?.researches?.length) return [];
+  if (host) {
+    // The agents as the runtime knows them: with the runs it started.
+    const all = host.agents();
+    watch.researches = watch.researches.map((r) => ({ ...r, agents: all.filter((a) => a.research.id === r.id).map((a) => ({ taskId: a.task.taskId, alias: a.task.alias, protocol: a.protocol, ...(a.runId ? { runId: a.runId } : {}), ...(a.sessionId ? { sessionId: a.sessionId } : {}), ...(a.lead ? { lead: true } : {}) })) }));
+  }
   const cfg: HealthConfig = { ...HEALTH_DEFAULTS, ...watch.config };
   const state = readJson<State>(join(paths.base, 'state.json'), { reported: {}, continues: {}, seq: 0 });
   const all: HealthFinding[] = [];
@@ -118,7 +149,15 @@ export function check(paths: Paths, now = Date.now()): HealthFinding[] {
     const lead = r.agents.find((a) => a.lead);
     const leadLook = lead ? looks.get(lead.taskId) : undefined;
     const untold = found.filter((f) => f.action !== 'continued');
-    if (untold.length && lead?.sessionId && leadLook && !leadLook.appNear && leadLook.running && (leadLook.phase === 'idle' || leadLook.phase === 'failed')) {
+    const appAway = !looks.size || [...looks.values()].every((l) => !l.appNear);
+    if (untold.length && host && lead && appAway) {
+      try {
+        host.tell(lead.taskId, leadReport(untold, watch.language, true));
+        for (const f of untold) f.action = 'told-lead';
+      } catch {
+        /* the app tells it when it is back */
+      }
+    } else if (untold.length && !host && lead?.sessionId && leadLook && !leadLook.appNear && leadLook.running && (leadLook.phase === 'idle' || leadLook.phase === 'failed')) {
       try {
         writeToRun(join(paths.runs, lead.runId!), turnLine(lead.protocol, lead.sessionId, leadReport(untold, watch.language, true), 2_000_000_000 + ++state.seq));
         for (const f of untold) f.action = 'told-lead';
@@ -147,7 +186,7 @@ function anythingToWatch(paths: Paths): boolean {
 }
 
 /** Runs until nothing is left to look after for an hour (the app starts it again when it connects). */
-export function serve(paths = defaultPaths()): void {
+export function serve(paths = defaultPaths(), opts: { launchCommand?: (provider: string) => string | undefined } = {}): void {
   mkdirSync(paths.base, { recursive: true });
   const pidFile = join(paths.base, 'runtime.pid');
   const other = Number(readJson<number>(pidFile, 0));
@@ -160,6 +199,9 @@ export function serve(paths = defaultPaths()): void {
     }
   }
   writeFileSync(pidFile, String(process.pid));
+  const host = new HostResearch(paths, () => readJson<WatchFile | null>(join(paths.base, 'watch.json'), null), opts);
+  // The research tools for the MCP bridges of the agents here (by agent id), when the app cannot be reached.
+  void serveTools(host, join(paths.base, 'tools.json')).catch((e) => console.error(new Date().toISOString(), 'tool server failed', e));
   const bye = () => {
     try {
       if (readFileSync(pidFile, 'utf8').trim() === String(process.pid)) unlinkSync(pidFile);
@@ -188,15 +230,23 @@ export function serve(paths = defaultPaths()): void {
       tick();
     }
   }, 5_000).unref();
+  // Tool calls, requests and messages of runs the app is away from: every two seconds.
+  setInterval(() => {
+    try {
+      host.tick();
+    } catch (e) {
+      console.error(new Date().toISOString(), 'tick failed', e);
+    }
+  }, 2_000);
   const tick = () => {
     if (timer) clearTimeout(timer);
     try {
-      const found = check(paths);
+      const found = check(paths, Date.now(), host);
       if (found.length) console.log(new Date().toISOString(), 'found', found.map((f) => `${f.alias}:${f.kind}${f.action ? `:${f.action}` : ''}`).join(' '));
     } catch (e) {
       console.error(new Date().toISOString(), 'check failed', e);
     }
-    if (anythingToWatch(paths)) idleSince = Date.now();
+    if (anythingToWatch(paths) || host.launched().some((l) => existsSync(join(paths.runs, l.runId)))) idleSince = Date.now();
     else if (Date.now() - idleSince > 60 * 60_000) bye();
     const cfg = { ...HEALTH_DEFAULTS, ...readJson<WatchFile | null>(join(paths.base, 'watch.json'), null)?.config };
     timer = setTimeout(tick, Math.max(0.01, cfg.intervalMin) * 60_000);

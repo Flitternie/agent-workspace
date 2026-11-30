@@ -159,18 +159,46 @@ export async function startMcpBridge(tools: WorkspaceTool[], opts: { node?: stri
   };
 }
 
-/** The same bridge in Python, for a CLI on an SSH host (where python3 is more often there than node). */
-const PY_BRIDGE = String.raw`import json, os, sys, urllib.request
-URL = os.environ['AMW_MCP_URL']
-TOKEN = os.environ['AMW_MCP_TOKEN']
+/**
+ * The same bridge in Python, for a CLI on an SSH host (where python3 is more often there than node). It calls the
+ * app (through a tunnel) and, when the app cannot be reached, the research runtime on the host (by the agent's id,
+ * with the port and token the runtime keeps in ~/.agent-workspace/runtime/tools.json).
+ */
+export const PY_BRIDGE = String.raw`import json, os, sys, urllib.request, urllib.error
+URL = os.environ.get('AMW_MCP_URL') or ''
+TOKEN = os.environ.get('AMW_MCP_TOKEN') or ''
+TASK = os.environ.get('AMW_TASK_ID') or ''
 def out(m):
     m['jsonrpc'] = '2.0'
     sys.stdout.write(json.dumps(m) + '\n')
     sys.stdout.flush()
+def runtime():
+    with open(os.path.expanduser('~/.agent-workspace/runtime/tools.json')) as f:
+        t = json.load(f)
+    return 'http://127.0.0.1:%d' % int(t['port']), t['token']
 def call(path, body=None):
-    req = urllib.request.Request(URL + path, data=None if body is None else json.dumps(body).encode(), headers={'authorization': 'Bearer ' + TOKEN, 'content-type': 'application/json'}, method='GET' if body is None else 'POST')
-    with urllib.request.urlopen(req, timeout=600) as r:
-        return json.loads(r.read().decode())
+    targets = ([('app', URL, TOKEN)] if URL else []) + ([('runtime', None, None)] if TASK else [])
+    last = None
+    for kind, url, token in targets:
+        try:
+            if kind == 'runtime':
+                url, token = runtime()
+                if body is None:
+                    path_q = path + '?task=' + TASK
+                    data = None
+                else:
+                    path_q = path
+                    data = dict(body, task=TASK)
+            else:
+                path_q, data = path, body
+            req = urllib.request.Request(url + path_q, data=None if data is None else json.dumps(data).encode(), headers={'authorization': 'Bearer ' + token, 'content-type': 'application/json'}, method='GET' if data is None else 'POST')
+            with urllib.request.urlopen(req, timeout=600) as r:
+                return json.loads(r.read().decode())
+        except (urllib.error.URLError, ConnectionError, OSError, ValueError, KeyError) as e:
+            if isinstance(e, urllib.error.HTTPError) and kind == 'app' and e.code != 401:
+                raise
+            last = e
+    raise last or RuntimeError('no tools to call')
 for line in sys.stdin:
     line = line.strip()
     if not line:
@@ -198,15 +226,18 @@ for line in sys.stdin:
         out({'id': m['id'], 'error': {'code': -32603, 'message': str(e)}})
 `;
 
+/** Where the Python bridge is kept on a host (content-addressed, so a new version never replaces one in use). */
+export const PY_BRIDGE_FILE = `mcp-bridge-${createHash('sha256').update(PY_BRIDGE).digest('hex').slice(0, 12)}.py`;
+
 /**
  * Tools served here to a CLI on `host`: the Python bridge is put there (content-addressed, in
  * ~/.agent-workspace/bin), and reaches this process through a tunnel on the shared SSH connection.
  */
-export async function startRemoteBridge(host: string, tools: WorkspaceTool[], name: string): Promise<McpBridge> {
+export async function startRemoteBridge(host: string, tools: WorkspaceTool[], name: string, taskId?: string): Promise<McpBridge> {
   const { sshForward, sshRunInput, sshError } = await import('../util/ssh');
   const served = await serveTools(tools);
   try {
-    const file = `mcp-bridge-${createHash('sha256').update(PY_BRIDGE).digest('hex').slice(0, 12)}.py`;
+    const file = PY_BRIDGE_FILE;
     const put = await sshRunInput(host, `d="$HOME/.agent-workspace/bin"; mkdir -p "$d" && chmod 700 "$d" && cat > "$d/${file}" && echo "$d/${file}"`, Buffer.from(PY_BRIDGE));
     if (put.code !== 0) throw new Error(sshError(host, put.stderr));
     const path = put.stdout.trim().split('\n').pop()!;
@@ -219,6 +250,7 @@ export async function startRemoteBridge(host: string, tools: WorkspaceTool[], na
         env: [
           { name: 'AMW_MCP_URL', value: `http://127.0.0.1:${tunnel.remotePort}` },
           { name: 'AMW_MCP_TOKEN', value: served.token },
+          ...(taskId ? [{ name: 'AMW_TASK_ID', value: taskId }] : []),
         ],
       },
       owns: served.owns,

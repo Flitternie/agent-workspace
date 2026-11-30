@@ -107,6 +107,8 @@ export type ProviderEvent =
 
 export interface StartArgs {
   cwd: string;
+  /** The workspace's id of the agent (the research runtime on its host answers its tool calls while the app is away). */
+  taskId?: string;
   /** SSH alias to run the CLI on; unset = this computer. */
   host?: string;
   /** Resume this provider-native session instead of creating one. */

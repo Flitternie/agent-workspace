@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HealthFinding } from '../shared/research-health';
 import type { WatchFile } from '../runtime/research-runtime';
+import type { InboxItem, LaunchedAgent } from '../runtime/host';
 import type { RemoteRunner } from './util/detached';
 import { shq } from './util/ssh';
 
@@ -84,6 +85,44 @@ export async function writeWatch(runner: RemoteRunner, watch: WatchFile): Promis
   const json = JSON.stringify(watch);
   const r = await runner.run(`mkdir -p ${DIR} && printf '%s' ${shq(json)} > ${DIR}/watch.json.tmp && mv ${DIR}/watch.json.tmp ${DIR}/watch.json`, 20_000);
   if (r.code !== 0) throw new Error(r.stderr.trim() || 'Could not update the research runtime.');
+}
+
+/**
+ * What the runtime did while the app was away that the app takes over: the agents it started (or started again),
+ * and what only the app can do. Taken: the files are emptied (the runtime keeps what it adds after).
+ */
+export async function takeRuntimeState(runner: RemoteRunner): Promise<{ launched: LaunchedAgent[]; inbox: InboxItem[] }> {
+  const mark = `__AMW_STATE_${Date.now()}__`;
+  const r = await runner.run(`cd ${DIR} 2>/dev/null || exit 0; cat launched.json 2>/dev/null; echo; echo ${mark}; cat inbox.jsonl 2>/dev/null`, 20_000);
+  const [a = '', b = ''] = r.stdout.split(`${mark}\n`);
+  let launched: LaunchedAgent[] = [];
+  try {
+    launched = a.trim() ? (JSON.parse(a) as LaunchedAgent[]) : [];
+  } catch {
+    launched = [];
+  }
+  const inbox = b
+    .split('\n')
+    .flatMap((l) => {
+      try {
+        return l.trim() ? [JSON.parse(l) as InboxItem] : [];
+      } catch {
+        return [];
+      }
+    });
+  return { launched, inbox };
+}
+
+/** Forgets what the app has taken over (by run id; inbox entries up to `inboxCount`). */
+export async function clearRuntimeState(runner: RemoteRunner, runIds: string[], inboxCount: number): Promise<void> {
+  const keep = `python3 -c ${shq(`import json,sys
+try:
+  l=json.load(open('launched.json'))
+except Exception:
+  l=[]
+gone=set(sys.argv[1:])
+json.dump([x for x in l if x.get('runId') not in gone], open('launched.json.tmp','w'))`)} ${runIds.map(shq).join(' ')} && mv launched.json.tmp launched.json`;
+  await runner.run(`cd ${DIR} 2>/dev/null || exit 0; ${runIds.length ? keep : 'true'}; ${inboxCount ? `tail -n +${inboxCount + 1} inbox.jsonl > inbox.jsonl.tmp 2>/dev/null; mv inbox.jsonl.tmp inbox.jsonl` : 'true'}`, 20_000);
 }
 
 /** What the runtime wrote to research folders' health logs since `offset` (bytes), in one round trip. */
