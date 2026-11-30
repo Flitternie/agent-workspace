@@ -98,12 +98,23 @@ export interface RemoteExit {
   settled: Promise<void>;
 }
 
+/**
+ * The CLAUDE_ variables to set on the host: those the SDK adds (what the CLI's environment has beyond
+ * `base`, this machine's own) and, always, the ones the app sets (`app`: CLAUDE_CODE_ARTIFACT), which
+ * this machine may have too (an app started from a Claude Code session) yet the host does not.
+ */
+export function remoteExports(env: Record<string, string | undefined>, base: Record<string, string>, app: Record<string, string> = {}): string {
+  const vars = new Map<string, string>();
+  for (const [k, v] of Object.entries(env)) if (typeof v === 'string' && base[k] !== v && /^CLAUDE_[A-Z0-9_]+$/.test(k)) vars.set(k, v);
+  for (const [k, v] of Object.entries(app)) vars.set(k, v);
+  return [...vars].map(([k, v]) => `export ${k}=${shq(v)}; `).join('');
+}
+
 /** Runs the SDK's CLI command line with the host's own `claude`, in `cwd` there. */
-export function remoteSpawn(host: string, cwd: string, localEnv: Record<string, string>, onExit?: (exit: RemoteExit) => void, opts: { detached?: boolean; onSpawn?: (proc: unknown) => void } = {}): (o: SpawnOptions) => SpawnedProcess {
+export function remoteSpawn(host: string, cwd: string, localEnv: Record<string, string>, onExit?: (exit: RemoteExit) => void, opts: { detached?: boolean; onSpawn?: (proc: unknown) => void; appEnv?: Record<string, string> } = {}): (o: SpawnOptions) => SpawnedProcess {
   return (o) => {
-    // Only what the SDK itself adds for the CLI crosses over; the user's environment stays here.
-    const added = Object.entries(o.env).filter(([k, v]) => typeof v === 'string' && localEnv[k] !== v && /^CLAUDE_[A-Z0-9_]+$/.test(k));
-    const exports = added.map(([k, v]) => `export ${k}=${shq(v!)}; `).join('');
+    // Only what the SDK and the app add for the CLI crosses over; the user's environment stays here.
+    const exports = remoteExports(o.env, localEnv, opts.appEnv);
     const command = `cd ${shq(cwd)} || exit 3; ${exports}exec claude ${o.args.map(shq).join(' ')}`;
     // A session's CLI outlives its connection (the laptop asleep, a network change) and is picked up again;
     // a quick one-off query just uses the connection.
