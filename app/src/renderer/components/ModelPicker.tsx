@@ -52,14 +52,16 @@ export function ModelPicker({ task }: { task: Task }) {
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     if (!open) return;
+    let live = true;
     call('task:models', { taskId: task.taskId, fresh: true }).then(
       (list) => {
+        if (!live) return;
         for (const o of list) if (!o.isDefault) for (const id of [o.id, o.resolves]) if (id) remember(id, o.label);
         setModels(list);
         setError('');
       },
       // With a list already shown, a failed refresh leaves it as it is.
-      (e) => setError((prev) => (models ? prev : errorText(e))),
+      (e) => live && setError((prev) => (models ? prev : errorText(e))),
     );
     const away = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
     // Esc closes just this (before the app's Esc, which leaves the agent view).
@@ -71,10 +73,15 @@ export function ModelPicker({ task }: { task: Task }) {
     window.addEventListener('mousedown', away);
     window.addEventListener('keydown', esc, true);
     return () => {
+      live = false;
       window.removeEventListener('mousedown', away);
       window.removeEventListener('keydown', esc, true);
     };
-  }, [open]);
+  }, [open, task.taskId]);
+  useEffect(() => {
+    setOpen(false);
+    setError('');
+  }, [task.taskId]);
   useEffect(() => setModels(null), [task.provider, task.host]);
 
   const current = task.activeModel ?? task.model;

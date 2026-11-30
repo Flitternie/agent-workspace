@@ -12,9 +12,10 @@
 // one stdout, one 'exit' when the CLI itself ends (or is killed), whatever happened to connections.
 
 import { EventEmitter } from 'node:events';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { shq } from './ssh';
 
 /** How commands reach the host: ssh in the app, a local shell in tests. */
 export interface RemoteRunner {
@@ -90,6 +91,7 @@ function startScript(id: string, command: string, leaseMin: number): string {
   // The run itself, written to a file (quoted heredoc: taken literally) and started with nohup.
   const run = [
     'D="$1"',
+    'echo $$ > "$D/runner"',
     // The keeper: holds the pipe open for writing; and the lease: nobody connected for leaseMin minutes, the CLI stops.
     `( exec 3>"$D/in"; while :; do sleep 60 3>&-; if [ -n "$(find "$D/alive" -mmin +${leaseMin} 2>/dev/null)" ]; then kill "$(cat "$D/pid" 2>/dev/null)" 2>/dev/null; break; fi; done ) &`,
     'echo $! > "$D/keeper"',
@@ -99,13 +101,15 @@ function startScript(id: string, command: string, leaseMin: number): string {
     'echo $? > "$D/exit.tmp" && mv "$D/exit.tmp" "$D/exit"',
     'kill "$(cat "$D/keeper")" 2>/dev/null',
   ].join('\n');
+  const eof = `AMW_RUN_${randomBytes(8).toString('hex')}`;
   return [
     `B=${BASE}; D="$B/${id}"`,
     // Runs nobody came back for (the app gone for good): cleared once nothing has connected for four days, judged by
     // their "alive" file (touched while connected or looked after), never by the folder's age: a run may go on for days.
-    'mkdir -p "$B" && for r in "$B"/*/; do [ -d "$r" ] || continue; if [ ! -e "$r/alive" ] || [ -n "$(find "$r/alive" -mmin +5760 2>/dev/null)" ]; then kill "$(cat "$r/pid" 2>/dev/null)" "$(cat "$r/keeper" 2>/dev/null)" 2>/dev/null; rm -rf "$r"; fi; done 2>/dev/null',
+    // Only clear dirs without `alive` if older than 10 min so concurrent starts never race.
+    'mkdir -p "$B" && for r in "$B"/*/; do [ -d "$r" ] || continue; if { [ ! -e "$r/alive" ] && [ -n "$(find "$r" -maxdepth 0 -mmin +10 2>/dev/null)" ]; } || [ -n "$(find "$r/alive" -mmin +5760 2>/dev/null)" ]; then kill "$(cat "$r/pid" 2>/dev/null)" "$(cat "$r/keeper" 2>/dev/null)" 2>/dev/null; rm -rf "$r"; fi; done 2>/dev/null',
     'mkdir "$D" && mkfifo "$D/in" && : > "$D/out" && touch "$D/alive" || exit 70',
-    `cat > "$D/run.sh" <<'AMW_RUN_EOF'\n${run}\nAMW_RUN_EOF`,
+    `cat > "$D/run.sh" <<'${eof}'\n${run}\n${eof}`,
     'nohup sh "$D/run.sh" "$D" </dev/null >/dev/null 2>&1 &',
     'echo started',
   ].join('\n');
@@ -197,6 +201,7 @@ export function detachedSpawn(runner: RemoteRunner, command: string, opts: Detac
     const a = runner.spawn(attachScript(id, received, !inputEnded));
     attachment = a;
     a.stdout.on('data', (d: Buffer) => {
+      if (ended) return;
       received += d.length;
       noteOut(d);
       stdout.write(d);
@@ -215,7 +220,7 @@ export function detachedSpawn(runner: RemoteRunner, command: string, opts: Detac
       opts.onLink?.('back');
     }, 2000);
     a.on('error', () => {});
-    a.on('exit', (code) => {
+    a.on('close', (code) => {
       clearTimeout(held);
       if (attachment === a) attachment = null;
       if (ended) return;
@@ -376,7 +381,7 @@ export async function peekRun(runner: RemoteRunner, runId: string, offset: numbe
 /** Writes one line into a left run's input (an answer to a request it is waiting on). */
 export async function writeRun(runner: RemoteRunner, runId: string, line: string): Promise<void> {
   if (!/^[0-9a-f-]{36}$/.test(runId)) throw new Error('Not a run id.');
-  const r = await runner.run(`D=${BASE}/${runId}; [ -p "$D/in" ] || exit 3; cat > "$D/in" <<'AMW_LINE_EOF'\n${line}\nAMW_LINE_EOF`, 30_000);
+  const r = await runner.run(`D=${BASE}/${runId}; [ -p "$D/in" ] || exit 3; printf '%s\\n' ${shq(line)} > "$D/in"`, 30_000);
   if (r.code !== 0) throw new Error(r.code === 3 ? 'The run has ended.' : r.stderr.trim() || 'Could not answer the run.');
 }
 

@@ -289,7 +289,7 @@ describe('ACP adapter (local)', () => {
   });
 });
 
-describe('ACP adapter on a host (detached, through a local shell)', () => {
+describe.runIf(process.platform !== 'win32')('ACP adapter on a host (detached, through a local shell)', () => {
   function runner(home: string) {
     // The host's own PATH (not this computer's, where the real CLIs may be installed).
     const env = { ...process.env, HOME: home, PATH: (process.env.PATH ?? '').split(':').filter((d) => !existsSync(join(d, 'opencode'))).join(':') };

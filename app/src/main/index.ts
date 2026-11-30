@@ -44,6 +44,12 @@ const dataDir = process.env.AMW_DATA_DIR ?? builtDataDir ?? join(userBase, app.i
 mkdirSync(dataDir, { recursive: true });
 app.setPath('userData', join(dataDir, 'electron'));
 app.setName('Agent Workspace');
+// One process per dataDir so two windows never overwrite workspace.json concurrently.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+  process.exit(0);
+}
+const allowTestEnv = !app.isPackaged || !!builtDataDir;
 
 const appIcons = new Map<string, string>();
 /** An app's icon as a data URL (Electron reads it from the bundle), cached. */
@@ -134,27 +140,28 @@ async function useBestKey(): Promise<void> {
 let win: BrowserWindow | null = null;
 
 // Updating from inside the app: packaged builds (and tests, against a local release feed and a stated version).
+const updateApi = allowTestEnv ? process.env.AMW_UPDATE_API : undefined;
 const updater =
-  app.isPackaged || process.env.AMW_UPDATE_API
+  app.isPackaged || updateApi
     ? new Updater({
-        version: process.env.AMW_UPDATE_VERSION ?? app.getVersion(),
+        version: (allowTestEnv ? process.env.AMW_UPDATE_VERSION : undefined) ?? app.getVersion(),
         platform: process.platform,
         arch: process.arch,
-        exe: process.env.AMW_UPDATE_EXE ?? app.getPath('exe'),
+        exe: (allowTestEnv ? process.env.AMW_UPDATE_EXE : undefined) ?? app.getPath('exe'),
         mounts: () => (process.platform === 'darwin' ? execFileSync('/sbin/mount', { encoding: 'utf8' }) : ''),
         pid: process.pid,
         dir: join(dataDir, 'updates'),
         fetch: (url, init) => net.fetch(String(url), init),
-        api: process.env.AMW_UPDATE_API,
+        api: updateApi,
         onChange: (state) => workspace.setUpdate(state),
         quit: () => app.quit(),
         log,
         // The new version opens on the same data folder when it is not the default one (tests, test builds).
         env: {
-          ...Object.fromEntries(['AMW_UPDATE_API', 'AMW_NO_OPENAI', 'AMW_NO_AUTOLISTEN', 'AMW_MAIN_AGENT'].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : []))),
+          ...(allowTestEnv ? Object.fromEntries(['AMW_UPDATE_API', 'AMW_NO_OPENAI', 'AMW_NO_AUTOLISTEN', 'AMW_MAIN_AGENT'].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : []))) : {}),
           ...(process.env.AMW_DATA_DIR || builtDataDir ? { AMW_DATA_DIR: dataDir } : {}),
         },
-        dryRun: process.env.AMW_UPDATE_DRY_RUN === '1',
+        dryRun: allowTestEnv && process.env.AMW_UPDATE_DRY_RUN === '1',
       })
     : undefined;
 if (updater) workspace.setUpdate(updater.snapshot);
@@ -422,7 +429,8 @@ const handlers: { [C in IpcChannel]: Handler } = {
 function registerIpc(): void {
   for (const channel of Object.keys(ipcSchemas) as IpcChannel[]) {
     ipcMain.handle(channel, async (event, raw: unknown) => {
-      if (!win || event.sender !== win.webContents) throw new Error('Unknown sender.');
+      if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame)
+        throw new Error('Unknown sender.');
       const parsed = ipcSchemas[channel].safeParse(raw ?? {});
       if (!parsed.success) throw new Error(`Invalid input for ${channel}: ${parsed.error.issues[0]?.message ?? ''}`);
       try {
@@ -449,17 +457,22 @@ function keepAwake(on: boolean): void {
   }
 }
 
+let stopEvents = () => {};
+
 function wireEvents(): void {
   // Awake again: agents whose host connection went try again now rather than at their next wait.
   powerMonitor.on('resume', () => workspace.reconnectNow());
   powerMonitor.on('unlock-screen', () => workspace.reconnectNow());
+  const sendToWin = (channel: string, payload: unknown) => {
+    if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+  };
   let snapshotTimer: NodeJS.Timeout | undefined;
   workspace.onChange(() => {
     if (snapshotTimer) return;
     snapshotTimer = setTimeout(() => {
       snapshotTimer = undefined;
       const snap = workspace.snapshot();
-      win?.webContents.send(EVENT_WORKSPACE, snap);
+      sendToWin(EVENT_WORKSPACE, snap);
       keepAwake(snap.settings.keepAwake !== false && snap.tasks.some((t) => t.status === 'running' || t.status === 'starting'));
     }, 30);
   });
@@ -480,9 +493,15 @@ function wireEvents(): void {
       pending.clear();
       const reset = [...resets];
       resets.clear();
-      win?.webContents.send(EVENT_TRANSCRIPT, { items, resets: reset });
+      sendToWin(EVENT_TRANSCRIPT, { items, resets: reset });
     }, 50);
   });
+  stopEvents = () => {
+    if (snapshotTimer) clearTimeout(snapshotTimer);
+    if (transcriptTimer) clearTimeout(transcriptTimer);
+    snapshotTimer = undefined;
+    transcriptTimer = undefined;
+  };
 }
 
 /**
@@ -524,11 +543,18 @@ function createWindow(): void {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.on('will-attach-webview', (e) => e.preventDefault());
   const devUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devUrl) void win.loadURL(devUrl);
+  if (!app.isPackaged && devUrl && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(devUrl)) void win.loadURL(devUrl);
   else void win.loadFile(join(appRoot, 'out/renderer/index.html'));
   win.on('closed', () => (win = null));
 }
+
+app.on('second-instance', () => {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.focus();
+});
 
 app.whenReady().then(() => {
   // From source the Dock would show Electron's icon; packaged builds carry their own.
@@ -536,20 +562,27 @@ app.whenReady().then(() => {
   // safeStorage can decrypt the saved key only after 'ready'; the keychain may wait for the OS.
   void useBestKey();
   // Microphone only (no camera, no screen) and writing to the clipboard (Copy buttons;
-  // never reading it), and only for our own window.
+  // never reading it), and only for our own top-level page (never amw-preview:// iframes).
+  const isAppOrigin = (url?: string) => !!url && !url.startsWith(`${PREVIEW_SCHEME}:`);
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
-    const media = details as { mediaTypes?: string[] };
-    const audioOnly = permission === 'media' && (media.mediaTypes ?? []).every((t) => t === 'audio');
-    callback((audioOnly || permission === 'clipboard-sanitized-write') && wc === win?.webContents);
+    const media = details as { mediaTypes?: string[]; requestingUrl?: string };
+    const types = media.mediaTypes ?? [];
+    const audioOnly = permission === 'media' && types.length > 0 && types.every((t) => t === 'audio');
+    callback((audioOnly || permission === 'clipboard-sanitized-write') && wc === win?.webContents && isAppOrigin(media.requestingUrl ?? wc.getURL()));
   });
-  session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'media' || permission === 'clipboard-sanitized-write');
+  session.defaultSession.setPermissionCheckHandler((wc, permission, origin, details) => {
+    if (wc !== win?.webContents || (origin && origin.startsWith(`${PREVIEW_SCHEME}:`))) return false;
+    if (permission === 'clipboard-sanitized-write') return true;
+    const media = details as { mediaType?: string } | undefined;
+    return permission === 'media' && (!media?.mediaType || media.mediaType === 'audio');
+  });
   if (!workspace.snapshot().settings.language) workspace.updateSettings({ language: app.getLocale().startsWith('zh') ? 'zh' : 'en' });
   registerIpc();
   servePreviews();
   wireEvents();
   createWindow();
   void workspace.refreshCapabilities();
-  if (!demoMode) updater?.start(process.env.AMW_UPDATE_API ? 500 : 15_000);
+  if (!demoMode) updater?.start(updateApi ? 500 : 15_000);
   // Demo runs (and the tests built on them) leave the real native memory alone unless asked.
   if (!demoMode || process.env.AMW_MEMORY_SYNC === '1') workspace.startMemorySync();
   if (demoMode && workspace.snapshot().tasks.length === 0) void workspace.seedDemo(ensureDemoRepo());
@@ -560,6 +593,7 @@ app.on('before-quit', (e) => {
   if (quitting) return;
   e.preventDefault();
   quitting = true;
-  void workspace.shutdown().finally(() => app.quit());
+  stopEvents();
+  void Promise.race([workspace.shutdown(), new Promise<void>((r) => setTimeout(r, 5000))]).finally(() => app.quit());
 });
 app.on('window-all-closed', () => app.quit());

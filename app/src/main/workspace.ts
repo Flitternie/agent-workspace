@@ -69,7 +69,7 @@ import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEnt
 import { settleStops } from './util/detached';
 
 /** Words that clearly approve (zh / en). */
-const APPROVAL = /(批准|允许|同意|可以|行|好的|确认|执行吧|跑吧|\b(yes|yep|allow|approve|approved|go ahead|ok|okay|sure|do it|confirm)\b)/i;
+const APPROVAL = /(批准|允许|同意|可以|行吧|没问题|好的|确认|执行吧|跑吧|(?:^|[\s，,。！!])行(?:$|[\s，,。！!吧啊的])|\b(yes|yep|allow|approve|approved|go ahead|ok|okay|sure|do it|confirm)\b)/i;
 
 /** "不行 / 别 / don't": never read as approval. */
 const NEGATION = /(不|别|没|勿|\b(no|not|don'?t|never|deny|stop)\b)/i;
@@ -4893,11 +4893,18 @@ export class Workspace {
       .map((a) => ({ item: a, agent: d.tasks.find((t) => t.taskId === a.taskId)!.alias }));
   }
 
+  /** Main-agent user message ids already consumed to approve a permission request (never replayed). */
+  private consumedApprovals = new Set<string>();
+
   /** The user's latest message to the main agent: the only source of a permission decision it may pass on. */
-  lastUserWordsToMain(): string {
+  private lastUserMessageToMain(): TranscriptItem | undefined {
     const main = this.store.data.mainAgent;
-    if (!main) return '';
-    return [...this.store.transcript(main.taskId)].reverse().find((i) => i.role === 'user' && i.via !== 'main')?.text ?? '';
+    if (!main) return undefined;
+    return [...this.store.transcript(main.taskId)].reverse().find((i) => i.role === 'user' && i.via !== 'main');
+  }
+
+  lastUserWordsToMain(): string {
+    return this.lastUserMessageToMain()?.text ?? '';
   }
 
   async answerFromMain(attentionId: string, args: { choice?: string; answer?: string; userWords?: string }): Promise<string> {
@@ -4921,15 +4928,28 @@ export class Workspace {
     const opt = (a.options ?? []).find((o) => o.id === args.choice || o.label.toLowerCase() === String(args.choice ?? '').toLowerCase());
     if (!opt) return `Choose one of: ${(a.options ?? []).map((o) => `${o.id} (${o.label})`).join(', ')}.`;
     const refusing = (opt.kind ?? '').startsWith('reject') || /deny|decline|cancel|keep planning/i.test(`${opt.id} ${opt.label}`);
+    let approvedByMsgId: string | undefined;
     if (!refusing) {
-      const said = this.lastUserWordsToMain();
+      if (opt.kind === 'allow_always')
+        return 'Not allowed: permanent "allow always" rules must be approved directly on the agent’s card.';
+      const msg = this.lastUserMessageToMain();
+      const said = msg?.text ?? '';
       const words = (args.userWords ?? '').trim();
       const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ');
-      if (!words || !norm(said).includes(norm(words)))
+      if (!msg || !words || !norm(said).includes(norm(words)))
         return 'Not allowed: quote, in user_words, the user’s own words from their latest message that approve this. If they have not said so, ask them.';
-      if (!APPROVAL.test(words) || NEGATION.test(words)) return 'Those words do not clearly approve the request. Ask the user to confirm, or have them approve it on the agent’s card.';
+      const msgAt = Date.parse(msg.createdAt);
+      const reqAt = Date.parse(a.createdAt);
+      if (!Number.isNaN(msgAt) && !Number.isNaN(reqAt) && msgAt < reqAt)
+        return 'Not allowed: that user message arrived before this permission request existed. Ask the user to approve this request.';
+      if (this.consumedApprovals.has(msg.id))
+        return 'Not allowed: that user message was already used to approve an earlier request. Ask the user to confirm this one.';
+      if (!APPROVAL.test(words) || NEGATION.test(words) || NEGATION.test(said))
+        return 'Those words do not clearly approve the request. Ask the user to confirm, or have them approve it on the agent’s card.';
+      approvedByMsgId = msg.id;
     }
     await this.respondAttention(attentionId, opt.id);
+    if (approvedByMsgId) this.consumedApprovals.add(approvedByMsgId);
     return `${opt.label} — sent to ${task.alias}.`;
   }
 

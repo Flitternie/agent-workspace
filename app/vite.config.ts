@@ -11,10 +11,17 @@ const katexWoff2Only = (): Plugin => ({
   },
 });
 
+/** Strips the Vite HMR websocket origin from the production build's CSP. */
+const prodCsp = (): Plugin => ({
+  name: 'amw-prod-csp',
+  apply: 'build',
+  transformIndexHtml: (html) => html.replace("connect-src 'self' ws://localhost:5199;", "connect-src 'self';"),
+});
+
 export default defineConfig({
   root: 'src/renderer',
   base: './',
-  plugins: [react(), katexWoff2Only()],
+  plugins: [react(), katexWoff2Only(), prodCsp()],
   build: {
     outDir: '../../out/renderer',
     emptyOutDir: true,

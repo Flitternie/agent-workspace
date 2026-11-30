@@ -1436,4 +1436,8 @@ export const zh: Record<string, string> = {
   'Questions and requests go to': '提问和权限请求交给',
   'Its questions and requests come to you': '它的提问和权限请求直接给你',
   'Its questions and requests go to the lead': '它的提问和权限请求交给负责人',
+  'Something went wrong': '页面渲染出错了',
+  'Try again': '重试',
+  'Reload': '重新加载',
+  'Pairing QR code': '配对二维码',
 };

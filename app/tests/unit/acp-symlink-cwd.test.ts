@@ -33,7 +33,7 @@ function linkedFolder() {
   const real = join(root, 'data', 'project');
   mkdirSync(real, { recursive: true });
   const link = join(root, 'home-project');
-  symlinkSync(real, link);
+  symlinkSync(real, link, process.platform === 'win32' ? 'junction' : undefined);
   return { real, link };
 }
 

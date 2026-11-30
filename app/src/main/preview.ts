@@ -23,7 +23,7 @@ const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg
 
 const MARK = '__AMW_FILE__';
 
-type PathApi = Pick<typeof path.posix, 'resolve' | 'relative' | 'isAbsolute' | 'sep'>;
+type PathApi = Pick<typeof path.posix, 'resolve' | 'relative' | 'isAbsolute' | 'sep' | 'dirname'>;
 
 /** `requested` as an absolute, normalized path (relative ones are taken from `cwd`). */
 export function resolveRequested(cwd: string, requested: string, p: PathApi = path, home = homedir()): string {
@@ -69,12 +69,36 @@ export const OUTSIDE = 'This file is outside the agent’s folder and project.';
 
 /** Credentials and keys: never previewed, confirmed or not. */
 export function isPrivate(file: string, home: string, p: PathApi = path): boolean {
-  const rel = isInside(file, home, p) ? p.relative(home, file).split(p.sep) : [];
-  const dirs = ['.ssh', '.gnupg', '.aws', '.kube', '.docker', '.password-store', '.azure', 'Library'];
+  const ci = p !== path.posix && process.platform !== 'linux';
+  const norm = (s: string) => (ci ? s.toLowerCase() : s);
+  const rel = isInside(norm(file), norm(home), p)
+    ? p
+        .relative(norm(home), norm(file))
+        .split(p.sep)
+        .map((s) => s.toLowerCase())
+    : [];
+  const dirs = ['.ssh', '.gnupg', '.aws', '.kube', '.docker', '.password-store', '.azure', 'library', 'appdata'];
   if (rel.length && dirs.includes(rel[0])) return true;
   if (rel[0] === '.config' && ['gh', 'gcloud', 'op'].includes(rel[1] ?? '')) return true;
+  if (rel[0] === '.claude.json') return true;
+  if (rel[0] === '.codex' && /^(auth|config)\.(json|toml)$/i.test(rel[1] ?? '')) return true;
   const name = file.split(/[\\/]/).pop() ?? '';
-  return /^(auth|credentials|\.credentials|token|tokens|secrets?)\.(json|ya?ml|toml|txt)$/i.test(name) || /^\.netrc$/.test(name);
+  return (
+    /^(auth|credentials|\.credentials|application_default_credentials|token|tokens|secrets?)\.(json|ya?ml|toml|txt)$/i.test(name) ||
+    /^\.(netrc|npmrc|pypirc|git-credentials)$/i.test(name) ||
+    /^\.env(\..+)?$/i.test(name) ||
+    /\.(pem|key|p12|pfx)$/i.test(name) ||
+    /^id_(rsa|ed25519|ecdsa|dsa)$/i.test(name)
+  );
+}
+
+/** A symlink inside a project root may point to a repo on another disk, never to `/`, `~`, an ancestor, or a private folder. */
+function isSafeLinkedRoot(target: string, realRoot: string, home: string, p: PathApi): boolean {
+  if (!target || p.dirname(target) === target) return false;
+  if (isInside(home, target, p)) return false;
+  if (isInside(realRoot, target, p)) return false;
+  if (isPrivate(target, home, p)) return false;
+  return true;
 }
 
 export function checkContained(target: string, roots: string[], p: PathApi = path, opts: { allowOutside?: boolean; home?: string } = {}): void {
@@ -97,10 +121,19 @@ const SKIP_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__
 
 /** `rel` (e.g. "slides/a.html") somewhere below `root`, following symlinks, a few levels deep. */
 function searchLocal(root: string, rel: string, depth = 6): string | undefined {
-  const parts = rel.split('/').filter((x) => x && x !== '.');
+  const parts = rel.split(/[\\/]/).filter((x) => x && x !== '.');
+  if (!parts.length || parts.some((x) => x === '..')) return undefined;
   let seen = 0;
+  const visited = new Set<string>();
   const walk = (dir: string, d: number): string | undefined => {
     if (d > depth || ++seen > 20_000) return undefined;
+    try {
+      const realDir = realpathSync(dir);
+      if (visited.has(realDir)) return undefined;
+      visited.add(realDir);
+    } catch {
+      return undefined;
+    }
     const direct = path.join(dir, ...parts);
     if (existsSync(direct) && statSync(direct).isFile()) return direct;
     let entries: string[] = [];
@@ -125,16 +158,20 @@ function searchLocal(root: string, rel: string, depth = 6): string | undefined {
   return walk(root, 0);
 }
 
-/** The agent's roots, plus the folders symlinked directly inside them (a repo linked into ~/projects). */
-function realRootsLocal(roots: string[]): string[] {
+/** The agent's roots, plus safe folders symlinked directly inside them (a repo linked into ~/projects). */
+function realRootsLocal(roots: string[], home = homedir()): string[] {
   const out = new Set<string>();
   for (const r of roots) {
     try {
-      out.add(realpathSync(r));
+      const realRoot = realpathSync(r);
+      out.add(realRoot);
       for (const e of readdirSync(r)) {
         const full = path.join(r, e);
         try {
-          if (statSync(full).isDirectory() && realpathSync(full) !== path.join(realpathSync(r), e)) out.add(realpathSync(full));
+          if (statSync(full).isDirectory()) {
+            const target = realpathSync(full);
+            if (target !== path.join(realRoot, e) && isSafeLinkedRoot(target, realRoot, home, path)) out.add(target);
+          }
         } catch {
           /* broken link */
         }
@@ -185,7 +222,7 @@ export function localPath(requested: string, where: PreviewWhere, home = homedir
   const found = findLocal(requested, where, home);
   if (!found) throw new Error(`File not found: ${requested}`);
   const real = realpathSync(found);
-  checkContained(real, realRootsLocal(where.roots), path, { allowOutside: where.allowOutside, home });
+  checkContained(real, realRootsLocal(where.roots, home), path, { allowOutside: where.allowOutside, home });
   return real;
 }
 

@@ -48,11 +48,20 @@ export function fileHref(path: string, line?: number): string {
   return FILE_SCHEME + encodeURIComponent(path) + (line ? `#L${line}` : '');
 }
 
+/** Safe decodeURIComponent that returns the raw string instead of throwing on malformed % sequences. */
+export function safeDecode(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
 /** A FILE_SCHEME link back to its path and line. */
 export function parseFileHref(href: string): { path: string; line?: number } {
   const [enc, frag] = href.slice(FILE_SCHEME.length).split('#');
   const line = Number(/^L(\d+)$/.exec(frag ?? '')?.[1]);
-  return { path: decodeURIComponent(enc), ...(line > 0 ? { line } : {}) };
+  return { path: safeDecode(enc), ...(line > 0 ? { line } : {}) };
 }
 
 /** A previewable path in a whole string (an inline code span or a link target), or undefined. */
@@ -87,6 +96,25 @@ export function splitPaths(text: string): Array<{ text: string; path?: string }>
 }
 
 type Node = { type: string; value?: string; url?: string; children?: Node[] };
+
+const INTERNAL_SCHEME_RE = /^(?:amw-file|amw-mention|amw-agent):/i;
+
+/**
+ * remark plugin: strips author-supplied internal scheme links (amw-file:, amw-mention:, amw-agent:)
+ * before our own plugins rewrite genuine mentions and file paths into them.
+ */
+export function remarkStripInternalSchemes() {
+  const walk = (node: Node) => {
+    if (!node.children) return;
+    for (const child of node.children) {
+      if (child.type === 'link' && child.url && INTERNAL_SCHEME_RE.test(child.url.trim())) {
+        child.url = '';
+      }
+      if (child.type !== 'code') walk(child);
+    }
+  };
+  return (tree: Node) => walk(tree);
+}
 
 /**
  * remark plugin: text and inline code naming a previewable file become links with the

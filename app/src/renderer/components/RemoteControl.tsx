@@ -123,18 +123,21 @@ const codexStatus = (c: CodexRemoteControl, waiting: boolean): string =>
 
 /** The pairing as a QR code (black on white whatever the theme, so phones read it). */
 function PairingQr({ text }: { text: string }) {
-  const [svg, setSvg] = useState('');
+  const [src, setSrc] = useState('');
   useEffect(() => {
     let live = true;
-    QRCode.toString(text, { type: 'svg', margin: 1, errorCorrectionLevel: 'M', color: { dark: '#000000', light: '#ffffff' } })
-      .then((s) => live && setSvg(s))
-      .catch(() => live && setSvg(''));
+    QRCode.toDataURL(text, { margin: 1, errorCorrectionLevel: 'M', width: 320, color: { dark: '#000000', light: '#ffffff' } })
+      .then((u) => live && setSrc(u))
+      .catch(() => live && setSrc(''));
     return () => {
       live = false;
     };
   }, [text]);
-  // The library's own SVG markup for the code (no user text in it beyond the encoded data).
-  return svg ? <div className="remote-qr" data-testid="remote-qr" dangerouslySetInnerHTML={{ __html: svg }} /> : null;
+  return src ? (
+    <div className="remote-qr" data-testid="remote-qr">
+      <img src={src} alt={t('Pairing QR code')} />
+    </div>
+  ) : null;
 }
 
 /** Codex: the code to type in the ChatGPT app and when it expires, then the paired devices. */

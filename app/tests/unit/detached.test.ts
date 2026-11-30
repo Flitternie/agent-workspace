@@ -1,13 +1,14 @@
 // The detached transport against a local shell standing in for the host: what the CLI writes while the
 // connection is down arrives once it is back, exactly once and in order; input, exit codes, kill.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { detachedSpawn, type RemoteRunner } from '../../src/main/util/detached';
 
-const home = mkdtempSync(join(tmpdir(), 'amw-detached-'));
+const isPosix = process.platform !== 'win32';
+const home = isPosix ? mkdtempSync(join(tmpdir(), 'amw-detached-')) : '';
 const env = { ...process.env, HOME: home };
 const attachments: ChildProcessWithoutNullStreams[] = [];
 const runner: RemoteRunner = {
@@ -47,7 +48,11 @@ function collect(p: ChildProcessWithoutNullStreams) {
   return { out: () => out, exit, until };
 }
 
-describe('detached remote process', () => {
+afterAll(() => {
+  if (home) rmSync(home, { recursive: true, force: true });
+});
+
+describe.runIf(isPosix)('detached remote process', () => {
   it('keeps running through a dropped connection and picks up where it left off', async () => {
     const links: string[] = [];
     const p = detachedSpawn(runner, CLI, { backoff: [300], onLink: (s) => links.push(s) });
@@ -105,8 +110,8 @@ describe('detached remote process', () => {
     const c = collect(p);
     await new Promise((r) => setTimeout(r, 1500));
     const [dir] = runs().filter((d) => !before.includes(d));
-    // No exit code will come: run.sh and the CLI both gone.
-    await runner.run(`cd "$HOME/.cache/agent-workspace/run/${dir}" && kill -9 $(cat pid) $(pgrep -f "run.sh.*${dir}") 2>/dev/null; true`);
+    // No exit code will come: kill run.sh first so it cannot record 137 before dying, then kill the CLI.
+    await runner.run(`cd "$HOME/.cache/agent-workspace/run/${dir}" && kill -9 $(cat runner 2>/dev/null) 2>/dev/null; kill -9 $(cat pid) 2>/dev/null; true`);
     expect(await c.exit).toEqual([255, null]);
     expect(runs()).not.toContain(dir);
   }, 15_000);

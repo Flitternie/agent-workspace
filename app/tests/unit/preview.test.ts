@@ -17,12 +17,13 @@ vi.mock('../../src/main/util/ssh', async (orig) => ({
     ),
 }));
 
+const isPosix = process.platform !== 'win32';
 const { checkContained, isInside, isPrivate, localPath, readLocal, readRemote, workDirs, MAX_BYTES } = await import('../../src/main/preview');
 
 /** The agent works in `cwd` with `roots` (its folder, worktree, project). */
 const w = (cwd: string, extra: { bases?: string[]; roots?: string[]; allowOutside?: boolean } = {}) => ({ cwd, bases: extra.bases ?? [], roots: extra.roots ?? [cwd], allowOutside: extra.allowOutside });
 
-function fixture() {
+function fixture(withLinks = isPosix) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'amw-preview-')));
   const root = join(base, 'repo');
   mkdirSync(join(root, 'docs'), { recursive: true });
@@ -31,8 +32,10 @@ function fixture() {
   writeFileSync(join(root, 'run.sh'), 'echo hi\n');
   writeFileSync(join(root, 'tool.bin'), Buffer.from([0, 1, 2]));
   writeFileSync(join(base, 'outside.txt'), 'nope');
-  symlinkSync(join(base, 'outside.txt'), join(root, 'escape.txt'));
-  symlinkSync(join(root, 'tool.bin'), join(root, 'innocent.txt'));
+  if (withLinks) {
+    symlinkSync(join(base, 'outside.txt'), join(root, 'escape.txt'));
+    symlinkSync(join(root, 'tool.bin'), join(root, 'innocent.txt'));
+  }
   return { base, root };
 }
 
@@ -56,11 +59,11 @@ describe('preview path containment', () => {
     const { root } = fixture();
     expect(localPath('../README.md', w(join(root, 'docs'), { roots: [root] }))).toBe(join(root, 'README.md'));
     expect(() => localPath('../outside.txt', w(root))).toThrow(/outside the agent/);
-    expect(() => localPath('/etc/hosts', w(root))).toThrow(/outside the agent/);
+    if (isPosix) expect(() => localPath('/etc/hosts', w(root))).toThrow(/outside the agent/);
     expect(() => localPath('missing.md', w(root))).toThrow(/not found/);
   });
 
-  it('follows symlinks: a link out of the folder needs a confirmation, the target type decides', () => {
+  it.runIf(isPosix)('follows symlinks: a link out of the folder needs a confirmation, the target type decides', () => {
     const { root } = fixture();
     expect(() => readLocal('escape.txt', w(root))).toThrow(/outside the agent/);
     expect(readLocal('escape.txt', w(root, { allowOutside: true })).text).toBe('nope');
@@ -79,7 +82,7 @@ describe('preview path containment', () => {
     const { root } = fixture();
     writeFileSync(join(root, 'big.log'), Buffer.alloc(MAX_BYTES.text + 1, 'a'));
     expect(() => readLocal('big.log', w(root))).toThrow(/too large/);
-    await expect(readRemote('host', 'big.log', w(root))).rejects.toThrow(/too large/);
+    if (isPosix) await expect(readRemote('host', 'big.log', w(root))).rejects.toThrow(/too large/);
   });
 });
 
@@ -93,7 +96,7 @@ function linkedRepo() {
   mkdirSync(join(disk, 'outputs/deck'), { recursive: true });
   writeFileSync(join(disk, 'slides/related_work_comparison.html'), '<h1>rw</h1>');
   writeFileSync(join(disk, 'outputs/deck/notes.md'), '# deck');
-  symlinkSync(disk, join(projects, 'trace'));
+  symlinkSync(disk, join(projects, 'trace'), process.platform === 'win32' ? 'junction' : undefined);
   return { projects, disk };
 }
 
@@ -111,7 +114,7 @@ describe('finding the file an agent meant', () => {
     expect(localPath('slides/related_work_comparison.html', w(projects))).toBe(join(disk, 'slides/related_work_comparison.html'));
   });
 
-  it('does the same through the remote (shell) reader, in one round trip', async () => {
+  it.runIf(isPosix)('does the same through the remote (shell) reader, in one round trip', async () => {
     const { projects, disk } = linkedRepo();
     await expect(readRemote('host', join(disk, 'slides/related_work_comparison.html'), w(projects))).resolves.toMatchObject({ kind: 'html', text: '<h1>rw</h1>' });
     await expect(readRemote('host', 'slides/related_work_comparison.html', w(projects, { bases: [disk] }))).resolves.toMatchObject({ kind: 'html' });

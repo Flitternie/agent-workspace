@@ -795,7 +795,13 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
           if (!asp) throw new Error(`No aspect [${String(a.aspect_id)}].`);
           doc = updateNode(doc, asp.id, { provider: a.cli as CodingProvider });
         }
-        const policy = { ...doc.policy, ...(a.mode ? { mode: a.mode as ResearchMode } : {}), ...(typeof a.auto_notes === 'boolean' ? { autoNotes: a.auto_notes } : {}), ...(typeof a.summary_every_minutes === 'number' ? { summaryEvery: a.summary_every_minutes } : {}), ...(a.cli && !a.aspect_id ? { provider: a.cli as CodingProvider } : {}), ...(a.approvals ? { approvals: a.approvals as 'user' | 'lead' } : {}), ...(Array.isArray(a.extra_dirs) ? { extraDirs: (a.extra_dirs as string[]).map((d) => d.trim()).filter((d) => d.startsWith('/') || d.startsWith('~/')) } : {}) };
+        const safeExtraDir = (raw: string): boolean => {
+          const d = raw.trim().replace(/\/+$/, '');
+          if (!d || d === '/' || d === '~' || d.includes('..')) return false;
+          if (/^~\/\.(ssh|gnupg|aws|kube|docker|password-store|azure|config\/(gh|gcloud|op))\b/i.test(d)) return false;
+          return d.startsWith('/') || d.startsWith('~/');
+        };
+        const policy = { ...doc.policy, ...(a.mode ? { mode: a.mode as ResearchMode } : {}), ...(typeof a.auto_notes === 'boolean' ? { autoNotes: a.auto_notes } : {}), ...(typeof a.summary_every_minutes === 'number' ? { summaryEvery: a.summary_every_minutes } : {}), ...(a.cli && !a.aspect_id ? { provider: a.cli as CodingProvider } : {}), ...(a.approvals ? { approvals: a.approvals as 'user' | 'lead' } : {}), ...(Array.isArray(a.extra_dirs) ? { extraDirs: (a.extra_dirs as string[]).map((d) => d.trim()).filter(safeExtraDir) } : {}) };
         save(projectId, { ...doc, policy, updatedAt: new Date().toISOString() });
         // A change of mode reaches the agents already at work (their briefs said the old one).
         if (a.mode && a.mode !== (doc.policy?.mode ?? DEFAULT_MODE)) {
