@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { accessSync, constants, existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { acpCommandEnv, type AcpAgentSpec } from '../../shared/acp-agents';
@@ -292,6 +292,21 @@ function swapRoot(path: string, from: string, to: string): string | undefined {
   const f = from.replace(/\/+$/, '');
   if (f === to.replace(/\/+$/, '') || !f || (path !== f && !path.startsWith(`${f}/`))) return undefined;
   return to.replace(/\/+$/, '') + path.slice(f.length);
+}
+
+/** The option the app adds to an edit outside the agent's folder when the agent offers no "always": the app remembers it. */
+export const ALLOW_FOLDER = 'amw-allow-folder';
+
+/** The files a tool would change (its diffs and locations). */
+function editPaths(tool: AcpTool): string[] {
+  return [...arr(tool.content).map(rec).filter((c) => c.type === 'diff').map((c) => str(c.path)), ...arr(tool.locations).map((l) => str(rec(l).path))].filter(Boolean);
+}
+
+/** The deepest folder holding all of `folders`. */
+function commonFolder(folders: string[]): string {
+  let common = folders[0];
+  while (!folders.every((f) => f === common || f.startsWith(`${common.replace(/\/+$/, '')}/`))) common = dirname(common);
+  return common;
 }
 
 function inside(path: string, cwd: string): boolean {
@@ -683,6 +698,8 @@ interface PendingPermission {
   rpcId: string | number;
   options: Array<{ optionId: string; name: string; kind: string }>;
   toolCallId?: string;
+  /** The folder its "allow this folder" option allows for the rest of the session. */
+  folder?: string;
   /** A form (elicitation/create): its fields, answered by name. */
   form?: FormField[];
 }
@@ -757,6 +774,8 @@ class AcpSession implements ProviderSession {
   private tools = new Map<string, AcpTool>();
   private declined = new Set<string>();
   private requests = new Map<string, PendingPermission>();
+  /** Folders outside its own the user let it edit for this session (ALLOW_FOLDER). */
+  private allowedFolders = new Set<string>();
   private model?: { kind: 'config'; configId: string; current: string; list: ModelOption[] } | { kind: 'legacy'; current: string; list: ModelOption[] };
   /** The model the session started on, before any pick: what "the CLI's default" means here. */
   private defaultModel?: string;
@@ -1207,6 +1226,11 @@ class AcpSession implements ProviderSession {
       this.emit({ type: 'requestResolved', requestId, reason: answers ? 'answered' : 'declined' });
       return;
     }
+    // The app's own "allow this folder": allowed once now, and edits under the folder from now on.
+    if (response.decision === ALLOW_FOLDER && r.folder) {
+      this.allowedFolders.add(r.folder);
+      response = { ...response, decision: (r.options.find((o) => o.kind === 'allow_once') ?? r.options.find((o) => o.kind.startsWith('allow')))?.optionId };
+    }
     const chosen = r.options.find((o) => o.optionId === response.decision);
     // Anything but an offered option is a refusal (the agent's own reject option, else "cancelled").
     const reject = r.options.find((o) => o.kind === 'reject_once') ?? r.options.find((o) => o.kind.startsWith('reject'));
@@ -1326,7 +1350,7 @@ class AcpSession implements ProviderSession {
     }
     // Files it may not write (a research's tree and notes, the CLIs' own memory): refused, whatever its mode.
     if (this.args.denyEdit?.length && (tool.kind === 'edit' || tool.kind === 'delete' || tool.kind === 'move')) {
-      const paths = [...arr(tool.content).map(rec).filter((c) => c.type === 'diff').map((c) => str(c.path)), ...arr(tool.locations).map((l) => str(rec(l).path))].filter(Boolean);
+      const paths = editPaths(tool);
       if (paths.some((p) => this.denied(p, this.args.denyEdit!))) {
         const reject = options.find((o) => o.kind === 'reject_once') ?? options.find((o) => o.kind.startsWith('reject'));
         return void this.conn?.reply(rpcId, { outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } });
@@ -1341,16 +1365,26 @@ class AcpSession implements ProviderSession {
     }
     // Its research tools are the app's own: never put to the user.
     const ours = !!this.toolBridge && [tool.name, tool.title].some((n) => !!n && this.toolBridge!.owns(n));
-    if (allow && (ours || this.autoAllowed(tool))) return void this.conn?.reply(rpcId, { outcome: { outcome: 'selected', optionId: allow.optionId } });
+    const edits = tool.kind === 'edit' ? editPaths(tool) : [];
+    const inAllowed = edits.length > 0 && edits.every((path) => [...this.allowedFolders].some((f) => inside(path, f)));
+    if (allow && (ours || inAllowed || this.autoAllowed(tool))) return void this.conn?.reply(rpcId, { outcome: { outcome: 'selected', optionId: allow.optionId } });
+    // An edit outside its folder, and the agent offers no "always" (Antigravity): the app offers the folder for this session.
+    const outside = edits.filter((path) => !inside(path, this.workdir));
+    const near = allow && outside.length && !options.some((o) => o.kind === 'allow_always') ? commonFolder(outside.map((path) => dirname(isAbsolute(path) ? path : resolve(this.workdir, path)))) : undefined;
+    // Never a whole disk or home folder at once.
+    const folder = near && near !== '/' && near !== homedir() && !(this.args.host && /^\/(home|Users)\/[^/]+\/?$/.test(near)) ? near : undefined;
     const requestId = `acp-${String(rpcId)}-${toolCallId ?? randomUUID().slice(0, 6)}`;
-    this.requests.set(requestId, { rpcId, options, toolCallId });
+    this.requests.set(requestId, { rpcId, options, toolCallId, ...(folder ? { folder } : {}) });
     const info = acpToolInfo(tool, this.workdir);
     this.emit({
       type: 'approvalRequested',
       requestId,
       headline: acpApprovalHeadline(tool, this.workdir),
-      details: '',
-      options: options.map((o) => ({ id: o.optionId, label: o.name || o.optionId, kind: PERMISSION_KINDS.find((k) => k === o.kind) })),
+      details: folder ?? '',
+      options: [
+        ...options.map((o) => ({ id: o.optionId, label: o.name || o.optionId, kind: PERMISSION_KINDS.find((k) => k === o.kind) })),
+        ...(folder ? [{ id: ALLOW_FOLDER, label: 'Allow this folder for this session', kind: 'allow_always' as const }] : []),
+      ],
       highRisk: tool.kind === 'delete',
       toolCallId,
       preview: info.content.filter((c) => c.type === 'diff' || c.type === 'terminal'),
@@ -1386,7 +1420,7 @@ class AcpSession implements ProviderSession {
     // Decide automatically: commands that only look run (as Codex's and Claude Code's auto modes let them).
     if (tool.kind === 'execute') return mode === 'auto' && readOnlyCommand(commandOf(tool));
     if (tool.kind !== 'edit' || mode === 'ask') return false;
-    const paths = [...arr(tool.content).map(rec).filter((c) => c.type === 'diff').map((c) => str(c.path)), ...arr(tool.locations).map((l) => str(rec(l).path))].filter(Boolean);
+    const paths = editPaths(tool);
     return paths.length > 0 && paths.every((path) => inside(path, this.workdir));
   }
 
