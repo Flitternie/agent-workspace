@@ -2,6 +2,20 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.20.3](https://github.com/Flitternie/agent-workspace/compare/v0.20.2...v0.20.3) (2026-11-30)
+
+### Features
+- **Research questions follow the tree.** An experiment's question or permission request goes first to the agent running its aspect, then to the lead, then to you, so each is settled as close to the work as possible. Anything about spending, accounts, access or other people's work goes straight to the lead marked as yours to decide, and an agent that does not answer in time passes it on. Right-click the research's goal or an agent's node to choose where questions go: *Up the research*, *The research lead* or *Me*. ([#131](https://github.com/Flitternie/agent-workspace/pull/131))
+- **Allow a folder once for Antigravity.** When an Antigravity agent edits files outside its own folder, the approval card offers *Allow this folder for this session*, and later edits in that folder go ahead without asking. ([#131](https://github.com/Flitternie/agent-workspace/pull/131))
+
+### Improvements
+- **Recovers from a display error.** A part of the window that fails to draw shows *Try again* and *Reload* instead of a blank window. ([#133](https://github.com/Flitternie/agent-workspace/pull/133))
+- **Safer saved data.** The app keeps a backup of its workspace file and recovers from it if the file is ever damaged. Opening the app twice brings the open window to the front. ([#133](https://github.com/Flitternie/agent-workspace/pull/133))
+
+### Bug Fixes
+- **Research tools on SSH hosts.** An Antigravity agent working on a host while the app was closed no longer asks you to approve its research tools; it reconnects and carries on with them. ([#131](https://github.com/Flitternie/agent-workspace/pull/131))
+- **Steadier voice, previews and agents.** Fixes for starting and stopping the microphone, switching between agents, find in page, file previews and links in replies, and Codex and Antigravity processes left running after an error. File previews and remote sessions stay inside the folders they belong to. ([#133](https://github.com/Flitternie/agent-workspace/pull/133))
+
 ## [0.20.2](https://github.com/Flitternie/agent-workspace/compare/v0.20.1...v0.20.2) (2026-11-29)
 
 ### Features
@@ -14,6 +28,7 @@ Entries from v0.16.2 on are written by release-please from the Conventional Comm
 ### Bug Fixes
 - **Fewer false questions.** Replies to another agent, and statements that only mention a choice, no longer wait on you as questions; ones left over from before are cleared when the app starts. ([#127](https://github.com/Flitternie/agent-workspace/pull/127))
 - **Clearer selection on the research page.** The selected node is outlined in the accent colour with a soft halo. ([#127](https://github.com/Flitternie/agent-workspace/pull/127))
+- **Deleting Antigravity conversations.** *Also delete its saved conversation* works on computers whose SQLite lacks full-text search. ([#129](https://github.com/Flitternie/agent-workspace/pull/129))
 
 ## [0.20.1](https://github.com/Flitternie/agent-workspace/compare/v0.20.0...v0.20.1) (2026-11-29)
 
