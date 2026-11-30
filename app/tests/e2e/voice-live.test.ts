@@ -4,7 +4,7 @@
 // run exactly as they would for a person talking.
 //   AMW_E2E_VOICE=1 npx vitest run --config vitest.e2e.config.ts tests/e2e/voice-live.test.ts
 // Needs the TTS fixtures from `npm run smoke:voice` (.cache/voice-0.wav, voice-1.wav).
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
@@ -13,10 +13,10 @@ import { afterAll, describe, expect, it } from 'vitest';
 const enabled = process.env.AMW_E2E_VOICE === '1';
 const appDir = resolve(__dirname, '../..');
 const shots = join(appDir, 'test-results');
-mkdirSync(shots, { recursive: true });
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const electronPath = require('electron') as unknown as string;
 let app: ElectronApplication | undefined;
+let dataDir: string | undefined;
 
 /**
  * silence · "Alice, add a regression test…" · long pause · "刚才那个数据库的 Agent，先不要改 schema" ·
@@ -52,10 +52,13 @@ function buildMicFixture(): string {
 
 afterAll(async () => {
   await app?.close().catch(() => {});
+  if (dataDir) rmSync(dataDir, { recursive: true, force: true });
 });
 
 describe.runIf(enabled)('always-on microphone', () => {
   it('hears two spoken commands without any click and routes each to the named agent', async () => {
+    mkdirSync(shots, { recursive: true });
+    dataDir = mkdtempSync(join(tmpdir(), 'amw-voice-'));
     expect(existsSync(join(appDir, '.cache', 'voice-0.wav'))).toBe(true);
     const fixture = buildMicFixture();
     const env: Record<string, string> = {};
@@ -65,7 +68,7 @@ describe.runIf(enabled)('always-on microphone', () => {
       // The sandboxed audio service cannot read the fixture file; test-only.
       args: ['--disable-features=AudioServiceSandbox', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${fixture}%noloop`, appDir],
       cwd: appDir,
-      env: { ...env, AMW_MODE: 'demo', AMW_MAIN_AGENT: 'off', AMW_DATA_DIR: mkdtempSync(join(tmpdir(), 'amw-voice-')), AMW_MOCK_DELAY_MS: '120' },
+      env: { ...env, AMW_MODE: 'demo', AMW_MAIN_AGENT: 'off', AMW_DATA_DIR: dataDir, AMW_MOCK_DELAY_MS: '120' },
     });
     const page: Page = await app.firstWindow();
     await page.waitForSelector('.app');
@@ -103,5 +106,5 @@ describe.runIf(enabled)('always-on microphone', () => {
     await page.getByTestId('mic-button').click();
     await expect.poll(() => page.getByTestId('mic-button').getAttribute('aria-pressed')).toBe('false');
     await page.screenshot({ path: join(shots, 'voice-03-muted.png') });
-  });
+  }, 300_000);
 });

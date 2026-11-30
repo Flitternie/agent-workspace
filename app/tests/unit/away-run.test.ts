@@ -78,7 +78,8 @@ const CLI = [
   'while read more; do :; done',
 ].join('\n');
 
-describe('a run left while it waits on a request', () => {
+const isPosix = process.platform !== 'win32';
+describe.runIf(isPosix)('a run left while it waits on a request', () => {
   it('says which requests are still unanswered when it is left', async () => {
     const proc = detachedSpawn(runner, [`echo '{"type":"control_request","request_id":"a1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}'`, 'read x', `echo '{"type":"control_request","request_id":"a2","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm x"}}}'`, 'while read y; do :; done'].join('\n'));
     let out = '';

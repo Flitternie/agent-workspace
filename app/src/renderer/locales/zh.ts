@@ -1439,4 +1439,8 @@ export const zh: Record<string, string> = {
   'Up the research': '按研究结构往上交',
   'Its questions and requests go to the research lead': '它的提问和权限请求直接交给研究负责人',
   'Its questions and requests go up the research': '它的提问和权限请求按研究结构往上交',
+  'Something went wrong': '页面渲染出错了',
+  'Try again': '重试',
+  'Reload': '重新加载',
+  'Pairing QR code': '配对二维码',
 };

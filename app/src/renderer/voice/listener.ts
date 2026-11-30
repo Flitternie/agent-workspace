@@ -36,6 +36,8 @@ export class ContinuousListener {
   private ctx?: AudioContext;
   private node?: ScriptProcessorNode;
   private source?: MediaStreamAudioSourceNode;
+  private starting?: Promise<void>;
+  private epoch = 0;
   private noiseFloor = 0.004;
   private preRoll: Float32Array[] = [];
   private segment: Float32Array[] | null = null;
@@ -53,28 +55,65 @@ export class ContinuousListener {
 
   async start(): Promise<void> {
     if (this.stream) return;
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    });
-    this.stream = stream;
-    // Ask for 16 kHz so clips are small; Chromium resamples the device for us.
-    const ctx = new AudioContext({ sampleRate: 16_000 });
-    this.ctx = ctx;
-    this.source = ctx.createMediaStreamSource(stream);
-    // ScriptProcessor is deprecated but needs no extra module file (the CSP forbids blob: workers).
-    this.node = ctx.createScriptProcessor(FRAME, 1, 1);
-    this.node.onaudioprocess = (e) => {
-      this.frame(new Float32Array(e.inputBuffer.getChannelData(0)));
-      e.outputBuffer.getChannelData(0).fill(0);
-    };
-    this.source.connect(this.node);
-    this.node.connect(ctx.destination);
-    if (ctx.state === 'suspended') await ctx.resume();
-    this.reset();
+    if (this.starting) return this.starting;
+    const gen = ++this.epoch;
+    let run!: Promise<void>;
+    run = (async () => {
+      let stream: MediaStream | undefined;
+      let ctx: AudioContext | undefined;
+      let source: MediaStreamAudioSourceNode | undefined;
+      let node: ScriptProcessorNode | undefined;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+        if (this.epoch !== gen) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        // Ask for 16 kHz so clips are small; Chromium resamples the device for us.
+        ctx = new AudioContext({ sampleRate: 16_000 });
+        source = ctx.createMediaStreamSource(stream);
+        // ScriptProcessor is deprecated but needs no extra module file (the CSP forbids blob: workers).
+        node = ctx.createScriptProcessor(FRAME, 1, 1);
+        node.onaudioprocess = (e) => {
+          this.frame(new Float32Array(e.inputBuffer.getChannelData(0)));
+          e.outputBuffer.getChannelData(0).fill(0);
+        };
+        source.connect(node);
+        node.connect(ctx.destination);
+        if (ctx.state === 'suspended') await ctx.resume();
+        if (this.epoch !== gen) {
+          node.disconnect();
+          source.disconnect();
+          node.onaudioprocess = null;
+          void ctx.close().catch(() => {});
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        this.stream = stream;
+        this.ctx = ctx;
+        this.source = source;
+        this.node = node;
+        this.reset();
+      } catch (err) {
+        node?.disconnect();
+        source?.disconnect();
+        if (node) node.onaudioprocess = null;
+        void ctx?.close().catch(() => {});
+        stream?.getTracks().forEach((t) => t.stop());
+        throw err;
+      } finally {
+        if (this.starting === run) this.starting = undefined;
+      }
+    })();
+    this.starting = run;
+    return run;
   }
 
   /** `flush`: speech still in progress is finished as an utterance (push to talk released mid-word). */
   stop(flush = false): void {
+    this.epoch++;
     if (flush && this.segment) this.finish(this.segment, 0);
     this.node?.disconnect();
     this.source?.disconnect();

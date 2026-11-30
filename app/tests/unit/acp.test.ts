@@ -136,6 +136,17 @@ describe('ACP adapter (local)', () => {
     expect(of('turnCompleted')[2].finalText).toBe('Left it.');
   });
 
+  it('an agent that edits nothing (a research lead): its edits refused, its commands run without asking', async () => {
+    const lead = open({ permissionMode: 'ask', noEdits: true });
+    await lead.session.start();
+    await lead.session.send('tool');
+    await lead.turnDone(1);
+    expect(lead.of('turnCompleted')[0].finalText).toBe('Okay, I left it alone.');
+    await lead.session.send('run the tests');
+    await lead.turnDone(2);
+    expect(lead.of('approvalRequested')).toEqual([]);
+  });
+
   it('a refused edit shows as declined', async () => {
     const { session, of, turnDone } = open();
     await session.start();
@@ -313,7 +324,7 @@ describe('ACP adapter (local)', () => {
   });
 });
 
-describe('ACP adapter on a host (detached, through a local shell)', () => {
+describe.runIf(process.platform !== 'win32')('ACP adapter on a host (detached, through a local shell)', () => {
   function runner(home: string) {
     // The host's own PATH (not this computer's, where the real CLIs may be installed).
     const env = { ...process.env, HOME: home, PATH: (process.env.PATH ?? '').split(':').filter((d) => !existsSync(join(d, 'opencode'))).join(':') };

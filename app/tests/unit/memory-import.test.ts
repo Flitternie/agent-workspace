@@ -174,7 +174,8 @@ describe('import and sync', () => {
 
 });
 
-describe('workspace scan over SSH (local sh, temp HOME)', () => {
+const isPosix = process.platform !== 'win32';
+describe.runIf(isPosix)('workspace scan over SSH (local sh, temp HOME)', () => {
   it('scans this computer and a host in one round trip, syncs user notes, keeps project notes manual, and injects them', async () => {
     const local = temp('amw-home-local-');
     const remote = temp('amw-home-remote-');
@@ -237,7 +238,7 @@ describe('workspace scan over SSH (local sh, temp HOME)', () => {
   });
 });
 
-describe('Claude Code’s user level: rules and a shared auto-memory folder', () => {
+describe.runIf(isPosix)('Claude Code’s user level: rules and a shared auto-memory folder', () => {
   const scan = (home: string, env: Record<string, string> = {}) => {
     const r = spawnSync('/bin/sh', ['-c', MEMORY_SCAN_SCRIPT], { env: { PATH: process.env.PATH ?? '', HOME: home, ...env }, encoding: 'utf8' });
     const out = parseScanOutput(r.stdout);

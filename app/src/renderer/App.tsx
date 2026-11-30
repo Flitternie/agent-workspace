@@ -35,6 +35,8 @@ const clampSidebar = (w: number, min = 224) => Math.min(460, Math.max(min, Math.
 
 /** The sidebar's edge: drag to widen (long labels), double-click for the default width. */
 function SidebarResizer({ width, min, onChange }: { width: number; min: number; onChange: (w: number) => void }) {
+  const stop = useRef<(() => void) | null>(null);
+  useEffect(() => () => stop.current?.(), []);
   const save = (w: number) => {
     onChange(w);
     localStorage.setItem(SIDEBAR_KEY, String(w));
@@ -50,6 +52,7 @@ function SidebarResizer({ width, min, onChange }: { width: number; min: number; 
       onDoubleClick={() => save(clampSidebar(SIDEBAR_WIDTH, min))}
       onPointerDown={(e) => {
         e.preventDefault();
+        stop.current?.();
         const startX = e.clientX;
         const startW = width;
         let w = width;
@@ -63,10 +66,16 @@ function SidebarResizer({ width, min, onChange }: { width: number; min: number; 
           document.body.classList.remove('resizing');
           window.removeEventListener('pointermove', move);
           window.removeEventListener('pointerup', up);
+          window.removeEventListener('pointercancel', up);
+          window.removeEventListener('blur', up);
+          stop.current = null;
           save(w);
         };
+        stop.current = up;
         window.addEventListener('pointermove', move);
         window.addEventListener('pointerup', up);
+        window.addEventListener('pointercancel', up);
+        window.addEventListener('blur', up);
       }}
     />
   );

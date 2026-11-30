@@ -945,6 +945,10 @@ class AcpSession implements ProviderSession {
     this.working = false;
     this.background = false;
     this.stopTimers();
+    this.bridge?.close();
+    this.bridge = undefined;
+    this.toolBridge?.close();
+    this.toolBridge = undefined;
     for (const resolve of this.idleWaiters.splice(0)) resolve();
     if (this.closed || reason === 'stopped') return;
     // The connection to its host (not the agent) went: the workspace reconnects by itself.
@@ -1356,6 +1360,8 @@ class AcpSession implements ProviderSession {
         return void this.conn?.reply(rpcId, { outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } });
       }
     }
+    // Its research tools are the app's own: never put to the user.
+    const ours = !!this.toolBridge && [tool.name, tool.title].some((n) => !!n && this.toolBridge!.owns(n));
     // An agent that edits nothing (a research's lead): its edits refused, anything else allowed (as Claude Code without its editing tools).
     if (this.args.noEdits) {
       const editing = tool.kind === 'edit' || tool.kind === 'delete' || tool.kind === 'move';
@@ -1363,8 +1369,6 @@ class AcpSession implements ProviderSession {
       const choice = editing ? reject : allow;
       return void this.conn?.reply(rpcId, { outcome: choice ? { outcome: 'selected', optionId: choice.optionId } : { outcome: 'cancelled' } });
     }
-    // Its research tools are the app's own: never put to the user.
-    const ours = !!this.toolBridge && [tool.name, tool.title].some((n) => !!n && this.toolBridge!.owns(n));
     const edits = tool.kind === 'edit' ? editPaths(tool) : [];
     const inAllowed = edits.length > 0 && edits.every((path) => [...this.allowedFolders].some((f) => inside(path, f)));
     if (allow && (ours || inAllowed || this.autoAllowed(tool))) return void this.conn?.reply(rpcId, { outcome: { outcome: 'selected', optionId: allow.optionId } });

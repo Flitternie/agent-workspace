@@ -7,9 +7,19 @@ import { t } from './i18n';
 export function useWorkspace(): WorkspaceSnapshot | null {
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   useEffect(() => {
-    const off = window.amw.onWorkspace(setSnapshot);
-    void call('workspace:snapshot', {}).then(setSnapshot);
-    return off;
+    let live = true;
+    let pushed = false;
+    const off = window.amw.onWorkspace((s) => {
+      pushed = true;
+      setSnapshot(s);
+    });
+    void call('workspace:snapshot', {}).then((s) => {
+      if (live && !pushed) setSnapshot(s);
+    });
+    return () => {
+      live = false;
+      off();
+    };
   }, []);
   return snapshot;
 }
@@ -28,17 +38,19 @@ export function useTranscripts(): {
         for (const taskId of resets)
           if (loaded.current.has(taskId))
             void call('transcript:get', { taskId }).then((list) => setTranscripts((prev) => ({ ...prev, [taskId]: list })));
+        if (!items.some((item) => loaded.current.has(item.taskId))) return;
         setTranscripts((prev) => {
-          const next = { ...prev };
+          let next: Record<string, TranscriptItem[]> | null = null;
           for (const item of items) {
             if (!loaded.current.has(item.taskId)) continue;
+            if (!next) next = { ...prev };
             const list = [...(next[item.taskId] ?? [])];
             const i = list.findIndex((x) => x.id === item.id);
             if (i === -1) list.push(item);
             else list[i] = item;
             next[item.taskId] = list;
           }
-          return next;
+          return next ?? prev;
         });
       }),
     [],

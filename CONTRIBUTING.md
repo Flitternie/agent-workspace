@@ -1,5 +1,13 @@
 # Contributing
 
+## Before you start
+
+To avoid duplicate work or PRs that overlap with existing functionality:
+
+1. **Check what already exists.** Review the README, existing app features, open/closed issues, and open pull requests to make sure your change is not already covered or in progress.
+2. **Open an issue first.** Before writing code for a new feature, behavioural change, or larger refactor, open an issue describing the problem and proposed direction so we can align on scope and design. Small, self-contained bug fixes or typo/doc corrections can go straight to a PR.
+3. **Keep PRs focused and non-redundant.** Link the motivating issue in the PR description (`Fixes #123` or `Refs #123`), reuse existing components and conventions, and avoid adding parallel implementations of features the workspace already provides.
+
 ## Commits and pull requests
 
 Pull requests are **squash-merged**: each one lands on `main` as a single commit whose message is the PR's title and description. The title is also the line the change gets in the changelog, so it follows [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/), and a check on every PR enforces it.

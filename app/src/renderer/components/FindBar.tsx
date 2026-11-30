@@ -11,16 +11,30 @@ const highlights = (): Highlights | undefined => (CSS as unknown as { highlights
 const Highlight = (window as unknown as { Highlight?: new (...r: Range[]) => unknown }).Highlight;
 
 function findRanges(root: HTMLElement, query: string): Range[] {
-  const needle = query.toLowerCase();
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!escaped) return [];
+  const re = new RegExp(escaped, 'gi');
   const out: Range[] = [];
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    const text = (n.nodeValue ?? '').toLowerCase();
-    for (let i = text.indexOf(needle); i !== -1; i = text.indexOf(needle, i + needle.length)) {
-      const r = document.createRange();
-      r.setStart(n, i);
-      r.setEnd(n, i + needle.length);
-      out.push(r);
+    const raw = n.nodeValue ?? '';
+    re.lastIndex = 0;
+    for (let m = re.exec(raw); m; m = re.exec(raw)) {
+      if (!m[0].length) {
+        re.lastIndex++;
+        continue;
+      }
+      const start = Math.min(m.index, raw.length);
+      const end = Math.min(m.index + m[0].length, raw.length);
+      if (end <= start) continue;
+      try {
+        const r = document.createRange();
+        r.setStart(n, start);
+        r.setEnd(n, end);
+        out.push(r);
+      } catch {
+        /* ignore unselectable text node offsets */
+      }
     }
   }
   return out;

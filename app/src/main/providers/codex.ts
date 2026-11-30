@@ -1,5 +1,5 @@
 import { CodexUsage, codexLimits } from './usage';
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -108,10 +108,12 @@ class AppServer {
   }
 
   reply(id: string | number, result: unknown): void {
+    if (this.closed) return;
     this.write({ id, result });
   }
 
   replyError(id: string | number, message: string): void {
+    if (this.closed) return;
     this.write({ id, error: { code: -32601, message } });
   }
 
@@ -140,19 +142,33 @@ class AppServer {
     const pid = this.proc.pid;
     // On a host (detached, no local pid): stopped there.
     if (!pid && this.host) this.proc.kill('SIGTERM');
-    try {
-      if (pid) process.kill(-pid, 'SIGTERM'); // own process group: includes commands it launched
-    } catch {
-      /* already gone */
-    }
-    const hard = setTimeout(() => {
+    else if (pid && process.platform === 'win32') {
       try {
-        if (pid) process.kill(-pid, 'SIGKILL');
+        this.proc.kill();
       } catch {
         /* already gone */
       }
-    }, 2000);
-    hard.unref();
+      execFile('taskkill', ['/pid', String(pid), '/T', '/F'], () => {});
+    } else if (pid) {
+      try {
+        process.kill(-pid, 'SIGTERM'); // own process group: includes commands it launched
+      } catch {
+        try {
+          this.proc.kill('SIGTERM');
+        } catch {
+          /* already gone */
+        }
+      }
+      const hard = setTimeout(() => {
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          /* already gone */
+        }
+      }, 2000);
+      hard.unref();
+      this.proc.once('exit', () => clearTimeout(hard));
+    }
     this.shutdown('stopped');
   }
 
@@ -626,45 +642,51 @@ class CodexSession implements ProviderSession {
       this.requests.clear();
       if (reason !== 'stopped') this.emit({ type: 'sessionDisconnected', reason });
     };
-    await server.initialize();
-    await this.reloadSkills();
-    const resumeId = this.args.resumeNativeSessionId;
-    // Always sandboxed to the workspace; never bypass. The mode decides who reviews escalations.
-    const tools = this.args.tools ?? [];
-    // Main agent: the workspace tools (answered via item/tool/call) and as few of Codex's own
-    // as it allows: no shell, web, plugins, apps or browser; read-only sandbox, never asks.
-    // (Its built-in sub-agents cannot be turned off; the instructions forbid them.)
-    const policy = tools.length
-      ? { approvalPolicy: 'never', sandbox: 'read-only', config: MAIN_AGENT_CONFIG, dynamicTools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })) }
-      : {
-          ...codexPolicy(this.args.permissionMode ?? 'auto'),
-          ...(this.args.noEdits ? { sandbox: 'read-only' } : workspaceSandbox(this.args.cwd, this.args.host, this.args.additionalDirectories)),
-          // A worker in a project with a research: those tools too (answered via item/tool/call).
-          ...(this.args.extraTools?.length ? { dynamicTools: this.args.extraTools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })) } : {}),
-        };
-    const instructions = this.args.developerInstructions
-      ? { developerInstructions: this.args.developerInstructions }
-      : {};
-    const fresh = { cwd: this.args.cwd, ...policy, ...instructions, ...(this.args.model ? { model: this.args.model } : {}) };
-    let resumed = !!resumeId;
-    const result = rec(
-      resumeId
-        ? await server.rpc('thread/resume', { threadId: resumeId, ...fresh }).catch(async (error: Error) => {
-            // A thread that never had a message has nothing saved (no rollout) to resume: start it afresh.
-            if (!/no rollout found/i.test(error.message)) throw error;
-            resumed = false;
-            return server.rpc('thread/start', fresh);
-          })
-        : await server.rpc('thread/start', fresh),
-    );
-    if (str(result.model)) this.emit({ type: 'model', model: str(result.model) });
-    const thread = rec(result.thread);
-    this.threadId = str(thread.id);
-    if (!this.threadId) throw new Error('Codex did not return a thread id.');
-    for (const turn of Array.isArray(thread.turns) ? thread.turns : [])
-      for (const item of Array.isArray(rec(turn).items) ? (rec(turn).items as unknown[]) : [])
-        for (const e of itemEvents(item, true, true, this.args.cwd)) this.emit(e);
-    this.emit({ type: 'sessionStarted', nativeSessionId: this.threadId, resumed });
+    try {
+      await server.initialize();
+      await this.reloadSkills();
+      const resumeId = this.args.resumeNativeSessionId;
+      // Always sandboxed to the workspace; never bypass. The mode decides who reviews escalations.
+      const tools = this.args.tools ?? [];
+      // Main agent: the workspace tools (answered via item/tool/call) and as few of Codex's own
+      // as it allows: no shell, web, plugins, apps or browser; read-only sandbox, never asks.
+      // (Its built-in sub-agents cannot be turned off; the instructions forbid them.)
+      const policy = tools.length
+        ? { approvalPolicy: 'never', sandbox: 'read-only', config: MAIN_AGENT_CONFIG, dynamicTools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })) }
+        : {
+            ...codexPolicy(this.args.permissionMode ?? 'auto'),
+            ...(this.args.noEdits ? { sandbox: 'read-only' } : workspaceSandbox(this.args.cwd, this.args.host, this.args.additionalDirectories)),
+            // A worker in a project with a research: those tools too (answered via item/tool/call).
+            ...(this.args.extraTools?.length ? { dynamicTools: this.args.extraTools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })) } : {}),
+          };
+      const instructions = this.args.developerInstructions
+        ? { developerInstructions: this.args.developerInstructions }
+        : {};
+      const fresh = { cwd: this.args.cwd, ...policy, ...instructions, ...(this.args.model ? { model: this.args.model } : {}) };
+      let resumed = !!resumeId;
+      const result = rec(
+        resumeId
+          ? await server.rpc('thread/resume', { threadId: resumeId, ...fresh }).catch(async (error: Error) => {
+              // A thread that never had a message has nothing saved (no rollout) to resume: start it afresh.
+              if (!/no rollout found/i.test(error.message)) throw error;
+              resumed = false;
+              return server.rpc('thread/start', fresh);
+            })
+          : await server.rpc('thread/start', fresh),
+      );
+      if (str(result.model)) this.emit({ type: 'model', model: str(result.model) });
+      const thread = rec(result.thread);
+      this.threadId = str(thread.id);
+      if (!this.threadId) throw new Error('Codex did not return a thread id.');
+      for (const turn of Array.isArray(thread.turns) ? thread.turns : [])
+        for (const item of Array.isArray(rec(turn).items) ? (rec(turn).items as unknown[]) : [])
+          for (const e of itemEvents(item, true, true, this.args.cwd)) this.emit(e);
+      this.emit({ type: 'sessionStarted', nativeSessionId: this.threadId, resumed });
+    } catch (error) {
+      server.kill();
+      if (this.server === server) this.server = undefined;
+      throw error;
+    }
     // The account's limits need no turn: read them now (a nicety; older CLIs or API-key logins have none).
     server
       .rpc('account/rateLimits/read', {})
@@ -937,8 +959,10 @@ class CodexSession implements ProviderSession {
       const tool = [...(this.args.tools ?? []), ...(this.args.extraTools ?? [])].find((t) => t.name === str(p.tool));
       const reply = (text: string, success: boolean) => this.server?.reply(rpcId, { contentItems: [{ type: 'inputText', text }], success });
       if (!tool) return reply(`Unknown tool ${str(p.tool)}`, false);
+      const parsed = tool.schema.safeParse(rec(p.arguments));
+      if (!parsed.success) return reply(`Invalid arguments for ${tool.name}: ${parsed.error.issues[0]?.message ?? 'validation failed'}`, false);
       void tool
-        .run(rec(p.arguments))
+        .run(parsed.data as Record<string, unknown>)
         .then((text) => reply(text, true))
         .catch((error: unknown) => reply((error as Error).message, false));
       return;

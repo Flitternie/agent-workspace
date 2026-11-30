@@ -117,6 +117,7 @@ function wbHash(body: string): string {
   return createHash('sha256').update(body.replace(/\s+/g, ' ').trim()).digest('hex').slice(0, 16);
 }
 
+const isPosix = process.platform !== 'win32';
 describe('on this computer: nothing is deleted or overwritten', () => {
   it('links: backs up first (kept for good, plus a copy on the machine), marks its text with its owner', async () => {
     const h = home({ '.claude/CLAUDE.md': MINE, '.codex/AGENTS.md': MINE });
@@ -136,7 +137,7 @@ describe('on this computer: nothing is deleted or overwritten', () => {
     expect(read(h, '.codex/AGENTS.md').startsWith(MINE)).toBe(true);
   });
 
-  it('writes through a symlinked CLAUDE.md to its target (dotfiles keep working)', async () => {
+  it.runIf(isPosix)('writes through a symlinked CLAUDE.md to its target (dotfiles keep working)', async () => {
     const h = home();
     const dotfiles = mkdtempSync(join(tmpdir(), 'amw-dotfiles-'));
     writeFileSync(join(dotfiles, 'CLAUDE.md'), MINE);
@@ -241,7 +242,7 @@ describe('on this computer: nothing is deleted or overwritten', () => {
     expect(read(h, '.codex/AGENTS.md')).toBe('## Mine\nKeep this.\n');
   });
 
-  it('the remote write script refuses when the file changed', () => {
+  it.runIf(isPosix)('the remote write script refuses when the file changed', () => {
     const h = home({ 'f.md': 'old\n' });
     const r = spawnSync('/bin/sh', ['-c', writeScript(join(h, 'f.md'), 'not-the-hash', {})], { input: 'new\n' });
     expect(r.status).toBe(3);
@@ -281,7 +282,7 @@ describe('OpenCode and Antigravity', () => {
   });
 });
 
-describe('on an SSH host', () => {
+describe.runIf(isPosix)('on an SSH host', () => {
   it('reads (through symlinks), links and unlinks through the same scripts, banner and all', async () => {
     remoteHome = home({}, ['.claude']); // no Codex there
     const dot = mkdtempSync(join(tmpdir(), 'amw-rdot-'));

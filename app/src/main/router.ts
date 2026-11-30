@@ -104,13 +104,12 @@ function explicitTargets(ctx: RouteContext): RouteTask[] {
     // turn up in ordinary sentences and never count as a handle.
     const name = t.name.trim();
     if (t.nameSource === 'user' && name.length >= (CJK.test(name) ? 4 : 3) && name.toLowerCase() !== t.alias.toLowerCase()) {
-      const re = CJK.test(name)
-        ? new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-        : new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b\\s*(agent|task|代理)?`, 'i');
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = CJK.test(name) ? new RegExp(escaped) : new RegExp(`\\b${escaped}\\b\\s*(agent|task|代理)?`, 'i');
       // A custom name counts as explicit only when used as a handle ("database agent", "@database").
       const handle = CJK.test(name)
         ? re.test(u)
-        : new RegExp(`(@${name}\\b|\\b${name}\\s+(agent|task)\\b|\\b(agent|task)\\s+${name}\\b)`, 'i').test(u);
+        : new RegExp(`(@${escaped}\\b|\\b${escaped}\\s+(agent|task)\\b|\\b(agent|task)\\s+${escaped}\\b)`, 'i').test(u);
       if (handle) hits.set(t.taskId, t);
     }
   }

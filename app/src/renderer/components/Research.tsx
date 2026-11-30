@@ -2,6 +2,7 @@ import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useS
 import { createPortal } from 'react-dom';
 import type { AgentProvider, Task, TranscriptItem, WorkspaceSnapshot } from '../../shared/types';
 import type { MenuItem } from './ContextMenu';
+import { ErrorBoundary } from './ErrorBoundary';
 import {
   asksTo,
   type AsksTo,
@@ -308,13 +309,15 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
       frame={{ width: shownW, maximized: panelMax, onToggleMax: () => setPanelMax(!panelMax), onClose: () => (setPanel(false), setPanelMax(false)) }}
     >
       <div className="research-side">
-        {tab === 'chat' ? (
-          <AgentChat ctx={ctx} task={chatTask} none={chatRoute.kind === 'lead' ? t('No research lead yet: what you say below starts one; lay the research out with it step by step.') : t('No agent yet: the first thing you say to it below starts one.')} />
-        ) : selected.length > 1 ? (
-          <MultiPanel ctx={ctx} nodes={selected} />
-        ) : (
-          <NodeView ctx={ctx} node={selected[0]} />
-        )}
+        <ErrorBoundary compact resetKey={`${researchId}:${tab}:${selected.map((n) => n.id).join(',')}`}>
+          {tab === 'chat' ? (
+            <AgentChat ctx={ctx} task={chatTask} none={chatRoute.kind === 'lead' ? t('No research lead yet: what you say below starts one; lay the research out with it step by step.') : t('No agent yet: the first thing you say to it below starts one.')} />
+          ) : selected.length > 1 ? (
+            <MultiPanel ctx={ctx} nodes={selected} />
+          ) : (
+            <NodeView ctx={ctx} node={selected[0]} />
+          )}
+        </ErrorBoundary>
       </div>
     </SidePanel>
   ) : null;
