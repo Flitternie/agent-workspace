@@ -17,4 +17,6 @@ await build({ ...common, entryPoints: ['src/preload/index.ts'], outfile: 'out/pr
 for (const name of ['providers', 'voice', 'content', 'subtasks'])
   if (existsSync(`src/smoke/${name}.ts`))
     await build({ ...common, entryPoints: [`src/smoke/${name}.ts`], outfile: `out/smoke/${name}.cjs` });
+// The research runtime, run under node on the machines researches are on (src/runtime): self-contained, for older nodes too.
+await build({ ...common, external: [], target: 'node18', sourcemap: false, minify: true, entryPoints: ['src/runtime/research-runtime.ts'], outfile: 'out/main/research-runtime.cjs' });
 console.log('main/preload built');

@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { acpCommandEnv, type AcpAgentSpec } from '../../shared/acp-agents';
 import type { AgentProvider, AttentionQuestion, ForkPoint, ModelOption, PermissionKind, NativeSessionInfo, PermissionMode, ProviderCapabilities } from '../../shared/types';
 import { transientKind } from '../retry';
-import { detachedSpawn, leaveRun, type RemoteRunner, type RunHandle } from '../util/detached';
+import { detachedSpawn, leaveRun, type RemoteRunner, type RunHandle, runOf } from '../util/detached';
 import { childEnv, findExecutable, needsShell, run } from '../util/exec';
 import { realpathFrom, shq, sshError, sshRun, sshRunner } from '../util/ssh';
 import { SAFE_ID } from './session-file';
@@ -76,6 +76,11 @@ export class AcpConnection {
     const run = leaveRun(this.proc);
     if (run) this.closed = true;
     return run;
+  }
+
+  /** Its run on a host (detached), while connected. */
+  run(): RunHandle | undefined {
+    return this.closed ? undefined : runOf(this.proc);
   }
 
   constructor(
@@ -1295,6 +1300,10 @@ class AcpSession implements ProviderSession {
         else if (caps.close) await conn.rpc('session/close', { sessionId: sideId }, 15_000).catch(() => undefined);
       }
     }
+  }
+
+  run(): RunHandle | undefined {
+    return this.conn?.run();
   }
 
   leave(): RunHandle | undefined {

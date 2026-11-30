@@ -9,7 +9,7 @@ import type { CodexRemoteControl, ForkPoint, ModelOption, AttentionQuestion, Nat
 import { transientKind } from '../retry';
 import { childEnv, findExecutable, needsShell, run } from '../util/exec';
 import { shq, sshError, sshRun, sshRunner } from '../util/ssh';
-import { detachedSpawn, leaveRun, type RunHandle } from '../util/detached';
+import { detachedSpawn, leaveRun, type RunHandle, runOf } from '../util/detached';
 import { z } from 'zod';
 import { privateFolders } from '../private-folders';
 import { codexFileDiffs, codexItem, codexPlan } from './codex-content';
@@ -41,6 +41,8 @@ class AppServer {
   onExit: (reason: string) => void = () => {};
   /** Lets go of a CLI running on a host without stopping it (detached runs only). */
   leave: () => RunHandle | undefined;
+  /** Its run on a host (detached), while connected. */
+  run: () => RunHandle | undefined;
 
   private stderrTail = '';
 
@@ -53,6 +55,7 @@ class AppServer {
       if (run) this.closed = true;
       return run;
     };
+    this.run = () => (this.closed ? undefined : runOf(proc));
     const lines = createInterface({ input: proc.stdout });
     lines.on('line', (line) => {
       if (!line.trim()) return;
@@ -939,6 +942,10 @@ class CodexSession implements ProviderSession {
 
   private emitRemote(): void {
     this.emit({ type: 'remoteControl', state: this.remote ? { ...this.remote.state } : undefined });
+  }
+
+  run(): RunHandle | undefined {
+    return this.server?.run();
   }
 
   leave(): RunHandle | undefined {

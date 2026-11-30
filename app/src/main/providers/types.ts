@@ -193,6 +193,8 @@ export interface ProviderSession {
    * The app quits while this session's CLI works on an SSH host: lets go of it without stopping it, and
    * says which run it is (picked up when the app is back). Undefined when it cannot be left running.
    */
+  /** Its run on an SSH host (detached), while connected: for the research runtime there to look after. */
+  run?(): RunHandle | undefined;
   leave?(): RunHandle | undefined;
 }
 

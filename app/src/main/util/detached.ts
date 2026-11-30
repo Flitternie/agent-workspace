@@ -75,6 +75,11 @@ export function leaveRun(proc: unknown): RunHandle | undefined {
   return info;
 }
 
+/** A detached run's handle while it is connected (its id, for the research runtime to look after it). */
+export function runOf(proc: unknown): RunHandle | undefined {
+  return proc && typeof proc === 'object' ? runs.get(proc)?.info() : undefined;
+}
+
 /** Waits (up to `ms`) for the stops sent to hosts, so quitting does not leave CLIs running there. */
 export async function settleStops(ms = 5000): Promise<void> {
   if (!stopping.size) return;

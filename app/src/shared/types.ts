@@ -315,6 +315,8 @@ export interface AwayRun {
   pending?: Array<{ key: string; line: string }>;
   /** Messages the user sent meanwhile: sent once it is connected again. */
   queued?: Array<{ text: string; via: TranscriptItem['via'] }>;
+  /** Left between turns (a research's lead, so the research runtime there can tell it what goes wrong). */
+  idle?: boolean;
 }
 
 export interface TranscriptItem {
@@ -672,6 +674,8 @@ export interface WorkspaceSnapshot {
    * agent is on, for the sidebar row and the agent's header; absent until a map has been made.
    */
   workTitles: Record<string, string>;
+  /** A research agent's problem found by the health checks (research-health.ts), until it works again. */
+  researchHealth?: Record<string, { kind: import('./research-health').HealthKind; detail: string; at: string }>;
   /** Per provider: its account's usage limits as last seen (Claude Code: after a turn; Codex: also at start). */
   /** Usage limits per account, keyed by `accountKey` (a provider on a machine: accounts differ between machines). */
   limits: Record<string, ProviderLimits>;

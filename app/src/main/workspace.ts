@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join, posix, resolve, sep } from 'node:path';
 import type { ModelOption,
@@ -41,7 +41,7 @@ import type { LocalStt } from './stt/local';
 import { STT_MODEL, ROUTER_MODEL } from './openai';
 import type { HistoryImage, ProviderAdapter, ProviderEvent, ProviderSession } from './providers/types';
 import { AttachmentStore, MAX_IMAGES } from './attachments';
-import { planLimited } from './retry';
+import { planLimited, transientKind } from './retry';
 import { AWAY_PROMPT, CONTINUE_PROMPT, DEFAULT_RETRY, RECONNECT_PROMPT, RETRY_LABEL, RETRY_PROMPT, retryDelayMs, type RetryPolicy } from './retry';
 import { decideDeterministic, decideRoute, type RouteContext } from './router';
 import { aliasFor, JsonStore } from './store';
@@ -58,6 +58,9 @@ import { browsePath, matchFiles, mentionText, splitMentions, type FileMatch } fr
 import { agentRefName, findAgentIn } from '../shared/agent-ref';
 import { peekRun, stopRun, writeRun, type RemoteRunner } from './util/detached';
 import { protocolOf, readLine, readOutput } from './away-run';
+import { HEALTH_DEFAULTS, judgeAgent, leadReport, type AgentLook, type HealthConfig, type HealthFinding, type HealthKind } from '../shared/research-health';
+import type { WatchFile } from '../runtime/research-runtime';
+import { ensureRuntime, readHealth, runtimeBundle, writeWatch } from './research-watch';
 import { MemoryWriteback, notesFor, ownerOf, plan as planWriteback, renderNotes, type BackupEntry, type TargetKind, type TargetState, type WriteResult } from './memory-writeback';
 import { parseRemoteScan, remoteScanScript, scanLocal, SkillLibrary, type FoundSkill } from './skills';
 import { readResearch, sampleResearch, writeResearch, writeSampleNotes } from './research';
@@ -149,6 +152,10 @@ export interface WorkspaceOptions {
   remoteRunner?: (host: string) => RemoteRunner;
   /** How often a run left on a host is read while the app is back (ms). */
   awayPollMs?: number;
+  /** Research health checks: how often (ms; 0 = never), and their thresholds. */
+  health?: { everyMs?: number; config?: Partial<HealthConfig> };
+  /** Where the research runtime's code is (research-runtime.cjs; default: beside the main process). */
+  runtimeDir?: string;
   /** Home folder whose native memory files this computer's scan reads (tests); default $HOME. */
   home?: string;
   /** Replaces the CLIs' one-shot answers for background jobs (tests). */
@@ -217,6 +224,11 @@ export class Workspace {
     // or Codex writes the labels rather than a fallback; tests hand in a model directly.
     if (opts.backgroundModel) setTimeout(() => this.relabelStale(), 0);
     this.idleSweep = setInterval(() => void this.closeIdleResearchAgents(), Math.min(60_000, Math.max(20, (opts.researchIdleMs ?? 15 * 60_000) / 4)));
+    const healthMs = opts.health?.everyMs ?? this.healthConfig().intervalMin * 60_000;
+    if (healthMs > 0) {
+      this.healthTimer = setInterval(() => void this.checkHealth(), healthMs);
+      this.healthTimer.unref?.();
+    }
     this.idleSweep.unref?.();
   }
 
@@ -589,13 +601,26 @@ export class Workspace {
     this.reconnects.clear();
     for (const t of this.awayTimers.values()) clearTimeout(t);
     this.awayTimers.clear();
+    if (this.healthTimer) clearInterval(this.healthTimer);
     const sessions = [...this.live.entries()];
     this.live.clear();
+    const leads: Array<[string, LiveSession]> = [];
     for (const [taskId, l] of sessions) {
       // An agent at work on an SSH host keeps working there: its run is left, and picked up when the app is back.
       if (this.leaveRunning(taskId, l)) continue;
+      if (this.leadOnHost(taskId)) leads.push([taskId, l]);
+      else await l.session.close().catch(() => {});
+    }
+    // A research's lead on a host with agents still at work there is left too, between turns: the research
+    // runtime there tells it what goes wrong with them while the app is away.
+    for (const [taskId, l] of leads) {
+      const place = this.researchPlace(this.findTask(taskId)!);
+      const busy = !!place && taskIdsOf(this.researchGet(place.id) ?? ({ nodes: [] } as unknown as ResearchDoc)).some((id) => id !== taskId && !!this.findTask(id)?.awayRun);
+      if (busy && this.leaveRunning(taskId, l, true)) continue;
       await l.session.close().catch(() => {});
     }
+    // What the runtimes look after from now on (the runs just left).
+    await Promise.race([this.syncRuntimes(false), new Promise((r) => setTimeout(r, 5000))]).catch(() => {});
     // CLIs on hosts run detached from their connection: their stops have to reach the host before we go.
     await settleStops();
     this.store.flush();
@@ -614,9 +639,9 @@ export class Workspace {
    * The app quits: an agent working on an SSH host (a turn under way, or a request it waits on) is left
    * running there instead of being stopped. Returns whether it was.
    */
-  private leaveRunning(taskId: string, l: LiveSession): boolean {
+  private leaveRunning(taskId: string, l: LiveSession, idle = false): boolean {
     const task = this.findTask(taskId);
-    if (!task?.host || task === this.store.data.mainAgent || !(l.turnActive || this.hasOpenNative(taskId)) || !l.session.leave) return false;
+    if (!task?.host || task === this.store.data.mainAgent || !(idle || l.turnActive || this.hasOpenNative(taskId)) || !l.session.leave) return false;
     const protocol = protocolOf(task.provider);
     if (!protocol) return false;
     const run = l.session.leave();
@@ -627,7 +652,12 @@ export class Workspace {
       const ev = readLine(protocol, line);
       if (ev?.kind === 'request' && !run.answered.includes(ev.request.key.slice(ev.request.key.indexOf(':') + 1)) && !pending.some((x) => x.key === ev.request.key)) pending.push({ key: ev.request.key, line });
     }
-    task.awayRun = { host: task.host, runId: run.runId, offset: run.offset, protocol, since: now(), ...(pending.length ? { pending } : {}) };
+    task.awayRun = { host: task.host, runId: run.runId, offset: run.offset, protocol, since: now(), ...(pending.length ? { pending } : {}), ...(idle && !l.turnActive ? { idle: true } : {}) };
+    if (task.awayRun.idle) {
+      // Between turns: nothing to show; picked up quietly when the app is back (unless it was given a turn).
+      this.store.save();
+      return true;
+    }
     task.status = 'running';
     task.summary = `Working on ${task.host} while the app is closed.`;
     // Its requests were for this session; they are asked again from the run when the app is back.
@@ -663,13 +693,26 @@ export class Workspace {
       const ev = line.trim() ? readLine(away.protocol, line) : undefined;
       if (ev?.kind === 'request' && !(away.pending ?? []).some((x) => x.key === ev.request.key)) (away.pending ??= []).push({ key: ev.request.key, line });
     }
+    // A turn that ended may be followed by another (the research runtime there told it to carry on, or told the
+    // lead something): it is over when its last turn is.
+    let ended: { ok: boolean; text?: string } | undefined;
+    let worked = false;
     for (const e of read.events) {
-      if (e.kind === 'activity') task.summary = `On ${away.host}: ${e.text}`;
+      if (e.kind === 'activity') (task.summary = `On ${away.host}: ${e.text}`), (ended = undefined), (worked = true);
+      else if (e.kind === 'request') (ended = undefined), (worked = true);
       else if (e.kind === 'blocked') return void this.finishAway(taskId, 'blocked', e.what);
-      else if (e.kind === 'done') return void this.finishAway(taskId, e.ok ? 'done' : 'failed', e.text);
+      else if (e.kind === 'done') ended = e;
+    }
+    if (ended) return void this.finishAway(taskId, away.idle && ended.ok ? 'idle' : ended.ok ? 'done' : 'failed', ended.text);
+    if (worked && away.idle) {
+      // Given a turn while the app was away: watched like any agent left at work.
+      away.idle = undefined;
+      task.status = 'running';
     }
     this.askAway(task);
     if (state.exit !== null) return void this.finishAway(taskId, 'exited', `exit ${state.exit}`);
+    // Left between turns and still between them: nothing happened; taken back.
+    if (away.idle) return void this.finishAway(taskId, 'idle');
     this.store.save();
     this.changed();
     again(this.opts.awayPollMs ?? 10_000);
@@ -709,7 +752,7 @@ export class Workspace {
    * answer, the user interrupted it): it is stopped there, and the agent connected again as usual, which brings
    * what it did into the conversation. Messages sent meanwhile go then.
    */
-  private async finishAway(taskId: string, why: 'done' | 'failed' | 'blocked' | 'exited' | 'gone' | 'interrupted', detail?: string): Promise<void> {
+  private async finishAway(taskId: string, why: 'done' | 'failed' | 'blocked' | 'exited' | 'gone' | 'interrupted' | 'idle', detail?: string): Promise<void> {
     const task = this.findTask(taskId);
     const away = task?.awayRun;
     if (!task || !away) return;
@@ -726,7 +769,14 @@ export class Workspace {
       exited: `${task.alias}'s CLI on ${away.host} ended (${detail ?? 'exited'}).`,
       gone: `${task.alias}'s run on ${away.host} is gone (the host was restarted or it was cleaned up).`,
       interrupted: `Stopped ${task.alias}'s work on ${away.host}.`,
+      idle: '',
     };
+    if (why === 'idle') {
+      // Left between turns, nothing to tell: connected again as usual when used.
+      task.status = 'disconnected';
+      this.changed();
+      return;
+    }
     task.status = why === 'done' ? 'done' : why === 'failed' ? 'failed' : 'disconnected';
     task.summary = note[why];
     task.updatedAt = now();
@@ -1478,7 +1528,177 @@ export class Workspace {
       limits: d.limits ?? {},
       update: this.updateState,
       workTitles: Object.fromEntries(Object.entries(d.sessionMaps ?? {}).flatMap(([id, g]) => (g.version === GROUPING_VERSION && g.tasks.length ? [[id, g.tasks.at(-1)!.title]] : []))),
+      ...(this.health.size ? { researchHealth: Object.fromEntries(this.health) } : {}),
     };
+  }
+
+  // ---------------------------------------------------------------- research health
+
+  /** Each research agent's problem found by the checks, until it works again (shown on its node). */
+  private health = new Map<string, { kind: HealthKind; detail: string; at: string }>();
+  private healthTimer?: NodeJS.Timeout;
+  private healthBusy = false;
+  /** The research runtime started on each host (this run of the app), or why it could not be. */
+  private runtimes = new Map<string, Promise<void>>();
+
+  private healthConfig(): HealthConfig {
+    return { ...HEALTH_DEFAULTS, ...this.opts.health?.config };
+  }
+
+  /** A research's lead working on an SSH host. */
+  private leadOnHost(taskId: string): boolean {
+    const t = this.findTask(taskId);
+    return !!t?.host && this.researchPlace(t)?.role === 'lead';
+  }
+
+  /** Each research and where it is: its host (or undefined: this computer), its folder there, its lead. */
+  private healthResearches(): Array<{ id: string; host?: string; dir: string; lead?: string; taskIds: string[] }> {
+    return this.researchSummaries().flatMap((r) => {
+      const p = this.store.data.projects.find((x) => x.projectId === r.projectId);
+      if (!p) return [];
+      const doc = this.researchGet(r.id);
+      const dir = r.dir ? (p.host ? `${p.rootPath.replace(/\/+$/, '')}/${r.dir}` : join(p.rootPath, r.dir)) : p.rootPath;
+      return [{ id: r.id, ...(p.host ? { host: p.host } : {}), dir, ...(doc?.leadTaskId ? { lead: doc.leadTaskId } : {}), taskIds: r.taskIds }];
+    });
+  }
+
+  /**
+   * One round of health checks. A research on this computer is checked here; one on an SSH host by the research
+   * runtime there (started if need be, told which runs to look after), whose findings are read back. Problems are
+   * shown on the agents' nodes, and what nobody has dealt with yet is told to the research's lead.
+   */
+  async checkHealth(): Promise<void> {
+    if (this.healthBusy) return;
+    this.healthBusy = true;
+    try {
+      const all = this.healthResearches();
+      for (const r of all.filter((x) => !x.host)) this.handleFindings(r, this.localFindings(r), false);
+      await this.syncRuntimes(true);
+    } catch (error) {
+      this.log('health check failed', error);
+    } finally {
+      this.healthBusy = false;
+    }
+  }
+
+  /**
+   * The research runtimes on hosts: started there, told which runs to look after, and (`read`) what they found
+   * read back. Before quitting it only tells them (the runs being left).
+   */
+  private async syncRuntimes(read: boolean): Promise<void> {
+    const byHost = new Map<string, ReturnType<Workspace['healthResearches']>>();
+    for (const r of this.healthResearches()) if (r.host) byHost.set(r.host, [...(byHost.get(r.host) ?? []), r]);
+    const bundle = runtimeBundle(this.opts.runtimeDir);
+    if (!bundle) return;
+    await Promise.all(
+      [...byHost].map(async ([host, researches]) => {
+        const runner = this.runnerFor(host);
+        try {
+          if (!this.runtimes.has(host)) this.runtimes.set(host, ensureRuntime(runner, bundle).then(() => undefined));
+          await this.runtimes.get(host);
+        } catch (error) {
+          // Tried again in a while (a host down now, a node fetched later).
+          this.runtimes.delete(host);
+          this.log('research runtime not started', host, error);
+          return;
+        }
+        await writeWatch(runner, this.watchFile(researches)).catch((error) => this.log('research runtime watch', host, error));
+        if (!read) return;
+        const offsets = (this.store.data.healthOffsets ??= {});
+        const got = await readHealth(runner, researches.map((r) => ({ dir: r.dir, offset: offsets[`${host}\u0000${r.dir}`] ?? 0 }))).catch(() => []);
+        for (const g of got) {
+          const r = researches.find((x) => x.dir === g.dir);
+          offsets[`${host}\u0000${g.dir}`] = g.offset;
+          if (r && g.findings.length) this.handleFindings(r, g.findings, true);
+        }
+        this.store.save();
+      }),
+    );
+  }
+
+  /** What a host's runtime looks after: its researches' agents there, with their runs and sessions. */
+  private watchFile(researches: ReturnType<Workspace['healthResearches']>): WatchFile {
+    return {
+      version: 1,
+      language: this.language() === 'zh' ? 'zh' : 'en',
+      config: this.healthConfig(),
+      researches: researches.map((r) => ({
+        id: r.id,
+        dir: r.dir,
+        agents: [...new Set([...(r.lead ? [r.lead] : []), ...r.taskIds])].flatMap((taskId) => {
+          const t = this.findTask(taskId);
+          const protocol = t ? protocolOf(t.provider) : undefined;
+          if (!t || !protocol || t.host !== r.host) return [];
+          const runId = this.live.get(taskId)?.session.run?.()?.runId ?? t.awayRun?.runId;
+          const sessionId = this.currentSession(t)?.nativeSessionId;
+          return [{ taskId, alias: t.alias, protocol, ...(runId ? { runId } : {}), ...(sessionId ? { sessionId } : {}), ...(taskId === r.lead ? { lead: true } : {}) }];
+        }),
+      })),
+    };
+  }
+
+  /** The checks for a research on this computer, from what the app knows of its agents. */
+  private localFindings(r: { id: string; lead?: string; taskIds: string[] }): HealthFinding[] {
+    const cfg = this.healthConfig();
+    const nowMs = Date.now();
+    const out: HealthFinding[] = [];
+    for (const taskId of r.taskIds) {
+      const t = this.findTask(taskId);
+      if (!t || t.host || taskId === r.lead) continue;
+      const items = this.store.transcript(taskId);
+      const lastOutputAt = Math.max(Date.parse(t.updatedAt) || 0, Date.parse(items.at(-1)?.createdAt ?? '') || 0);
+      // (One passed to the lead is the lead's to answer, and reaches the user by itself if it does not.)
+      const asks = this.store.data.attention.filter((a) => a.taskId === taskId && a.state === 'open' && a.kind !== 'completion' && a.kind !== 'error' && !a.delegatedTo);
+      let look: AgentLook | undefined;
+      if (t.status === 'failed' && !this.retries.has(taskId) && !planLimited(t.lastError ?? '')) look = { phase: 'failed', lastOutputAt: Date.parse(t.statusSince ?? t.updatedAt) || nowMs, ...(t.lastError ? { text: clip(t.lastError, 300) } : {}) };
+      else if (asks.length) look = { phase: 'waiting', lastOutputAt: Math.min(...asks.map((a) => Date.parse(a.createdAt) || nowMs)), text: clip(asks[0].headline, 200), requestKey: asks[0].id };
+      else if ((t.status === 'running' || t.status === 'starting') && this.live.has(taskId)) look = { phase: 'working', lastOutputAt };
+      if (!look) continue;
+      const judged = judgeAgent(look, nowMs, cfg);
+      if (judged) out.push({ at: new Date(nowMs).toISOString(), researchId: r.id, taskId, alias: t.alias, kind: judged.kind, detail: judged.detail, key: judged.key, by: 'app' });
+    }
+    return out;
+  }
+
+  /**
+   * Findings for a research: each shown on its agent's node; told to the lead (one message), unless already dealt
+   * with: on a host while the app was away (the runtime told the agent to carry on, or the lead), which goes into
+   * the lead's conversation as a note instead. Each problem once.
+   */
+  private handleFindings(r: { id: string; host?: string; dir: string; lead?: string }, findings: HealthFinding[], fromHost: boolean): void {
+    const reported = (this.store.data.healthReported ??= {});
+    const fresh = findings.filter((f) => {
+      const seen = (reported[f.taskId] ??= []);
+      if (!fromHost && seen.includes(f.key)) return false;
+      if (!seen.includes(f.key)) seen.push(f.key);
+      if (seen.length > 20) seen.splice(0, seen.length - 20);
+      return true;
+    });
+    if (!fresh.length) return;
+    for (const f of fresh) if (this.findTask(f.taskId)) this.health.set(f.taskId, { kind: f.kind, detail: f.detail, at: f.at });
+    if (!fromHost) {
+      try {
+        mkdirSync(join(r.dir, '.research'), { recursive: true });
+        appendFileSync(join(r.dir, '.research', 'health.jsonl'), fresh.map((f) => `${JSON.stringify(f)}\n`).join(''));
+      } catch {
+        /* the folder is gone */
+      }
+    }
+    this.store.save();
+    this.changed();
+    const lead = r.lead && this.findTask(r.lead) ? r.lead : undefined;
+    if (!lead) return;
+    const zh = this.language() === 'zh';
+    const handled = fresh.filter((f) => f.action);
+    if (handled.length)
+      this.appendSystem(
+        lead,
+        (zh ? '桌面端不在时的健康检查：' : 'Health checks while the app was away: ') +
+          handled.map((f) => `${f.alias} — ${f.detail}${f.action === 'continued' ? (zh ? '（已让它接着做）' : ' (told to carry on)') : zh ? '（已告诉负责人）' : ' (lead told)'}`).join('; '),
+      );
+    // What nobody has dealt with: a passing error on a connected agent is retried by the app itself.
+    const open = fresh.filter((f) => !f.action && !(f.kind === 'failed' && fromHost && transientKind(f.detail)));
+    if (open.length) void this.send(lead, leadReport(open, zh ? 'zh' : 'en', false), 'text', { keepAsks: true }).catch(() => {});
   }
 
   transcript(taskId: string): TranscriptItem[] {
@@ -3428,6 +3648,8 @@ export class Workspace {
       case 'turnStarted':
         // (Working stays archived if archived: it comes back when it needs the user, or is messaged.)
         task.suggestion = undefined;
+        // Working again: whatever the health checks found is past.
+        if (this.health.delete(taskId)) this.changedThrottled();
         live.turnActive = true;
         if (!this.hasOpenNative(taskId)) task.status = 'running';
         break;
