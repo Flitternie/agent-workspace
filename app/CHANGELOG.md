@@ -2,6 +2,23 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.20.3](https://github.com/Flitternie/agent-workspace/compare/v0.20.2...v0.20.3) (2026-11-30)
+
+
+### Features
+
+* **research:** route questions up the research tree; fewer Antigravity approvals ([#131](https://github.com/Flitternie/agent-workspace/issues/131)) ([18a7ac6](https://github.com/Flitternie/agent-workspace/commit/18a7ac66ea366bc1b0d558b3bb7d8a213ecccc36))
+
+
+### Bug Fixes
+
+* harden security boundaries, fix runtime bugs and add PR CI ([#133](https://github.com/Flitternie/agent-workspace/issues/133)) ([70e6b12](https://github.com/Flitternie/agent-workspace/commit/70e6b120a54e739c56535ee5f5fb60ab2425850f))
+
+
+### Miscellaneous
+
+* release 0.20.3 ([9191ba9](https://github.com/Flitternie/agent-workspace/commit/9191ba9f0438fed68ee0939cded0f2cfa3190337))
+
 ## [0.20.2](https://github.com/Flitternie/agent-workspace/compare/v0.20.1...v0.20.2) (2026-11-29)
 
 ### Features
