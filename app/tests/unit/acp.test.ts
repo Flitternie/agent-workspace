@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ACP_AGENTS, acpAgent } from '../../src/shared/acp-agents';
 import { lineDiffHunks } from '../../src/shared/content';
-import { AcpAdapter, type AcpAdapterOptions } from '../../src/main/providers/acp';
+import { ALLOW_FOLDER, AcpAdapter, type AcpAdapterOptions } from '../../src/main/providers/acp';
 import type { ProviderEvent, ProviderSession, StartArgs } from '../../src/main/providers/types';
 import type { RemoteRunner } from '../../src/main/util/detached';
 
@@ -110,6 +110,41 @@ describe('ACP adapter (local)', () => {
     expect(of('turnCompleted')[0].finalText).toBe('Edited src/app.ts.');
     expect(received().find((m) => m.method === undefined && JSON.stringify(m).includes('"optionId":"once"'))).toBeTruthy();
     void cwd;
+  });
+
+  it('an edit outside its folder, with no "always" offered: the app offers the folder for the session and remembers it', async () => {
+    const elsewhere = mkdtempSync(join(tmpdir(), 'amw-acp-elsewhere-'));
+    const { session, of, turnDone } = open({ permissionMode: 'auto' });
+    await session.start();
+    await session.send(`outside ${join(elsewhere, 'dist', 'draft.md')}`);
+    await until(() => of('approvalRequested').length > 0);
+    const req = of('approvalRequested')[0];
+    expect(req.options.map((o) => o.id)).toEqual(['once', 'deny', ALLOW_FOLDER]);
+    expect(req.details).toBe(join(elsewhere, 'dist'));
+    await session.respond(req.requestId, { decision: ALLOW_FOLDER });
+    await turnDone(1);
+    expect(of('turnCompleted')[0].finalText).toBe('Edited it.');
+    // Under that folder: not asked again; elsewhere: asked.
+    await session.send(`outside ${join(elsewhere, 'dist', 'figs', 'fig1.html')}`);
+    await turnDone(2);
+    expect(of('approvalRequested')).toHaveLength(1);
+    expect(of('turnCompleted')[1].finalText).toBe('Edited it.');
+    await session.send(`outside ${join(elsewhere, 'other.md')}`);
+    await until(() => of('approvalRequested').length > 1);
+    await session.respond(of('approvalRequested')[1].requestId, { decision: 'deny' });
+    await turnDone(3);
+    expect(of('turnCompleted')[2].finalText).toBe('Left it.');
+  });
+
+  it('an agent that edits nothing (a research lead): its edits refused, its commands run without asking', async () => {
+    const lead = open({ permissionMode: 'ask', noEdits: true });
+    await lead.session.start();
+    await lead.session.send('tool');
+    await lead.turnDone(1);
+    expect(lead.of('turnCompleted')[0].finalText).toBe('Okay, I left it alone.');
+    await lead.session.send('run the tests');
+    await lead.turnDone(2);
+    expect(lead.of('approvalRequested')).toEqual([]);
   });
 
   it('a refused edit shows as declined', async () => {

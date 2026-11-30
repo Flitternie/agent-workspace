@@ -9,6 +9,7 @@
 //   mcp <tool> [json]  calls that tool on the first MCP server it was given (after asking permission)
 //   subagent  a background sub-agent as OpenCode 2.x (child-session updates; it reports back in a round of its own)
 //   delegate  Antigravity's invoke_subagent        retry  OpenCode's retry notice, then a reply
+//   outside <path>  an edit of that file, asking as Antigravity does (allow or deny, no "always")
 //   quota     Antigravity's quota error             silent  says nothing for 1.5 s, then replies
 // Its own commands (as the CLIs' status and login): `auth list`, `models`, `--login` (prints a link, reads
 // the code: "good-code" signs in). Signed in unless FAKE_ACP_AUTH_FILE names a missing file (login creates it)
@@ -260,6 +261,16 @@ async function prompt(s, text) {
     return 'end_turn';
   }
   await stream(s, 'agent_thought_chunk', `Thinking about ${user.slice(0, 20)}`);
+  const outside = user.match(/\boutside (\S+)/);
+  if (outside) {
+    const id = `edit-${s.id}-${n}`;
+    const diff = { type: 'diff', path: outside[1], oldText: 'a\n', newText: 'b\n' };
+    update(s, { sessionUpdate: 'tool_call', toolCallId: id, title: `Edit ${outside[1]}`, kind: 'edit', status: 'pending', content: [diff], locations: [{ path: outside[1] }] });
+    const choice = await permission(s, { toolCallId: id, title: `Edit ${outside[1]}`, kind: 'edit', content: [diff], locations: [{ path: outside[1] }] }, [OPTIONS[0], { optionId: 'deny', name: 'Deny', kind: 'reject_once' }]);
+    update(s, { sessionUpdate: 'tool_call_update', toolCallId: id, status: choice === 'once' ? 'completed' : 'failed' });
+    await stream(s, 'agent_message_chunk', choice === 'once' ? 'Edited it.' : 'Left it.', `m-${n}-b`);
+    return 'end_turn';
+  }
   if (/\btool\b/.test(user)) {
     const id = `edit-${s.id}-${n}`;
     const path = join(s.cwd, 'src', 'app.ts');

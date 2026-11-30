@@ -165,6 +165,10 @@ function acpLine(m: Rec): AwayEvent | undefined {
   if (hasId && method === 'session/request_permission') {
     const p = rec(m.params);
     const id = m.id as string | number;
+    // A call to the research tools the app served (as the CLI names them: research_record, mcp_research_research_record):
+    // it needs the app, which allows its own tools without asking.
+    const named = [str(rec(p.toolCall).title), str(rec(p.toolCall).name)].map((n) => n.trim());
+    if (named.some((n) => /^(run\s+)?(mcp_+research_+)?research_[a-z_]+$/i.test(n))) return { kind: 'blocked', what: 'a call to the tools the app provides (research)' };
     const options = arr(p.options)
       .map(rec)
       .map((o) => ({ id: str(o.optionId), label: str(o.name) || str(o.optionId), kind: (str(o.kind).startsWith('reject') ? 'reject_once' : str(o.kind) === 'allow_always' ? 'allow_always' : 'allow_once') as AwayOption['kind'] }))

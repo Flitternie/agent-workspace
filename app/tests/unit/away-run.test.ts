@@ -43,6 +43,11 @@ describe('reading a left run', () => {
     const a = readOutput('claude', '', '{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}\n{"type":"res');
     expect(a.events).toEqual([{ kind: 'activity', text: 'hi' }]);
     expect(readOutput('claude', a.carry, 'ult","subtype":"success"}\n').events).toEqual([{ kind: 'done', ok: true }]);
+    // A call to the app's own research tools needs the app: the left run is blocked, not put to the user.
+    for (const title of ['Run mcp_research_research_record', 'research_overview'])
+      expect(readLine('acp', JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'session/request_permission', params: { toolCall: { title }, options: [{ optionId: 'ok', name: 'Allow', kind: 'allow_once' }] } }))).toMatchObject({ kind: 'blocked' });
+    // A command that only mentions such a name is asked as usual.
+    expect(readLine('acp', JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'session/request_permission', params: { toolCall: { title: 'Run python research_tool.py' }, options: [{ optionId: 'ok', name: 'Allow', kind: 'allow_once' }] } }))).toMatchObject({ kind: 'request' });
     expect(protocolOf('antigravity')).toBe('acp');
   });
 });

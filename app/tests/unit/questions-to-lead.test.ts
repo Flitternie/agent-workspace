@@ -84,7 +84,7 @@ describe('questions a research’s agents ask', () => {
     await new Promise((r) => setTimeout(r, 600));
     expect(question()!.delegatedTo).toBeUndefined();
     expect(shown()).toHaveLength(1);
-    expect(ws.transcript(agent.taskId).some((i) => i.role === 'system' && /Question passed to you: The lead did not deal with it in time/.test(i.text))).toBe(true);
+    expect(ws.transcript(agent.taskId).some((i) => i.role === 'system' && /Question passed to you: .* did not deal with it in time/.test(i.text))).toBe(true);
   });
 
   it('an agent the user set to come to them asks the user directly', async () => {

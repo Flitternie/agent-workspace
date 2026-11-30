@@ -32,7 +32,7 @@ import { acpAgent, isAcpProvider } from '../shared/acp-agents';
 import { clipOutput } from '../shared/content';
 import { CARRY_NOTE, conversationCopy, parseCopy, type SaidLine } from '../shared/conversation-copy';
 import { statusGroup, type Group } from '../shared/agent-order';
-import { asksUser, clip, headlineFor, summaryFor } from './attention';
+import { asksUser, clip, headlineFor, summaryFor, userDecides } from './attention';
 import { detectSignIn, signInHost } from './signin';
 import { deltaSize, instructionsFor, memoryDelta, memoryForTask, memoryUpdateText, seenOf } from './memory';
 import { bodyHash, candidatesFrom, importCandidates, LOCAL, markCandidates, MEMORY_SCAN_SCRIPT, parseScanOutput, syncUserMemory, tombstone } from './memory-import';
@@ -141,8 +141,10 @@ export interface WorkspaceOptions {
   retry?: Partial<RetryPolicy>;
   /** A research's agent with nothing to do is disconnected after this long (it connects again when used). */
   researchIdleMs?: number;
-  /** A permission request left to a research's lead goes to the user if not decided in this long. */
+  /** What a research's lead was passed goes to the user if not dealt with in this long (default 30 min). */
   delegateMs?: number;
+  /** What an aspect's agent was passed goes to the lead if not dealt with in this long (default 20 min). */
+  aspectDelegateMs?: number;
   /** How commands reach an SSH host for runs left there (tests: a local shell). Default: ssh. */
   remoteRunner?: (host: string) => RemoteRunner;
   /** How often a run left on a host is read while the app is back (ms). */
@@ -205,7 +207,7 @@ export class Workspace {
     this.retryPolicy = { ...DEFAULT_RETRY, ...opts.retry };
     this.applyModels();
     this.recoverAfterRestart();
-    // Questions a lead was dealing with when the app quit: its time to deal with them starts again.
+    // Questions an agent of a research was dealing with when the app quit: its time starts again.
     for (const a of this.store.data.attention) if (a.state === 'open' && a.kind === 'question' && a.delegatedTo) this.armDelegation(a.id);
     // Agents left working on their hosts when the app last quit: their runs are read again.
     for (const t of this.store.data.tasks) if (t.awayRun) setTimeout(() => void this.watchAway(t.taskId), 0);
@@ -3914,105 +3916,135 @@ export class Workspace {
     }
   }
 
-  /** Requests a lead is deciding, given back to the user if it has not in time. */
+  /** Requests an agent of a research is dealing with for another, passed up if not dealt with in time. */
   private delegated = new Map<string, NodeJS.Timeout>();
 
   /**
-   * A research agent's permission request, when its research leaves them to its lead: sent to the lead to decide
-   * (research_approve) instead of being put to the user. Not the lead's own, nor a high-risk one; one the lead has
-   * not decided in a while goes to the user.
+   * Who in a research deals first with what an agent asks or wants to do, up its tree: an experiment's agent asks
+   * its aspect's agent, an aspect's agent asks the lead, the lead asks the user. A hop with no agent, or whose
+   * agent failed, is skipped. Undefined: the user (the lead's own, or the research or this agent set to the user).
    */
-  private delegateToLead(a: AttentionItem): boolean {
-    const task = this.findTask(a.taskId);
-    if (!task || a.highRisk || !a.providerRequestId) return false;
+  private aboveIn(task: Task, from?: Task): Task | undefined {
     const place = this.researchPlace(task);
-    if (!place || place.role === 'lead') return false;
+    if (!place) return undefined;
     const doc = this.researchGet(place.id);
-    const lead = doc?.leadTaskId ? this.findTask(doc.leadTaskId) : undefined;
-    // Its own setting (the node's), else the research's.
-    if (!doc || asksTo(doc, doc.nodes.find((n) => n.taskId === task.taskId)) !== 'lead' || !lead || lead === task) return false;
-    a.delegatedTo = lead.taskId;
-    const zh = this.language() === 'zh';
-    const what = [a.headline, ...(a.preview ?? []).flatMap((c) => (c.type === 'terminal' ? [`$ ${(c as { command?: string }).command ?? ''}`] : c.type === 'diff' ? [`(${(c as { diff?: { path?: string } }).diff?.path ?? 'file'})`] : []))].filter(Boolean).join('\n');
-    const text = zh
-      ? `【权限请求 ${a.id}】${task.alias}（${this.researchGet(place.id)?.nodes.find((n) => n.taskId === task.taskId)?.title ?? ''}）想要：\n${clip(what, 1500)}\n\n用 research_approve（request "${a.id}"）决定：allow 批准、deny 拒绝（说明理由，它会收到），拿不准就 ask_user 交给用户。`
-      : `[Permission request ${a.id}] ${task.alias} (${this.researchGet(place.id)?.nodes.find((n) => n.taskId === task.taskId)?.title ?? ''}) wants to:\n${clip(what, 1500)}\n\nDecide with research_approve (request "${a.id}"): allow, deny (say why; it is told), or ask_user when unsure.`;
-    void this.send(lead.taskId, text, 'text', { keepAsks: true }).then((r) => {
-      if (!r.ok) this.undelegate(a.id, `The lead could not be told: ${r.error ?? ''}`);
-    });
-    const timer = setTimeout(() => this.undelegate(a.id, 'The lead did not decide in time.'), this.opts.delegateMs ?? 10 * 60_000);
-    timer.unref?.();
-    this.delegated.set(a.id, timer);
-    return true;
+    const way = doc ? asksTo(doc, doc.nodes.find((n) => n.taskId === task.taskId)) : 'user';
+    if (!doc || way === 'user') return undefined;
+    const usable = (t?: Task) => (t && t !== task && t.status !== 'failed' ? t : undefined);
+    const lead = usable(doc.leadTaskId ? this.findTask(doc.leadTaskId) : undefined);
+    const holder = from ?? task;
+    const holderPlace = holder === task ? place : this.researchPlace(holder);
+    if (!holderPlace || holderPlace.role === 'lead') return undefined;
+    if (holderPlace.role === 'aspect' || way === 'lead') return lead;
+    const node = doc.nodes.find((n) => n.taskId === task.taskId);
+    const aspect = node ? aspectOf(doc, node) : undefined;
+    return usable(aspect?.taskId ? this.findTask(aspect.taskId) : undefined) ?? lead;
+  }
+
+  /** How long a hop has before what it was passed goes further up: an aspect's agent, then the lead. */
+  private hopMs(holder: Task): number {
+    const role = this.researchPlace(holder)?.role;
+    return role === 'aspect' ? (this.opts.aspectDelegateMs ?? 20 * 60_000) : (this.opts.delegateMs ?? 30 * 60_000);
   }
 
   /**
-   * What one of a research's agents asks at the end of a turn goes to its lead first, as its permission requests
-   * may: the lead answers it (research_tell to that agent), or passes it to the user (research_approve ask_user).
-   * Not the lead's own questions; one the lead has not dealt with in a while goes to the user.
+   * A research agent's question (what it asks at the end of a turn) or permission request: passed up its research
+   * (aboveIn) instead of being put to the user, unless it is high-risk. What only the user can decide (money,
+   * accounts, access, other people's work) skips the aspect's agent and reaches the lead marked as such.
    */
-  private questionToLead(a: AttentionItem): boolean {
+  private passUp(a: AttentionItem): boolean {
     const task = this.findTask(a.taskId);
-    if (!task) return false;
-    const place = this.researchPlace(task);
-    if (!place || place.role === 'lead') return false;
-    const doc = this.researchGet(place.id);
-    const lead = doc?.leadTaskId ? this.findTask(doc.leadTaskId) : undefined;
-    // To the lead, unless the user set this agent's (or the research's) to come to them.
-    if (!doc || !lead || lead === task || asksTo(doc, doc.nodes.find((n) => n.taskId === task.taskId)) !== 'lead') return false;
-    a.delegatedTo = lead.taskId;
-    const zh = this.language() === 'zh';
-    const title = doc?.nodes.find((n) => n.taskId === task.taskId)?.title ?? '';
-    const text = zh
-      ? `【提问 ${a.id}】${task.alias}${title ? `（${title}）` : ''}在问：\n${clip(a.details || a.headline, 1500)}\n\n能答就用 research_tell 回复 ${task.alias}（算你替用户答复了）；需要用户来定的，用 research_approve（request "${a.id}"，decision ask_user）交给用户。`
-      : `[Question ${a.id}] ${task.alias}${title ? ` (${title})` : ''} asks:\n${clip(a.details || a.headline, 1500)}\n\nAnswer it with research_tell to ${task.alias} (that answers it in the user's place), or pass it to the user with research_approve (request "${a.id}", decision ask_user) when it is theirs to decide.`;
-    void this.send(lead.taskId, text, 'agent', { keepAsks: true }).then((r) => {
-      if (!r.ok) this.undelegate(a.id, `The lead could not be told: ${r.error ?? ''}`);
-    });
-    this.armDelegation(a.id);
+    if (!task || a.highRisk) return false;
+    if (a.kind === 'approval' && !a.providerRequestId) return false;
+    if (a.kind === 'question' && a.providerRequestId) return false;
+    let to = this.aboveIn(task);
+    if (!to) return false;
+    const forUser = userDecides(`${a.headline}\n${a.details ?? ''}`);
+    if (forUser && this.researchPlace(to)?.role === 'aspect') to = this.aboveIn(task, to) ?? to;
+    this.delegateTo(a, task, to, forUser);
     return true;
   }
 
-  /** A request passed to a lead goes to the user if the lead has not dealt with it in a while. */
+  /** Puts a request to an agent of the research (with how to deal with it) and starts its time. */
+  private delegateTo(a: AttentionItem, asker: Task, to: Task, forUser: boolean): void {
+    a.delegatedTo = to.taskId;
+    const zh = this.language() === 'zh';
+    const place = this.researchPlace(asker);
+    const title = (place && this.researchGet(place.id)?.nodes.find((n) => n.taskId === asker.taskId)?.title) ?? '';
+    const lead = this.researchPlace(to)?.role === 'lead';
+    const up = lead ? (zh ? '交给用户' : 'pass it to the user') : zh ? '交给负责人' : 'pass it to the lead';
+    const flag = forUser ? (zh ? '（看起来要用户来定：除非在用户已经允许的范围内，否则往上交）' : ' (this looks like the user’s to decide: pass it up unless it is within what the user already allowed)') : '';
+    const what = a.kind === 'approval' ? [a.headline, ...(a.preview ?? []).flatMap((c) => (c.type === 'terminal' ? [`$ ${(c as { command?: string }).command ?? ''}`] : c.type === 'diff' ? [`(${(c as { diff?: { path?: string } }).diff?.path ?? 'file'})`] : []))].filter(Boolean).join('\n') : a.details || a.headline;
+    const text =
+      a.kind === 'approval'
+        ? zh
+          ? `【权限请求 ${a.id}】${asker.alias}${title ? `（${title}）` : ''}想要：\n${clip(what, 1500)}${flag}\n\n用 research_approve（request "${a.id}"）决定：allow 批准、deny 拒绝（说明理由，它会收到），不是你能定的就 ask_user ${up}。`
+          : `[Permission request ${a.id}] ${asker.alias}${title ? ` (${title})` : ''} wants to:\n${clip(what, 1500)}${flag}\n\nDecide with research_approve (request "${a.id}"): allow, deny (say why; it is told), or ask_user to ${up} when it is not yours to decide.`
+        : zh
+          ? `【提问 ${a.id}】${asker.alias}${title ? `（${title}）` : ''}在问：\n${clip(what, 1500)}${flag}\n\n能答就用 research_tell 回复 ${asker.alias}（算替用户答复了）；不是你能定的，用 research_approve（request "${a.id}"，decision ask_user）${up}；其实不是提问的，用 decision not_a_question 关掉。`
+          : `[Question ${a.id}] ${asker.alias}${title ? ` (${title})` : ''} asks:\n${clip(what, 1500)}${flag}\n\nAnswer it with research_tell to ${asker.alias} (that answers it in the user's place); if it is not yours to decide, research_approve (request "${a.id}", decision ask_user) to ${up}; if it is not really a question, decision not_a_question closes it.`;
+    void this.send(to.taskId, text, 'agent', { keepAsks: true }).then((r) => {
+      if (!r.ok) this.passFurther(a.id, `${to.alias} could not be told: ${r.error ?? ''}`);
+    });
+    this.armDelegation(a.id);
+    this.changed();
+  }
+
+  /** What an agent was passed goes further up when its time is out. */
   private armDelegation(attentionId: string): void {
     clearTimeout(this.delegated.get(attentionId));
-    const timer = setTimeout(() => this.undelegate(attentionId, 'The lead did not deal with it in time.'), this.opts.delegateMs ?? 10 * 60_000);
+    const a = this.store.data.attention.find((x) => x.id === attentionId);
+    const holder = a?.delegatedTo ? this.findTask(a.delegatedTo) : undefined;
+    if (!a || !holder) return;
+    const timer = setTimeout(() => this.passFurther(attentionId, `${holder.alias} did not deal with it in time.`), this.hopMs(holder));
     timer.unref?.();
     this.delegated.set(attentionId, timer);
   }
 
-  /** A delegated request goes to the user after all (the lead asked, could not be reached, or took too long). */
-  private undelegate(attentionId: string, why: string): void {
+  /** A request goes one hop further up (the agent holding it passed it on, could not be reached, or took too long); past the lead, to the user. */
+  private passFurther(attentionId: string, why: string): void {
     clearTimeout(this.delegated.get(attentionId));
     this.delegated.delete(attentionId);
     const a = this.store.data.attention.find((x) => x.id === attentionId);
     if (!a || a.state !== 'open' || !a.delegatedTo) return;
+    const asker = this.findTask(a.taskId);
+    const holder = this.findTask(a.delegatedTo);
+    const next = asker && holder ? this.aboveIn(asker, holder) : undefined;
+    if (asker && next && next !== holder) return this.delegateTo(a, asker, next, userDecides(`${a.headline}\n${a.details ?? ''}`));
     a.delegatedTo = undefined;
     const zh = this.language() === 'zh';
     this.appendSystem(a.taskId, `${a.kind === 'question' ? (zh ? '提问交给你回答' : 'Question passed to you') : zh ? '权限请求交给你决定' : 'Permission request passed to you'}: ${why}`);
     this.changed();
   }
 
-  /** The lead's decision on a request delegated to it (research_approve). */
-  async researchApprove(leadTaskId: string, attentionId: string, decision: 'allow' | 'deny' | 'ask_user', note?: string): Promise<string> {
+  /** The decision of the research agent holding a request (research_approve). */
+  async researchApprove(holderTaskId: string, attentionId: string, decision: 'allow' | 'deny' | 'ask_user' | 'not_a_question', note?: string): Promise<string> {
     const a = this.store.data.attention.find((x) => x.id === attentionId);
-    if (!a || a.delegatedTo !== leadTaskId) throw new Error(`No request ${attentionId} waiting on you.`);
+    if (!a || a.delegatedTo !== holderTaskId) throw new Error(`No request ${attentionId} waiting on you.`);
     if (a.state !== 'open') throw new Error(`Request ${attentionId} is already ${a.state}.`);
-    const lead = this.findTask(leadTaskId);
+    const holder = this.findTask(holderTaskId);
     const zh = this.language() === 'zh';
     if (decision === 'ask_user') {
-      this.undelegate(attentionId, zh ? `负责人 ${lead?.alias ?? ''} 交给你${note ? `：${note}` : ''}` : `the lead ${lead?.alias ?? ''} passed it on${note ? `: ${note}` : ''}`);
-      return 'Passed to the user.';
+      this.passFurther(attentionId, zh ? `${holder?.alias ?? ''} 往上交${note ? `：${note}` : ''}` : `${holder?.alias ?? ''} passed it on${note ? `: ${note}` : ''}`);
+      return a.delegatedTo ? `Passed to ${this.findTask(a.delegatedTo)?.alias ?? 'the next agent up'}.` : 'Passed to the user.';
     }
-    if (a.kind === 'question') throw new Error(`Request ${attentionId} is a question: answer it with research_tell to ${this.findTask(a.taskId)?.alias ?? 'the agent'}, or pass it on with ask_user.`);
+    if (decision === 'not_a_question') {
+      if (a.kind !== 'question') throw new Error(`Request ${attentionId} is a permission request: allow, deny or ask_user.`);
+      clearTimeout(this.delegated.get(attentionId));
+      this.delegated.delete(attentionId);
+      this.closeAttention(a, 'resolved', `Not a question (${holder?.alias ?? 'its research'})${note ? `: ${clip(note, 120)}` : ''}`);
+      this.changed();
+      return 'Closed: not a question.';
+    }
+    if (a.kind === 'question') throw new Error(`Request ${attentionId} is a question: answer it with research_tell to ${this.findTask(a.taskId)?.alias ?? 'the agent'}, pass it on with ask_user, or close it with not_a_question.`);
     const opt = decision === 'allow' ? (a.options?.find((o) => o.kind === 'allow_once') ?? a.options?.find((o) => !declinedOption(o))) : (a.options?.find((o) => o.kind === 'reject_once') ?? a.options?.find((o) => declinedOption(o)));
     if (!opt) throw new Error(`Request ${attentionId} has no ${decision} option; use ask_user.`);
     clearTimeout(this.delegated.get(attentionId));
     this.delegated.delete(attentionId);
     await this.respondAttention(attentionId, opt.id);
-    this.appendSystem(a.taskId, zh ? `负责人 ${lead?.alias ?? ''}${decision === 'allow' ? '批准' : '拒绝'}了：${clip(a.headline, 200)}${note ? `（${note}）` : ''}` : `The lead ${lead?.alias ?? ''} ${decision === 'allow' ? 'allowed' : 'denied'}: ${clip(a.headline, 200)}${note ? ` (${note})` : ''}`);
+    this.appendSystem(a.taskId, zh ? `${holder?.alias ?? ''}${decision === 'allow' ? '批准' : '拒绝'}了：${clip(a.headline, 200)}${note ? `（${note}）` : ''}` : `${holder?.alias ?? ''} ${decision === 'allow' ? 'allowed' : 'denied'}: ${clip(a.headline, 200)}${note ? ` (${note})` : ''}`);
     // A refusal's reason reaches the agent, so it can do otherwise.
-    if (decision === 'deny' && note) await this.send(a.taskId, zh ? `【来自 ${lead?.alias ?? '负责人'}】没有批准「${clip(a.headline, 120)}」：${note}` : `[From ${lead?.alias ?? 'the lead'}] Not allowed (${clip(a.headline, 120)}): ${note}`, 'agent', { keepAsks: true }).catch(() => {});
+    if (decision === 'deny' && note) await this.send(a.taskId, zh ? `【来自 ${holder?.alias ?? '负责人'}】没有批准「${clip(a.headline, 120)}」：${note}` : `[From ${holder?.alias ?? 'the lead'}] Not allowed (${clip(a.headline, 120)}): ${note}`, 'agent', { keepAsks: true }).catch(() => {});
     return decision === 'allow' ? 'Allowed.' : 'Denied.';
   }
 
@@ -4021,8 +4053,7 @@ export class Workspace {
     if (a.kind === 'error') for (const o of this.store.data.attention) if (o.taskId === a.taskId && o.state === 'open' && o.kind === 'error') this.closeAttention(o, 'resolved', 'Superseded by a newer error.');
     const item: AttentionItem = { ...a, id: `a-${randomUUID().slice(0, 8)}`, state: 'open', createdAt: now() };
     this.store.data.attention.push(item);
-    if (item.kind === 'approval' && this.delegateToLead(item)) return item;
-    if (item.kind === 'question' && !item.providerRequestId && this.questionToLead(item)) return item;
+    if ((item.kind === 'approval' || item.kind === 'question') && this.passUp(item)) return item;
     // Anything but a finished report needs the user: an agent they archived comes back.
     const target = this.findTask(a.taskId);
     if (target && a.kind !== 'completion') target.setAside = undefined;
