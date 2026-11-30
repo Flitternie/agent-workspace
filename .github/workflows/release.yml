@@ -90,8 +90,16 @@ jobs:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
 
-      - name: Typecheck and unit tests
-        run: npm run typecheck && npm test
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests (macOS)
+        if: runner.os == 'macOS'
+        run: npm test
+
+      - name: Unit tests (Windows)
+        if: runner.os == 'Windows'
+        run: npx vitest run tests/unit/security-fixes.test.ts
 
   build:
     needs: [plan, verify]

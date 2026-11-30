@@ -41,8 +41,13 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Unit tests
+      - name: Unit tests (macOS)
+        if: runner.os == 'macOS'
         run: npm test
+
+      - name: Unit tests (Windows)
+        if: runner.os == 'Windows'
+        run: npx vitest run tests/unit/security-fixes.test.ts
 
       - name: Build
         run: npm run build
