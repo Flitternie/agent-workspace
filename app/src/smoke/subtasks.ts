@@ -3,7 +3,7 @@
 // Uses the user's installed CLIs and their existing login; a few short model calls.
 //   node out/smoke/subtasks.cjs [claude|codex|all]
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ClaudeAdapter } from '../main/providers/claude';
@@ -95,42 +95,57 @@ async function scenario(adapter: ProviderAdapter, prompt: string): Promise<void>
       notification(m, p);
     };
   }
-  await session.start();
-  await session.send(prompt);
-  const end = (await Promise.race([finished, new Promise<null>((r) => setTimeout(() => r(null), 420_000))])) as Extract<ProviderEvent, { type: 'turnCompleted' }> | null;
-  console.log('turn:', end ? `${end.status} — ${String(end.finalText).slice(0, 200)}` : 'TIMEOUT');
-  // Background sub-agents outlive the turn: keep listening until every one has ended (or 4 minutes).
-  const ended = () => {
-    const st = new Map<string, string>();
-    for (const e of subtasks) if (e.type === 'subtask' && e.status) st.set(e.id, e.status);
-    return st.size > 0 && [...st.values()].every((x) => x !== 'running');
-  };
-  const until = Date.now() + 240_000;
-  while (!ended() && Date.now() < until) await new Promise((r) => setTimeout(r, 1000));
-  console.log(ended() ? 'all sub-agents ended' : 'sub-agents still running after 4 min');
-  await new Promise((r) => setTimeout(r, 30_000)); // the follow-up turn that reports them, if any
-  // What the workspace would hold, folded the way handleEvent folds them.
-  const list = new Map<string, Rec>();
-  for (const e of subtasks) {
-    if (e.type !== 'subtask') continue;
-    const cur = list.get(e.id) ?? { id: e.id, steps: 0 };
-    if (e.description) cur.description = e.description;
-    if (e.status) cur.status = e.status;
-    if (e.step) cur.steps = (cur.steps as number) + 1;
-    if (e.result) cur.result = e.result.slice(0, 80);
-    list.set(e.id, cur);
+  try {
+    await session.start();
+    await session.send(prompt);
+    const end = (await Promise.race([finished, new Promise<null>((r) => setTimeout(() => r(null), 420_000))])) as Extract<ProviderEvent, { type: 'turnCompleted' }> | null;
+    console.log('turn:', end ? `${end.status} — ${String(end.finalText).slice(0, 200)}` : 'TIMEOUT');
+    if (!end) process.exitCode = 1;
+    // Background sub-agents outlive the turn: keep listening until every one has ended (or 4 minutes).
+    const ended = () => {
+      const st = new Map<string, string>();
+      for (const e of subtasks) if (e.type === 'subtask' && e.status) st.set(e.id, e.status);
+      return st.size > 0 && [...st.values()].every((x) => x !== 'running');
+    };
+    const until = Date.now() + 240_000;
+    while (!ended() && Date.now() < until) await new Promise((r) => setTimeout(r, 1000));
+    console.log(ended() ? 'all sub-agents ended' : 'sub-agents still running after 4 min');
+    await new Promise((r) => setTimeout(r, 30_000)); // the follow-up turn that reports them, if any
+    // What the workspace would hold, folded the way handleEvent folds them.
+    const list = new Map<string, Rec>();
+    for (const e of subtasks) {
+      if (e.type !== 'subtask') continue;
+      const cur = list.get(e.id) ?? { id: e.id, steps: 0 };
+      if (e.description) cur.description = e.description;
+      if (e.status) cur.status = e.status;
+      if (e.step) cur.steps = (cur.steps as number) + 1;
+      if (e.result) cur.result = e.result.slice(0, 80);
+      list.set(e.id, cur);
+    }
+    console.log(`SUMMARY ${adapter.provider}: ${list.size} sub-agents`);
+    for (const v of list.values()) console.log('  ', clip(v, 240));
+  } finally {
+    await session.close().catch(() => {});
+    rmSync(cwd, { recursive: true, force: true });
   }
-  console.log(`SUMMARY ${adapter.provider}: ${list.size} sub-agents`);
-  for (const v of list.values()) console.log('  ', clip(v, 240));
-  await session.close().catch(() => {});
 }
 
 const PROMPT =
   'Use three sub-agents in parallel, one per file (alpha.txt, beta.txt, gamma.txt). Each sub-agent reads its one file and reports its single sentence back. Start all three at once, wait for all of them, then reply with the three sentences. Do not read the files yourself.';
 
 async function main(): Promise<void> {
-  if (which === 'claude' || which === 'all') await scenario(new ClaudeAdapter(), PROMPT).catch((e) => console.log('claude failed', e));
-  if (which === 'codex' || which === 'all') await scenario(new CodexAdapter(), PROMPT.replace('sub-agents', 'sub-agents (spawn_agent)')).catch((e) => console.log('codex failed', e));
-  process.exit(0);
+  if (which === 'claude' || which === 'all') {
+    await scenario(new ClaudeAdapter(), PROMPT).catch((e) => {
+      console.error('claude failed', e);
+      process.exitCode = 1;
+    });
+  }
+  if (which === 'codex' || which === 'all') {
+    await scenario(new CodexAdapter(), PROMPT.replace('sub-agents', 'sub-agents (spawn_agent)')).catch((e) => {
+      console.error('codex failed', e);
+      process.exitCode = 1;
+    });
+  }
+  process.exit(process.exitCode ?? 0);
 }
 void main();

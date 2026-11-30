@@ -13,6 +13,7 @@ import { AcpLogins } from '../../src/main/providers/acp-login';
 import { shq } from '../../src/main/util/ssh';
 import type { RemoteRunner } from '../../src/main/util/detached';
 
+const isPosix = process.platform !== 'win32';
 const FAKE = join(__dirname, '../fixtures/fake-acp-agent.mjs');
 const opencode = acpAgent('opencode')!;
 const antigravity = acpAgent('antigravity')!;
@@ -99,7 +100,7 @@ describe('status commands, as the real CLIs print them', () => {
     expect(old).toEqual(['auth list --format json --standalone', 'auth list', 'models --standalone', 'models']);
   });
 
-  it('one shell script for a host, its results split back', async () => {
+  it.runIf(isPosix)('one shell script for a host, its results split back', async () => {
     const script = authScript('opencode', [process.execPath, FAKE].map(shq).join(' '), shq);
     const r = await host(dir).run(script);
     const ran = splitAuthScript(r.stdout);
@@ -118,7 +119,7 @@ describe('sign-in state in the capabilities', () => {
     expect((await adapter.capabilities()).auth).toEqual({ loggedIn: true, method: 'FakeCo' });
   });
 
-  it('on a host, in the same connection as the version', async () => {
+  it.runIf(isPosix)('on a host, in the same connection as the version', async () => {
     const home = mkdtempSync(join(tmpdir(), 'amw-acp-authhome-'));
     install(home, 'agy', '.local/bin');
     const adapter = new AcpAdapter(antigravity, { runner: () => host(home) });
@@ -174,7 +175,7 @@ describe('signing in from the app', () => {
     expect(existsSync(process.env.FAKE_ACP_AUTH_FILE!)).toBe(true);
   });
 
-  it('on a host: the code login runs there (the link opens here)', async () => {
+  it.runIf(isPosix)('on a host: the code login runs there (the link opens here)', async () => {
     const home = mkdtempSync(join(tmpdir(), 'amw-acp-authhome-'));
     install(home, 'agy', '.local/bin');
     const done: Array<[string, string | undefined, boolean]> = [];

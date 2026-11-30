@@ -40,7 +40,8 @@ async function until(pred: () => boolean, ms = 10_000, what = 'condition'): Prom
   }
 }
 
-it('runs on the host, resumes there, and reconnects by itself after the connection is lost', async () => {
+const isPosix = process.platform !== 'win32';
+it.runIf(isPosix)('runs on the host, resumes there, and reconnects by itself after the connection is lost', async () => {
   const home = mkdtempSync(join(tmpdir(), 'amw-acpws-home-'));
   homes.push(home);
   process.env.FAKE_ACP_DIR = join(home, 'store');

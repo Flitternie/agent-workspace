@@ -1,7 +1,7 @@
 // Voice pipeline smoke test against the real OpenAI API:
 // TTS (test fixture only) -> our STT client -> router (rules + LLM classifier).
 //   node out/smoke/voice.cjs
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadOpenAiKey, OpenAiClient, ROUTER_MODEL, STT_MODEL } from '../main/openai';
 import { decideRoute, type RouteContext } from '../main/router';
@@ -47,6 +47,7 @@ const ctx = (utterance: string, focusedTaskId: string | null, zh = false): Route
     // Leading stop word + name (used by tests/e2e/voice-live as voice-7.wav).
     { say: '等一下，Charlie，先别删那个表。', focus: 't-A', expect: 'existing:t-C' },
   ];
+  mkdirSync(join(process.cwd(), '.cache'), { recursive: true });
   let failures = 0;
   for (const c of cases) {
     const audio = await speak(c.say);

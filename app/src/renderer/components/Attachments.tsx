@@ -69,13 +69,27 @@ export function useAttachments(onOtherFiles?: (files: File[]) => Promise<void>, 
   // image finishing after the box is gone, or a send clearing it, still updates what is kept.
   const [items, setItemsState] = useState<Attachment[]>(() => (taskId ? draftImages(taskId).map((ref) => ({ ref })) : []));
   const current = useRef(items);
-  const setItems = (update: (list: Attachment[]) => Attachment[]) => {
-    current.current = update(current.current);
-    setItemsState(current.current);
-    if (taskId) setDraftImages(taskId, current.current.map((a) => a.ref));
+  const taskIdRef = useRef(taskId);
+  taskIdRef.current = taskId;
+  const setItemsFor = (forTask: string | undefined, update: (list: Attachment[]) => Attachment[]) => {
+    if (forTask === taskIdRef.current) {
+      current.current = update(current.current);
+      setItemsState(current.current);
+      if (forTask) setDraftImages(forTask, current.current.map((a) => a.ref));
+    } else if (forTask) {
+      const next = update(draftImages(forTask).map((ref) => ({ ref })));
+      setDraftImages(forTask, next.map((a) => a.ref));
+    }
   };
+  const setItems = (update: (list: Attachment[]) => Attachment[]) => setItemsFor(taskIdRef.current, update);
   const [busy, setBusy] = useState(0);
   const [error, setError] = useState('');
+  useEffect(() => {
+    const next = taskId ? draftImages(taskId).map((ref) => ({ ref })) : [];
+    current.current = next;
+    setItemsState(next);
+    setError('');
+  }, [taskId]);
   const count = useRef(0);
   count.current = items.length;
   // Images are prepared one at a time, in the order they came (a large one takes longer), and
@@ -84,6 +98,7 @@ export function useAttachments(onOtherFiles?: (files: File[]) => Promise<void>, 
   const pending = useRef(0);
 
   const add = async (files: File[]) => {
+    const forTask = taskIdRef.current;
     const isImage = (f: File) => f.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|avif|heic|tiff?)$/i.test(f.name);
     const images = files.filter(isImage);
     const others = files.filter((f) => !isImage(f));
@@ -102,9 +117,9 @@ export function useAttachments(onOtherFiles?: (files: File[]) => Promise<void>, 
         try {
           const bytes = await prepareImage(file);
           const ref = await call('attachment:save', { bytes, name: file.name || undefined });
-          setItems((list) => (list.some((a) => a.ref.id === ref.id) ? list : [...list, { ref }]));
+          setItemsFor(forTask, (list) => (list.some((a) => a.ref.id === ref.id) ? list : [...list, { ref }]));
         } catch (e) {
-          setError(errorText(e));
+          if (forTask === taskIdRef.current) setError(errorText(e));
         } finally {
           pending.current--;
           setBusy((b) => b - 1);

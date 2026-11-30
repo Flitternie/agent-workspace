@@ -10,7 +10,7 @@ import remarkCjkFriendlyGfmStrikethrough from 'remark-cjk-friendly-gfm-strikethr
 import remarkGfm from 'remark-gfm';
 import { t } from '../i18n';
 import { Icon } from './bits';
-import { AGENT_SCHEME, FILE_SCHEME, MENTION_SCHEME, parseFileHref, PreviewContext, remarkFilePaths, remarkMentions } from './filePaths';
+import { AGENT_SCHEME, FILE_SCHEME, MENTION_SCHEME, parseFileHref, PreviewContext, remarkFilePaths, remarkMentions, remarkStripInternalSchemes, safeDecode } from './filePaths';
 import { previewKind } from '../../shared/preview';
 
 // Agent text is untrusted Markdown (GFM: tables, task lists, strikethrough).
@@ -93,9 +93,9 @@ const components: Components = {
   pre: CodeBlock,
   a: ({ href, children }) =>
     href?.startsWith(AGENT_SCHEME) ? (
-      <AgentChip refName={decodeURIComponent(href.slice(AGENT_SCHEME.length))} />
+      <AgentChip refName={safeDecode(href.slice(AGENT_SCHEME.length))} />
     ) : href?.startsWith(MENTION_SCHEME) ? (
-      <MentionChip path={decodeURIComponent(href.slice(MENTION_SCHEME.length))} />
+      <MentionChip path={safeDecode(href.slice(MENTION_SCHEME.length))} />
     ) : href?.startsWith(FILE_SCHEME) ? (
       <FileLink {...parseFileHref(href)}>{children}</FileLink>
     ) : href ? (
@@ -134,9 +134,9 @@ function remarkHtmlAsText() {
 // punctuation right before a letter ("**结论。**由…", where CommonMark wants a space after the
 // punctuation) is read as emphasis too: the CJK-friendly rules, for bold/italic and strikethrough.
 const cjk = [remarkCjkFriendly, remarkCjkFriendlyGfmStrikethrough];
-const remarkPlugins = [...mathRemarkPlugins, remarkGfm, ...cjk, remarkBreaks, remarkHtmlAsText, remarkFilePaths];
+const remarkPlugins = [...mathRemarkPlugins, remarkGfm, ...cjk, remarkBreaks, remarkHtmlAsText, remarkStripInternalSchemes, remarkFilePaths];
 /** What the user wrote: their @-mentions show as chips too. */
-const userRemarkPlugins = (isAgent?: (ref: string) => boolean) => [...mathRemarkPlugins, remarkGfm, ...cjk, remarkBreaks, remarkHtmlAsText, [remarkMentions, isAgent], remarkFilePaths] as never;
+const userRemarkPlugins = (isAgent?: (ref: string) => boolean) => [...mathRemarkPlugins, remarkGfm, ...cjk, remarkBreaks, remarkHtmlAsText, remarkStripInternalSchemes, [remarkMentions, isAgent], remarkFilePaths] as never;
 const rehypePlugins = [...mathRehypePlugins, [rehypeHighlight, { detect: false }]] as never;
 
 /** Streaming text re-renders at most this often; the final text renders at once. */

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { MemoryBackup, MemoryCandidate, WorkspaceSnapshot } from '../../shared/types';
 import { call, errorText } from '../api';
 import { timeAgo } from '../state';
@@ -252,7 +252,18 @@ function BackupList({ host, name, onClose }: { host: string; name: string; onClo
   const [confirming, setConfirming] = useState<MemoryBackup | null>(null);
   const [error, setError] = useState('');
   const load = () => call('memory:backups', { host }).then(setList, (e) => setError(errorText(e)));
-  if (list === null && !error) void load();
+  useEffect(() => {
+    let live = true;
+    setList(null);
+    setError('');
+    call('memory:backups', { host }).then(
+      (rows) => live && setList(rows),
+      (e) => live && setError(errorText(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [host]);
   return (
     <Modal title={t('Backups · {machine}', { machine: name })} onClose={onClose}>
       {error ? <div className="error-text small">{error}</div> : null}

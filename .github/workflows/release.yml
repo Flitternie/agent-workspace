@@ -61,8 +61,48 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
 
-  build:
+  verify:
     needs: plan
+    if: needs.plan.outputs.publish != 'skip'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests (macOS)
+        if: runner.os == 'macOS'
+        run: npm test
+
+      - name: Unit tests (Windows)
+        if: runner.os == 'Windows'
+        run: npx vitest run tests/unit/security-fixes.test.ts
+
+  build:
+    needs: [plan, verify]
     if: needs.plan.outputs.publish != 'skip'
     strategy:
       fail-fast: false
@@ -93,15 +133,11 @@ jobs:
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
 
-      - name: Typecheck and unit tests
-        if: runner.os == 'macOS'
-        run: npm run typecheck && npm test
-
       - name: Build installer
         run: bash scripts/dist.sh ${{ matrix.target }}
 
-      # Only the installers go to the release. The app has no in-app updater, so
-      # electron-builder's update files (latest*.yml, .blockmap) are turned off in package.json.
+      # Only the installers go to the release; the in-app updater downloads them directly from
+      # GitHub release assets, so electron-builder's latest*.yml and .blockmap files are disabled.
       - name: Upload to the release
         if: needs.plan.outputs.publish == 'true'
         run: |

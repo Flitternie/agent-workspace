@@ -2,7 +2,7 @@
 // bridge → this process), passed in session/new; its own tool calls allowed, edits and commands
 // refused without asking the user; instructions through Antigravity's system-prompt field.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -18,7 +18,10 @@ import type { ProviderEvent, ProviderSession } from '../../src/main/providers/ty
 const FAKE = join(__dirname, '../fixtures/fake-acp-agent.mjs');
 let dir: string;
 let logFile: string;
+const origHome = process.env.HOME;
+const origProfile = process.env.USERPROFILE;
 const sessions: ProviderSession[] = [];
+const tempDirs: string[] = [];
 const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
 
 const tools: WorkspaceTool[] = [
@@ -36,6 +39,9 @@ const tools: WorkspaceTool[] = [
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'amw-acp-main-'));
+  tempDirs.push(dir);
+  process.env.HOME = dir;
+  process.env.USERPROFILE = dir;
   logFile = join(dir, 'log.jsonl');
   process.env.FAKE_ACP_DIR = join(dir, 'store');
   process.env.FAKE_ACP_LOG = logFile;
@@ -46,6 +52,11 @@ beforeEach(() => {
 afterEach(async () => {
   for (const s of sessions.splice(0)) await s.close();
   delete process.env.FAKE_ACP_AGY_SYSPROMPT;
+  if (origHome === undefined) delete process.env.HOME;
+  else process.env.HOME = origHome;
+  if (origProfile === undefined) delete process.env.USERPROFILE;
+  else process.env.USERPROFILE = origProfile;
+  for (const d of tempDirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -62,8 +73,10 @@ const received = (): Array<{ method?: string; params?: Record<string, unknown> }
 function open(withTools = true) {
   const adapter = new AcpAdapter(acpAgent('antigravity')!, { command: ['node', FAKE] });
   const events: ProviderEvent[] = [];
+  const work = mkdtempSync(join(tmpdir(), 'amw-acp-main-work-'));
+  tempDirs.push(work);
   const session = adapter.createSession(
-    { cwd: mkdtempSync(join(tmpdir(), 'amw-acp-main-work-')), title: 'Main agent', permissionMode: 'ask', developerInstructions: 'You are the main agent.', ...(withTools ? { tools } : {}) },
+    { cwd: work, title: 'Main agent', permissionMode: 'ask', developerInstructions: 'You are the main agent.', ...(withTools ? { tools } : {}) },
     (e) => events.push(e),
   );
   sessions.push(session);

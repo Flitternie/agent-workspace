@@ -926,6 +926,10 @@ class AcpSession implements ProviderSession {
     this.working = false;
     this.background = false;
     this.stopTimers();
+    this.bridge?.close();
+    this.bridge = undefined;
+    this.toolBridge?.close();
+    this.toolBridge = undefined;
     for (const resolve of this.idleWaiters.splice(0)) resolve();
     if (this.closed || reason === 'stopped') return;
     // The connection to its host (not the agent) went: the workspace reconnects by itself.
@@ -1332,15 +1336,20 @@ class AcpSession implements ProviderSession {
         return void this.conn?.reply(rpcId, { outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } });
       }
     }
-    // An agent that edits nothing (a research's lead): its edits refused, anything else allowed (as Claude Code without its editing tools).
-    if (this.args.noEdits) {
-      const editing = tool.kind === 'edit' || tool.kind === 'delete' || tool.kind === 'move';
-      const reject = options.find((o) => o.kind === 'reject_once') ?? options.find((o) => o.kind.startsWith('reject'));
-      const choice = editing ? reject : allow;
-      return void this.conn?.reply(rpcId, { outcome: choice ? { outcome: 'selected', optionId: choice.optionId } : { outcome: 'cancelled' } });
-    }
     // Its research tools are the app's own: never put to the user.
     const ours = !!this.toolBridge && [tool.name, tool.title].some((n) => !!n && this.toolBridge!.owns(n));
+    // An agent that edits nothing (a research's lead): its edits are refused; read-only tools, its own
+    // research tools and read-only commands stay auto-allowed without prompting, while non-read-only
+    // shell execution still goes through normal approval.
+    if (this.args.noEdits) {
+      const editing = tool.kind === 'edit' || tool.kind === 'delete' || tool.kind === 'move';
+      if (editing) {
+        const reject = options.find((o) => o.kind === 'reject_once') ?? options.find((o) => o.kind.startsWith('reject'));
+        return void this.conn?.reply(rpcId, { outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } });
+      }
+      const safe = ours || tool.kind === 'read' || tool.kind === 'search' || tool.kind === 'think' || (tool.kind === 'execute' && readOnlyCommand(commandOf(tool)));
+      if (allow && safe) return void this.conn?.reply(rpcId, { outcome: { outcome: 'selected', optionId: allow.optionId } });
+    }
     if (allow && (ours || this.autoAllowed(tool))) return void this.conn?.reply(rpcId, { outcome: { outcome: 'selected', optionId: allow.optionId } });
     const requestId = `acp-${String(rpcId)}-${toolCallId ?? randomUUID().slice(0, 6)}`;
     this.requests.set(requestId, { rpcId, options, toolCallId });

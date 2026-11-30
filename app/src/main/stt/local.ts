@@ -236,12 +236,14 @@ export function parseWav(bytes: Uint8Array): { sampleRate: number; samples: Floa
     const id = b.toString('ascii', off, off + 4);
     const size = b.readUInt32LE(off + 4);
     if (id === 'fmt ') {
+      if (off + 24 > b.length) throw new Error('Truncated WAV fmt chunk');
       channels = b.readUInt16LE(off + 10);
       rate = b.readUInt32LE(off + 12);
       bits = b.readUInt16LE(off + 22);
     }
     if (id === 'data') {
       if (bits !== 16) throw new Error('Only 16-bit PCM WAV is supported');
+      if (channels < 1 || channels > 8 || rate < 1) throw new Error('Unsupported WAV format');
       const start = off + 8;
       const end = Math.min(b.length, size > 0 && size < 0xffffffff ? start + size : b.length);
       const n = Math.floor((end - start) / 2 / channels);

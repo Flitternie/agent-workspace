@@ -541,6 +541,21 @@ export function VoiceDock({
     }
   }, [scheduleCommit]);
 
+  /** A quick tap in hold-to-talk mode cancels the capture without flushing or sending partial audio. */
+  const cancelMic = useCallback(() => {
+    wantMic.current = false;
+    listener.current?.stop(false);
+    speaking.current = false;
+    setMic('off');
+    setLevel(0);
+    const d = draft.current;
+    if (d) {
+      clearTimeout(d.timer);
+      draft.current = null;
+      setEntries((list) => list.filter((x) => x.id !== d.id));
+    }
+  }, []);
+
   const live = mic === 'listening' || mic === 'speaking';
   const toggleMic = useCallback(() => (wantMic.current ? stopMic() : void startMic()), [startMic, stopMic]);
 
@@ -551,7 +566,14 @@ export function VoiceDock({
     autoStarted.current = true;
     void startMic();
   }, [mode, snapshot.voice.autoListen, startMic]);
-  useEffect(() => () => listener.current?.stop(), []);
+  useEffect(
+    () => () => {
+      listener.current?.stop();
+      if (draft.current) clearTimeout(draft.current.timer);
+      clearTimeout(flash.current);
+    },
+    [],
+  );
 
   // The microphone shortcut: mute / unmute, or push to talk (see voice/shortcut.ts).
   const gesture = useRef(new PressGesture());
@@ -561,7 +583,7 @@ export function VoiceDock({
       if (a === 'start') void startMic();
       else if (a === 'stop') stopMic();
       else if (a === 'cancel') {
-        stopMic();
+        cancelMic();
         clearTimeout(flash.current);
         setHint(tr('Hold {keys} while you talk', { keys: shortcutLabel(shortcut) }));
         flash.current = setTimeout(() => setHint(''), 2500);
@@ -595,7 +617,7 @@ export function VoiceDock({
       window.removeEventListener('keyup', onUp, true);
       window.removeEventListener('blur', onBlur);
     };
-  }, [mode, shortcut, startMic, stopMic, stt]);
+  }, [cancelMic, mode, shortcut, startMic, stopMic, stt]);
   useEffect(() => () => gesture.current.reset(), [mode, shortcut]);
 
   const submitTyped = (interrupt = false) => {

@@ -157,8 +157,9 @@ export function acpPlan(entries: unknown): PlanEntry[] {
     .map((e) => ({ content: str(e.content), status: e.status === 'completed' ? 'completed' : e.status === 'in_progress' ? 'in_progress' : 'pending' }));
 }
 
-const READ_ONLY = new Set(['echo', 'printf', 'ls', 'pwd', 'cat', 'head', 'tail', 'wc', 'grep', 'rg', 'which', 'whoami', 'date', 'file', 'stat', 'du', 'df', 'tree', 'uname', 'env', 'true']);
+const READ_ONLY = new Set(['echo', 'printf', 'ls', 'pwd', 'cat', 'head', 'tail', 'wc', 'grep', 'rg', 'which', 'whoami', 'date', 'file', 'stat', 'du', 'df', 'tree', 'uname', 'true']);
 const READ_ONLY_GIT = new Set(['status', 'diff', 'log', 'show', 'branch', 'rev-parse', 'ls-files', 'blame', 'remote']);
+const unquote = (w: string) => w.replace(/^(['"])(.*)\1$/, '$2');
 
 /**
  * A command that only looks (for "Decide automatically" on an agent without permission modes of its
@@ -167,10 +168,20 @@ const READ_ONLY_GIT = new Set(['status', 'diff', 'log', 'show', 'branch', 'rev-p
  */
 export function readOnlyCommand(command: string): boolean {
   const c = command.trim();
-  if (!c || /[;&|<>`$(){}\\\n*?]/.test(c)) return false;
-  const words = c.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
-  const [head, sub] = words;
-  if (head === 'git') return !!sub && READ_ONLY_GIT.has(sub) && !words.some((w) => /^--(output|exec)/.test(w));
-  if (head === 'find') return false;
-  return READ_ONLY.has(head ?? '');
+  if (!c || /[;&|<>`$(){}\\\r\n*?]/.test(c)) return false;
+  const words = (c.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(unquote);
+  const [head, sub, ...rest] = words;
+  if (!head || head === 'find') return false;
+  // `env` with arguments launches an arbitrary command; bare `env` only prints environment variables.
+  if (head === 'env') return words.length === 1;
+  if (head === 'rg' && words.some((w) => w === '--pre' || w.startsWith('--pre=') || w === '--pre-glob' || w.startsWith('--pre-glob='))) return false;
+  if (head === 'git') {
+    if (!sub || !READ_ONLY_GIT.has(sub)) return false;
+    if (words.some((w) => w === '-c' || w === '-o' || /^--(output|exec|ext-diff|textconv|git-dir)/.test(w))) return false;
+    if (sub === 'branch' && rest.some((w) => /^-(d|D|m|M|c|C|f|u)$/.test(w) || /^--(delete|move|copy|force|set-upstream|unset-upstream|edit-description)/.test(w) || (!w.startsWith('-') && !rest.some((f) => f === '--list' || f === '-l'))))
+      return false;
+    if (sub === 'remote' && rest.some((w) => !w.startsWith('-') && w !== 'show' && w !== 'get-url')) return false;
+    return true;
+  }
+  return READ_ONLY.has(head);
 }

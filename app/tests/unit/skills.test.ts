@@ -27,6 +27,7 @@ function skill(dir: string, name: string, description: string, extra: Record<str
   }
 }
 
+const isPosix = process.platform !== 'win32';
 describe('skill files', () => {
   it('reads name and description, including folded ones', () => {
     expect(parseFrontmatter('---\nname: pdf\ndescription: "Read PDFs"\nallowed-tools: Bash\n---\nbody')).toEqual({ name: 'pdf', description: 'Read PDFs' });
@@ -34,7 +35,7 @@ describe('skill files', () => {
     expect(parseFrontmatter('# no frontmatter')).toEqual({});
   });
 
-  it('hashes a folder the same here and in the shell script used on hosts', () => {
+  it.runIf(isPosix)('hashes a folder the same here and in the shell script used on hosts', () => {
     const dir = mkdtempSync(join(tmpdir(), 'amw-hash-'));
     skill(dir, 'h', 'd', { 'scripts/run.sh': 'echo hi\n', 'ref/b.md': 'B', 'ref/a b.md': 'A', '.DS_Store': 'x', '.git/HEAD': 'y' });
     const shell = execFileSync('/bin/sh', ['-c', HASH_SH], { cwd: dir, encoding: 'utf8' }).trim();
@@ -61,7 +62,7 @@ describe('finding skills', () => {
     ]);
   });
 
-  it('lists skills on a host in one round trip, banner and all', () => {
+  it.runIf(isPosix)('lists skills on a host in one round trip, banner and all', () => {
     remoteHome = mkdtempSync(join(tmpdir(), 'amw-rhome-'));
     skill(join(remoteHome, '.claude/skills/tacc'), 'tacc-vista', 'Run jobs on TACC');
     const r = sh(remoteScanScript());
@@ -89,7 +90,7 @@ describe('the library', () => {
     const real = mkdtempSync(join(tmpdir(), 'amw-real-'));
     skill(real, 'writing-style', 'How I write', { 'examples.md': 'e', '.git/HEAD': 'x' });
     mkdirSync(join(home, '.claude/skills'), { recursive: true });
-    symlinkSync(real, join(home, '.claude/skills/writing'));
+    symlinkSync(real, join(home, '.claude/skills/writing'), process.platform === 'win32' ? 'junction' : undefined);
     const [found] = scanLocal(home);
     await lib.import(found);
     expect(existsSync(join(lib.root, 'writing-style/examples.md'))).toBe(true);
@@ -106,7 +107,7 @@ describe('the library', () => {
     expect(existsSync(real)).toBe(true); // the original is untouched
   });
 
-  it('imports from a host and copies the library to a host only when it changed', async () => {
+  it.runIf(isPosix)('imports from a host and copies the library to a host only when it changed', async () => {
     skill(join(remoteHome, '.codex/skills/tacc'), 'tacc-vista', 'Run jobs', { 'scripts/submit.sh': '#!/bin/sh\n' });
     const [found] = parseRemoteScan('neptune', sh(remoteScanScript()).stdout);
     await lib.import(found);

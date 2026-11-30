@@ -3,7 +3,7 @@
 //   AMW_E2E_SSH_HOST=<alias from ~/.ssh/config> npm run test:e2e -- ssh-remote
 // The host needs both CLIs installed and signed in, and your key in the SSH agent.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
@@ -12,8 +12,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 const host = process.env.AMW_E2E_SSH_HOST ?? '';
 const appDir = resolve(__dirname, '../..');
 const shots = join(appDir, 'test-results');
-mkdirSync(shots, { recursive: true });
-const dataDir = mkdtempSync(join(tmpdir(), 'amw-ssh-'));
+let dataDir: string | undefined;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const electronPath = require('electron') as unknown as string;
 let app: ElectronApplication | undefined;
@@ -24,6 +23,7 @@ const remote = (cmd: string) => execFileSync('ssh', ['-T', '-o', 'BatchMode=yes'
 const agentProcesses = () => Number(remote('pgrep -u "$USER" -fc "codex app-server|claude --output-format stream-json" || true') || 0);
 
 async function launch(): Promise<Page> {
+  if (!dataDir) dataDir = mkdtempSync(join(tmpdir(), 'amw-ssh-'));
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !['ELECTRON_RUN_AS_NODE', 'CLAUDECODE'].includes(k)) env[k] = v;
   app = await electron.launch({ executablePath: electronPath, args: [appDir], cwd: appDir, env: { ...env, AMW_MAIN_AGENT: 'off', AMW_DATA_DIR: dataDir, AMW_NO_AUTOLISTEN: '1' } });
@@ -45,11 +45,19 @@ const transcript = async (page: Page, taskId: string) => ((await invoke(page, 't
 
 afterAll(async () => {
   await app?.close().catch(() => {});
-  if (host) remote(`rm -rf ~/${scratch}`);
+  if (host) {
+    try {
+      remote(`rm -rf ~/${scratch}`);
+    } catch {
+      /* host may be unreachable */
+    }
+  }
+  if (dataDir) rmSync(dataDir, { recursive: true, force: true });
 });
 
 describe.runIf(host)('Claude Code and Codex on an SSH host', () => {
   it('enables a host, runs and resumes both agents there, imports remote sessions, leaves no process behind', async () => {
+    mkdirSync(shots, { recursive: true });
     const home = remote(`mkdir -p ~/${scratch} && cd ~/${scratch} && git init -q && echo hi > README.md && git add . && git -c user.email=a@b -c user.name=e2e commit -qm init && echo "$HOME"`).split('\n').pop()!;
     const hostname = remote('hostname');
     const baseline = agentProcesses();
@@ -116,5 +124,5 @@ describe.runIf(host)('Claude Code and Codex on an SSH host', () => {
     await app!.close();
     app = undefined;
     await expect.poll(agentProcesses, { timeout: 30_000, interval: 2000 }).toBe(baseline);
-  });
+  }, 900_000);
 });

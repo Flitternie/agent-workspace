@@ -110,7 +110,7 @@ export function Sidebar({
       ...snapshot.research
         .filter((r) => r.projectId === t.projectId)
         .map((r): MenuItem => ({
-          id: 'add',
+          id: `add-${r.id}`,
           label: tr('Add to "{title}"', { title: r.title }),
           onSelect: () =>
             void call('research:addTasks', { researchId: r.id, taskIds: ids })

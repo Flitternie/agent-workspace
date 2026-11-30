@@ -111,7 +111,7 @@ export class WorktreeService {
       `cd ${shq(from)} && root=$(git rev-parse --show-toplevel) || exit 3`,
       's=$(git stash create) || exit 4',
       `if [ -n "$s" ]; then git -C ${shq(to)} stash apply --quiet "$s" || exit 5; fi`,
-      `cd "$root" && git ls-files --others --exclude-standard -z | grep -zv '/$' | tar --null -T - -cf - 2>/dev/null | tar -C ${shq(to)} -xf - || exit 6`,
+      `cd "$root" && if [ -n "$(git ls-files --others --exclude-standard | head -n 1)" ]; then git ls-files --others --exclude-standard -z | grep -zv '/$' | tar --null -T - -cf - 2>/dev/null | tar -C ${shq(to)} -xf - || exit 6; fi`,
       `git -C ${shq(to)} status --porcelain -uall | wc -l`,
     ].join('; ');
     const r = await sshRun(host, `sh -c ${shq(script)}`, 300_000);
@@ -125,7 +125,8 @@ export class WorktreeService {
     if (status.code !== 0) return `cannot read git status (${status.stderr.trim()})`;
     if (status.stdout.trim()) return 'it has uncommitted changes';
     const ahead = await git(info.host, info.path, ['rev-list', '--count', `${info.baseRef}..HEAD`]);
-    if (ahead.code === 0 && Number(ahead.stdout.trim()) > 0) return `branch ${info.branch} has commits not in the base`;
+    if (ahead.code !== 0) return `cannot verify commits (${ahead.stderr.trim() || 'git rev-list failed'})`;
+    if (Number(ahead.stdout.trim()) > 0) return `branch ${info.branch} has commits not in the base`;
     return null;
   }
 
