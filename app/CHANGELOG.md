@@ -2,6 +2,26 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.21.0](https://github.com/Flitternie/agent-workspace/compare/v0.20.3...v0.21.0) (2026-12-01)
+
+### Features
+- **Research goes on without the app.** A research on an SSH host now lives on that machine. Its agents keep their research tools there, as an MCP server their own CLI runs, so the tools work whether a session is driven from the app, from Remote Control or from a terminal. Quit the app and the research carries on:
+  - an agent that stops on a passing model error is told to carry on;
+  - any other problem is reported to the lead, which is started again if needed;
+  - permission requests go to the lead;
+  - messages between agents are delivered;
+  - the lead can start new agents.
+
+  When you open the app again, it picks up everything that happened meanwhile and tells the lead. ([#137](https://github.com/Flitternie/agent-workspace/pull/137))
+- **Agents that fail quietly are caught.** Every few minutes each research agent is checked: a CLI that ended, a turn that stopped on an error, an agent silent for 20 minutes while working, or one waiting 30 minutes for an answer. The agent's node gets a red mark, and the lead is told what nobody has dealt with yet. ([#137](https://github.com/Flitternie/agent-workspace/pull/137))
+
+### Improvements
+- **Codex on SSH hosts runs in Codex's own daemon.** A Codex agent on a host keeps working through dropped connections and the app closing. When you reconnect, its turn continues live, and any approval it was waiting for is asked again. ([#137](https://github.com/Flitternie/agent-workspace/pull/137))
+
+### Bug Fixes
+- **Artifacts on SSH hosts.** Claude Code agents on an SSH host can publish pages and slide decks to claude.ai again. ([#136](https://github.com/Flitternie/agent-workspace/pull/136))
+- **Deleting an OpenCode agent deletes its conversation.** Its saved conversation was left behind before. ([#137](https://github.com/Flitternie/agent-workspace/pull/137))
+
 ## [0.20.3](https://github.com/Flitternie/agent-workspace/compare/v0.20.2...v0.20.3) (2026-11-30)
 
 ### Features
