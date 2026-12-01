@@ -437,6 +437,12 @@ export class Workspace {
         t.status = 'running';
         continue;
       }
+      if (t.onDaemon) {
+        // Its turn went on in its host's Codex daemon: connected again (backFromDaemon), which asks again what waits.
+        for (const a of d.attention) if (a.taskId === t.taskId && a.state === 'open' && a.providerRequestId) Object.assign(a, { state: 'expired', resolvedAt: now(), resolution: 'Asked again.' });
+        t.status = 'running';
+        continue;
+      }
       if (['running', 'starting'].includes(t.status) || (t.status === 'waiting_for_user' && this.hasOpenNative(t.taskId))) {
         t.status = 'disconnected';
         t.summary = t.summary ? `${t.summary} (app restarted — resume to continue)` : 'App restarted — resume to continue';
@@ -614,6 +620,7 @@ export class Workspace {
       if (t?.host && t.provider === 'codex' && l.turnActive && t !== this.store.data.mainAgent) {
         t.onDaemon = { host: t.host, since: now() };
         t.summary = `Working on ${t.host} while the app is closed.`;
+        this.store.save();
         await l.session.close().catch(() => {});
         continue;
       }
@@ -699,7 +706,8 @@ export class Workspace {
       return;
     }
     task.onDaemon = undefined;
-    if (!this.live.get(taskId)?.turnActive) {
+    if (this.live.get(taskId)?.turnActive) task.status = 'running';
+    else {
       task.status = 'done';
       task.summary = `${task.alias} finished on ${left.host} while the app was closed.`;
       task.updatedAt = now();
@@ -748,7 +756,8 @@ export class Workspace {
       else if (e.kind === 'blocked') return void this.finishAway(taskId, 'blocked', e.what);
       else if (e.kind === 'done') ended = e;
     }
-    if (ended) return void this.finishAway(taskId, away.idle && ended.ok ? 'idle' : ended.ok ? 'done' : 'failed', ended.text);
+    // (Left between turns and given one meanwhile, it did work: connected again like any agent that did.)
+    if (ended) return void this.finishAway(taskId, away.idle && ended.ok && !worked ? 'idle' : ended.ok ? 'done' : 'failed', ended.text);
     if (worked && away.idle) {
       // Given a turn while the app was away: watched like any agent left at work.
       away.idle = undefined;

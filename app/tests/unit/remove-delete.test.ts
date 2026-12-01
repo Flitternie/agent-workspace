@@ -172,6 +172,17 @@ describe("deleting a CLI's saved conversation", () => {
     expect(Object.keys(JSON.parse(readFileSync(join(base, 'cache', 'conversation_metadata.json'), 'utf8')).conversations)).toEqual(['other']);
   });
 
+  it('OpenCode: its own delete command, by its session id (ses_…)', async () => {
+    const bin = mkdtempSync(join(tmpdir(), 'amw-del-oc-'));
+    const log = join(bin, 'calls');
+    writeFileSync(join(bin, 'opencode'), `#!/bin/sh\necho "$@" >> ${log}\n`, { mode: 0o755 });
+    const spec = ACP_AGENTS.find((a) => a.id === 'opencode')!;
+    const adapter = new AcpAdapter({ ...spec, dirs: [] }, {});
+    (adapter as unknown as { executable: () => string }).executable = () => join(bin, 'opencode');
+    await adapter.deleteSession('ses_dcf2ef479ffeKE0Tg6uMmsqz4w', bin);
+    expect(readFileSync(log, 'utf8').trim()).toBe('session delete ses_dcf2ef479ffeKE0Tg6uMmsqz4w');
+  });
+
   it('refuses an id that is not a session id', async () => {
     await expect(new AcpAdapter(ACP_AGENTS.find((a) => a.id === 'antigravity')!).deleteSession('../../x', '/tmp')).rejects.toThrow(/cannot be deleted/);
   });
