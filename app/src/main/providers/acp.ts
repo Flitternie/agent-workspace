@@ -9,12 +9,12 @@ import { pathToFileURL } from 'node:url';
 import { acpCommandEnv, type AcpAgentSpec } from '../../shared/acp-agents';
 import type { AgentProvider, AttentionQuestion, ForkPoint, ModelOption, PermissionKind, NativeSessionInfo, PermissionMode, ProviderCapabilities } from '../../shared/types';
 import { transientKind } from '../retry';
-import { detachedSpawn, leaveRun, type RemoteRunner, type RunHandle } from '../util/detached';
+import { detachedSpawn, leaveRun, type RemoteRunner, type RunHandle, runOf } from '../util/detached';
 import { childEnv, findExecutable, needsShell, run } from '../util/exec';
 import { realpathFrom, shq, sshError, sshRun, sshRunner } from '../util/ssh';
 import { SAFE_ID } from './session-file';
 import type { WorkspaceTool } from '../main-agent';
-import { MCP_TOOLS_NOTE, RESEARCH_TOOLS_NOTE, startMcpBridge, startRemoteBridge, type McpBridge } from './acp-mcp';
+import { hostToolServer, MCP_TOOLS_NOTE, RESEARCH_TOOLS_NOTE, startMcpBridge, startRemoteBridge, type McpBridge } from './acp-mcp';
 import { AcpLimitsReader, planOf } from './acp-limits';
 import { authScript, parseAuth, readAuth, splitAuthScript } from './acp-auth';
 import { acpNative, mergeEnv } from './acp-native';
@@ -76,6 +76,11 @@ export class AcpConnection {
     const run = leaveRun(this.proc);
     if (run) this.closed = true;
     return run;
+  }
+
+  /** Its run on a host (detached), while connected. */
+  run(): RunHandle | undefined {
+    return this.closed ? undefined : runOf(this.proc);
   }
 
   constructor(
@@ -520,8 +525,8 @@ export class AcpAdapter implements ProviderAdapter {
 
   /** A folder for sessions that are not about the agent's folder (side questions without session/fork). */
   /** A research's tools for an agent of this CLI: here, or on its host through a tunnel back. */
-  researchBridge(tools: WorkspaceTool[], host?: string): Promise<McpBridge> {
-    return host ? startRemoteBridge(host, tools, 'research') : startMcpBridge(tools, { name: 'research' });
+  researchBridge(tools: WorkspaceTool[], host?: string, taskId?: string): Promise<McpBridge> {
+    return host ? startRemoteBridge(host, tools, 'research', taskId) : startMcpBridge(tools, { name: 'research' });
   }
 
   scratchDir(host?: string): string {
@@ -863,7 +868,10 @@ class AcpSession implements ProviderSession {
       // Main agent: the workspace tools, as an MCP server this app serves (acp-mcp.ts), and where to find them.
       if (this.args.tools?.length && !this.args.host) this.bridge = await startMcpBridge(this.args.tools);
       // A research's agent: its research tools, the same way (on its host, through a tunnel back here).
-      if (this.args.extraTools?.length && !this.bridge) this.toolBridge = await this.adapter.researchBridge(this.args.extraTools, this.args.host);
+      if (this.args.extraTools?.length && !this.bridge)
+        this.toolBridge = this.args.researchMcp
+          ? hostToolServer(this.args.extraTools, this.args.researchMcp)
+          : await this.adapter.researchBridge(this.args.extraTools, this.args.host, this.args.taskId);
       const instructions = [this.args.developerInstructions?.trim(), this.bridge ? MCP_TOOLS_NOTE : '', this.toolBridge ? RESEARCH_TOOLS_NOTE : '', native.instructions].filter(Boolean).join('\n\n') || undefined;
       // System prompts: ACP's own field, or Antigravity's `_meta.antigravity.systemPrompt.append`; else with the first prompt.
       const agyAppend = rec(rec(rec(this.agentCaps._meta).antigravity).systemPrompt).append === true;
@@ -1295,6 +1303,10 @@ class AcpSession implements ProviderSession {
         else if (caps.close) await conn.rpc('session/close', { sessionId: sideId }, 15_000).catch(() => undefined);
       }
     }
+  }
+
+  run(): RunHandle | undefined {
+    return this.conn?.run();
   }
 
   leave(): RunHandle | undefined {

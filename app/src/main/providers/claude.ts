@@ -19,7 +19,7 @@ import { checkRemoteStart, entrypointOf, remoteRealpath, isSubAgentEntrypoint, r
 import { ClaudePlanTracker, claudeToolCall, claudeToolResult } from './claude-content';
 import { ClaudeSubtasks } from './subtasks';
 import { findSessionFile, removeIfNoFiles, removePaths, SAFE_ID } from './session-file';
-import { leaveRun, type RunHandle } from '../util/detached';
+import { leaveRun, type RunHandle, runOf } from '../util/detached';
 import { cleanUserText } from './user-text';
 import type { WorkspaceTool } from '../main-agent';
 import type { ApprovalResponse, Delivery, ForkSessionOpts, HistoryImage, ImageInput, ProviderAdapter, ProviderEvent, ProviderSession, StartArgs } from './types';
@@ -493,8 +493,12 @@ class ClaudeSession implements ProviderSession {
         canUseTool: this.canUseTool,
         ...(this.args.tools?.length ? mainAgentOptions(sdk, this.args.tools) : {}),
         // A worker in a project with a research: its tools, as one more MCP server, pre-approved; the rest is as the CLI has it.
+        // On a host: the research tools are an MCP server there (the research runtime's bridge), as the CLI runs any.
         ...(this.args.extraTools?.length && !this.args.tools?.length
-          ? { mcpServers: { research: toolServer(sdk, 'research', this.args.extraTools) }, allowedTools: this.args.extraTools.map((t) => `mcp__research__${t.name}`) }
+          ? {
+              mcpServers: { research: this.args.researchMcp ? { type: 'stdio' as const, ...this.args.researchMcp } : toolServer(sdk, 'research', this.args.extraTools) },
+              allowedTools: this.args.extraTools.map((t) => `mcp__research__${t.name}`),
+            }
           : {}),
         stderr: () => {
           /* diagnostics may contain private tool arguments; never forwarded */
@@ -612,6 +616,10 @@ class ClaudeSession implements ProviderSession {
 
   async reloadSkills(): Promise<void> {
     await this.query?.reloadPlugins().catch((e: Error) => console.warn('[claude] skills', e.message));
+  }
+
+  run(): RunHandle | undefined {
+    return this.closed ? undefined : runOf(this.remoteProc);
   }
 
   leave(): RunHandle | undefined {

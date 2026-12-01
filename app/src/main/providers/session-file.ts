@@ -4,8 +4,8 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { shq, sshRun } from '../util/ssh';
 
-/** Session ids are uuid-like; anything else never reaches a path or a shell. */
-export const SAFE_ID = /^[A-Za-z0-9-]{8,80}$/;
+/** Session ids are uuid-like (OpenCode's: ses_…); anything else never reaches a path or a shell. */
+export const SAFE_ID = /^[A-Za-z0-9_-]{8,80}$/;
 
 /**
  * The first file under `root` (searched `depth` folders deep) named `<anything><id>.jsonl`:

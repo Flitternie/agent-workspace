@@ -41,6 +41,9 @@ export interface WorkspaceData {
   limits?: Record<string, import('../shared/types').ProviderLimits>;
   /** Conversations carried over from another CLI, by agent: they go with the agent's first message. */
   carried?: Record<string, import('../shared/conversation-copy').SaidLine[]>;
+  /** Research health: how far each health log was read (`host\0folder`), and the problems reported per agent. */
+  healthOffsets?: Record<string, number>;
+  healthReported?: Record<string, string[]>;
 }
 
 const empty = (): WorkspaceData => ({

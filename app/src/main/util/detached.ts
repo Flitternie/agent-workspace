@@ -75,6 +75,18 @@ export function leaveRun(proc: unknown): RunHandle | undefined {
   return info;
 }
 
+/** What the research runtime on the host answered in a run while the app was away (keys, as in away-run.ts). */
+export async function runAnswered(runner: RemoteRunner, runId: string): Promise<Set<string>> {
+  if (!/^[0-9a-f-]{36}$/.test(runId)) return new Set();
+  const r = await runner.run(`cat ${BASE}/${runId}/answered 2>/dev/null; true`, 20_000);
+  return new Set(r.stdout.split('\n').map((l) => l.trim()).filter(Boolean));
+}
+
+/** A detached run's handle while it is connected (its id, for the research runtime to look after it). */
+export function runOf(proc: unknown): RunHandle | undefined {
+  return proc && typeof proc === 'object' ? runs.get(proc)?.info() : undefined;
+}
+
 /** Waits (up to `ms`) for the stops sent to hosts, so quitting does not leave CLIs running there. */
 export async function settleStops(ms = 5000): Promise<void> {
   if (!stopping.size) return;

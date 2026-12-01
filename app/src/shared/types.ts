@@ -83,6 +83,8 @@ export interface Task {
    * back, until its turn ends and it is connected again as usual.
    */
   awayRun?: AwayRun;
+  /** Left at work in its host's Codex daemon (it goes on there by itself); connected again when the app starts. */
+  onDaemon?: DaemonLeft;
   /** Why the task edits its folder directly (no worktree on an SSH host, or creating one failed). */
   cwdNote?: string;
   /** An imported session that kept the folder it was started in. */
@@ -315,6 +317,14 @@ export interface AwayRun {
   pending?: Array<{ key: string; line: string }>;
   /** Messages the user sent meanwhile: sent once it is connected again. */
   queued?: Array<{ text: string; via: TranscriptItem['via'] }>;
+  /** Left between turns (a research's lead, so the research runtime there can tell it what goes wrong). */
+  idle?: boolean;
+}
+
+/** A Codex agent left at work in its host's app-server daemon as the app quit: connected again when the app starts. */
+export interface DaemonLeft {
+  host: string;
+  since: string;
 }
 
 export interface TranscriptItem {
@@ -672,6 +682,8 @@ export interface WorkspaceSnapshot {
    * agent is on, for the sidebar row and the agent's header; absent until a map has been made.
    */
   workTitles: Record<string, string>;
+  /** A research agent's problem found by the health checks (research-health.ts), until it works again. */
+  researchHealth?: Record<string, { kind: import('./research-health').HealthKind; detail: string; at: string }>;
   /** Per provider: its account's usage limits as last seen (Claude Code: after a turn; Codex: also at start). */
   /** Usage limits per account, keyed by `accountKey` (a provider on a machine: accounts differ between machines). */
   limits: Record<string, ProviderLimits>;

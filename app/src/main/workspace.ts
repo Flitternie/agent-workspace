@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { z } from 'zod';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join, posix, resolve, sep } from 'node:path';
 import type { ModelOption,
@@ -41,7 +42,7 @@ import type { LocalStt } from './stt/local';
 import { STT_MODEL, ROUTER_MODEL } from './openai';
 import type { HistoryImage, ProviderAdapter, ProviderEvent, ProviderSession } from './providers/types';
 import { AttachmentStore, MAX_IMAGES } from './attachments';
-import { planLimited } from './retry';
+import { planLimited, transientKind } from './retry';
 import { AWAY_PROMPT, CONTINUE_PROMPT, DEFAULT_RETRY, RECONNECT_PROMPT, RETRY_LABEL, RETRY_PROMPT, retryDelayMs, type RetryPolicy } from './retry';
 import { decideDeterministic, decideRoute, type RouteContext } from './router';
 import { aliasFor, JsonStore } from './store';
@@ -56,8 +57,11 @@ import { DISTILL_SYSTEM, distillPrompt, parseDistill } from './memory-distill';
 import { chapterDue, chapterStart, IDLE_NEW } from '../shared/chapters';
 import { browsePath, matchFiles, mentionText, splitMentions, type FileMatch } from '../shared/file-match';
 import { agentRefName, findAgentIn } from '../shared/agent-ref';
-import { peekRun, stopRun, writeRun, type RemoteRunner } from './util/detached';
+import { peekRun, runAnswered, stopRun, writeRun, type RemoteRunner } from './util/detached';
 import { protocolOf, readLine, readOutput } from './away-run';
+import { HEALTH_DEFAULTS, judgeAgent, leadReport, type AgentLook, type HealthConfig, type HealthFinding, type HealthKind } from '../shared/research-health';
+import type { WatchFile } from '../runtime/research-runtime';
+import { clearRuntimeState, ensureBridge, ensureRuntimeAt, linkRuntime, readHealth, runtimeBundle, takeRuntimeState, writeWatch, type RuntimeLink } from './research-watch';
 import { MemoryWriteback, notesFor, ownerOf, plan as planWriteback, renderNotes, type BackupEntry, type TargetKind, type TargetState, type WriteResult } from './memory-writeback';
 import { parseRemoteScan, remoteScanScript, scanLocal, SkillLibrary, type FoundSkill } from './skills';
 import { readResearch, sampleResearch, writeResearch, writeSampleNotes } from './research';
@@ -149,6 +153,10 @@ export interface WorkspaceOptions {
   remoteRunner?: (host: string) => RemoteRunner;
   /** How often a run left on a host is read while the app is back (ms). */
   awayPollMs?: number;
+  /** Research health checks: how often (ms; 0 = never), and their thresholds. */
+  health?: { everyMs?: number; config?: Partial<HealthConfig> };
+  /** Where the research runtime's code is (research-runtime.cjs; default: beside the main process). */
+  runtimeDir?: string;
   /** Home folder whose native memory files this computer's scan reads (tests); default $HOME. */
   home?: string;
   /** Replaces the CLIs' one-shot answers for background jobs (tests). */
@@ -211,12 +219,18 @@ export class Workspace {
     for (const a of this.store.data.attention) if (a.state === 'open' && a.kind === 'question' && a.delegatedTo) this.armDelegation(a.id);
     // Agents left working on their hosts when the app last quit: their runs are read again.
     for (const t of this.store.data.tasks) if (t.awayRun) setTimeout(() => void this.watchAway(t.taskId), 0);
+    for (const t of this.store.data.tasks) if (t.onDaemon) setTimeout(() => void this.backFromDaemon(t.taskId), 0);
     this.migrateLabels();
     this.refreshSharedFolders();
     // Relabelling waits for the CLIs to be detected (refreshCapabilities), so the user's own Claude Code
     // or Codex writes the labels rather than a fallback; tests hand in a model directly.
     if (opts.backgroundModel) setTimeout(() => this.relabelStale(), 0);
     this.idleSweep = setInterval(() => void this.closeIdleResearchAgents(), Math.min(60_000, Math.max(20, (opts.researchIdleMs ?? 15 * 60_000) / 4)));
+    const healthMs = opts.health?.everyMs ?? this.healthConfig().intervalMin * 60_000;
+    if (healthMs > 0) {
+      this.healthTimer = setInterval(() => void this.checkHealth(), healthMs);
+      this.healthTimer.unref?.();
+    }
     this.idleSweep.unref?.();
   }
 
@@ -423,6 +437,12 @@ export class Workspace {
         t.status = 'running';
         continue;
       }
+      if (t.onDaemon) {
+        // Its turn went on in its host's Codex daemon: connected again (backFromDaemon), which asks again what waits.
+        for (const a of d.attention) if (a.taskId === t.taskId && a.state === 'open' && a.providerRequestId) Object.assign(a, { state: 'expired', resolvedAt: now(), resolution: 'Asked again.' });
+        t.status = 'running';
+        continue;
+      }
       if (['running', 'starting'].includes(t.status) || (t.status === 'waiting_for_user' && this.hasOpenNative(t.taskId))) {
         t.status = 'disconnected';
         t.summary = t.summary ? `${t.summary} (app restarted — resume to continue)` : 'App restarted — resume to continue';
@@ -589,13 +609,39 @@ export class Workspace {
     this.reconnects.clear();
     for (const t of this.awayTimers.values()) clearTimeout(t);
     this.awayTimers.clear();
+    if (this.healthTimer) clearInterval(this.healthTimer);
+    this.shuttingDown = true;
     const sessions = [...this.live.entries()];
     this.live.clear();
+    const leads: Array<[string, LiveSession]> = [];
     for (const [taskId, l] of sessions) {
+      // A Codex agent at work on a host: its daemon there goes on with the turn by itself; connected again on start.
+      const t = this.findTask(taskId);
+      if (t?.host && t.provider === 'codex' && l.turnActive && t !== this.store.data.mainAgent) {
+        t.onDaemon = { host: t.host, since: now() };
+        t.summary = `Working on ${t.host} while the app is closed.`;
+        this.store.save();
+        await l.session.close().catch(() => {});
+        continue;
+      }
       // An agent at work on an SSH host keeps working there: its run is left, and picked up when the app is back.
       if (this.leaveRunning(taskId, l)) continue;
+      if (this.leadOnHost(taskId)) leads.push([taskId, l]);
+      else await l.session.close().catch(() => {});
+    }
+    // A research's lead on a host with agents still at work there is left too, between turns: the research
+    // runtime there tells it what goes wrong with them while the app is away.
+    for (const [taskId, l] of leads) {
+      const place = this.researchPlace(this.findTask(taskId)!);
+      const busy = !!place && taskIdsOf(this.researchGet(place.id) ?? ({ nodes: [] } as unknown as ResearchDoc)).some((id) => id !== taskId && !!this.findTask(id)?.awayRun);
+      if (busy && this.leaveRunning(taskId, l, true)) continue;
       await l.session.close().catch(() => {});
     }
+    // What the runtimes look after from now on (the runs just left).
+    await Promise.race([this.syncRuntimes(false), new Promise((r) => setTimeout(r, 5000))]).catch(() => {});
+    // The links go with the app: from now on each runtime acts on its own.
+    for (const link of this.runtimeLinks.values()) link.close();
+    this.runtimeLinks.clear();
     // CLIs on hosts run detached from their connection: their stops have to reach the host before we go.
     await settleStops();
     this.store.flush();
@@ -614,9 +660,9 @@ export class Workspace {
    * The app quits: an agent working on an SSH host (a turn under way, or a request it waits on) is left
    * running there instead of being stopped. Returns whether it was.
    */
-  private leaveRunning(taskId: string, l: LiveSession): boolean {
+  private leaveRunning(taskId: string, l: LiveSession, idle = false): boolean {
     const task = this.findTask(taskId);
-    if (!task?.host || task === this.store.data.mainAgent || !(l.turnActive || this.hasOpenNative(taskId)) || !l.session.leave) return false;
+    if (!task?.host || task === this.store.data.mainAgent || !(idle || l.turnActive || this.hasOpenNative(taskId)) || !l.session.leave) return false;
     const protocol = protocolOf(task.provider);
     if (!protocol) return false;
     const run = l.session.leave();
@@ -627,7 +673,12 @@ export class Workspace {
       const ev = readLine(protocol, line);
       if (ev?.kind === 'request' && !run.answered.includes(ev.request.key.slice(ev.request.key.indexOf(':') + 1)) && !pending.some((x) => x.key === ev.request.key)) pending.push({ key: ev.request.key, line });
     }
-    task.awayRun = { host: task.host, runId: run.runId, offset: run.offset, protocol, since: now(), ...(pending.length ? { pending } : {}) };
+    task.awayRun = { host: task.host, runId: run.runId, offset: run.offset, protocol, since: now(), ...(pending.length ? { pending } : {}), ...(idle && !l.turnActive ? { idle: true } : {}) };
+    if (task.awayRun.idle) {
+      // Between turns: nothing to show; picked up quietly when the app is back (unless it was given a turn).
+      this.store.save();
+      return true;
+    }
     task.status = 'running';
     task.summary = `Working on ${task.host} while the app is closed.`;
     // Its requests were for this session; they are asked again from the run when the app is back.
@@ -635,6 +686,35 @@ export class Workspace {
     this.appendSystem(taskId, `The app was closed; ${task.alias} kept working on ${task.host}.`);
     this.store.save();
     return true;
+  }
+
+  /**
+   * A Codex agent left at work in its host's daemon: connected again (its thread resumed). Still at work, its turn
+   * goes on here (and what waits on an answer is asked again); finished meanwhile, it says so.
+   */
+  private async backFromDaemon(taskId: string): Promise<void> {
+    const task = this.findTask(taskId);
+    const left = task?.onDaemon;
+    if (!task || !left) return;
+    try {
+      await this.connect(taskId, true);
+    } catch (error) {
+      task.summary = `Working on ${left.host}; not reachable now (${clip((error as Error).message, 80)}).`;
+      this.changed();
+      // Tried again in a while (the host down, the network gone).
+      setTimeout(() => void this.backFromDaemon(taskId), 30_000).unref?.();
+      return;
+    }
+    task.onDaemon = undefined;
+    if (this.live.get(taskId)?.turnActive) task.status = 'running';
+    else {
+      task.status = 'done';
+      task.summary = `${task.alias} finished on ${left.host} while the app was closed.`;
+      task.updatedAt = now();
+      this.appendSystem(taskId, task.summary);
+    }
+    this.store.save();
+    this.changed();
   }
 
   /** Reads an agent's run left on its host: what it did, what it asks, and whether its turn ended. */
@@ -663,13 +743,30 @@ export class Workspace {
       const ev = line.trim() ? readLine(away.protocol, line) : undefined;
       if (ev?.kind === 'request' && !(away.pending ?? []).some((x) => x.key === ev.request.key)) (away.pending ??= []).push({ key: ev.request.key, line });
     }
+    // A turn that ended may be followed by another (the research runtime there told it to carry on, or told the
+    // lead something): it is over when its last turn is.
+    let ended: { ok: boolean; text?: string } | undefined;
+    let worked = false;
+    // Calls the research runtime there answered while the app was away are not a stop.
+    const answered = read.events.some((e) => e.kind === 'blocked' && e.key) ? await runAnswered(this.runnerFor(away.host), away.runId).catch(() => new Set<string>()) : new Set<string>();
     for (const e of read.events) {
-      if (e.kind === 'activity') task.summary = `On ${away.host}: ${e.text}`;
+      if (e.kind === 'activity') (task.summary = `On ${away.host}: ${e.text}`), (ended = undefined), (worked = true);
+      else if (e.kind === 'request') (ended = undefined), (worked = true);
+      else if (e.kind === 'blocked' && e.key && answered.has(e.key)) (ended = undefined), (worked = true);
       else if (e.kind === 'blocked') return void this.finishAway(taskId, 'blocked', e.what);
-      else if (e.kind === 'done') return void this.finishAway(taskId, e.ok ? 'done' : 'failed', e.text);
+      else if (e.kind === 'done') ended = e;
+    }
+    // (Left between turns and given one meanwhile, it did work: connected again like any agent that did.)
+    if (ended) return void this.finishAway(taskId, away.idle && ended.ok && !worked ? 'idle' : ended.ok ? 'done' : 'failed', ended.text);
+    if (worked && away.idle) {
+      // Given a turn while the app was away: watched like any agent left at work.
+      away.idle = undefined;
+      task.status = 'running';
     }
     this.askAway(task);
     if (state.exit !== null) return void this.finishAway(taskId, 'exited', `exit ${state.exit}`);
+    // Left between turns and still between them: nothing happened; taken back.
+    if (away.idle) return void this.finishAway(taskId, 'idle');
     this.store.save();
     this.changed();
     again(this.opts.awayPollMs ?? 10_000);
@@ -709,7 +806,7 @@ export class Workspace {
    * answer, the user interrupted it): it is stopped there, and the agent connected again as usual, which brings
    * what it did into the conversation. Messages sent meanwhile go then.
    */
-  private async finishAway(taskId: string, why: 'done' | 'failed' | 'blocked' | 'exited' | 'gone' | 'interrupted', detail?: string): Promise<void> {
+  private async finishAway(taskId: string, why: 'done' | 'failed' | 'blocked' | 'exited' | 'gone' | 'interrupted' | 'idle', detail?: string): Promise<void> {
     const task = this.findTask(taskId);
     const away = task?.awayRun;
     if (!task || !away) return;
@@ -726,7 +823,14 @@ export class Workspace {
       exited: `${task.alias}'s CLI on ${away.host} ended (${detail ?? 'exited'}).`,
       gone: `${task.alias}'s run on ${away.host} is gone (the host was restarted or it was cleaned up).`,
       interrupted: `Stopped ${task.alias}'s work on ${away.host}.`,
+      idle: '',
     };
+    if (why === 'idle') {
+      // Left between turns, nothing to tell: connected again as usual when used.
+      task.status = 'disconnected';
+      this.changed();
+      return;
+    }
     task.status = why === 'done' ? 'done' : why === 'failed' ? 'failed' : 'disconnected';
     task.summary = note[why];
     task.updatedAt = now();
@@ -1478,7 +1582,335 @@ export class Workspace {
       limits: d.limits ?? {},
       update: this.updateState,
       workTitles: Object.fromEntries(Object.entries(d.sessionMaps ?? {}).flatMap(([id, g]) => (g.version === GROUPING_VERSION && g.tasks.length ? [[id, g.tasks.at(-1)!.title]] : []))),
+      ...(this.health.size ? { researchHealth: Object.fromEntries(this.health) } : {}),
     };
+  }
+
+  // ---------------------------------------------------------------- research health
+
+  /** Each research agent's problem found by the checks, until it works again (shown on its node). */
+  private health = new Map<string, { kind: HealthKind; detail: string; at: string }>();
+  private healthTimer?: NodeJS.Timeout;
+  private healthBusy = false;
+  /** The research runtime on each host (this run of the app): started, linked, with its tools' bridge there. */
+  private runtimes = new Map<string, Promise<{ bridge: string }>>();
+  private runtimeLinks = new Map<string, RuntimeLink>();
+  private shuttingDown = false;
+
+  /**
+   * A host's research runtime, ready: started (with this version), linked to this app (the research tools the
+   * agents there call through it are run here while the app is connected), and the tools' MCP bridge put there.
+   * Tried again on the next use after a failure (a host down now, a node fetched later).
+   */
+  private hostResearch(host: string): Promise<{ bridge: string }> {
+    let p = this.runtimes.get(host);
+    if (!p) {
+      const bundle = runtimeBundle(this.opts.runtimeDir);
+      if (!bundle) return Promise.reject(new Error('The research runtime is not built.'));
+      const runner = this.runnerFor(host);
+      p = (async () => {
+        const at = await ensureRuntimeAt(runner, bundle);
+        const bridge = await ensureBridge(runner);
+        this.linkRuntime(host, runner, at);
+        return { bridge };
+      })();
+      p.catch(() => this.runtimes.delete(host));
+      this.runtimes.set(host, p);
+    }
+    return p;
+  }
+
+  /** The link to a host's runtime: kept while the app runs, made again a little after it ends. */
+  private linkRuntime(host: string, runner: RemoteRunner, at: { node: string; file: string }): void {
+    this.runtimeLinks.get(host)?.close();
+    const link = linkRuntime(runner, at, (method, params) => this.answerRuntime(method, params));
+    this.runtimeLinks.set(host, link);
+    void link.ended.then(() => {
+      if (this.runtimeLinks.get(host) !== link || this.shuttingDown) return;
+      this.runtimeLinks.delete(host);
+      this.runtimes.delete(host);
+      setTimeout(() => !this.shuttingDown && void this.hostResearch(host).catch(() => {}), 10_000).unref?.();
+    });
+  }
+
+  /** What a host's runtime asks of the app: an agent's research tools, and its calls to them. */
+  private async answerRuntime(method: string, params: Record<string, unknown>): Promise<unknown> {
+    const taskId = String(params.task ?? '');
+    if (!this.findTask(taskId)) throw new Error('This agent is not known to the app.');
+    const tools = researchTools(this, { kind: 'agent', taskId });
+    if (method === 'tools') return tools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) }));
+    if (method !== 'call') throw new Error(`Unknown request ${method}.`);
+    const name = String(params.name ?? '');
+    const tool = tools.find((t) => t.name === name || name.endsWith(`_${t.name}`) || name.endsWith(`__${t.name}`));
+    if (!tool) return { text: `Unknown tool: ${name}`, isError: true };
+    const parsed = tool.schema.safeParse(params.arguments ?? {});
+    if (!parsed.success) return { text: `Invalid arguments: ${parsed.error.message}`, isError: true };
+    try {
+      return { text: await tool.run(parsed.data as Record<string, unknown>) };
+    } catch (error) {
+      return { text: (error as Error).message || String(error), isError: true };
+    }
+  }
+
+  private healthConfig(): HealthConfig {
+    return { ...HEALTH_DEFAULTS, ...this.opts.health?.config };
+  }
+
+  /** A research's lead working on an SSH host. */
+  private leadOnHost(taskId: string): boolean {
+    const t = this.findTask(taskId);
+    return !!t?.host && this.researchPlace(t)?.role === 'lead';
+  }
+
+  /** Each research and where it is: its host (or undefined: this computer), its folder there, its lead. */
+  private healthResearches(): Array<{ id: string; projectId: string; host?: string; dir: string; lead?: string; taskIds: string[] }> {
+    return this.researchSummaries().flatMap((r) => {
+      const p = this.store.data.projects.find((x) => x.projectId === r.projectId);
+      if (!p) return [];
+      const doc = this.researchGet(r.id);
+      const dir = r.dir ? (p.host ? `${p.rootPath.replace(/\/+$/, '')}/${r.dir}` : join(p.rootPath, r.dir)) : p.rootPath;
+      return [{ id: r.id, projectId: r.projectId, ...(p.host ? { host: p.host } : {}), dir, ...(doc?.leadTaskId ? { lead: doc.leadTaskId } : {}), taskIds: r.taskIds }];
+    });
+  }
+
+  /**
+   * One round of health checks. A research on this computer is checked here; one on an SSH host by the research
+   * runtime there (started if need be, told which runs to look after), whose findings are read back. Problems are
+   * shown on the agents' nodes, and what nobody has dealt with yet is told to the research's lead.
+   */
+  async checkHealth(): Promise<void> {
+    if (this.healthBusy) return;
+    this.healthBusy = true;
+    try {
+      const all = this.healthResearches();
+      // Here: a research on this computer, and the Codex agents of one on a host (they run in Codex's daemon there,
+      // which the app follows while it is connected; the runtime there follows them when the app is away).
+      for (const r of all) {
+        const found = this.localFindings(r, !!r.host);
+        if (found.length || !r.host) this.handleFindings(r, found, false);
+      }
+      await this.syncRuntimes(true);
+    } catch (error) {
+      this.log('health check failed', error);
+    } finally {
+      this.healthBusy = false;
+    }
+  }
+
+  /**
+   * The research runtimes on hosts: started there, told which runs to look after, and (`read`) what they found
+   * read back. Before quitting it only tells them (the runs being left).
+   */
+  private async syncRuntimes(read: boolean): Promise<void> {
+    const byHost = new Map<string, ReturnType<Workspace['healthResearches']>>();
+    for (const r of this.healthResearches()) if (r.host) byHost.set(r.host, [...(byHost.get(r.host) ?? []), r]);
+    const bundle = runtimeBundle(this.opts.runtimeDir);
+    if (!bundle) return;
+    await Promise.all(
+      [...byHost].map(async ([host, researches]) => {
+        const runner = this.runnerFor(host);
+        try {
+          await this.hostResearch(host);
+        } catch (error) {
+          this.log('research runtime not started', host, error);
+          return;
+        }
+        if (read) await this.takeOver(host, runner).catch((error) => this.log('research runtime take over', host, error));
+        await writeWatch(runner, this.watchFile(researches)).catch((error) => this.log('research runtime watch', host, error));
+        if (!read) return;
+        const offsets = (this.store.data.healthOffsets ??= {});
+        const got = await readHealth(runner, researches.map((r) => ({ dir: r.dir, offset: offsets[`${host}\u0000${r.dir}`] ?? 0 }))).catch(() => []);
+        for (const g of got) {
+          const r = researches.find((x) => x.dir === g.dir);
+          offsets[`${host}\u0000${g.dir}`] = g.offset;
+          if (r && g.findings.length) this.handleFindings(r, g.findings, true);
+        }
+        this.store.save();
+      }),
+    );
+  }
+
+  /**
+   * What the research runtime on a host did while the app was away, taken over now: agents it started become
+   * agents here (watched in their runs until their turn ends, then connected as usual), agents it started again
+   * go on here; what only the app can do (switching an agent's CLI, the lead going hands-on) is done; the lead is
+   * told what happened.
+   */
+  private async takeOver(host: string, runner: RemoteRunner): Promise<void> {
+    const { launched, inbox } = await takeRuntimeState(runner);
+    if (!launched.length && !inbox.length) return;
+    const zh = this.language() === 'zh';
+    const notes = new Map<string, string[]>();
+    const say = (researchId: string, line: string) => notes.set(researchId, [...(notes.get(researchId) ?? []), line]);
+    const taken: string[] = [];
+    for (const l of launched) {
+      const protocol = protocolOf(l.task.provider);
+      if (!protocol) continue;
+      let task = this.findTask(l.task.taskId);
+      if (task) {
+        // Started again there on its conversation: it goes on in that run, watched until its turn ends.
+        const live = this.live.get(task.taskId);
+        if (live?.turnActive) continue;
+        if (live) {
+          this.live.delete(task.taskId);
+          await live.session.close().catch(() => {});
+        }
+        const s = this.currentSession(task);
+        if (s && l.sessionId && s.nativeSessionId !== l.sessionId) s.nativeSessionId = l.sessionId;
+      } else {
+        // Started there for a node: an agent here now, under the name it was given (unless it is taken).
+        const free = !aliasProblem(l.task.alias, this.store.data.tasks, l.task.taskId);
+        task = this.addTask(
+          { taskId: l.task.taskId, alias: free ? l.task.alias : this.newTaskIds().alias },
+          {
+            projectId: l.task.projectId,
+            provider: l.task.provider,
+            host,
+            cwd: l.task.cwd,
+            ...(l.task.worktree ? { worktree: l.task.worktree } : {}),
+            name: l.task.name,
+            title: l.task.title,
+            status: 'running',
+            summary: zh ? `在 ${host} 上开始的（桌面端不在时）` : `Started on ${host} while the app was away`,
+            ...(l.sessionId ? { session: { nativeSessionId: l.sessionId, integrationMode: 'resumed' as const } } : {}),
+          },
+        );
+        task.researchAgent = true;
+        say(l.researchId, zh ? `开了 ${task.alias}（${task.name}）` : `started ${task.alias} (${task.name})`);
+      }
+      taken.push(l.runId || l.sessionId);
+      task.status = 'running';
+      if (!l.runId) {
+        // A Codex thread in its daemon there: connected again here (its turn comes along live).
+        task.onDaemon = { host, since: l.createdAt };
+        setTimeout(() => void this.backFromDaemon(task!.taskId), 0);
+        continue;
+      }
+      task.awayRun = { host, runId: l.runId, offset: 0, protocol, since: l.createdAt };
+      setTimeout(() => void this.watchAway(task!.taskId), 0);
+    }
+    for (const item of inbox) {
+      const t = this.findTask(item.taskId);
+      if (!t) continue;
+      try {
+        if (item.kind === 'switch' && item.provider) {
+          await this.researchSwitchAgent(item.researchId, item.taskId, item.provider);
+          say(item.researchId, zh ? `${t.alias} 换到了 ${providerName(item.provider)}` : `moved ${t.alias} to ${providerName(item.provider)}`);
+        } else if (item.kind === 'hands_on') {
+          this.researchHandsOn(item.taskId, !!item.on);
+          say(item.researchId, zh ? `${t.alias} ${item.on ? '开始亲自动手' : '不再亲自动手'}` : `${t.alias} ${item.on ? 'now works hands-on' : 'no longer works hands-on'}`);
+        } else if (item.kind === 'ask_user') say(item.researchId, zh ? `${t.alias} 的一个权限请求留给了用户` : `left a permission request of ${t.alias} for the user`);
+      } catch (error) {
+        this.log('research runtime inbox', item, error);
+      }
+    }
+    await clearRuntimeState(runner, taken, inbox.length);
+    for (const [researchId, lines] of notes) {
+      const lead = this.researchGet(researchId)?.leadTaskId;
+      if (lead && this.findTask(lead)) this.appendSystem(lead, (zh ? '桌面端不在时，研究运行时在主机上：' : 'While the app was away, the research runtime on the host: ') + lines.join(zh ? '；' : '; '));
+    }
+    this.store.save();
+    this.changed();
+  }
+
+  /** What a host's runtime looks after: its researches' agents there, with their runs and sessions. */
+  private watchFile(researches: ReturnType<Workspace['healthResearches']>): WatchFile {
+    const d = this.store.data;
+    return {
+      version: 1,
+      language: this.language() === 'zh' ? 'zh' : 'en',
+      config: this.healthConfig(),
+      ...(researches[0]?.host ? { host: researches[0].host } : {}),
+      aliases: d.tasks.map((t) => t.alias),
+      defaults: { permissionMode: d.settings.permissionMode ?? 'auto' },
+      researches: researches.map((r) => ({
+        id: r.id,
+        dir: r.dir,
+        projectId: r.projectId,
+        project: d.projects.find((p) => p.projectId === r.projectId)?.name ?? r.projectId,
+        ...(parseResearchId(r.id).dir ? { sub: parseResearchId(r.id).dir } : {}),
+        usage: (() => {
+          try {
+            return this.researchUsage(r.id);
+          } catch {
+            return undefined;
+          }
+        })(),
+        agents: [...new Set([...(r.lead ? [r.lead] : []), ...r.taskIds])].flatMap((taskId) => {
+          const t = this.findTask(taskId);
+          const protocol = t ? protocolOf(t.provider) : undefined;
+          if (!t || !protocol || t.host !== r.host) return [];
+          const runId = this.live.get(taskId)?.session.run?.()?.runId ?? t.awayRun?.runId;
+          const sessionId = this.currentSession(t)?.nativeSessionId;
+          return [{ taskId, alias: t.alias, protocol, ...(runId ? { runId } : {}), ...(sessionId ? { sessionId } : {}), ...(taskId === r.lead ? { lead: true } : {}), task: { ...t, awayRun: undefined, memorySeen: undefined, injectedMemoryIds: undefined, subtasks: undefined, usage: undefined } }];
+        }),
+      })),
+    };
+  }
+
+  /** The checks for a research on this computer, from what the app knows of its agents. */
+  private localFindings(r: { id: string; lead?: string; taskIds: string[] }, codexOnHost = false): HealthFinding[] {
+    const cfg = this.healthConfig();
+    const nowMs = Date.now();
+    const out: HealthFinding[] = [];
+    for (const taskId of r.taskIds) {
+      const t = this.findTask(taskId);
+      if (!t || taskId === r.lead) continue;
+      if (codexOnHost ? !(t.host && t.provider === 'codex') : !!t.host) continue;
+      const items = this.store.transcript(taskId);
+      const lastOutputAt = Math.max(Date.parse(t.updatedAt) || 0, Date.parse(items.at(-1)?.createdAt ?? '') || 0);
+      // (One passed to the lead is the lead's to answer, and reaches the user by itself if it does not.)
+      const asks = this.store.data.attention.filter((a) => a.taskId === taskId && a.state === 'open' && a.kind !== 'completion' && a.kind !== 'error' && !a.delegatedTo);
+      let look: AgentLook | undefined;
+      if (t.status === 'failed' && !this.retries.has(taskId) && !planLimited(t.lastError ?? '')) look = { phase: 'failed', lastOutputAt: Date.parse(t.statusSince ?? t.updatedAt) || nowMs, ...(t.lastError ? { text: clip(t.lastError, 300) } : {}) };
+      else if (asks.length) look = { phase: 'waiting', lastOutputAt: Math.min(...asks.map((a) => Date.parse(a.createdAt) || nowMs)), text: clip(asks[0].headline, 200), requestKey: asks[0].id };
+      else if ((t.status === 'running' || t.status === 'starting') && this.live.has(taskId)) look = { phase: 'working', lastOutputAt };
+      if (!look) continue;
+      const judged = judgeAgent(look, nowMs, cfg);
+      if (judged) out.push({ at: new Date(nowMs).toISOString(), researchId: r.id, taskId, alias: t.alias, kind: judged.kind, detail: judged.detail, key: judged.key, by: 'app' });
+    }
+    return out;
+  }
+
+  /**
+   * Findings for a research: each shown on its agent's node; told to the lead (one message), unless already dealt
+   * with: on a host while the app was away (the runtime told the agent to carry on, or the lead), which goes into
+   * the lead's conversation as a note instead. Each problem once.
+   */
+  private handleFindings(r: { id: string; host?: string; dir: string; lead?: string }, findings: HealthFinding[], fromHost: boolean): void {
+    const reported = (this.store.data.healthReported ??= {});
+    const fresh = findings.filter((f) => {
+      const seen = (reported[f.taskId] ??= []);
+      if (!fromHost && seen.includes(f.key)) return false;
+      if (!seen.includes(f.key)) seen.push(f.key);
+      if (seen.length > 20) seen.splice(0, seen.length - 20);
+      return true;
+    });
+    if (!fresh.length) return;
+    for (const f of fresh) if (this.findTask(f.taskId)) this.health.set(f.taskId, { kind: f.kind, detail: f.detail, at: f.at });
+    if (!fromHost && !r.host) {
+      try {
+        mkdirSync(join(r.dir, '.research'), { recursive: true });
+        appendFileSync(join(r.dir, '.research', 'health.jsonl'), fresh.map((f) => `${JSON.stringify(f)}\n`).join(''));
+      } catch {
+        /* the folder is gone */
+      }
+    }
+    this.store.save();
+    this.changed();
+    const lead = r.lead && this.findTask(r.lead) ? r.lead : undefined;
+    if (!lead) return;
+    const zh = this.language() === 'zh';
+    const handled = fresh.filter((f) => f.action);
+    if (handled.length)
+      this.appendSystem(
+        lead,
+        (zh ? '桌面端不在时的健康检查：' : 'Health checks while the app was away: ') +
+          handled.map((f) => `${f.alias} — ${f.detail}${f.action === 'continued' ? (zh ? '（已让它接着做）' : ' (told to carry on)') : zh ? '（已告诉负责人）' : ' (lead told)'}`).join('; '),
+      );
+    // What nobody has dealt with: a passing error on a connected agent is retried by the app itself.
+    const open = fresh.filter((f) => !f.action && !(f.kind === 'failed' && fromHost && transientKind(f.detail)));
+    if (open.length) void this.send(lead, leadReport(open, zh ? 'zh' : 'en', false), 'text', { keepAsks: true }).catch(() => {});
   }
 
   transcript(taskId: string): TranscriptItem[] {
@@ -1561,7 +1993,9 @@ export class Workspace {
   /** A new agent's id and alias, taken when its caller first needs them (create names a worktree after the id). */
   private newTaskIds(): { taskId: string; alias: string } {
     const d = this.store.data;
-    const alias = aliasFor(d.aliasCounter++, d.settings.language);
+    const used = new Set(d.tasks.map((t) => t.alias));
+    let alias = aliasFor(d.aliasCounter++, d.settings.language);
+    for (let i = 0; used.has(alias) && i < 1000; i++) alias = aliasFor(d.aliasCounter++, d.settings.language);
     return { taskId: `t-${randomUUID().slice(0, 8)}`, alias };
   }
 
@@ -2193,6 +2627,9 @@ export class Workspace {
       await Promise.all(this.researchFiles.ids(task.projectId).map((id) => withTimeout(this.researchFiles.ready(id), RESEARCH_FETCH_MS).catch(() => {})));
     }
     const inResearch = !isMain && this.researchSummaries().some((r) => r.projectId === task.projectId);
+    // On a host: the research tools are an MCP server there, through the research runtime (on that machine, with
+    // the app or without it). Without the runtime there (it could not start), they are served from here as before.
+    const researchMcp = inResearch && task.host ? await this.hostResearch(task.host).then((r) => ({ command: 'python3', args: [r.bridge], env: { AMW_TASK_ID: task.taskId } }), (error) => (this.log('research tools served from the app', task.host, error), undefined)) : undefined;
     // A research's lead and aspect agents hand work out through the research (research_try: agents the page shows
     // and the user can talk to), so they go without the CLI's own hidden sub-agents.
     // (Known from how it was started, or, for a conversation attached later, from its place in the tree.)
@@ -2206,6 +2643,7 @@ export class Workspace {
     const session = adapter.createSession(
       {
         cwd: task.cwd,
+        taskId: task.taskId,
         host: task.host,
         title: task.title,
         resumeNativeSessionId: resumeId,
@@ -2217,6 +2655,7 @@ export class Workspace {
         tools: isMain ? [...workspaceTools(this), ...researchTools(this, { kind: 'main' })] : undefined,
         // In a project with a research, any agent may read the tree; what it may change is decided per call (its place in it).
         extraTools: inResearch ? researchTools(this, { kind: 'agent', taskId: task.taskId }) : undefined,
+        ...(researchMcp ? { researchMcp } : {}),
         ...(manages ? { disallowedTools: ['Agent', 'Task'] } : {}),
         // A research's lead plans and hands work out; it edits files only when the user asked it to (research_hands_on).
         ...(place?.role === 'lead' && !task.handsOn ? { noEdits: true } : {}),
@@ -3428,6 +3867,8 @@ export class Workspace {
       case 'turnStarted':
         // (Working stays archived if archived: it comes back when it needs the user, or is messaged.)
         task.suggestion = undefined;
+        // Working again: whatever the health checks found is past.
+        if (this.health.delete(taskId)) this.changedThrottled();
         live.turnActive = true;
         if (!this.hasOpenNative(taskId)) task.status = 'running';
         break;

@@ -1,6 +1,7 @@
 import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { AgentProvider, Task, TranscriptItem, WorkspaceSnapshot } from '../../shared/types';
+import type { HealthKind } from '../../shared/research-health';
 import type { MenuItem } from './ContextMenu';
 import { ErrorBoundary } from './ErrorBoundary';
 import {
@@ -637,6 +638,9 @@ const clipW = (s: string, units: number) => {
   }
   return s;
 };
+/** Short names of what the health checks find (shared/research-health.ts). */
+const HEALTH_LABEL: Record<HealthKind, string> = { exited: 'CLI ended', gone: 'process gone', stalled: 'quiet a long time', waiting: 'waiting too long', failed: 'stopped on an error', blocked: 'waiting for the app' };
+
 const sinceText = (iso?: string) => {
   const m = iso ? Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60_000)) : 0;
   return m < 1 ? '' : m < 60 ? t('{n} min', { n: m }) : t('{n} h', { n: (m / 60).toFixed(1) });
@@ -648,6 +652,8 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
   /** What an agent is up to, as far as the user cares: waiting on them, or running (for how long); else nothing. */
   const doing = (task?: Task): string => {
     if (!task) return '';
+    const h = snapshot.researchHealth?.[task.taskId];
+    if (h) return `${task.alias} · ${t(HEALTH_LABEL[h.kind])}`;
     if (waiting(task.taskId)) return `${task.alias} · ${t('waiting on you')}`;
     if (task.status === 'running' || task.status === 'starting') return [task.alias, t('running'), sinceText(task.statusSince)].filter(Boolean).join(' · ');
     return '';
@@ -677,6 +683,17 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
         </svg>
       </g>
     ) : null;
+  /** A problem the health checks found with its agent (it failed, stalled, waits too long…): a red mark at its bottom left. */
+  const ailing = (taskId?: string) => {
+    const h = taskId ? snapshot.researchHealth?.[taskId] : undefined;
+    return h ? (
+      <g transform={`translate(3,${H - 3})`} className="rg-health" data-testid="research-health" data-kind={h.kind}>
+        <title>{`${t(HEALTH_LABEL[h.kind])}: ${h.detail}`}</title>
+        <circle r={7} />
+        <text y={4}>!</text>
+      </g>
+    ) : null;
+  };
   const badge = (n: number) =>
     n ? (
       <g transform={`translate(${W - 6},-6)`} className="rg-badge">
@@ -763,6 +780,7 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
         )}
         {badge(waiting(n.taskId))}
         {apart(n)}
+        {ailing(n.taskId)}
         {freshDot}
       </g>
     );

@@ -8,13 +8,14 @@ import { createInterface } from 'node:readline';
 import type { CodexRemoteControl, ForkPoint, ModelOption, AttentionQuestion, NativeSessionInfo, PermissionMode, ProviderCapabilities, TransientKind } from '../../shared/types';
 import { transientKind } from '../retry';
 import { childEnv, findExecutable, needsShell, run } from '../util/exec';
-import { shq, sshError, sshRun, sshRunner } from '../util/ssh';
-import { detachedSpawn, leaveRun, type RunHandle } from '../util/detached';
+import { sshError, sshRun, sshSpawn } from '../util/ssh';
+import { leaveRun, type RunHandle, runOf } from '../util/detached';
 import { z } from 'zod';
 import { privateFolders } from '../private-folders';
 import { codexFileDiffs, codexItem, codexPlan } from './codex-content';
 import { CodexSubtasks } from './subtasks';
 import { findSessionFile, removePaths } from './session-file';
+import { wsPipe } from '../util/ws-pipe';
 import type { ApprovalResponse, Delivery, ForkSessionOpts, ImageInput, ProviderAdapter, ProviderEvent, ProviderSession, StartArgs } from './types';
 import { cleanUserText } from './user-text';
 
@@ -41,6 +42,8 @@ class AppServer {
   onExit: (reason: string) => void = () => {};
   /** Lets go of a CLI running on a host without stopping it (detached runs only). */
   leave: () => RunHandle | undefined;
+  /** Its run on a host (detached), while connected. */
+  run: () => RunHandle | undefined;
 
   private stderrTail = '';
 
@@ -53,6 +56,7 @@ class AppServer {
       if (run) this.closed = true;
       return run;
     };
+    this.run = () => (this.closed ? undefined : runOf(proc));
     const lines = createInterface({ input: proc.stdout });
     lines.on('line', (line) => {
       if (!line.trim()) return;
@@ -76,8 +80,11 @@ class AppServer {
   }
 
   static spawn(cwd: string, host?: string): AppServer {
-    // Detached from the connection: the app-server (and the turn it runs) outlives the laptop sleeping.
-    if (host) return new AppServer(detachedSpawn(sshRunner(host), `cd ${cwd === '~' ? '' : shq(cwd)} 2>/dev/null; exec codex app-server`, { onLink: (s) => console.warn(`[ssh] ${host}: connection ${s}`) }), host);
+    // On a host: Codex's own app-server daemon there (started if it is not running), reached through
+    // `codex app-server proxy`. Its threads go on whatever happens to the connection (the laptop sleeping, the app
+    // closed); connecting again and resuming a thread brings its live events back, and asks again what waits on an
+    // answer. (`cwd` is each thread's own, given when it starts.)
+    if (host) return new AppServer(wsPipe(sshSpawn(host, 'codex app-server daemon start >/dev/null 2>&1; exec codex app-server proxy')), host);
     const exe = findExecutable('codex');
     if (!exe) throw new Error('Codex CLI not found on PATH.');
     const proc = spawn(needsShell(exe) ? `"${exe}"` : exe, ['app-server'], { cwd, env: childEnv(), stdio: 'pipe', detached: process.platform !== 'win32', shell: needsShell(exe) });
@@ -276,7 +283,7 @@ function isSubAgentThread(thread: Rec): boolean {
 }
 
 /** auto: Codex's auto_review approves or denies escalations; otherwise they come to the user. */
-function codexPolicy(mode: PermissionMode): { approvalPolicy: string; approvalsReviewer: string } {
+export function codexPolicy(mode: PermissionMode): { approvalPolicy: string; approvalsReviewer: string } {
   if (mode === 'ask') return { approvalPolicy: 'untrusted', approvalsReviewer: 'user' };
   return { approvalPolicy: 'on-request', approvalsReviewer: mode === 'auto' ? 'auto_review' : 'user' };
 }
@@ -344,7 +351,7 @@ const MAIN_AGENT_CONFIG = {
  * permissions profile on top of `:workspace` that also keeps the private folders unreadable
  * (an explicit `sandbox` would override the profile).
  */
-function workspaceSandbox(cwd: string, host?: string, extra: string[] = []): Record<string, unknown> {
+export function workspaceSandbox(cwd: string, host?: string, extra: string[] = []): Record<string, unknown> {
   const deny = host ? [] : privateFolders(cwd);
   // Folders it also works in (a research's scratch space) are writable too.
   const roots = extra.length ? { sandbox_workspace_write: { writable_roots: extra } } : {};
@@ -656,8 +663,14 @@ class CodexSession implements ProviderSession {
         : {
             ...codexPolicy(this.args.permissionMode ?? 'auto'),
             ...(this.args.noEdits ? { sandbox: 'read-only' } : workspaceSandbox(this.args.cwd, this.args.host, this.args.additionalDirectories)),
-            // A worker in a project with a research: those tools too (answered via item/tool/call).
-            ...(this.args.extraTools?.length ? { dynamicTools: this.args.extraTools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })) } : {}),
+            // A worker in a project with a research: those tools too (answered via item/tool/call); on a host, an MCP
+            // server there (the research runtime's bridge), as Codex runs any.
+            ...(this.args.researchMcp
+              ? // Its tools are the app's own: run without asking (Codex otherwise asks before each MCP tool call).
+                { config: { mcp_servers: { research: { command: this.args.researchMcp.command, args: this.args.researchMcp.args, env: this.args.researchMcp.env, default_tools_approval_mode: 'approve' } } } }
+              : this.args.extraTools?.length
+                ? { dynamicTools: this.args.extraTools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })) }
+                : {}),
           };
       const instructions = this.args.developerInstructions
         ? { developerInstructions: this.args.developerInstructions }
@@ -682,6 +695,14 @@ class CodexSession implements ProviderSession {
         for (const item of Array.isArray(rec(turn).items) ? (rec(turn).items as unknown[]) : [])
           for (const e of itemEvents(item, true, true, this.args.cwd)) this.emit(e);
       this.emit({ type: 'sessionStarted', nativeSessionId: this.threadId, resumed });
+      // A thread still at work (on a host's daemon, while nobody was connected): its turn goes on here.
+      const last = (Array.isArray(thread.turns) ? thread.turns : []).map(rec).at(-1);
+      if (resumed && last && str(last.status) === 'inProgress') {
+        this.working = true;
+        this.turned = true;
+        this.turnId = str(last.id) || undefined;
+        this.emit({ type: 'turnStarted' });
+      }
     } catch (error) {
       server.kill();
       if (this.server === server) this.server = undefined;
@@ -941,6 +962,10 @@ class CodexSession implements ProviderSession {
     this.emit({ type: 'remoteControl', state: this.remote ? { ...this.remote.state } : undefined });
   }
 
+  run(): RunHandle | undefined {
+    return this.server?.run();
+  }
+
   leave(): RunHandle | undefined {
     const run = this.server?.leave();
     if (run) this.stopRemotePoll();
@@ -1024,6 +1049,8 @@ class CodexSession implements ProviderSession {
       return;
     }
     if (method === 'mcpServer/elicitation/request') {
+      // The research tools (their MCP server on the agent's machine) are the app's own: allowed without asking.
+      if (str(p.serverName) === 'research') return void this.server?.reply(rpcId, { action: 'accept', content: {}, _meta: null });
       const approval = elicitationApproval(p);
       if (approval) {
         // A yes/no question from an MCP server: most often whether a tool may run (Codex's browser and

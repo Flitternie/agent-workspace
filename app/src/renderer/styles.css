@@ -7895,6 +7895,15 @@ button.subtask-row:hover {
   font-weight: 700;
   text-anchor: middle;
 }
+.rg-health circle {
+  fill: var(--risk);
+}
+.rg-health text {
+  fill: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  text-anchor: middle;
+}
 .rg-edge {
   fill: none;
   stroke: var(--border-strong);

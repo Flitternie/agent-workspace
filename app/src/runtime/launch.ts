@@ -1,0 +1,140 @@
+// Starting an agent's CLI on this machine from the research runtime (while the app is away): as a detached run
+// laid out like the app's (util/detached.ts), so the app can take it over when it is back, and handed its first
+// turn in its own protocol. The runtime then follows it like any other run and answers its research tool calls.
+//
+//   claude  stream-json, with the research tools as an MCP server (--mcp-config: the Python bridge to the runtime)
+//   acp     ACP JSON-RPC (OpenCode, Antigravity), with the research tools likewise (mcpServers)
+// (A Codex agent starts as a thread in Codex's own daemon instead: codex-daemon.ts.)
+import { spawn } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { ACP_AGENTS } from '../shared/acp-agents';
+import type { AgentProvider, PermissionMode } from '../shared/types';
+import type { WorkspaceTool } from '../main/main-agent';
+import { PY_BRIDGE, PY_BRIDGE_FILE } from '../main/providers/acp-mcp';
+import { detachedSpawn, leaveRun, type RemoteRunner } from '../main/util/detached';
+import { shq } from '../main/util/ssh';
+import type { RunProtocol } from '../main/away-run';
+import { protocolOf } from '../main/away-run';
+import type { RunFollower } from './follow';
+import { turnLine, writeToRun } from './look';
+
+/** Commands run on this machine itself (the runtime is on the host). */
+export const localRunner: RemoteRunner = {
+  spawn: (command) => spawn('sh', ['-c', command], { stdio: 'pipe' }),
+  run: (command) =>
+    new Promise((resolve) => {
+      const p = spawn('sh', ['-c', command], { stdio: 'pipe' });
+      let stdout = '';
+      let stderr = '';
+      p.stdout.on('data', (d) => (stdout += d));
+      p.stderr.on('data', (d) => (stderr += d));
+      p.on('close', (code) => resolve({ code: code ?? 255, stdout, stderr }));
+    }),
+};
+
+const CLAUDE_MODE: Record<PermissionMode, string> = { auto: 'auto', edits: 'acceptEdits', ask: 'default' };
+
+export interface LaunchSpec {
+  provider: AgentProvider;
+  taskId: string;
+  cwd: string;
+  /** Its role and the research's rules (what the app gives as its instructions). */
+  instructions: string;
+  /** Its first message (its brief). */
+  message: string;
+  /** A session to continue instead of a new one. */
+  resume?: string;
+  model?: string;
+  permissionMode?: PermissionMode;
+  tools: WorkspaceTool[];
+  /** A command line used in place of the CLI's own (tests). */
+  command?: string;
+}
+
+export interface Launched {
+  runId: string;
+  protocol: RunProtocol;
+}
+
+/** The Python MCP bridge for an ACP CLI here: put in ~/.agent-workspace/bin (content-addressed). */
+function bridgePath(): string {
+  const dir = join(process.env.HOME || homedir(), '.agent-workspace', 'bin');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, PY_BRIDGE_FILE);
+  writeFileSync(file, PY_BRIDGE, { mode: 0o700 });
+  return file;
+}
+
+/** The CLI's command line for a run. */
+function commandFor(spec: LaunchSpec): string {
+  if (spec.command) return `cd ${shq(spec.cwd)} || exit 3; exec ${spec.command}`;
+  const cd = `cd ${shq(spec.cwd)} || exit 3; `;
+  if (spec.provider === 'claude') {
+    const mcp = { mcpServers: { research: { type: 'stdio', command: 'python3', args: [bridgePath()], env: { AMW_TASK_ID: spec.taskId } } } };
+    const args = ['--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json', '--permission-prompt-tool', 'stdio', '--permission-mode', CLAUDE_MODE[spec.permissionMode ?? 'auto'], '--mcp-config', JSON.stringify(mcp), '--allowedTools', spec.tools.map((t) => `mcp__research__${t.name}`).join(','), ...(spec.model ? ['--model', spec.model] : []), ...(spec.resume ? ['--resume', spec.resume] : [])];
+    return `${cd}exec claude ${args.map(shq).join(' ')}`;
+  }
+  const acp = ACP_AGENTS.find((a) => a.id === spec.provider);
+  if (!acp) throw new Error(`${spec.provider} cannot be started from the research runtime.`);
+  return `${cd}exec ${[acp.command, ...acp.args].map(shq).join(' ')}`;
+}
+
+/** Waits for a JSON-RPC response (by id) from the run. */
+async function response(follow: RunFollower, id: string, ms = 120_000): Promise<Record<string, unknown>> {
+  const end = Date.now() + ms;
+  for (;;) {
+    follow.poll();
+    const r = follow.responses.get(id);
+    if (r) {
+      if (r.error) throw new Error(`${JSON.stringify(r.error).slice(0, 300)}`);
+      return (r.result as Record<string, unknown>) ?? {};
+    }
+    if (Date.now() > end) throw new Error(`No answer to request ${id} from the CLI.`);
+    await new Promise((res) => setTimeout(res, 250));
+  }
+}
+
+/**
+ * Starts the run and hands it its first turn. `follow` is called with the run's folder (the caller keeps the
+ * follower) and resolves to it. Resolves to the run, and the session (thread) id once the CLI has given it.
+ */
+export async function launch(spec: LaunchSpec, runsDir: string, follow: (runId: string, protocol: RunProtocol) => RunFollower): Promise<Launched & { sessionId: string }> {
+  const protocol = protocolOf(spec.provider);
+  if (!protocol) throw new Error(`${spec.provider} cannot be started from the research runtime.`);
+  const proc = detachedSpawn(localRunner, commandFor(spec));
+  await new Promise((r) => setTimeout(r, 300));
+  const run = leaveRun(proc);
+  if (!run) throw new Error('The CLI could not be started.');
+  const f = follow(run.runId, protocol);
+  const dir = join(runsDir, run.runId);
+  const write = (m: unknown) => writeToRun(dir, typeof m === 'string' ? m : JSON.stringify(m));
+
+  if (protocol === 'claude') {
+    // As the SDK does: its role with the initialize (the research tools are its MCP server, in its command line).
+    write({ type: 'control_request', request_id: 'amw-init', request: { subtype: 'initialize', appendSystemPrompt: spec.instructions } });
+    await response(f, 'amw-init', 60_000).catch(() => undefined);
+    write(turnLine('claude', spec.resume ?? '', spec.message, 0));
+    // Its session id comes with its first output (system init).
+    const end = Date.now() + 60_000;
+    while (!f.sessionId && Date.now() < end) {
+      await new Promise((r) => setTimeout(r, 250));
+      f.poll();
+    }
+    return { runId: run.runId, protocol, sessionId: f.sessionId || spec.resume || '' };
+  }
+
+  if (protocol === 'codex') throw new Error('A Codex agent starts as a thread in its daemon.');
+
+  // ACP: the research tools through the bridge (to our tool server, by the agent's id); its role with the brief.
+  write({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } });
+  await response(f, '1');
+  const mcpServers = [{ name: 'research', command: 'python3', args: [bridgePath()], env: [{ name: 'AMW_TASK_ID', value: spec.taskId }] }];
+  write({ jsonrpc: '2.0', id: 2, method: spec.resume ? 'session/load' : 'session/new', params: spec.resume ? { sessionId: spec.resume, cwd: spec.cwd, mcpServers } : { cwd: spec.cwd, mcpServers } });
+  const got = await response(f, '2', 180_000);
+  const sessionId = spec.resume ?? String(got.sessionId ?? '');
+  if (!sessionId) throw new Error('The CLI did not start a session.');
+  write({ jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { sessionId, prompt: [{ type: 'text', text: `${spec.instructions}\n\n${spec.message}` }] } });
+  return { runId: run.runId, protocol, sessionId };
+}

@@ -39,11 +39,22 @@ export interface AwayRequest {
   answer: (optionId: string) => string;
 }
 
+/**
+ * A call to the research tools that the app serves, as it appears in a run: what the research runtime on the
+ * host needs to answer it there while the app is away.
+ */
+export type ToolCallInRun =
+  /** A CLI asking to run one of the research tools (the call itself goes to their MCP server): allowed. */
+  { via: 'permit'; answer: () => string };
+
 export type AwayEvent =
   | { kind: 'done'; ok: boolean; text?: string }
   | { kind: 'request'; request: AwayRequest }
-  /** It waits on something only the app could answer (a tool the app served): the turn cannot go on away. */
-  | { kind: 'blocked'; what: string }
+  /**
+   * It waits on something only the app could answer (a tool the app served): the turn cannot go on away, unless
+   * the research runtime there answers it (`call`; `key` names it in the run's `answered` file).
+   */
+  | { kind: 'blocked'; what: string; key?: string; call?: ToolCallInRun }
   | { kind: 'activity'; text: string };
 
 type Rec = Record<string, unknown>;
@@ -95,7 +106,7 @@ function claudeLine(m: Rec): AwayEvent | undefined {
         },
       };
     }
-    return { kind: 'blocked', what: str(r.subtype) === 'mcp_message' ? `a call to the tools the app provides (${str(r.server_name) || 'MCP'})` : `a ${str(r.subtype) || 'request'} for the app` };
+    return { kind: 'blocked', what: str(r.subtype) === 'mcp_message' ? `a call to the tools the app provides (${str(r.server_name) || 'MCP'})` : `a ${str(r.subtype) || 'request'} for the app`, key: `claude:${id}` };
   }
   if (type === 'assistant') {
     for (const b of arr(rec(m.message).content).map(rec)) {
@@ -130,6 +141,9 @@ function codexLine(m: Rec): AwayEvent | undefined {
         },
       };
     }
+    // A call to the research tools (their MCP server): the research runtime allows them, as the app does.
+    if (method === 'mcpServer/elicitation/request' && str(p.serverName) === 'research')
+      return { kind: 'blocked', what: 'a call to the research tools', key: `codex:${String(id)}`, call: { via: 'permit', answer: () => reply({ action: 'accept', content: {}, _meta: null }) } };
     if (method === 'mcpServer/elicitation/request') {
       const approval = elicitationApproval(p);
       if (approval)
@@ -142,7 +156,7 @@ function codexLine(m: Rec): AwayEvent | undefined {
           },
         };
     }
-    return { kind: 'blocked', what: `a ${method} request` };
+    return { kind: 'blocked', what: `a ${method} request`, key: `codex:${String(id)}` };
   }
   if (method === 'item/started') {
     const item = rec(p.item);
@@ -168,11 +182,19 @@ function acpLine(m: Rec): AwayEvent | undefined {
     // A call to the research tools the app served (as the CLI names them: research_record, mcp_research_research_record):
     // it needs the app, which allows its own tools without asking.
     const named = [str(rec(p.toolCall).title), str(rec(p.toolCall).name)].map((n) => n.trim());
-    if (named.some((n) => /^(run\s+)?(mcp_+research_+)?research_[a-z_]+$/i.test(n))) return { kind: 'blocked', what: 'a call to the tools the app provides (research)' };
     const options = arr(p.options)
       .map(rec)
       .map((o) => ({ id: str(o.optionId), label: str(o.name) || str(o.optionId), kind: (str(o.kind).startsWith('reject') ? 'reject_once' : str(o.kind) === 'allow_always' ? 'allow_always' : 'allow_once') as AwayOption['kind'] }))
       .filter((o) => o.id);
+    if (named.some((n) => /^(run\s+)?(mcp_+research_+)?research_[a-z_]+$/i.test(n))) {
+      const allow = options.find((o) => o.kind === 'allow_once') ?? options.find((o) => o.kind === 'allow_always');
+      return {
+        kind: 'blocked',
+        what: 'a call to the tools the app provides (research)',
+        key: `acp:${String(id)}`,
+        ...(allow ? { call: { via: 'permit' as const, answer: () => JSON.stringify({ jsonrpc: '2.0', id, result: { outcome: { outcome: 'selected', optionId: allow.id } } }) } } : {}),
+      };
+    }
     const tool = rec(p.toolCall);
     return {
       kind: 'request',
@@ -185,7 +207,7 @@ function acpLine(m: Rec): AwayEvent | undefined {
       },
     };
   }
-  if (hasId && method) return { kind: 'blocked', what: `a ${method} request` };
+  if (hasId && method) return { kind: 'blocked', what: `a ${method} request`, key: `acp:${String(m.id)}` };
   if (method === 'session/update') {
     const u = rec(rec(m.params).update);
     const kind = str(u.sessionUpdate);
