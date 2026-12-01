@@ -26,7 +26,7 @@ afterAll(async () => {
   const agy = list.filter((l) => l.task.provider === 'antigravity').map((l) => l.sessionId);
   await runner.run(
     [
-      ...list.map((l) => `d="$HOME/.cache/agent-workspace/run/${l.runId}"; kill $(cat "$d/pid" 2>/dev/null) $(cat "$d/keeper" 2>/dev/null) 2>/dev/null; rm -rf "$d"`),
+      ...list.filter((l) => l.runId).map((l) => `d="$HOME/.cache/agent-workspace/run/${l.runId}"; kill $(cat "$d/pid" 2>/dev/null) $(cat "$d/keeper" 2>/dev/null) 2>/dev/null; rm -rf "$d"`),
       // Its CLIs' sessions of this test.
       `rm -rf "$HOME"/.claude/projects/-tmp-${tag}-*`,
       ...claude.map((id) => `rm -rf "$HOME/.claude/file-history/${id}" "$HOME/.claude/session-env/${id}"`),
@@ -84,6 +84,13 @@ describe.skipIf(!real)('the research runtime starting real CLIs on an SSH host',
       if (Date.now() > end) throw new Error(`turns not over: ${JSON.stringify(Object.keys(ended))}`);
       for (const l of list) {
         if (ended[l.task.provider]) continue;
+        if (!l.runId) {
+          // A Codex thread in its daemon there: its conversation read back.
+          const { CodexAdapter } = await import('../../src/main/providers/codex');
+          const said = await new CodexAdapter().readHistory(l.sessionId, dir, host).catch(() => []);
+          if (said.some((e) => e.type === 'transcriptItem' && e.role === 'assistant')) ended[l.task.provider] = 'thread';
+          continue;
+        }
         const out = await sh(`cat "$HOME/.cache/agent-workspace/run/${l.runId}/out" 2>/dev/null | tail -c 20000`);
         if (/"type":"result"|turn\/completed|"stopReason"/.test(out)) ended[l.task.provider] = out.slice(-400);
       }

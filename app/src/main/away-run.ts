@@ -44,12 +44,8 @@ export interface AwayRequest {
  * host needs to answer it there while the app is away.
  */
 export type ToolCallInRun =
-  /** Claude Code: an MCP message for an SDK server (initialize, tools/list, tools/call…), answered with its MCP response. */
-  | { via: 'mcp'; server: string; message: Record<string, unknown>; answer: (mcpResponse: Record<string, unknown>) => string }
-  /** Codex: a dynamic tool call. */
-  | { via: 'tool'; name: string; args: Record<string, unknown>; answer: (text: string, ok: boolean) => string }
-  /** An ACP CLI asking to run one of them (the call itself goes to the MCP bridge): allowed. */
-  | { via: 'permit'; answer: () => string };
+  /** A CLI asking to run one of the research tools (the call itself goes to their MCP server): allowed. */
+  { via: 'permit'; answer: () => string };
 
 export type AwayEvent =
   | { kind: 'done'; ok: boolean; text?: string }
@@ -110,14 +106,7 @@ function claudeLine(m: Rec): AwayEvent | undefined {
         },
       };
     }
-    if (str(r.subtype) === 'mcp_message')
-      return {
-        kind: 'blocked',
-        what: `a call to the tools the app provides (${str(r.server_name) || 'MCP'})`,
-        key: `claude:${id}`,
-        call: { via: 'mcp', server: str(r.server_name), message: rec(r.message), answer: (mcpResponse) => JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: id, response: { mcp_response: mcpResponse } } }) },
-      };
-    return { kind: 'blocked', what: `a ${str(r.subtype) || 'request'} for the app`, key: `claude:${id}` };
+    return { kind: 'blocked', what: str(r.subtype) === 'mcp_message' ? `a call to the tools the app provides (${str(r.server_name) || 'MCP'})` : `a ${str(r.subtype) || 'request'} for the app`, key: `claude:${id}` };
   }
   if (type === 'assistant') {
     for (const b of arr(rec(m.message).content).map(rec)) {
@@ -167,13 +156,6 @@ function codexLine(m: Rec): AwayEvent | undefined {
           },
         };
     }
-    if (method === 'item/tool/call')
-      return {
-        kind: 'blocked',
-        what: `a call to the tools the app provides (${str(p.tool) || 'a tool'})`,
-        key: `codex:${String(id)}`,
-        call: { via: 'tool', name: str(p.tool), args: rec(p.arguments), answer: (text, ok) => reply({ contentItems: [{ type: 'inputText', text }], success: ok }) },
-      };
     return { kind: 'blocked', what: `a ${method} request`, key: `codex:${String(id)}` };
   }
   if (method === 'item/started') {

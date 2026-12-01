@@ -73,33 +73,23 @@ describe.runIf(process.platform !== 'win32')('the research tools on the research
     writeFileSync(join(paths().base, 'watch.json'), JSON.stringify(watch));
   };
 
-  it('answers a research tool call made in a Claude Code run (an SDK MCP server), with the research’s own files', async () => {
-    const ada = await leftRun(echoCli([asked({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'research_notes', arguments: { markdown: 'Batch size stays at 64.' } } })]));
+  it('allows an ACP CLI to run a research tool (their MCP server), as the app does', async () => {
+    const perm = JSON.stringify({ jsonrpc: '2.0', id: 12, method: 'session/request_permission', params: { toolCall: { title: 'mcp_research_research_overview' }, options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }] } });
+    const ada = await leftRun(echoCli([perm]));
     setWatch([
       { taskId: 't-lead', alias: 'Lead', protocol: 'claude', sessionId: 's-lead', lead: true, task: task('t-lead', 'Lead') },
-      { taskId: 't-ada', alias: 'Ada', protocol: 'claude', runId: ada, sessionId: 's-ada', task: task('t-ada', 'Ada') },
+      { taskId: 't-ada', alias: 'Ada', protocol: 'acp', runId: ada, sessionId: 's-ada', task: task('t-ada', 'Ada', 'antigravity') },
     ]);
     host = new HostResearch(paths(), () => watch);
     host.tick();
-    await until(() => out(ada).includes('control_response'), 'the answer reached the run');
+    await until(() => out(ada).includes('outcome'), 'the answer reached the run');
     const answer = JSON.parse(JSON.parse(out(ada).trim().split('\n').at(-1)!).message.content[0].text);
-    expect(answer).toMatchObject({ type: 'control_response', response: { request_id: 'm1', response: { mcp_response: { jsonrpc: '2.0', id: 7, result: { isError: false } } } } });
-    expect(readFileSync(join(dir, '.research', 'notes', 'n-data.md'), 'utf8')).toContain('Batch size stays at 64.');
-    // Answered once, and noted for the app.
+    expect(answer).toMatchObject({ id: 12, result: { outcome: { outcome: 'selected', optionId: 'yes' } } });
+    // Allowed once, noted for the app; not passed to the lead as a request.
     host.tick();
     await new Promise((r) => setTimeout(r, 300));
-    expect(out(ada).split('control_response').length - 1).toBe(1);
-    expect(readFileSync(join(home, '.cache', 'agent-workspace', 'run', ada, 'answered'), 'utf8').trim()).toBe('claude:m1');
-  });
-
-  it('answers a Codex dynamic tool call', async () => {
-    const bo = await leftRun(echoCli([JSON.stringify({ id: 41, method: 'item/tool/call', params: { tool: 'research_overview', arguments: {} } })]));
-    setWatch([{ taskId: 't-bo', alias: 'Bo', protocol: 'codex', runId: bo, sessionId: 'th-bo', task: task('t-bo', 'Bo', 'codex') }]);
-    host.tick();
-    await until(() => out(bo).includes('contentItems'), 'the answer reached the run');
-    const answer = JSON.parse(JSON.parse(out(bo).trim().split('\n').at(-1)!).message.content[0].text);
-    expect(answer).toMatchObject({ id: 41, result: { success: true } });
-    expect(answer.result.contentItems[0].text).toContain('Tuning');
+    expect(out(ada).split('outcome').length - 1).toBe(2);
+    expect(readFileSync(join(home, '.cache', 'agent-workspace', 'run', ada, 'answered'), 'utf8').trim()).toBe('acp:12');
   });
 
   it('passes a permission request to the lead, whose decision is answered in the run', async () => {

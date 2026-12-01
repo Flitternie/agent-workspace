@@ -113,7 +113,14 @@ export function check(paths: Paths, now = Date.now(), host?: HostResearch): Heal
   const all: HealthFinding[] = [];
   for (const r of watch.researches) {
     const looks = new Map<string, RunLook>();
-    for (const a of r.agents) if (a.runId && /^[0-9a-f-]{36}$/.test(a.runId)) looks.set(a.taskId, lookAtRun(join(paths.runs, a.runId), a.protocol, now));
+    for (const a of r.agents) {
+      if (a.runId && /^[0-9a-f-]{36}$/.test(a.runId)) looks.set(a.taskId, lookAtRun(join(paths.runs, a.runId), a.protocol, now));
+      else if (host && a.protocol === 'codex') {
+        // A Codex agent: its thread in Codex's daemon, as the runtime follows it (while the app is away).
+        const d = host.daemonLook(a.taskId);
+        if (d) looks.set(a.taskId, { ...d, running: true, appNear: !!host.link?.linked });
+      }
+    }
     const found: HealthFinding[] = [];
     for (const a of r.agents) {
       const look = looks.get(a.taskId);

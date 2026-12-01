@@ -2,19 +2,16 @@
 // laid out like the app's (util/detached.ts), so the app can take it over when it is back, and handed its first
 // turn in its own protocol. The runtime then follows it like any other run and answers its research tool calls.
 //
-//   claude  stream-json, with the research tools as an SDK MCP server (answered by the runtime in the run itself)
-//   codex   app-server JSON-RPC, with the research tools as dynamic tools (likewise)
-//   acp     ACP JSON-RPC (OpenCode, Antigravity), with the research tools through the Python MCP bridge, which
-//           reaches the runtime's tool server
+//   claude  stream-json, with the research tools as an MCP server (--mcp-config: the Python bridge to the runtime)
+//   acp     ACP JSON-RPC (OpenCode, Antigravity), with the research tools likewise (mcpServers)
+// (A Codex agent starts as a thread in Codex's own daemon instead: codex-daemon.ts.)
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { z } from 'zod';
 import { ACP_AGENTS } from '../shared/acp-agents';
 import type { AgentProvider, PermissionMode } from '../shared/types';
 import type { WorkspaceTool } from '../main/main-agent';
-import { codexPolicy, workspaceSandbox } from '../main/providers/codex';
 import { PY_BRIDGE, PY_BRIDGE_FILE } from '../main/providers/acp-mcp';
 import { detachedSpawn, leaveRun, type RemoteRunner } from '../main/util/detached';
 import { shq } from '../main/util/ssh';
@@ -38,7 +35,6 @@ export const localRunner: RemoteRunner = {
 };
 
 const CLAUDE_MODE: Record<PermissionMode, string> = { auto: 'auto', edits: 'acceptEdits', ask: 'default' };
-const CLIENT_INFO = { name: 'agent_workspace', title: 'Agent Workspace', version: '0.1.0' };
 
 export interface LaunchSpec {
   provider: AgentProvider;
@@ -76,10 +72,10 @@ function commandFor(spec: LaunchSpec): string {
   if (spec.command) return `cd ${shq(spec.cwd)} || exit 3; exec ${spec.command}`;
   const cd = `cd ${shq(spec.cwd)} || exit 3; `;
   if (spec.provider === 'claude') {
-    const args = ['--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json', '--permission-prompt-tool', 'stdio', '--permission-mode', CLAUDE_MODE[spec.permissionMode ?? 'auto'], ...(spec.model ? ['--model', spec.model] : []), ...(spec.resume ? ['--resume', spec.resume] : [])];
+    const mcp = { mcpServers: { research: { type: 'stdio', command: 'python3', args: [bridgePath()], env: { AMW_TASK_ID: spec.taskId } } } };
+    const args = ['--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json', '--permission-prompt-tool', 'stdio', '--permission-mode', CLAUDE_MODE[spec.permissionMode ?? 'auto'], '--mcp-config', JSON.stringify(mcp), '--allowedTools', spec.tools.map((t) => `mcp__research__${t.name}`).join(','), ...(spec.model ? ['--model', spec.model] : []), ...(spec.resume ? ['--resume', spec.resume] : [])];
     return `${cd}exec claude ${args.map(shq).join(' ')}`;
   }
-  if (spec.provider === 'codex') return `${cd}exec codex app-server`;
   const acp = ACP_AGENTS.find((a) => a.id === spec.provider);
   if (!acp) throw new Error(`${spec.provider} cannot be started from the research runtime.`);
   return `${cd}exec ${[acp.command, ...acp.args].map(shq).join(' ')}`;
@@ -114,11 +110,10 @@ export async function launch(spec: LaunchSpec, runsDir: string, follow: (runId: 
   const f = follow(run.runId, protocol);
   const dir = join(runsDir, run.runId);
   const write = (m: unknown) => writeToRun(dir, typeof m === 'string' ? m : JSON.stringify(m));
-  const toolList = spec.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) }));
 
   if (protocol === 'claude') {
-    // As the SDK does: the research tools as an SDK MCP server (their calls come to us in the run), and the role.
-    write({ type: 'control_request', request_id: 'amw-init', request: { subtype: 'initialize', sdkMcpServers: ['research'], appendSystemPrompt: spec.instructions } });
+    // As the SDK does: its role with the initialize (the research tools are its MCP server, in its command line).
+    write({ type: 'control_request', request_id: 'amw-init', request: { subtype: 'initialize', appendSystemPrompt: spec.instructions } });
     await response(f, 'amw-init', 60_000).catch(() => undefined);
     write(turnLine('claude', spec.resume ?? '', spec.message, 0));
     // Its session id comes with its first output (system init).
@@ -130,17 +125,7 @@ export async function launch(spec: LaunchSpec, runsDir: string, follow: (runId: 
     return { runId: run.runId, protocol, sessionId: f.sessionId || spec.resume || '' };
   }
 
-  if (protocol === 'codex') {
-    write({ id: 1, method: 'initialize', params: { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true } } });
-    await response(f, '1');
-    write({ method: 'initialized' });
-    const fresh = { cwd: spec.cwd, ...codexPolicy(spec.permissionMode ?? 'auto'), ...workspaceSandbox(spec.cwd, 'host'), dynamicTools: toolList, developerInstructions: spec.instructions, ...(spec.model ? { model: spec.model } : {}) };
-    write({ id: 2, method: spec.resume ? 'thread/resume' : 'thread/start', params: spec.resume ? { threadId: spec.resume, ...fresh } : fresh });
-    const thread = String(((await response(f, '2')).thread as Record<string, unknown> | undefined)?.id ?? '');
-    if (!thread) throw new Error('Codex did not start a thread.');
-    write({ id: 3, method: 'turn/start', params: { threadId: thread, input: [{ type: 'text', text: spec.message, text_elements: [] }] } });
-    return { runId: run.runId, protocol, sessionId: thread };
-  }
+  if (protocol === 'codex') throw new Error('A Codex agent starts as a thread in its daemon.');
 
   // ACP: the research tools through the bridge (to our tool server, by the agent's id); its role with the brief.
   write({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } });

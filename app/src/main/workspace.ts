@@ -1764,9 +1764,15 @@ export class Workspace {
         task.researchAgent = true;
         say(l.researchId, zh ? `开了 ${task.alias}（${task.name}）` : `started ${task.alias} (${task.name})`);
       }
-      task.awayRun = { host, runId: l.runId, offset: 0, protocol, since: l.createdAt };
+      taken.push(l.runId || l.sessionId);
       task.status = 'running';
-      taken.push(l.runId);
+      if (!l.runId) {
+        // A Codex thread in its daemon there: connected again here (its turn comes along live).
+        task.onDaemon = { host, since: l.createdAt };
+        setTimeout(() => void this.backFromDaemon(task!.taskId), 0);
+        continue;
+      }
+      task.awayRun = { host, runId: l.runId, offset: 0, protocol, since: l.createdAt };
       setTimeout(() => void this.watchAway(task!.taskId), 0);
     }
     for (const item of inbox) {

@@ -3,10 +3,12 @@
 // here over the research's files and the agents' runs.
 //
 //   reading and changing the tree, notes, memory, views   the research's files (.research/), as the app does
-//   telling an agent something                             written into its run as a turn when it is between turns,
-//                                                          else queued; an agent whose CLI has stopped is started
-//                                                          again on its conversation
-//   starting an agent for a node                           a new run of its CLI here (launch.ts)
+//   telling an agent something                             a Codex agent: a turn on its thread in Codex's daemon; any
+//                                                          other: written into its run as a turn when it is between
+//                                                          turns, else queued; an agent whose CLI has stopped is
+//                                                          started again on its conversation
+//   starting an agent for a node                           a Codex thread in its daemon (codex-daemon.ts), or a new
+//                                                          run of its CLI here (launch.ts)
 //   deciding a permission request passed to the lead       answered in the requesting run
 //   what only the app can do (switching an agent's CLI,    noted for the app, done when it is back
 //   the lead working hands-on)
@@ -14,7 +16,8 @@
 // Agents started here are kept in launched.json; the app takes them over when it is back.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { AGENT_NAMES } from '../main/store';
@@ -26,6 +29,9 @@ import { aspectOf, asksTo, type ResearchDoc, type ResearchNotes } from '../share
 import type { AgentProvider, CodingProvider, PermissionMode, Project, Task } from '../shared/types';
 import { RunFollower } from './follow';
 import { launch } from './launch';
+import { CodexDaemon } from './codex-daemon';
+import { codexPolicy, workspaceSandbox } from '../main/providers/codex';
+import { PY_BRIDGE, PY_BRIDGE_FILE } from '../main/providers/acp-mcp';
 import { turnLine, writeToRun } from './look';
 import type { Paths, WatchFile, WatchResearch } from './research-runtime';
 
@@ -76,6 +82,8 @@ const writeJson = (file: string, value: unknown) => {
 export class HostResearch implements ResearchHost {
   /** The app's link: while it is linked, the app does what the runtime would do on its own. */
   link?: { linked: boolean };
+  /** Codex's daemon here, followed while the app is away (its Codex agents' threads). */
+  readonly daemon = new CodexDaemon();
   private followers = new Map<string, RunFollower>();
   /** Calls being answered now (by run key). */
   private busy = new Set<string>();
@@ -153,15 +161,40 @@ export class HostResearch implements ResearchHost {
 
   /** Follows every run; where the app is away, answers its tool calls, passes its requests on, delivers its messages. */
   tick(): void {
+    // The app back: it follows the Codex threads itself.
+    if (this.link?.linked) this.daemon.release();
     for (const a of this.agents()) {
+      if (this.onDaemon(a)) {
+        if (this.link?.linked) continue;
+        void this.daemon.follow(a.sessionId!).then(
+          (t) => {
+            for (const [key, req] of t.requests) this.passOn(a, key, req.headline);
+          },
+          () => {},
+        );
+        continue;
+      }
       if (!a.runId || !existsSync(join(this.paths.runs, a.runId))) continue;
       const f = this.follower(a.runId, a.protocol);
       f.poll();
       if (this.appNear(a.runId)) continue;
-      for (const [key, call] of f.calls) if (!this.busy.has(`${a.runId}:${key}`)) void this.answer(a.task.taskId, a.runId, f, key, call);
+      // An ACP CLI asking to run a research tool (served as its MCP server): allowed, as the app does.
+      for (const [key, call] of f.calls) if (call.via === 'permit' && !this.busy.has(`${a.runId}:${key}`)) void this.answer(a.task.taskId, a.runId, f, key, call);
       for (const [key, req] of f.requests) this.passOn(a, key, req.request.headline);
     }
     this.deliverQueued();
+  }
+
+  /** A Codex agent: its thread is in Codex's daemon here (no run of the app's). */
+  private onDaemon(a: { protocol: RunProtocol; runId?: string; sessionId?: string }): boolean {
+    return a.protocol === 'codex' && !a.runId && !!a.sessionId;
+  }
+
+  /** What a Codex agent's thread shows now (for the health checks), while the runtime follows it. */
+  daemonLook(taskId: string): { phase: import('../shared/research-health').RunPhase; lastOutputAt: number; text?: string } | undefined {
+    const a = this.agent(taskId);
+    const t = a?.sessionId ? this.daemon.threads.get(a.sessionId) : undefined;
+    return t ? { phase: t.phase, lastOutputAt: t.lastAt, ...(t.error ? { text: t.error } : {}) } : undefined;
   }
 
   /** Answers a research tool call in the run that made it. */
@@ -170,25 +203,7 @@ export class HostResearch implements ResearchHost {
     this.busy.add(mark);
     const dir = join(this.paths.runs, runId);
     try {
-      if (call.via === 'permit') writeToRun(dir, call.answer());
-      else if (call.via === 'tool') {
-        const r = await this.call(taskId, call.name, call.args);
-        writeToRun(dir, call.answer(r.text, !r.isError));
-      } else {
-        const m = call.message;
-        const id = m.id;
-        let res: Rec;
-        if (id === undefined || id === null) res = { jsonrpc: '2.0', result: {}, id: 0 };
-        else if (call.server !== 'research') res = { jsonrpc: '2.0', id, error: { code: -32601, message: `${call.server} is served by the app, which is away.` } };
-        else if (m.method === 'initialize') res = { jsonrpc: '2.0', id, result: { protocolVersion: (m.params as Rec | undefined)?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'research', version: '1.0.0' } } };
-        else if (m.method === 'tools/list') res = { jsonrpc: '2.0', id, result: { tools: this.list(taskId) } };
-        else if (m.method === 'tools/call') {
-          const p = (m.params as Rec | undefined) ?? {};
-          const r = await this.call(taskId, String(p.name ?? ''), (p.arguments as Rec | undefined) ?? {});
-          res = { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: r.text }], isError: !!r.isError } };
-        } else res = { jsonrpc: '2.0', id, result: {} };
-        writeToRun(dir, call.answer(res));
-      }
+      writeToRun(dir, call.answer());
       f.markAnswered(key);
     } catch (error) {
       console.error(new Date().toISOString(), 'answer failed', taskId, key, error);
@@ -226,6 +241,18 @@ export class HostResearch implements ResearchHost {
   tell(taskId: string, text: string): 'sent' | 'queued' | 'started' {
     const a = this.agent(taskId);
     if (!a) throw new Error('That agent is not on this machine.');
+    if (this.onDaemon(a)) {
+      const t = this.daemon.threads.get(a.sessionId!);
+      if (t?.idle) {
+        void t.give(text).catch((e) => console.error(new Date().toISOString(), 'could not give a turn', taskId, e));
+        return 'sent';
+      }
+      // Followed first (its thread resumed here), then given the turn when it is between turns.
+      void this.daemon.follow(a.sessionId!).catch(() => {});
+      this.outbox.push({ taskId, text });
+      writeJson(join(this.paths.base, 'outbox.json'), this.outbox);
+      return 'queued';
+    }
     const alive = !!a.runId && existsSync(join(this.paths.runs, a.runId)) && !existsSync(join(this.paths.runs, a.runId, 'exit'));
     if (alive) {
       const f = this.follower(a.runId!, a.protocol);
@@ -248,6 +275,12 @@ export class HostResearch implements ResearchHost {
     const keep: typeof this.outbox = [];
     for (const m of this.outbox) {
       const a = this.agent(m.taskId);
+      if (a && this.onDaemon(a) && !this.link?.linked) {
+        const t = this.daemon.threads.get(a.sessionId!);
+        if (t?.idle && !keep.some((k) => k.taskId === m.taskId)) void t.give(m.text).catch(() => {});
+        else keep.push(m);
+        continue;
+      }
       if (!a?.runId || !a.sessionId) continue;
       const f = this.follower(a.runId, a.protocol);
       if (f.idle && !this.appNear(a.runId) && existsSync(join(this.paths.runs, a.runId)) && !keep.some((k) => k.taskId === m.taskId)) {
@@ -391,6 +424,26 @@ export class HostResearch implements ResearchHost {
     this.researchSave(id, linked);
     const notes = this.researchNotes(id);
     const role = node.type === 'experiment' ? 'experiment' : 'aspect';
+    if (provider === 'codex') {
+      // A thread in Codex's daemon here, with the research tools as its MCP server: it goes on by itself.
+      const threadId = await this.daemon.start(
+        {
+          cwd,
+          ...codexPolicy((this.watch()?.defaults?.permissionMode ?? 'auto') as PermissionMode),
+          ...workspaceSandbox(cwd, 'host'),
+          developerInstructions: roleInstructions(linked, role, taskId, lang, notes),
+          config: { mcp_servers: { research: { command: 'python3', args: [this.bridge()], env: { AMW_TASK_ID: taskId }, default_tools_approval_mode: 'approve' } } },
+          ...(this.watch()?.defaults?.models?.codex ? { model: this.watch()!.defaults!.models!.codex } : {}),
+        },
+        researchBrief(linked, node, lang, opts.message, notes),
+      );
+      const after0 = this.researchGet(id) ?? linked;
+      this.researchSave(id, { ...after0, nodes: after0.nodes.map((n) => (n.id === nodeId ? { ...n, taskId, session: { provider, id: threadId, ...(this.watch()?.host ? { host: this.watch()!.host } : {}), cwd, name: alias, title: node.title } } : n)) });
+      const list0 = this.launched();
+      list0.push({ researchId: id, task, runId: '', protocol: 'codex', sessionId: threadId, nodeId, createdAt: now });
+      this.saveLaunched(list0);
+      return task;
+    }
     const got = await launch(
       {
         provider,
@@ -413,6 +466,15 @@ export class HostResearch implements ResearchHost {
     list.push({ researchId: id, task, runId: got.runId, protocol: got.protocol, sessionId: got.sessionId, nodeId, createdAt: now });
     this.saveLaunched(list);
     return task;
+  }
+
+  /** The research tools' MCP bridge here (content-addressed, in ~/.agent-workspace/bin). */
+  private bridge(): string {
+    const dir = join(process.env.HOME || homedir(), '.agent-workspace', 'bin');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, PY_BRIDGE_FILE);
+    if (!existsSync(file)) writeFileSync(file, PY_BRIDGE, { mode: 0o700 });
+    return file;
   }
 
   findTaskById(taskId: string): Task | undefined {
@@ -462,6 +524,18 @@ export class HostResearch implements ResearchHost {
   async researchApprove(holderTaskId: string, requestId: string, decision: 'allow' | 'deny' | 'ask_user' | 'not_a_question', note?: string): Promise<string> {
     const m = /^run:([^:]+):(.+)$/.exec(requestId);
     const a = m ? this.agent(m[1]) : undefined;
+    const zh0 = this.lang() === 'zh';
+    if (m && a && this.onDaemon(a)) {
+      const req = this.daemon.threads.get(a.sessionId!)?.requests.get(m[2]);
+      if (!req) throw new Error('That request is no longer waiting.');
+      if (decision === 'ask_user' || decision === 'not_a_question') {
+        this.noteForApp({ researchId: a.research.id, kind: 'ask_user', taskId: a.task.taskId, request: requestId, text: note });
+        return zh0 ? '已留给用户：桌面端回来时会问用户。' : 'Left for the user: they are asked when the app is back.';
+      }
+      req.answer(decision === 'allow');
+      const by0 = this.agent(holderTaskId)?.task.alias ?? 'the lead';
+      return zh0 ? `已${decision === 'allow' ? '允许' : '拒绝'}（${by0} 的决定）：${req.headline}` : `${decision === 'allow' ? 'Allowed' : 'Denied'} (${by0}'s decision): ${req.headline}`;
+    }
     if (!m || !a?.runId) throw new Error('No such request waits here (requests are named like run:<agent>:<key>).');
     const f = this.follower(a.runId, a.protocol);
     f.poll();
@@ -482,6 +556,7 @@ export class HostResearch implements ResearchHost {
 
   transcriptText(taskId: string, limit: number): string {
     const a = this.agent(taskId);
+    if (a && this.onDaemon(a)) return (this.daemon.threads.get(a.sessionId!)?.said ?? []).slice(-Math.max(1, limit)).join('\n\n');
     if (!a?.runId) return '';
     const f = this.follower(a.runId, a.protocol);
     f.poll();
