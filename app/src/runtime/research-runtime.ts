@@ -23,6 +23,7 @@ import { HEALTH_DEFAULTS, judgeAgent, leadReport, type HealthConfig, type Health
 import { lookAtRun, turnLine, writeToRun, type RunLook } from './look';
 import { HostResearch } from './host';
 import { serveTools } from './tools-http';
+import { attach, DesktopLink } from './control';
 
 export interface WatchAgent {
   taskId: string;
@@ -200,8 +201,11 @@ export function serve(paths = defaultPaths(), opts: { launchCommand?: (provider:
   }
   writeFileSync(pidFile, String(process.pid));
   const host = new HostResearch(paths, () => readJson<WatchFile | null>(join(paths.base, 'watch.json'), null), opts);
-  // The research tools for the MCP bridges of the agents here (by agent id), when the app cannot be reached.
-  void serveTools(host, join(paths.base, 'tools.json')).catch((e) => console.error(new Date().toISOString(), 'tool server failed', e));
+  // The app's link (while it is connected), and the research tools for the agents here (their MCP bridges).
+  const link = new DesktopLink();
+  void link.listen(join(paths.base, 'control.sock')).catch((e) => console.error(new Date().toISOString(), 'control socket failed', e));
+  host.link = link;
+  void serveTools(host, join(paths.base, 'tools.json'), link).catch((e) => console.error(new Date().toISOString(), 'tool server failed', e));
   const bye = () => {
     try {
       if (readFileSync(pidFile, 'utf8').trim() === String(process.pid)) unlinkSync(pidFile);
@@ -254,4 +258,7 @@ export function serve(paths = defaultPaths(), opts: { launchCommand?: (provider:
   tick();
 }
 
-if (require.main === module) serve();
+if (require.main === module) {
+  if (process.argv[2] === 'attach') attach(join(defaultPaths().base, 'control.sock'));
+  else serve();
+}

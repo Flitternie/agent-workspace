@@ -659,8 +659,14 @@ class CodexSession implements ProviderSession {
         : {
             ...codexPolicy(this.args.permissionMode ?? 'auto'),
             ...(this.args.noEdits ? { sandbox: 'read-only' } : workspaceSandbox(this.args.cwd, this.args.host, this.args.additionalDirectories)),
-            // A worker in a project with a research: those tools too (answered via item/tool/call).
-            ...(this.args.extraTools?.length ? { dynamicTools: this.args.extraTools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })) } : {}),
+            // A worker in a project with a research: those tools too (answered via item/tool/call); on a host, an MCP
+            // server there (the research runtime's bridge), as Codex runs any.
+            ...(this.args.researchMcp
+              ? // Its tools are the app's own: run without asking (Codex otherwise asks before each MCP tool call).
+                { config: { mcp_servers: { research: { command: this.args.researchMcp.command, args: this.args.researchMcp.args, env: this.args.researchMcp.env, default_tools_approval_mode: 'approve' } } } }
+              : this.args.extraTools?.length
+                ? { dynamicTools: this.args.extraTools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })) }
+                : {}),
           };
       const instructions = this.args.developerInstructions
         ? { developerInstructions: this.args.developerInstructions }
@@ -1031,6 +1037,8 @@ class CodexSession implements ProviderSession {
       return;
     }
     if (method === 'mcpServer/elicitation/request') {
+      // The research tools (their MCP server on the agent's machine) are the app's own: allowed without asking.
+      if (str(p.serverName) === 'research') return void this.server?.reply(rpcId, { action: 'accept', content: {}, _meta: null });
       const approval = elicitationApproval(p);
       if (approval) {
         // A yes/no question from an MCP server: most often whether a tool may run (Codex's browser and

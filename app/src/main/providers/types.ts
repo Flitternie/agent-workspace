@@ -130,6 +130,11 @@ export interface StartArgs {
   tools?: WorkspaceTool[];
   /** Any agent: tools added to its own (the research tools of its project), pre-approved; nothing else changes. */
   extraTools?: WorkspaceTool[];
+  /**
+   * An agent on an SSH host: its research tools (`extraTools`, by name) as a native MCP server there (the bridge
+   * to the research runtime on that machine), instead of served from this process.
+   */
+  researchMcp?: { command: string; args: string[]; env: Record<string, string> };
   /** Built-in tools this agent goes without (a research's lead and aspect agents hand work out through the research, not to hidden sub-agents). */
   disallowedTools?: string[];
   /** Folders (glob paths) it may read but not write: changed through tools instead (.research/). */

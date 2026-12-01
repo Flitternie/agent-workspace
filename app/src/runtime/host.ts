@@ -74,6 +74,8 @@ const writeJson = (file: string, value: unknown) => {
 };
 
 export class HostResearch implements ResearchHost {
+  /** The app's link: while it is linked, the app does what the runtime would do on its own. */
+  link?: { linked: boolean };
   private followers = new Map<string, RunFollower>();
   /** Calls being answered now (by run key). */
   private busy = new Set<string>();
@@ -135,6 +137,7 @@ export class HostResearch implements ResearchHost {
   }
 
   private appNear(runId: string): boolean {
+    if (this.link?.linked) return true;
     try {
       return Date.now() - statSync(join(this.paths.runs, runId, 'alive')).mtimeMs < APP_NEAR_MS;
     } catch {

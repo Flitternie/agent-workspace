@@ -226,6 +226,20 @@ for line in sys.stdin:
         out({'id': m['id'], 'error': {'code': -32603, 'message': str(e)}})
 `;
 
+/** The research tools of an agent on a host, as the MCP server there (the research runtime's bridge): for the session's config, and to know them by name. */
+export function hostToolServer(tools: WorkspaceTool[], server: { command: string; args: string[]; env: Record<string, string> }): McpBridge {
+  const names = new Set(tools.map((t) => t.name));
+  return {
+    server: { name: 'research', command: server.command, args: server.args, env: Object.entries(server.env).map(([name, value]) => ({ name, value })) },
+    owns: (name) => {
+      const n = name.trim();
+      for (const t of names) if (n === t || n.endsWith(`_${t}`) || n.endsWith(`__${t}`) || n.endsWith(`/${t}`) || n.endsWith(`.${t}`) || n.endsWith(`:${t}`)) return true;
+      return false;
+    },
+    close: () => {},
+  };
+}
+
 /** Where the Python bridge is kept on a host (content-addressed, so a new version never replaces one in use). */
 export const PY_BRIDGE_FILE = `mcp-bridge-${createHash('sha256').update(PY_BRIDGE).digest('hex').slice(0, 12)}.py`;
 

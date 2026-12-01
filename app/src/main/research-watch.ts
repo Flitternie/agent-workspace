@@ -10,6 +10,7 @@ import type { WatchFile } from '../runtime/research-runtime';
 import type { InboxItem, LaunchedAgent } from '../runtime/host';
 import type { RemoteRunner } from './util/detached';
 import { shq } from './util/ssh';
+import { PY_BRIDGE, PY_BRIDGE_FILE } from './providers/acp-mcp';
 
 const DIR = '"$HOME/.agent-workspace/runtime"';
 /** The node fetched for the runtime when the host has none (18 or later) of its own. */
@@ -48,6 +49,11 @@ const FETCH_NODE = [
  * Resolves to the node it runs under. Throws when there is no node and none could be fetched.
  */
 export async function ensureRuntime(runner: RemoteRunner, bundle: { code: string; hash: string }): Promise<string> {
+  return (await ensureRuntimeAt(runner, bundle)).node;
+}
+
+/** As ensureRuntime, with the runtime's file there too (to link to it). */
+export async function ensureRuntimeAt(runner: RemoteRunner, bundle: { code: string; hash: string }): Promise<{ node: string; file: string }> {
   let node = (await runner.run(FIND_NODE, 30_000)).stdout.trim().split('\n')[0];
   if (!node) {
     const r = await runner.run(FETCH_NODE, 300_000);
@@ -77,7 +83,53 @@ export async function ensureRuntime(runner: RemoteRunner, bundle: { code: string
   ].join('\n');
   const r = await runner.run(start, 30_000);
   if (r.code !== 0) throw new Error(`Could not start the research runtime: ${r.stderr.trim() || `exit ${r.code}`}`);
-  return node;
+  return { node, file };
+}
+
+/** The research tools' MCP bridge on the host (content-addressed, in ~/.agent-workspace/bin): its path there. */
+export async function ensureBridge(runner: RemoteRunner): Promise<string> {
+  const b64 = Buffer.from(PY_BRIDGE).toString('base64');
+  const r = await runner.run(`d="$HOME/.agent-workspace/bin"; f="$d/${PY_BRIDGE_FILE}"; mkdir -p "$d" && chmod 700 "$d" && { [ -s "$f" ] || { printf '%s' ${shq(b64)} | (base64 -d 2>/dev/null || base64 -D) > "$f.part" && mv "$f.part" "$f"; }; } && echo "$f"`, 30_000);
+  const path = r.stdout.trim().split('\n').pop() ?? '';
+  if (r.code !== 0 || !path) throw new Error(`Could not put the research tools' bridge on the host: ${r.stderr.trim()}`);
+  return path;
+}
+
+export interface RuntimeLink {
+  close(): void;
+  /** Resolves when the link ends (the connection went, the runtime stopped). */
+  ended: Promise<void>;
+}
+
+/**
+ * The app's end of the link to the runtime (control.ts): the runtime asks, `answer` replies (the research tools,
+ * run here while the app is connected).
+ */
+export function linkRuntime(runner: RemoteRunner, at: { node: string; file: string }, answer: (method: string, params: Record<string, unknown>) => Promise<unknown>): RuntimeLink {
+  const proc = runner.spawn(`cd ${DIR} && exec ${shq(at.node)} ${shq(at.file)} attach`);
+  let buf = '';
+  proc.stdout.on('data', (d: Buffer) => {
+    buf += d.toString();
+    let nl: number;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      let m: { id?: number; method?: string; params?: Record<string, unknown> } | undefined;
+      try {
+        m = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (typeof m?.id !== 'number' || !m.method) continue;
+      const id = m.id;
+      answer(m.method, m.params ?? {}).then(
+        (result) => !proc.stdin.destroyed && proc.stdin.write(`${JSON.stringify({ id, result })}\n`),
+        (error: Error) => !proc.stdin.destroyed && proc.stdin.write(`${JSON.stringify({ id, error: error.message || String(error) })}\n`),
+      );
+    }
+  });
+  const ended = new Promise<void>((resolve) => proc.on('close', () => resolve()));
+  return { close: () => proc.kill(), ended };
 }
 
 /** Tells the runtime what to look after now. */

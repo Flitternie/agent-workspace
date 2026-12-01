@@ -30,7 +30,6 @@ afterAll(async () => {
       // Its CLIs' sessions of this test.
       `rm -rf "$HOME"/.claude/projects/-tmp-${tag}-*`,
       ...claude.map((id) => `rm -rf "$HOME/.claude/file-history/${id}" "$HOME/.claude/session-env/${id}"`),
-      ...codex.map((id) => `find "$HOME/.codex/sessions" -name "*${id}.jsonl" -delete`),
       'p=$(cat "$HOME/.agent-workspace/runtime/runtime.pid" 2>/dev/null); [ -n "$p" ] && kill "$p"; sleep 1',
       `rm -rf "$HOME/.agent-workspace/runtime" /tmp/${tag}`,
     ].join('\n'),
@@ -40,6 +39,8 @@ afterAll(async () => {
   const { AcpAdapter } = await import('../../src/main/providers/acp');
   const { ACP_AGENTS } = await import('../../src/shared/acp-agents');
   for (const id of agy) await new AcpAdapter(ACP_AGENTS.find((a) => a.id === 'antigravity')!).deleteSession(id, dir, host).catch(() => {});
+  const { CodexAdapter } = await import('../../src/main/providers/codex');
+  for (const id of codex) await new CodexAdapter().deleteSession(id, '/tmp', host).catch(() => {});
 });
 
 describe.skipIf(!real)('the research runtime starting real CLIs on an SSH host', () => {

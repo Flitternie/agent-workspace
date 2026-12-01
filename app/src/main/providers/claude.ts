@@ -490,8 +490,12 @@ class ClaudeSession implements ProviderSession {
         canUseTool: this.canUseTool,
         ...(this.args.tools?.length ? mainAgentOptions(sdk, this.args.tools) : {}),
         // A worker in a project with a research: its tools, as one more MCP server, pre-approved; the rest is as the CLI has it.
+        // On a host: the research tools are an MCP server there (the research runtime's bridge), as the CLI runs any.
         ...(this.args.extraTools?.length && !this.args.tools?.length
-          ? { mcpServers: { research: toolServer(sdk, 'research', this.args.extraTools) }, allowedTools: this.args.extraTools.map((t) => `mcp__research__${t.name}`) }
+          ? {
+              mcpServers: { research: this.args.researchMcp ? { type: 'stdio' as const, ...this.args.researchMcp } : toolServer(sdk, 'research', this.args.extraTools) },
+              allowedTools: this.args.extraTools.map((t) => `mcp__research__${t.name}`),
+            }
           : {}),
         stderr: () => {
           /* diagnostics may contain private tool arguments; never forwarded */

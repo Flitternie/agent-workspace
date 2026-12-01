@@ -152,6 +152,9 @@ function codexLine(m: Rec): AwayEvent | undefined {
         },
       };
     }
+    // A call to the research tools (their MCP server): the research runtime allows them, as the app does.
+    if (method === 'mcpServer/elicitation/request' && str(p.serverName) === 'research')
+      return { kind: 'blocked', what: 'a call to the research tools', key: `codex:${String(id)}`, call: { via: 'permit', answer: () => reply({ action: 'accept', content: {}, _meta: null }) } };
     if (method === 'mcpServer/elicitation/request') {
       const approval = elicitationApproval(p);
       if (approval)

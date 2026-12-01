@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join, posix, resolve, sep } from 'node:path';
@@ -60,7 +61,7 @@ import { peekRun, runAnswered, stopRun, writeRun, type RemoteRunner } from './ut
 import { protocolOf, readLine, readOutput } from './away-run';
 import { HEALTH_DEFAULTS, judgeAgent, leadReport, type AgentLook, type HealthConfig, type HealthFinding, type HealthKind } from '../shared/research-health';
 import type { WatchFile } from '../runtime/research-runtime';
-import { clearRuntimeState, ensureRuntime, readHealth, runtimeBundle, takeRuntimeState, writeWatch } from './research-watch';
+import { clearRuntimeState, ensureBridge, ensureRuntimeAt, linkRuntime, readHealth, runtimeBundle, takeRuntimeState, writeWatch, type RuntimeLink } from './research-watch';
 import { MemoryWriteback, notesFor, ownerOf, plan as planWriteback, renderNotes, type BackupEntry, type TargetKind, type TargetState, type WriteResult } from './memory-writeback';
 import { parseRemoteScan, remoteScanScript, scanLocal, SkillLibrary, type FoundSkill } from './skills';
 import { readResearch, sampleResearch, writeResearch, writeSampleNotes } from './research';
@@ -602,6 +603,7 @@ export class Workspace {
     for (const t of this.awayTimers.values()) clearTimeout(t);
     this.awayTimers.clear();
     if (this.healthTimer) clearInterval(this.healthTimer);
+    this.shuttingDown = true;
     const sessions = [...this.live.entries()];
     this.live.clear();
     const leads: Array<[string, LiveSession]> = [];
@@ -621,6 +623,9 @@ export class Workspace {
     }
     // What the runtimes look after from now on (the runs just left).
     await Promise.race([this.syncRuntimes(false), new Promise((r) => setTimeout(r, 5000))]).catch(() => {});
+    // The links go with the app: from now on each runtime acts on its own.
+    for (const link of this.runtimeLinks.values()) link.close();
+    this.runtimeLinks.clear();
     // CLIs on hosts run detached from their connection: their stops have to reach the host before we go.
     await settleStops();
     this.store.flush();
@@ -1541,8 +1546,65 @@ export class Workspace {
   private health = new Map<string, { kind: HealthKind; detail: string; at: string }>();
   private healthTimer?: NodeJS.Timeout;
   private healthBusy = false;
-  /** The research runtime started on each host (this run of the app), or why it could not be. */
-  private runtimes = new Map<string, Promise<void>>();
+  /** The research runtime on each host (this run of the app): started, linked, with its tools' bridge there. */
+  private runtimes = new Map<string, Promise<{ bridge: string }>>();
+  private runtimeLinks = new Map<string, RuntimeLink>();
+  private shuttingDown = false;
+
+  /**
+   * A host's research runtime, ready: started (with this version), linked to this app (the research tools the
+   * agents there call through it are run here while the app is connected), and the tools' MCP bridge put there.
+   * Tried again on the next use after a failure (a host down now, a node fetched later).
+   */
+  private hostResearch(host: string): Promise<{ bridge: string }> {
+    let p = this.runtimes.get(host);
+    if (!p) {
+      const bundle = runtimeBundle(this.opts.runtimeDir);
+      if (!bundle) return Promise.reject(new Error('The research runtime is not built.'));
+      const runner = this.runnerFor(host);
+      p = (async () => {
+        const at = await ensureRuntimeAt(runner, bundle);
+        const bridge = await ensureBridge(runner);
+        this.linkRuntime(host, runner, at);
+        return { bridge };
+      })();
+      p.catch(() => this.runtimes.delete(host));
+      this.runtimes.set(host, p);
+    }
+    return p;
+  }
+
+  /** The link to a host's runtime: kept while the app runs, made again a little after it ends. */
+  private linkRuntime(host: string, runner: RemoteRunner, at: { node: string; file: string }): void {
+    this.runtimeLinks.get(host)?.close();
+    const link = linkRuntime(runner, at, (method, params) => this.answerRuntime(method, params));
+    this.runtimeLinks.set(host, link);
+    void link.ended.then(() => {
+      if (this.runtimeLinks.get(host) !== link || this.shuttingDown) return;
+      this.runtimeLinks.delete(host);
+      this.runtimes.delete(host);
+      setTimeout(() => !this.shuttingDown && void this.hostResearch(host).catch(() => {}), 10_000).unref?.();
+    });
+  }
+
+  /** What a host's runtime asks of the app: an agent's research tools, and its calls to them. */
+  private async answerRuntime(method: string, params: Record<string, unknown>): Promise<unknown> {
+    const taskId = String(params.task ?? '');
+    if (!this.findTask(taskId)) throw new Error('This agent is not known to the app.');
+    const tools = researchTools(this, { kind: 'agent', taskId });
+    if (method === 'tools') return tools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) }));
+    if (method !== 'call') throw new Error(`Unknown request ${method}.`);
+    const name = String(params.name ?? '');
+    const tool = tools.find((t) => t.name === name || name.endsWith(`_${t.name}`) || name.endsWith(`__${t.name}`));
+    if (!tool) return { text: `Unknown tool: ${name}`, isError: true };
+    const parsed = tool.schema.safeParse(params.arguments ?? {});
+    if (!parsed.success) return { text: `Invalid arguments: ${parsed.error.message}`, isError: true };
+    try {
+      return { text: await tool.run(parsed.data as Record<string, unknown>) };
+    } catch (error) {
+      return { text: (error as Error).message || String(error), isError: true };
+    }
+  }
 
   private healthConfig(): HealthConfig {
     return { ...HEALTH_DEFAULTS, ...this.opts.health?.config };
@@ -1597,11 +1659,8 @@ export class Workspace {
       [...byHost].map(async ([host, researches]) => {
         const runner = this.runnerFor(host);
         try {
-          if (!this.runtimes.has(host)) this.runtimes.set(host, ensureRuntime(runner, bundle).then(() => undefined));
-          await this.runtimes.get(host);
+          await this.hostResearch(host);
         } catch (error) {
-          // Tried again in a while (a host down now, a node fetched later).
-          this.runtimes.delete(host);
           this.log('research runtime not started', host, error);
           return;
         }
@@ -2510,6 +2569,9 @@ export class Workspace {
       await Promise.all(this.researchFiles.ids(task.projectId).map((id) => withTimeout(this.researchFiles.ready(id), RESEARCH_FETCH_MS).catch(() => {})));
     }
     const inResearch = !isMain && this.researchSummaries().some((r) => r.projectId === task.projectId);
+    // On a host: the research tools are an MCP server there, through the research runtime (on that machine, with
+    // the app or without it). Without the runtime there (it could not start), they are served from here as before.
+    const researchMcp = inResearch && task.host ? await this.hostResearch(task.host).then((r) => ({ command: 'python3', args: [r.bridge], env: { AMW_TASK_ID: task.taskId } }), (error) => (this.log('research tools served from the app', task.host, error), undefined)) : undefined;
     // A research's lead and aspect agents hand work out through the research (research_try: agents the page shows
     // and the user can talk to), so they go without the CLI's own hidden sub-agents.
     // (Known from how it was started, or, for a conversation attached later, from its place in the tree.)
@@ -2535,6 +2597,7 @@ export class Workspace {
         tools: isMain ? [...workspaceTools(this), ...researchTools(this, { kind: 'main' })] : undefined,
         // In a project with a research, any agent may read the tree; what it may change is decided per call (its place in it).
         extraTools: inResearch ? researchTools(this, { kind: 'agent', taskId: task.taskId }) : undefined,
+        ...(researchMcp ? { researchMcp } : {}),
         ...(manages ? { disallowedTools: ['Agent', 'Task'] } : {}),
         // A research's lead plans and hands work out; it edits files only when the user asked it to (research_hands_on).
         ...(place?.role === 'lead' && !task.handsOn ? { noEdits: true } : {}),
