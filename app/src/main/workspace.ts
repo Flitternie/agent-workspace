@@ -1674,7 +1674,12 @@ export class Workspace {
     this.healthBusy = true;
     try {
       const all = this.healthResearches();
-      for (const r of all.filter((x) => !x.host)) this.handleFindings(r, this.localFindings(r), false);
+      // Here: a research on this computer, and the Codex agents of one on a host (they run in Codex's daemon there,
+      // which the app follows while it is connected; the runtime there follows them when the app is away).
+      for (const r of all) {
+        const found = this.localFindings(r, !!r.host);
+        if (found.length || !r.host) this.handleFindings(r, found, false);
+      }
       await this.syncRuntimes(true);
     } catch (error) {
       this.log('health check failed', error);
@@ -1835,13 +1840,14 @@ export class Workspace {
   }
 
   /** The checks for a research on this computer, from what the app knows of its agents. */
-  private localFindings(r: { id: string; lead?: string; taskIds: string[] }): HealthFinding[] {
+  private localFindings(r: { id: string; lead?: string; taskIds: string[] }, codexOnHost = false): HealthFinding[] {
     const cfg = this.healthConfig();
     const nowMs = Date.now();
     const out: HealthFinding[] = [];
     for (const taskId of r.taskIds) {
       const t = this.findTask(taskId);
-      if (!t || t.host || taskId === r.lead) continue;
+      if (!t || taskId === r.lead) continue;
+      if (codexOnHost ? !(t.host && t.provider === 'codex') : !!t.host) continue;
       const items = this.store.transcript(taskId);
       const lastOutputAt = Math.max(Date.parse(t.updatedAt) || 0, Date.parse(items.at(-1)?.createdAt ?? '') || 0);
       // (One passed to the lead is the lead's to answer, and reaches the user by itself if it does not.)
@@ -1873,7 +1879,7 @@ export class Workspace {
     });
     if (!fresh.length) return;
     for (const f of fresh) if (this.findTask(f.taskId)) this.health.set(f.taskId, { kind: f.kind, detail: f.detail, at: f.at });
-    if (!fromHost) {
+    if (!fromHost && !r.host) {
       try {
         mkdirSync(join(r.dir, '.research'), { recursive: true });
         appendFileSync(join(r.dir, '.research', 'health.jsonl'), fresh.map((f) => `${JSON.stringify(f)}\n`).join(''));
