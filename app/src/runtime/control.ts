@@ -4,10 +4,22 @@
 // ({id, result} or {id, error}). The research tools are served here for the agents on this machine; while the
 // app is linked, each call is the app's to run (it holds the agents' sessions and the user), so it is passed on.
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
-import { existsSync, unlinkSync } from 'node:fs';
+import { chmodSync, existsSync, unlinkSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout; sock: Socket };
+
+/**
+ * Where the control socket is: beside the runtime (`base`), or, when that path is longer than a Unix socket's
+ * (about 100 bytes), a short one under /tmp named after it (the socket is the user's only: 0600).
+ */
+export function controlPath(base: string): string {
+  const path = join(base, 'control.sock');
+  if (Buffer.byteLength(path) <= 100) return path;
+  return `/tmp/amw-rt-${process.getuid?.() ?? 0}-${createHash('sha256').update(base).digest('hex').slice(0, 12)}.sock`;
+}
 
 export class DesktopLink {
   private client?: Socket;
@@ -44,7 +56,14 @@ export class DesktopLink {
     });
     return new Promise((resolve, reject) => {
       this.server!.once('error', reject);
-      this.server!.listen(path, () => resolve());
+      this.server!.listen(path, () => {
+        try {
+          chmodSync(path, 0o600);
+        } catch {
+          /* best effort */
+        }
+        resolve();
+      });
     });
   }
 

@@ -23,7 +23,7 @@ import { HEALTH_DEFAULTS, judgeAgent, leadReport, type HealthConfig, type Health
 import { lookAtRun, turnLine, writeToRun, type RunLook } from './look';
 import { HostResearch } from './host';
 import { serveTools } from './tools-http';
-import { attach, DesktopLink } from './control';
+import { attach, controlPath, DesktopLink } from './control';
 
 export interface WatchAgent {
   taskId: string;
@@ -210,7 +210,7 @@ export function serve(paths = defaultPaths(), opts: { launchCommand?: (provider:
   const host = new HostResearch(paths, () => readJson<WatchFile | null>(join(paths.base, 'watch.json'), null), opts);
   // The app's link (while it is connected), and the research tools for the agents here (their MCP bridges).
   const link = new DesktopLink();
-  void link.listen(join(paths.base, 'control.sock')).catch((e) => console.error(new Date().toISOString(), 'control socket failed', e));
+  void link.listen(controlPath(paths.base)).catch((e) => console.error(new Date().toISOString(), 'control socket failed', e));
   host.link = link;
   void serveTools(host, join(paths.base, 'tools.json'), link).catch((e) => console.error(new Date().toISOString(), 'tool server failed', e));
   const bye = () => {
@@ -266,6 +266,6 @@ export function serve(paths = defaultPaths(), opts: { launchCommand?: (provider:
 }
 
 if (require.main === module) {
-  if (process.argv[2] === 'attach') attach(join(defaultPaths().base, 'control.sock'));
+  if (process.argv[2] === 'attach') attach(controlPath(defaultPaths().base));
   else serve();
 }
