@@ -451,7 +451,9 @@ class ClaudeSession implements ProviderSession {
     this.sessionId = resumeId ?? randomUUID();
     // Artifacts (pages published to claude.ai), as in the interactive CLI: the SDK leaves them off unless asked.
     // A CLAUDE_ variable, so it reaches a session on an SSH host too.
-    const env = { ...childEnv(), ...(this.args.artifacts ? { CLAUDE_CODE_ARTIFACT: '1' } : {}) };
+    const base = childEnv();
+    const appEnv: Record<string, string> = this.args.artifacts ? { CLAUDE_CODE_ARTIFACT: '1' } : {};
+    const env = { ...base, ...appEnv };
     const privateDeny = host ? [] : privateFolders(this.args.cwd);
     this.query = sdk.query({
       prompt: this.prompts(),
@@ -459,7 +461,8 @@ class ClaudeSession implements ProviderSession {
         cwd: this.args.cwd,
         env,
         pathToClaudeCodeExecutable: executable,
-        ...(host ? { spawnClaudeCodeProcess: remoteSpawn(host, this.args.cwd, env, (exit) => (this.remoteExit = exit), { onSpawn: (p) => (this.remoteProc = p) }) } : {}),
+        // The host gets the SDK's variables and, always, the app's own.
+        ...(host ? { spawnClaudeCodeProcess: remoteSpawn(host, this.args.cwd, base, (exit) => (this.remoteExit = exit), { onSpawn: (p) => (this.remoteProc = p), appEnv }) } : {}),
         ...(resume ? { resume: this.sessionId } : { sessionId: this.sessionId }),
         systemPrompt: {
           type: 'preset',
