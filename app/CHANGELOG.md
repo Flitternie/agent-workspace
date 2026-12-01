@@ -2,6 +2,18 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.21.0](https://github.com/Flitternie/agent-workspace/compare/v0.20.3...v0.21.0) (2026-12-01)
+
+
+### Features
+
+* **research:** look after a research and serve its tools on its own machine ([#137](https://github.com/Flitternie/agent-workspace/issues/137)) ([58c6dcf](https://github.com/Flitternie/agent-workspace/commit/58c6dcf35b47501bd27526a392d965c626581fb8))
+
+
+### Bug Fixes
+
+* **ssh:** give Claude Code agents on SSH hosts the Artifact tool ([#136](https://github.com/Flitternie/agent-workspace/issues/136)) ([d532ab6](https://github.com/Flitternie/agent-workspace/commit/d532ab63eb0178f12ffc90ab99c38ffa6616954b))
+
 ## [0.20.3](https://github.com/Flitternie/agent-workspace/compare/v0.20.2...v0.20.3) (2026-11-30)
 
 ### Features
