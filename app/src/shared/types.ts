@@ -83,6 +83,8 @@ export interface Task {
    * back, until its turn ends and it is connected again as usual.
    */
   awayRun?: AwayRun;
+  /** Left at work in its host's Codex daemon (it goes on there by itself); connected again when the app starts. */
+  onDaemon?: DaemonLeft;
   /** Why the task edits its folder directly (no worktree on an SSH host, or creating one failed). */
   cwdNote?: string;
   /** An imported session that kept the folder it was started in. */
@@ -317,6 +319,12 @@ export interface AwayRun {
   queued?: Array<{ text: string; via: TranscriptItem['via'] }>;
   /** Left between turns (a research's lead, so the research runtime there can tell it what goes wrong). */
   idle?: boolean;
+}
+
+/** A Codex agent left at work in its host's app-server daemon as the app quit: connected again when the app starts. */
+export interface DaemonLeft {
+  host: string;
+  since: string;
 }
 
 export interface TranscriptItem {

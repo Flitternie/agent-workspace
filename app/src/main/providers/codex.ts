@@ -8,13 +8,14 @@ import { createInterface } from 'node:readline';
 import type { CodexRemoteControl, ForkPoint, ModelOption, AttentionQuestion, NativeSessionInfo, PermissionMode, ProviderCapabilities, TransientKind } from '../../shared/types';
 import { transientKind } from '../retry';
 import { childEnv, findExecutable, needsShell, run } from '../util/exec';
-import { shq, sshError, sshRun, sshRunner } from '../util/ssh';
+import { shq, sshError, sshRun, sshRunner, sshSpawn } from '../util/ssh';
 import { detachedSpawn, leaveRun, type RunHandle, runOf } from '../util/detached';
 import { z } from 'zod';
 import { privateFolders } from '../private-folders';
 import { codexFileDiffs, codexItem, codexPlan } from './codex-content';
 import { CodexSubtasks } from './subtasks';
 import { findSessionFile, removePaths } from './session-file';
+import { wsPipe } from '../util/ws-pipe';
 import type { ApprovalResponse, Delivery, ForkSessionOpts, ImageInput, ProviderAdapter, ProviderEvent, ProviderSession, StartArgs } from './types';
 import { cleanUserText } from './user-text';
 
@@ -79,8 +80,11 @@ class AppServer {
   }
 
   static spawn(cwd: string, host?: string): AppServer {
-    // Detached from the connection: the app-server (and the turn it runs) outlives the laptop sleeping.
-    if (host) return new AppServer(detachedSpawn(sshRunner(host), `cd ${cwd === '~' ? '' : shq(cwd)} 2>/dev/null; exec codex app-server`, { onLink: (s) => console.warn(`[ssh] ${host}: connection ${s}`) }), host);
+    // On a host: Codex's own app-server daemon there (started if it is not running), reached through
+    // `codex app-server proxy`. Its threads go on whatever happens to the connection (the laptop sleeping, the app
+    // closed); connecting again and resuming a thread brings its live events back, and asks again what waits on an
+    // answer. (`cwd` is each thread's own, given when it starts.)
+    if (host) return new AppServer(wsPipe(sshSpawn(host, 'codex app-server daemon start >/dev/null 2>&1; exec codex app-server proxy')), host);
     const exe = findExecutable('codex');
     if (!exe) throw new Error('Codex CLI not found on PATH.');
     const proc = spawn(needsShell(exe) ? `"${exe}"` : exe, ['app-server'], { cwd, env: childEnv(), stdio: 'pipe', detached: process.platform !== 'win32', shell: needsShell(exe) });
@@ -691,6 +695,14 @@ class CodexSession implements ProviderSession {
         for (const item of Array.isArray(rec(turn).items) ? (rec(turn).items as unknown[]) : [])
           for (const e of itemEvents(item, true, true, this.args.cwd)) this.emit(e);
       this.emit({ type: 'sessionStarted', nativeSessionId: this.threadId, resumed });
+      // A thread still at work (on a host's daemon, while nobody was connected): its turn goes on here.
+      const last = (Array.isArray(thread.turns) ? thread.turns : []).map(rec).at(-1);
+      if (resumed && last && str(last.status) === 'inProgress') {
+        this.working = true;
+        this.turned = true;
+        this.turnId = str(last.id) || undefined;
+        this.emit({ type: 'turnStarted' });
+      }
     } catch (error) {
       server.kill();
       if (this.server === server) this.server = undefined;

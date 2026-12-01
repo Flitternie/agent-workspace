@@ -219,6 +219,7 @@ export class Workspace {
     for (const a of this.store.data.attention) if (a.state === 'open' && a.kind === 'question' && a.delegatedTo) this.armDelegation(a.id);
     // Agents left working on their hosts when the app last quit: their runs are read again.
     for (const t of this.store.data.tasks) if (t.awayRun) setTimeout(() => void this.watchAway(t.taskId), 0);
+    for (const t of this.store.data.tasks) if (t.onDaemon) setTimeout(() => void this.backFromDaemon(t.taskId), 0);
     this.migrateLabels();
     this.refreshSharedFolders();
     // Relabelling waits for the CLIs to be detected (refreshCapabilities), so the user's own Claude Code
@@ -608,6 +609,14 @@ export class Workspace {
     this.live.clear();
     const leads: Array<[string, LiveSession]> = [];
     for (const [taskId, l] of sessions) {
+      // A Codex agent at work on a host: its daemon there goes on with the turn by itself; connected again on start.
+      const t = this.findTask(taskId);
+      if (t?.host && t.provider === 'codex' && l.turnActive && t !== this.store.data.mainAgent) {
+        t.onDaemon = { host: t.host, since: now() };
+        t.summary = `Working on ${t.host} while the app is closed.`;
+        await l.session.close().catch(() => {});
+        continue;
+      }
       // An agent at work on an SSH host keeps working there: its run is left, and picked up when the app is back.
       if (this.leaveRunning(taskId, l)) continue;
       if (this.leadOnHost(taskId)) leads.push([taskId, l]);
@@ -670,6 +679,34 @@ export class Workspace {
     this.appendSystem(taskId, `The app was closed; ${task.alias} kept working on ${task.host}.`);
     this.store.save();
     return true;
+  }
+
+  /**
+   * A Codex agent left at work in its host's daemon: connected again (its thread resumed). Still at work, its turn
+   * goes on here (and what waits on an answer is asked again); finished meanwhile, it says so.
+   */
+  private async backFromDaemon(taskId: string): Promise<void> {
+    const task = this.findTask(taskId);
+    const left = task?.onDaemon;
+    if (!task || !left) return;
+    try {
+      await this.connect(taskId, true);
+    } catch (error) {
+      task.summary = `Working on ${left.host}; not reachable now (${clip((error as Error).message, 80)}).`;
+      this.changed();
+      // Tried again in a while (the host down, the network gone).
+      setTimeout(() => void this.backFromDaemon(taskId), 30_000).unref?.();
+      return;
+    }
+    task.onDaemon = undefined;
+    if (!this.live.get(taskId)?.turnActive) {
+      task.status = 'done';
+      task.summary = `${task.alias} finished on ${left.host} while the app was closed.`;
+      task.updatedAt = now();
+      this.appendSystem(taskId, task.summary);
+    }
+    this.store.save();
+    this.changed();
   }
 
   /** Reads an agent's run left on its host: what it did, what it asks, and whether its turn ended. */
