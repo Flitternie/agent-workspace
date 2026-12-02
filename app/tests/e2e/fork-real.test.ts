@@ -55,7 +55,18 @@ describe.runIf(enabled)('fork a real Claude Code conversation', () => {
     await settled(a.taskId);
 
     await page.locator(`[data-testid="agent-card"][data-alias="${a.alias}"]`).getByRole('button', { name: 'Open' }).click();
-    await page.getByTestId('fork-task').click();
+    // Forked from the agent's row in the sidebar (its menu), as the header has no fork button.
+    // (Offered once the CLIs are detected, a moment after launch.)
+    const agentRow = page.locator(`[data-testid="rail-item"][data-alias="${a.alias}"]`);
+    await expect
+      .poll(async () => {
+        await agentRow.click({ button: 'right' });
+        const n = await page.getByTestId('menu-fork').count();
+        if (!n) await agentRow.click(); // closes the menu (Esc would go to the Overview)
+        return n;
+      }, { timeout: 30_000 })
+      .toBe(1);
+    await page.getByTestId('menu-fork').click();
     await page.getByTestId('fork-points').getByText(/PLUM-9/).click();
     await page.screenshot({ path: join(shots, 'fork-01-dialog.png') });
     await page.getByTestId('fork-confirm').click();

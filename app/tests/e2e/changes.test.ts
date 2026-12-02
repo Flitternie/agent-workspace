@@ -66,7 +66,18 @@ describe('changed this turn', () => {
     // Forking back to before a message: no instruction box; that message waits in the fork's reply box.
     await invoke(page, 'task:send', { taskId: a.taskId, text: 'Now the refunds.', via: 'text' });
     await expect.poll(async () => !['running', 'starting'].includes((await invoke<{ tasks: Task[] }>(page, 'workspace:snapshot', {})).tasks.find((t) => t.taskId === a.taskId)!.status), { timeout: 30_000 }).toBe(true);
-    await page.getByTestId('fork-task').click();
+    // Forked from the agent's row in the sidebar (its menu), as the header has no fork button.
+    // (Offered once the CLIs are detected, a moment after launch.)
+    const agentRow = page.locator(`[data-testid="rail-item"][data-alias="${a.alias}"]`);
+    await expect
+      .poll(async () => {
+        await agentRow.click({ button: 'right' });
+        const n = await page.getByTestId('menu-fork').count();
+        if (!n) await agentRow.click(); // closes the menu (Esc would go to the Overview)
+        return n;
+      }, { timeout: 30_000 })
+      .toBe(1);
+    await page.getByTestId('menu-fork').click();
     expect(await page.getByTestId('fork-instruction').count()).toBe(0);
     await page.getByTestId('fork-points').getByText('Now the refunds.').click();
     // (Same folder: this test's repository has no commit to start a worktree from.)

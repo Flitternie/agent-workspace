@@ -595,26 +595,15 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
             {!isMainAgent(task) ? (
               <button
                 className={`btn btn-icon${sideKind === 'files' ? ' on' : ''}`}
-                aria-label={t('Files')}
+                aria-label={changes.which === 'current' && changes.files.length ? `${t('Files')} · ${t('{n} changed this turn', { n: changes.files.length })}` : t('Files')}
                 aria-pressed={sideKind === 'files'}
                 data-tip={t('Files')}
                 data-testid="toggle-files"
                 onClick={() => toggleTool('files')}
               >
                 <Icon name="folder" />
-                {changes.which === 'current' && changes.files.length ? <span className="btn-count">{changes.files.length}</span> : null}
-              </button>
-            ) : null}
-            {forkable ? (
-              <button
-                className="btn btn-icon"
-                aria-label={t('Fork')}
-                data-testid="fork-task"
-                disabled={task.status === 'running' || task.status === 'starting'}
-                onClick={() => setForking({})}
-                data-tip={task.status === 'running' || task.status === 'starting' ? t('Fork after this turn') : t('Fork')}
-              >
-                <Icon name="branch" />
+                {/* Files changed this turn: a quiet dot (how many, in the Files tab). */}
+                {changes.which === 'current' && changes.files.length ? <span className="btn-dot" data-testid="files-changed-dot" /> : null}
               </button>
             ) : null}
             {/* Remote Control: this agent on a phone, still running here (Claude Code: the Claude app; Codex: the ChatGPT app, with a ChatGPT login). */}

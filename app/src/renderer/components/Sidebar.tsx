@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from 'react';
+import { useEffect, useState, type MouseEvent } from 'react';
 import { AGENT_DRAG } from './Attachments';
 import { needsYou, visibleOrder, type Team } from '../../shared/agent-order';
 import type { Task, WorkspaceSnapshot } from '../../shared/types';
@@ -78,6 +78,14 @@ export function Sidebar({
   const menu = useContextMenu();
   // Forking from a row's menu (the dialog asks from where and on which CLI).
   const [forking, setForking] = useState<Task | null>(null);
+  // The fork just made: opened once it is in the snapshot (the dialog returns before the snapshot has it).
+  const [opening, setOpening] = useState<string | null>(null);
+  useEffect(() => {
+    if (!opening || !snapshot.tasks.some((x) => x.taskId === opening)) return;
+    onSelect(opening);
+    setOpening(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opening, snapshot.tasks]);
   const [removing, setRemoving] = useState<Task | null>(null);
   const [editing, setEditing] = useState<{ taskId: string; field: AgentField; needs: boolean } | { projectId: string } | null>(null);
   const editingField = (t: Task, needs: boolean) => (editing && 'taskId' in editing && editing.taskId === t.taskId && editing.needs === needs ? editing.field : null);
@@ -497,7 +505,7 @@ export function Sidebar({
           changeResearch={changeResearch}
         />
       ) : null}
-      {forking ? <ForkDialog snapshot={snapshot} task={forking} onClose={() => setForking(null)} onForked={(id) => onSelect(id)} /> : null}
+      {forking ? <ForkDialog snapshot={snapshot} task={forking} onClose={() => setForking(null)} onForked={(id) => setOpening(id)} /> : null}
       {removing ? <RemoveAgentDialog task={removing} snapshot={snapshot} onClose={() => setRemoving(null)} /> : null}
     </aside>
   );

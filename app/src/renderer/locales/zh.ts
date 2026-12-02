@@ -1483,4 +1483,5 @@ export const zh: Record<string, string> = {
   'added': '新增',
   'renamed': '已重命名',
   'untracked': '未跟踪',
+  '{n} changed this turn': '本轮改动 {n} 个',
 };
