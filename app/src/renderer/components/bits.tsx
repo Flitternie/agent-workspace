@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { useTick } from '../state';
 import { createPortal } from 'react-dom';
 import type { AgentProvider, AgentStatus, AttentionItem, AttentionKind, SubtaskInfo } from '../../shared/types';
 import { digestSubtasks, orderSubtasks, type SubtaskDigest } from '../../shared/subtasks';
@@ -244,6 +245,16 @@ export function elapsed(s: SubtaskInfo, now: number): string {
 }
 
 /**
+ * A sub-agent's running time, ticking every second by itself while it works: only this re-renders each second,
+ * not the window around it (a whole-window tick kept it repainting, and stalled resizes and zooms).
+ */
+export function Elapsed({ s, format }: { s: SubtaskInfo; format?: (time: string) => string }) {
+  const now = useTick(s.status === 'running' && !s.endedAt ? 1000 : 60_000);
+  const time = elapsed(s, now);
+  return <>{format ? format(time) : time}</>;
+}
+
+/**
  * The sub-agents of the agent's latest turn: still marked after the turn ends (grey dots), since
  * coming back to see what an agent's helpers did is when they matter; the next turn replaces them.
  */
@@ -361,7 +372,7 @@ export function SubtaskThread({
             {s.description}
             {steps && s.status === 'running' && s.step ? <span className="subtask-step"> · {s.step}</span> : null}
           </span>
-          <span className="subtask-time">{s.status === 'done' ? <StatusIcon status="completed" /> : s.status === 'failed' ? <StatusIcon status="failed" /> : elapsed(s, now)}</span>
+          <span className="subtask-time">{s.status === 'done' ? <StatusIcon status="completed" /> : s.status === 'failed' ? <StatusIcon status="failed" /> : <Elapsed s={s} />}</span>
         </button>
       ))}
       {digest.hidden.total ? (

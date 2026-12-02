@@ -220,7 +220,30 @@ function addPreviewDoc(body: string | Uint8Array, type = 'text/html; charset=utf
 }
 
 type Handler = (input: never) => unknown;
+/**
+ * Where the window's long frames (and the main process's own stalls) are noted, to find what makes the app freeze:
+ * logs/stalls.jsonl, kept to its last ~500 KB. Only sizes and names (what was on screen), never content.
+ */
+const stallLog = join(dataDir, 'logs', 'stalls.jsonl');
+function noteStall(entry: Record<string, unknown>): void {
+  try {
+    mkdirSync(join(dataDir, 'logs'), { recursive: true });
+    if (existsSync(stallLog) && statSync(stallLog).size > 1_000_000) writeFileSync(stallLog, readFileSync(stallLog, 'utf8').slice(-500_000).replace(/^[^\n]*\n/, ''));
+    appendFileSync(stallLog, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
+  } catch {
+    /* a log that cannot be written is no reason to fail */
+  }
+}
+// The main process blocked (the window then cannot respond at all): its own timer late by more than a second.
+let lastBeat = Date.now();
+setInterval(() => {
+  const late = Date.now() - lastBeat - 500;
+  lastBeat = Date.now();
+  if (late > 1000) noteStall({ where: 'main', ms: late });
+}, 500).unref();
+
 const handlers: { [C in IpcChannel]: Handler } = {
+  'diag:stall': (i: Record<string, unknown>) => noteStall({ where: 'window', ...i }),
   'workspace:snapshot': () => workspace.snapshot(),
   'update:check': () => updater?.check(),
   'update:install': () => updater?.install(),
