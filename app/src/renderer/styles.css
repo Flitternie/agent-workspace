@@ -9678,3 +9678,45 @@ code.nowrap {
   max-width: calc(100% - 40px);
   margin-left: 40px;
 }
+
+/* Changed files in the tree, as editors mark them: name and letter coloured by status, line counts; the
+   folders holding changes coloured too. */
+.tree-row .diffstat {
+  flex: none;
+  font-size: 11px;
+}
+.tree-status {
+  flex: none;
+  width: 12px;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+}
+.tree-row.st-modified .tree-name,
+.tree-row.st-modified .tree-status {
+  color: #b45309;
+}
+.tree-row.st-added .tree-name,
+.tree-row.st-added .tree-status,
+.tree-row.st-untracked .tree-name,
+.tree-row.st-untracked .tree-status {
+  color: #15803d;
+}
+.tree-row.st-deleted .tree-name,
+.tree-row.st-deleted .tree-status {
+  color: #b91c1c;
+  text-decoration: line-through;
+}
+.tree-row.st-deleted .tree-status {
+  text-decoration: none;
+}
+.tree-row.st-renamed .tree-name,
+.tree-row.st-renamed .tree-status {
+  color: #1d4ed8;
+}
+.tree-row.st-inside .tree-name {
+  color: #92400e;
+}
+.tree-row.st-inside .tree-mark {
+  background: #d97706;
+}

@@ -27,8 +27,8 @@ import { MainLanes, MainLanesMini } from './MainLanes';
 import { mainLanes } from '../../shared/main-lanes';
 import { chapters } from '../../shared/chapters';
 import { sessionMap, type MapGrouping } from '../../shared/session-map';
-import { sessionChanges, turnChanges, type ChangesScope } from '../turn-changes';
-import { ChangesPanel } from './ChangesPanel';
+import { sessionChanges, turnChanges } from '../turn-changes';
+import { ChangesPanel, type FilesFilter } from './ChangesPanel';
 import { SideTabs, type SideTabSpec, type ToolChoice } from './SideTabs';
 import { QuickOpen } from './QuickOpen';
 import { resolvePosix } from '../../shared/preview';
@@ -101,10 +101,11 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   // list shares the side column; closing a file opened from it brings the list back.
   const changes = useMemo(() => turnChanges(transcript), [transcript]);
   const allChanges = useMemo(() => sessionChanges(transcript), [transcript]);
-  const [changesScope, setChangesScopeState] = useState<ChangesScope>(() => (localStorage.getItem('amw.changesScope') as ChangesScope | null) ?? 'turn');
-  const setChangesScope = (s: ChangesScope) => {
-    localStorage.setItem('amw.changesScope', s);
-    setChangesScopeState(s);
+  // The Files tab: the whole tree, or filtered to the files changed (this turn, this conversation, uncommitted).
+  const [filesFilter, setFilesFilterState] = useState<FilesFilter>(() => (localStorage.getItem('amw.filesFilter') as FilesFilter | null) ?? 'all');
+  const setFilesFilter = (f: FilesFilter) => {
+    localStorage.setItem('amw.filesFilter', f);
+    setFilesFilterState(f);
   };
   const [quickOpen, setQuickOpen] = useState(false);
   // Side questions ("btw"): asked from the reply box, read in the side column (which they open).
@@ -360,8 +361,8 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   // A file previewed while it has changes can show them (File / Changes): from the latest turn or the whole
   // conversation (the transcript), or uncommitted ones (read from the repository), as the changes panel shows.
   const sameFile = (p: string) => preview && (p === preview.path || resolvePosix(task.cwd, p) === resolvePosix(task.cwd, preview.path));
-  const previewDiffs = !preview ? undefined : (changesScope === 'session' ? allChanges : changes.files).find((f) => sameFile(f.path))?.diffs;
-  const previewGit = !!preview && changesScope === 'git';
+  const previewDiffs = !preview ? undefined : (filesFilter === 'turn' ? changes.files : allChanges).find((f) => sameFile(f.path))?.diffs;
+  const previewGit = !!preview && filesFilter === 'git';
   // Closing a tab: the one to its left is shown (else the next); the last one closes the column.
   const closeTab = (k: TabKey) => {
     const list = readTabs(task.taskId);
@@ -376,7 +377,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
     else setActive(next);
   };
   const TOOLS: Record<ToolTab, ToolChoice | null> = {
-    changes: main ? null : { id: 'changes', label: t('Changes'), icon: 'diff' },
+    changes: null,
     files: main ? null : { id: 'files', label: t('Files'), icon: 'folder' },
     map: hasMap ? { id: 'map', label: main ? t('Agents') : t('Task index'), icon: 'list' } : null,
     btw: btw.length ? { id: 'btw', label: t('Side questions'), icon: 'btw' } : null,
@@ -386,7 +387,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
     const f = tabFile(k);
     if (f) return [{ key: k, label: f.split('/').pop() ?? f, icon: 'file', title: f }];
     const tool = TOOLS[tabTool(k)!];
-    return tool ? [{ key: k, label: tool.label, icon: tool.icon, ...(tool.id === 'changes' && changes.which === 'current' && changes.files.length ? { count: changes.files.length } : {}) }] : [];
+    return tool ? [{ key: k, label: tool.label, icon: tool.icon, ...(tool.id === 'files' && changes.which === 'current' && changes.files.length ? { count: changes.files.length } : {}) }] : [];
   });
   const choices = Object.values(TOOLS).filter((c): c is ToolChoice => !!c && !tabs.includes(toolKey(c.id)));
   const tabStrip = (
@@ -439,16 +440,15 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   const sidePanelContent =
     sideKind === 'preview' ? (
       previewPanel
-    ) : sideKind === 'changes' || sideKind === 'files' ? (
+    ) : sideKind === 'files' ? (
       <ChangesPanel
         task={task}
         turn={changes}
         session={allChanges}
-        scope={changesScope}
-        onScope={setChangesScope}
+        filter={filesFilter}
+        onFilter={setFilesFilter}
         onOpen={(p, line) => setPreview(p, { line, diff: true })}
         onOpenFile={(p) => setPreview(p)}
-        tab={sideKind}
         current={preview ? resolvePosix(task.cwd, preview.path) : undefined}
         frame={frame(() => setSideTab(null))}
       />
@@ -591,18 +591,18 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 <Icon name="refresh" />
               </button>
             ) : null}
-            {/* The files it changed (this turn, this conversation, or not committed), in the side column. */}
+            {/* Its folder as a tree, in the side column. */}
             {!isMainAgent(task) ? (
               <button
-                className={`btn btn-icon${sideKind === 'changes' ? ' on' : ''}`}
-                aria-label={t('Changes')}
-                aria-pressed={sideKind === 'changes'}
-                data-tip={t('Changes')}
-                data-testid="toggle-changes"
-                onClick={() => toggleTool('changes')}
+                className={`btn btn-icon${sideKind === 'files' ? ' on' : ''}`}
+                aria-label={t('Files')}
+                aria-pressed={sideKind === 'files'}
+                data-tip={t('Files')}
+                data-testid="toggle-files"
+                onClick={() => toggleTool('files')}
               >
-                <Icon name="diff" />
-                {changes.files.length ? <span className="btn-count">{changes.files.length}</span> : null}
+                <Icon name="folder" />
+                {changes.which === 'current' && changes.files.length ? <span className="btn-count">{changes.files.length}</span> : null}
               </button>
             ) : null}
             {forkable ? (

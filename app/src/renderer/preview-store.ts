@@ -38,7 +38,8 @@ const isKey = (k: unknown): k is TabKey => typeof k === 'string' && ((k.startsWi
 export function readTabs(taskId: string): TabKey[] {
   try {
     const v = JSON.parse(localStorage.getItem(`amw.tabs.${taskId}`) ?? 'null') as unknown;
-    if (Array.isArray(v)) return v.filter(isKey);
+    // The Changes tool became a filter of Files.
+    if (Array.isArray(v)) return [...new Set(v.filter(isKey).map((k) => (k === 'tool:changes' ? 'tool:files' : k)))] as TabKey[];
   } catch {
     /* below */
   }
@@ -55,6 +56,7 @@ export function saveTabs(taskId: string, tabs: TabKey[]): void {
 export function readActive(taskId: string): TabKey | null {
   const v = localStorage.getItem(`amw.tab.${taskId}`);
   if (v === 'none') return null;
+  if (v === 'tool:changes') return 'tool:files';
   if (isKey(v)) return v;
   const saved = savedPreview(taskId);
   return saved ? fileKey(saved.path) : null;

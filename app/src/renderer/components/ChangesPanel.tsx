@@ -5,138 +5,103 @@ import { call, errorText } from '../api';
 import { t } from '../i18n';
 import type { ChangesScope, FileChange } from '../turn-changes';
 import { Icon } from './bits';
-import { DiffStat } from './Content';
-import { FileTree } from './FileTree';
+import { FileTree, type Decoration } from './FileTree';
 import { SidePanel, type SideFrame } from './SidePanel';
 
-/** One file in the list: its name, where it is, what happened to it, and its line counts. */
-function Row({ path, rel, tag, added, removed, onOpen }: { path: string; rel: string; tag?: string; added?: number; removed?: number; onOpen: () => void }) {
-  const name = rel.split('/').pop() ?? rel;
-  const dir = rel.slice(0, rel.length - name.length).replace(/\/$/, '');
-  return (
-    <button className="changes-row" onClick={onOpen} title={path} data-testid="changes-row" data-path={path}>
-      <span className="changes-name truncate">
-        {name}
-        {dir ? <span className="changes-dir"> {dir}</span> : null}
-      </span>
-      {tag ? <span className="changes-tag">{tag}</span> : null}
-      <DiffStat added={added ?? 0} removed={removed ?? 0} />
-    </button>
-  );
-}
+/** What the Files tab shows: the whole tree, or only the files changed (in this turn, this conversation, or not committed). */
+export type FilesFilter = 'all' | ChangesScope;
 
-const OP: Record<string, string> = { add: 'new', delete: 'deleted', move: 'moved', added: 'new', deleted: 'deleted', renamed: 'moved', untracked: 'new' };
-
-export type ExplorerTab = 'changes' | 'files';
+const STATUS: Record<string, Decoration['status']> = { add: 'added', delete: 'deleted', move: 'renamed', modify: 'modified', added: 'added', deleted: 'deleted', renamed: 'renamed', modified: 'modified', untracked: 'untracked' };
 
 /**
- * The agent's files, in the side column. Changes: the files it changed in its latest turn, in the
- * whole conversation, or everything its repository has not committed (against HEAD, staged or not,
- * new files too); a file opens in the preview with its changes. Files: its folder as a tree.
+ * The agent's folder, in the side column, as an editor's explorer: the whole tree, or filtered to the
+ * files it changed. Either way a changed file shows its status (M, A, U, D) and line counts, and the
+ * folders holding changes are marked; a changed file opens with its changes, any other as it is.
  */
 export function ChangesPanel({
   task,
   turn,
   session,
-  scope,
-  onScope,
+  filter,
+  onFilter,
   onOpen,
   onOpenFile,
-  tab,
   current,
   frame,
 }: {
   task: Task;
   turn: { which: 'current' | 'previous'; files: FileChange[] };
   session: FileChange[];
-  scope: ChangesScope;
-  onScope: (s: ChangesScope) => void;
+  filter: FilesFilter;
+  onFilter: (f: FilesFilter) => void;
+  /** A changed file: opened with its changes. */
   onOpen: (path: string, line?: number) => void;
-  /** A file from the tree: opened as it is (not its changes). */
+  /** Any other file: opened as it is. */
   onOpenFile: (path: string) => void;
-  tab: ExplorerTab;
-  /** The file the preview showed last (highlighted in the tree). */
+  /** The file the preview shows (highlighted). */
   current?: string;
   frame: SideFrame;
 }) {
   const [git, setGit] = useState<{ top: string; files: GitChange[] } | { noRepo: true } | null>(null);
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
   const [again, setAgain] = useState(0);
-  // Read when shown, and again as the agent changes files (and on Refresh).
+  // What git has not committed: read for its filter, and for the tree's marks; again as the agent changes files.
   const lastChange = session.at(-1)?.lastItemId ?? '';
   useEffect(() => {
-    if (scope !== 'git' || tab !== 'changes') return;
     let live = true;
-    setLoading(true);
     call('git:changes', { taskId: task.taskId })
       .then((g) => live && (setGit(g), setError('')))
-      .catch((e) => live && setError(errorText(e)))
-      .finally(() => live && setLoading(false));
+      .catch((e) => live && setError(errorText(e)));
     return () => {
       live = false;
     };
-  }, [scope, tab, task.taskId, lastChange, again]);
-  const rel = (p: string) => {
-    const abs = resolvePosix(task.cwd, p);
-    return abs.startsWith(`${task.cwd}/`) ? abs.slice(task.cwd.length + 1) : p;
-  };
-  const files = scope === 'turn' ? turn.files : scope === 'session' ? session : [];
-  // Marked in the tree: what the agent changed in this conversation, and what git has not committed.
-  const changed = new Set<string>([...session.map((f) => resolvePosix(task.cwd, f.path)), ...(git && 'files' in git ? git.files.map((f) => f.path) : [])]);
-  const tabs = (
-    <div className="seg changes-scope" role="tablist" aria-label={t('Changes')}>
+  }, [task.taskId, lastChange, again]);
+  const abs = (p: string) => resolvePosix(task.cwd, p);
+  const fromTranscript = (list: FileChange[]) =>
+    new Map(list.map((f): [string, Decoration] => [abs(f.path), { status: STATUS[f.operation] ?? 'modified', added: f.added, removed: f.removed, line: f.line }]));
+  const fromGit = () => new Map(git && 'files' in git ? git.files.map((f): [string, Decoration] => [f.path, { status: STATUS[f.status] ?? 'modified', added: f.added, removed: f.removed }]) : []);
+  // The marks in the whole tree: what git has not committed, and the conversation's changes.
+  const marks = filter === 'all' ? new Map([...fromGit(), ...fromTranscript(session)]) : filter === 'git' ? fromGit() : fromTranscript(filter === 'turn' ? turn.files : session);
+  const filters = (
+    <div className="seg changes-scope" role="tablist" aria-label={t('Show')}>
       {(
         [
+          ['all', t('All files')],
           ['turn', turn.which === 'previous' ? t('Last turn') : t('This turn')],
           ['session', t('This conversation')],
           ['git', t('Uncommitted')],
         ] as const
-      ).map(([s, label]) => (
-        <button key={s} role="tab" aria-selected={scope === s} className={scope === s ? 'on' : ''} onClick={() => onScope(s)} data-testid={`changes-scope-${s}`}>
+      ).map(([f, label]) => (
+        <button key={f} role="tab" aria-selected={filter === f} className={filter === f ? 'on' : ''} onClick={() => onFilter(f)} data-testid={`files-filter-${f}`}>
           {label}
         </button>
       ))}
     </div>
   );
+  const open = (path: string) => {
+    const d = marks.get(path);
+    if (d) onOpen(path, d.line);
+    else onOpenFile(path);
+  };
+  const empty = filter !== 'all' && !marks.size && !(filter === 'git' && (!git || 'noRepo' in git));
   return (
     <SidePanel
-      title={tab === 'files' ? task.cwd.split('/').pop() || task.cwd : t('Changes')}
-      subtitle={tab === 'files' ? `${task.host ? `${task.host}:` : ''}${task.cwd}` : undefined}
-      label={tab === 'files' ? t('Files') : t('Changes')}
-      testId="changes-panel"
+      title={task.cwd.split('/').pop() || task.cwd}
+      subtitle={`${task.host ? `${task.host}:` : ''}${task.cwd}`}
+      label={t('Files')}
+      testId="files-panel"
       frame={frame}
-      options={tab === 'changes' ? tabs : undefined}
+      options={filters}
       actions={
-        scope === 'git' || tab === 'files' ? (
-          <button className="icon-btn" title={t('Refresh')} aria-label={t('Refresh')} onClick={() => setAgain((n) => n + 1)} data-testid="changes-refresh">
-            <Icon name="refresh" size={13} />
-          </button>
-        ) : null
+        <button className="icon-btn" title={t('Refresh')} aria-label={t('Refresh')} onClick={() => setAgain((n) => n + 1)} data-testid="files-refresh">
+          <Icon name="refresh" size={13} />
+        </button>
       }
     >
-      {tab === 'files' ? <FileTree task={task} changed={changed} current={current} onOpen={onOpenFile} reload={again + session.length} /> : null}
-      {tab === 'changes' ? (
-      <div className="changes-list" data-testid="changes-list">
-        {scope !== 'git' ? (
-          files.length ? (
-            [...files].reverse().map((f) => <Row key={f.path} path={resolvePosix(task.cwd, f.path)} rel={rel(f.path)} tag={OP[f.operation] ? t(OP[f.operation]) : undefined} added={f.added} removed={f.removed} onOpen={() => onOpen(f.path, f.line)} />)
-          ) : (
-            <div className="muted small pad-x">{scope === 'turn' ? t('No files changed in this turn.') : t('No files changed in this conversation.')}</div>
-          )
-        ) : error ? (
-          <div className="error-text">{error}</div>
-        ) : !git && loading ? (
-          <div className="muted small pad-x">{t('Loading…')}</div>
-        ) : git && 'noRepo' in git ? (
-          <div className="muted small pad-x">{t('The agent’s folder is not a git repository.')}</div>
-        ) : git && git.files.length ? (
-          git.files.map((f) => <Row key={f.path} path={f.path} rel={f.rel} tag={OP[f.status] ? t(OP[f.status]) : undefined} added={f.added} removed={f.removed} onOpen={() => onOpen(f.path)} />)
-        ) : git ? (
-          <div className="muted small pad-x">{t('Nothing uncommitted.')}</div>
-        ) : null}
-      </div>
-      ) : null}
+      {filter === 'git' && error ? <div className="error-text">{error}</div> : null}
+      {filter === 'git' && git && 'noRepo' in git ? <div className="muted small pad-x">{t('The agent’s folder is not a git repository.')}</div> : null}
+      {empty ? <div className="muted small pad-x">{filter === 'turn' ? t('No files changed in this turn.') : filter === 'session' ? t('No files changed in this conversation.') : t('Nothing uncommitted.')}</div> : null}
+      {!empty ? <FileTree task={task} marks={marks} only={filter !== 'all'} current={current} onOpen={open} reload={again + session.length} /> : null}
     </SidePanel>
   );
 }

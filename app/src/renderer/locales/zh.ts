@@ -1476,4 +1476,11 @@ export const zh: Record<string, string> = {
   'Hide the side column': '收起侧栏',
   'All tabs': '全部标签',
   'Show its files': '查看文件',
+  'All files': '全部文件',
+  'Show': '显示',
+  'Holds changed files': '包含改动的文件',
+  'modified': '已修改',
+  'added': '新增',
+  'renamed': '已重命名',
+  'untracked': '未跟踪',
 };
