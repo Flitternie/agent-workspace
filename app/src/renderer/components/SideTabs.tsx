@@ -1,52 +1,105 @@
-import { useEffect, useRef } from 'react';
-import type { IconName } from './bits';
-import { Icon } from './bits';
+import { useEffect, useRef, useState } from 'react';
+import type { TabKey, ToolTab } from '../preview-store';
 import { t } from '../i18n';
+import { Icon, type IconName } from './bits';
 
-export type ToolTab = 'changes' | 'files' | 'map' | 'btw' | 'memory';
-export type SideTab = ToolTab | 'file';
-
-export interface ToolTabSpec {
-  id: ToolTab;
+export interface SideTabSpec {
+  key: TabKey;
   label: string;
   icon: IconName;
-  /** A small count beside it (files changed this turn). */
+  title?: string;
+  /** A small count beside the label (files changed this turn). */
   count?: number;
 }
 
+export interface ToolChoice {
+  id: ToolTab;
+  label: string;
+  icon: IconName;
+}
+
 /**
- * The agent's side column as tabs, like an editor's: its tools first (changes, files, map, side
- * questions, memory: the ones it has), then the files opened in the preview, each closable. The same
- * file opened again comes back to its tab.
+ * The agent's side column as tabs, as a browser's: the ones the user opened (tools such as Changes or
+ * Files, and files), all alike and each closable; "+" opens another. The same tab row whatever is shown.
  */
-export function SideTabs({ tools, files, active, current, onTool, onFile, onCloseFile }: { tools: ToolTabSpec[]; files: string[]; active: SideTab | null; current?: string; onTool: (id: ToolTab) => void; onFile: (path: string) => void; onCloseFile: (path: string) => void }) {
+export function SideTabs({
+  tabs,
+  active,
+  onSelect,
+  onClose,
+  choices,
+  onAdd,
+  onQuickOpen,
+}: {
+  tabs: SideTabSpec[];
+  active: TabKey | null;
+  onSelect: (k: TabKey) => void;
+  onClose: (k: TabKey) => void;
+  /** Tools that can be opened (not open yet). */
+  choices: ToolChoice[];
+  onAdd: (id: ToolTab) => void;
+  onQuickOpen?: () => void;
+}) {
   const strip = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState(false);
   // The shown tab scrolled into view when there are more than fit.
-  useEffect(() => void strip.current?.querySelector('.side-tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }), [active, current, files.length]);
+  useEffect(() => void strip.current?.querySelector('.side-tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }), [active, tabs.length]);
+  useEffect(() => {
+    if (!menu) return;
+    const away = () => setMenu(false);
+    window.addEventListener('mousedown', away);
+    return () => window.removeEventListener('mousedown', away);
+  }, [menu]);
   return (
-    <div ref={strip} className="side-tabstrip" role="tablist" aria-label={t('Side column')} data-testid="side-tabs">
-      {tools.map((tool) => (
-        <button key={tool.id} role="tab" aria-selected={active === tool.id} className={`side-tab tool${active === tool.id ? ' on' : ''}`} title={tool.label} onClick={() => onTool(tool.id)} data-testid={`side-tab-${tool.id}`}>
-          <Icon name={tool.icon} size={13} />
-          <span className="side-tab-label">{tool.label}</span>
-          {tool.count ? <span className="side-tab-count">{tool.count}</span> : null}
-        </button>
-      ))}
-      {files.length ? <span className="side-tab-gap" aria-hidden /> : null}
-      {files.map((p) => {
-        const on = active === 'file' && current === p;
-        return (
-          <div key={p} role="tab" aria-selected={on} className={`side-tab file${on ? ' on' : ''}`} title={p} data-testid="side-tab-file" data-path={p}>
-            <button className="side-tab-name" onClick={() => onFile(p)}>
-              <Icon name="file" size={12} />
-              <span className="truncate">{p.split('/').pop()}</span>
+    <div className="side-tabs-row">
+      <div ref={strip} className="side-tabs" role="tablist" aria-label={t('Side column')} data-testid="side-tabs">
+        {tabs.map((tab) => (
+          <div key={tab.key} role="tab" aria-selected={active === tab.key} className={`side-tab${active === tab.key ? ' on' : ''}`} title={tab.title ?? tab.label} data-testid="side-tab" data-key={tab.key}>
+            <button className="side-tab-name" onClick={() => onSelect(tab.key)}>
+              <Icon name={tab.icon} size={12} />
+              <span className="truncate">{tab.label}</span>
+              {tab.count ? <span className="side-tab-count">{tab.count}</span> : null}
             </button>
-            <button className="side-tab-x" aria-label={t('Close {name}', { name: p.split('/').pop() ?? p })} onClick={() => onCloseFile(p)} data-testid="side-tab-close">
+            <button className="side-tab-x" aria-label={t('Close {name}', { name: tab.label })} onClick={() => onClose(tab.key)} data-testid="side-tab-close">
               <Icon name="x" size={10} />
             </button>
           </div>
-        );
-      })}
+        ))}
+      </div>
+      <div className="side-tab-add-wrap" onMouseDown={(e) => e.stopPropagation()}>
+        <button className="icon-btn side-tab-add" title={t('Open a tab')} aria-label={t('Open a tab')} aria-expanded={menu} onClick={() => setMenu(!menu)} data-testid="side-tab-add">
+          <Icon name="plus" size={13} />
+        </button>
+        {menu ? (
+          <div className="side-tab-menu" role="menu" data-testid="side-tab-menu">
+            {choices.map((c) => (
+              <button
+                key={c.id}
+                role="menuitem"
+                onClick={() => {
+                  setMenu(false);
+                  onAdd(c.id);
+                }}
+                data-testid={`side-add-${c.id}`}
+              >
+                <Icon name={c.icon} size={13} /> {c.label}
+              </button>
+            ))}
+            {onQuickOpen ? (
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMenu(false);
+                  onQuickOpen();
+                }}
+                data-testid="side-add-file"
+              >
+                <Icon name="file" size={13} /> {t('Open a file…')} <span className="menu-kbd">⌘P</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }

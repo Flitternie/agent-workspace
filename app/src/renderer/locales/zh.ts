@@ -1471,4 +1471,7 @@ export const zh: Record<string, string> = {
   'Recent files': '最近打开的文件',
   'Side column': '侧栏',
   'Close {name}': '关闭 {name}',
+  'Open a tab': '打开标签页',
+  'Open a file…': '打开文件…',
+  'Hide the side column': '收起侧栏',
 };

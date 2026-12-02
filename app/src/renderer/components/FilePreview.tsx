@@ -9,6 +9,7 @@ import { DiffStat, DiffView, touchedPaths } from './Content';
 import type { FileDiff } from '../../shared/content';
 import { Markdown } from './Markdown';
 import { OpenInApp } from './OpenInApp';
+import { SideTopRow } from './SidePanel';
 
 /**
  * A file the agent wrote, in the Focus view's side column. Reading goes through the
@@ -194,16 +195,16 @@ export function FilePreviewPanel({
   return (
     <aside
       ref={panel}
-      className={`memory preview${maximized ? ' maximized' : ''}`}
+      className={`memory preview${strip ? ' side-panel with-tabs' : ''}${maximized ? ' maximized' : ''}`}
       data-pulse={pulse || undefined}
       aria-label={t('File preview')}
       data-testid="file-preview"
       data-path={path}
       style={width && !maximized ? { width } : undefined}
     >
-      {/* Stays on top while the file scrolls, so it can be closed from anywhere. */}
-      <div className="preview-top">
-      {strip ? <div className="preview-strip">{strip}</div> : null}
+      {strip ? <SideTopRow tabs={strip} maximized={maximized} onToggleMax={onToggleMax} onClose={onClose} testIds={{ max: 'preview-maximize', close: 'preview-close' }} /> : null}
+      {/* The file's own line: its name and where it is, refresh, open with… (with tabs, under them, as every tab's title). */}
+      <div className={strip ? 'side-title-line preview-title-line' : 'preview-top'}>
       <div className="preview-head">
         <div className="preview-ident">
           <div className="panel-title truncate" title={file?.path ?? path}>
@@ -234,14 +235,16 @@ export function FilePreviewPanel({
             }
           />
         ) : null}
-        {onToggleMax ? (
+        {!strip && onToggleMax ? (
           <button className="icon-btn" title={maximized ? t('Back to the side (Esc)') : t('Maximize')} aria-label={maximized ? t('Back to the side (Esc)') : t('Maximize')} data-testid="preview-maximize" onClick={onToggleMax}>
             <Icon name={maximized ? 'collapse' : 'expand'} size={13} />
           </button>
         ) : null}
-        <button className="icon-btn" title={t('Close preview')} aria-label={t('Close preview')} data-testid="preview-close" onClick={onClose}>
-          <Icon name="x" size={13} />
-        </button>
+        {!strip ? (
+          <button className="icon-btn" title={t('Close preview')} aria-label={t('Close preview')} data-testid="preview-close" onClick={onClose}>
+            <Icon name="x" size={13} />
+          </button>
+        ) : null}
       </div>
       {file?.kind === 'html' ? (
         <label className="small check preview-scripts" title={t('Runs the page’s own scripts, still isolated from the app and the network.')}>

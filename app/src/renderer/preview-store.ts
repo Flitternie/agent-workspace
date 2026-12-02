@@ -19,51 +19,64 @@ export function savedPreview(taskId: string): PreviewState | null {
   }
 }
 
-/** A file to show (from anywhere: a card, a link): the agent's side column shows its tab next time it is opened. */
+/** A tool the agent's side column can show as a tab. */
+export type ToolTab = 'changes' | 'files' | 'map' | 'btw' | 'memory';
+export const TOOL_TABS: ToolTab[] = ['changes', 'files', 'map', 'btw', 'memory'];
+/** A tab in an agent's side column: a tool, or a file opened in it. */
+export type TabKey = `tool:${ToolTab}` | `file:${string}`;
+export const toolKey = (id: ToolTab): TabKey => `tool:${id}`;
+export const fileKey = (path: string): TabKey => `file:${path}`;
+export const tabFile = (k: TabKey | null | undefined): string | undefined => (k?.startsWith('file:') ? k.slice(5) : undefined);
+export const tabTool = (k: TabKey | null | undefined): ToolTab | undefined => (k?.startsWith('tool:') ? (k.slice(5) as ToolTab) : undefined);
+
+/** Tabs kept per agent; files past this many: the oldest one goes. */
+export const MAX_FILE_TABS = 8;
+
+const isKey = (k: unknown): k is TabKey => typeof k === 'string' && ((k.startsWith('tool:') && TOOL_TABS.includes(k.slice(5) as ToolTab)) || (k.startsWith('file:') && k.length > 5));
+
+/** The tabs the user opened in this agent's side column, in the order they were opened. */
+export function readTabs(taskId: string): TabKey[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(`amw.tabs.${taskId}`) ?? 'null') as unknown;
+    if (Array.isArray(v)) return v.filter(isKey);
+  } catch {
+    /* below */
+  }
+  // Kept by an earlier version: its file (and recent files).
+  const saved = savedPreview(taskId);
+  return saved ? [fileKey(saved.path)] : [];
+}
+
+export function saveTabs(taskId: string, tabs: TabKey[]): void {
+  localStorage.setItem(`amw.tabs.${taskId}`, JSON.stringify(tabs));
+}
+
+/** The tab shown, or null: the column is closed (its tabs kept). */
+export function readActive(taskId: string): TabKey | null {
+  const v = localStorage.getItem(`amw.tab.${taskId}`);
+  if (v === 'none') return null;
+  if (isKey(v)) return v;
+  const saved = savedPreview(taskId);
+  return saved ? fileKey(saved.path) : null;
+}
+
+export function saveActive(taskId: string, k: TabKey | null): void {
+  localStorage.setItem(`amw.tab.${taskId}`, k ?? 'none');
+}
+
+/** A tab added at the end (one already open stays where it is); past the limit the oldest file tab goes. */
+export function withTab(tabs: TabKey[], k: TabKey): TabKey[] {
+  if (tabs.includes(k)) return tabs;
+  const next = [...tabs, k];
+  const files = next.filter((x) => x.startsWith('file:'));
+  return files.length > MAX_FILE_TABS ? next.filter((x) => x !== files[0]) : next;
+}
+
+/** A file to show (from anywhere: a card, a link): its tab in the agent's side column, shown. */
 export function savePreview(taskId: string, state: PreviewState | null): void {
   if (state) {
     localStorage.setItem(KEY(taskId), JSON.stringify(state));
-    saveSide(taskId, 'file');
-    const recent = readRecent(taskId);
-    if (!recent.includes(state.path)) saveRecent(taskId, withTab(recent, state.path));
+    saveTabs(taskId, withTab(readTabs(taskId), fileKey(state.path)));
+    saveActive(taskId, fileKey(state.path));
   } else localStorage.removeItem(KEY(taskId));
-}
-
-/** Which tab an agent's side column shows: a tool, the current file, or none (closed). */
-export type SideTabValue = 'file' | 'changes' | 'files' | 'map' | 'btw' | 'memory';
-const SIDE_TABS: SideTabValue[] = ['file', 'changes', 'files', 'map', 'btw', 'memory'];
-
-export function readSide(taskId: string): SideTabValue | null {
-  const v = localStorage.getItem(`amw.side.${taskId}`) as SideTabValue | 'none' | null;
-  if (v === 'none') return null;
-  if (v && SIDE_TABS.includes(v)) return v;
-  // Nothing chosen yet (or kept by an earlier version): a file kept for it is shown.
-  return savedPreview(taskId) ? 'file' : null;
-}
-
-/** `null`: the column is closed (kept as such, so a kept file does not reopen it). */
-export function saveSide(taskId: string, v: SideTabValue | null): void {
-  localStorage.setItem(`amw.side.${taskId}`, v ?? 'none');
-}
-
-/** Files kept as tabs in an agent's side column, in the order they were opened. */
-export const RECENT_MAX = 8;
-
-/** A file's tab added at the end, as an editor's; past the limit the oldest one goes. */
-export function withTab(list: string[], path: string): string[] {
-  const next = [...list.filter((p) => p !== path), path];
-  return next.slice(Math.max(0, next.length - RECENT_MAX));
-}
-
-export function readRecent(taskId: string): string[] {
-  try {
-    const v = JSON.parse(localStorage.getItem(`amw.recent.${taskId}`) ?? '[]') as unknown;
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, RECENT_MAX) : [];
-  } catch {
-    return [];
-  }
-}
-
-export function saveRecent(taskId: string, list: string[]): void {
-  localStorage.setItem(`amw.recent.${taskId}`, JSON.stringify(list.slice(Math.max(0, list.length - RECENT_MAX))));
 }

@@ -61,7 +61,7 @@ describe('changed this turn', () => {
     await page.screenshot({ path: join(shots, 'changes-01-diff.png') });
     await page.getByTestId('show-file').click();
     await expect.poll(() => page.getByTestId('file-preview').innerText()).toContain('listOrders');
-    await page.getByRole('button', { name: 'Close preview' }).click();
+    await page.getByTestId('preview-close').click();
 
     // Forking back to before a message: no instruction box; that message waits in the fork's reply box.
     await invoke(page, 'task:send', { taskId: a.taskId, text: 'Now the refunds.', via: 'text' });

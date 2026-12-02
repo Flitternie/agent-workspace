@@ -29,7 +29,7 @@ import { chapters } from '../../shared/chapters';
 import { sessionMap, type MapGrouping } from '../../shared/session-map';
 import { sessionChanges, turnChanges, type ChangesScope } from '../turn-changes';
 import { ChangesPanel } from './ChangesPanel';
-import { SideTabs, type SideTab, type ToolTab, type ToolTabSpec } from './SideTabs';
+import { SideTabs, type SideTabSpec, type ToolChoice } from './SideTabs';
 import { QuickOpen } from './QuickOpen';
 import { resolvePosix } from '../../shared/preview';
 import { t, language } from '../i18n';
@@ -37,7 +37,7 @@ import { OpenInApp } from './OpenInApp';
 import { AttachButton, AttachmentStrip, MessageImages, useAttachments } from './Attachments';
 import { findAgentIn } from '../../shared/agent-ref';
 import { agentMention, dropMentions, MentionHighlight, MentionMenu, useMentions } from './Mentions';
-import { readRecent, readSide, saveRecent, savedPreview, savePreview, saveSide, withTab, type PreviewState } from '../preview-store';
+import { fileKey, readActive, readTabs, saveActive, savedPreview, savePreview, saveTabs, tabFile, tabTool, toolKey, withTab, type PreviewState, type TabKey, type ToolTab } from '../preview-store';
 import { useDraft } from '../drafts';
 
 export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapshot: WorkspaceSnapshot; task: Task; transcript: TranscriptItem[]; now: number; onOpen?: (taskId: string) => void }) {
@@ -73,14 +73,30 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   const connected = snapshot.connectedTaskIds.includes(task.taskId);
   const session = snapshot.sessions.find((s) => s.localId === task.sessionLocalId);
   const project = snapshot.projects.find((p) => p.projectId === task.projectId);
-  // The side column: one tab shown at a time (a tool, or a file from the open ones), or closed. Kept per agent.
-  const [sideTab, setSideTabState] = useState<SideTab | null>(() => readSide(task.taskId));
-  const setSideTab = (v: SideTab | null) => {
-    saveSide(task.taskId, v);
-    setSideTabState(v);
+  // The side column: the tabs the user opened (tools and files), one shown, or closed (its tabs kept). Per agent.
+  const [tabs, setTabsState] = useState<TabKey[]>(() => readTabs(task.taskId));
+  const [active, setActiveState] = useState<TabKey | null>(() => readActive(task.taskId));
+  const setTabs = (v: TabKey[]) => {
+    saveTabs(task.taskId, v);
+    setTabsState(v);
   };
-  useEffect(() => setSideTabState(readSide(task.taskId)), [task.taskId]);
-  const toggleTool = (id: ToolTab) => setSideTab(sideTab === id ? null : id);
+  const setActive = (k: TabKey | null) => {
+    saveActive(task.taskId, k);
+    setActiveState(k);
+  };
+  useEffect(() => {
+    setTabsState(readTabs(task.taskId));
+    setActiveState(readActive(task.taskId));
+  }, [task.taskId]);
+  /** A tool's tab: opened (at the end) if it is not, and shown. */
+  const openTool = (id: ToolTab) => {
+    setTabs(withTab(readTabs(task.taskId), toolKey(id)));
+    setActive(toolKey(id));
+  };
+  /** A tool's tab shown, or (`null`) the column closed. */
+  const setSideTab = (v: ToolTab | null) => (v ? openTool(v) : setActive(null));
+  const toggleTool = (id: ToolTab) => (active === toolKey(id) ? setActive(null) : openTool(id));
+  const sideTab = tabTool(active) ?? (tabFile(active) ? 'file' : null);
   // The files the agent changed: in its latest turn, the whole conversation, or not committed yet. Their
   // list shares the side column; closing a file opened from it brings the list back.
   const changes = useMemo(() => turnChanges(transcript), [transcript]);
@@ -233,19 +249,11 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   // Kept per agent: back on this agent, its file is shown again. `nonce` marks each request, so
   // asking for the file already shown jumps to the line and flashes instead of reloading it.
   const [preview, setPreviewState] = useState<ShownPreview | null>(() => restored(task.taskId));
-  // The files opened lately in this agent's preview, as tabs above it (most recent first, kept per agent).
-  const [recent, setRecentState] = useState<string[]>(() => readRecent(task.taskId));
-  useEffect(() => setRecentState(readRecent(task.taskId)), [task.taskId]);
-  const setRecent = (list: string[]) => {
-    saveRecent(task.taskId, list);
-    setRecentState(readRecent(task.taskId));
-  };
-  // A file opened in the side column: its tab (added, or the one it has) is shown.
+  // A file opened in the side column: its tab (added at the end, or the one it has) is shown.
   const setPreview = (path: string | null, opts: { line?: number; diff?: boolean } = {}) => {
     if (path) {
-      const list = readRecent(task.taskId);
-      if (!list.includes(path)) setRecent(withTab(list, path));
-      setSideTab('file');
+      setTabs(withTab(readTabs(task.taskId), fileKey(path)));
+      setActive(fileKey(path));
     }
     return setPreviewState((cur) => {
       if (!path) {
@@ -308,9 +316,10 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   useEffect(() => setPreviewState(restored(task.taskId)), [task.taskId]);
   // Too narrow for both (the conversation keeps 400px, a side panel 300px): the panel covers it.
   const narrow = bodyW > 0 && bodyW < PREVIEW_MIN + CONVERSATION_MIN;
-  // Which panel the side column shows: one at a time, the preview first.
+  const TOOLS_AVAILABLE = (id: ToolTab) => (id === 'map' ? hasMap : id === 'btw' ? btw.length > 0 : id === 'changes' || id === 'files' ? !main : true);
+  // Which panel the side column shows: the shown tab's.
   const sideKind: 'preview' | ToolTab | null =
-    sideTab === 'file' ? (preview ? 'preview' : null) : sideTab === 'map' && !hasMap ? null : sideTab === 'btw' && !btw.length ? null : (sideTab === 'changes' || sideTab === 'files') && main ? null : sideTab;
+    sideTab === 'file' ? (preview ? 'preview' : null) : sideTab && TOOLS_AVAILABLE(sideTab) ? sideTab : null;
   useEffect(() => {
     setPreviewMax(false);
   }, [sideKind]);
@@ -353,31 +362,44 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   const sameFile = (p: string) => preview && (p === preview.path || resolvePosix(task.cwd, p) === resolvePosix(task.cwd, preview.path));
   const previewDiffs = !preview ? undefined : (changesScope === 'session' ? allChanges : changes.files).find((f) => sameFile(f.path))?.diffs;
   const previewGit = !!preview && changesScope === 'git';
-  // Closing a file's tab: the next open file, else the tool shown before, else the column closes.
-  const closeFile = (p: string) => {
-    const rest = recent.filter((x) => x !== p);
-    setRecent(rest);
-    if (sideTab !== 'file' || preview?.path !== p) return;
-    // The neighbour to its left, as an editor does (else the first).
-    const at = recent.indexOf(p);
-    const next = rest[Math.max(0, at - 1)];
-    if (next) return setPreview(next);
-    savePreview(task.taskId, null);
-    setPreviewState(null);
-    setSideTab(main ? null : 'changes');
+  // Closing a tab: the one to its left is shown (else the next); the last one closes the column.
+  const closeTab = (k: TabKey) => {
+    const list = readTabs(task.taskId);
+    const at = list.indexOf(k);
+    const rest = list.filter((x) => x !== k);
+    setTabs(rest);
+    if (active !== k) return;
+    const next = rest[Math.max(0, at - 1)] ?? null;
+    if (!next) return setActive(null);
+    const f = tabFile(next);
+    if (f) setPreview(f);
+    else setActive(next);
   };
-  const tools: ToolTabSpec[] = [
-    ...(!main
-      ? [
-          { id: 'changes' as const, label: t('Changes'), icon: 'diff' as const, count: changes.which === 'current' ? changes.files.length : 0 },
-          { id: 'files' as const, label: t('Files'), icon: 'folder' as const },
-        ]
-      : []),
-    ...(hasMap ? [{ id: 'map' as const, label: main ? t('Agents') : t('Task index'), icon: 'list' as const }] : []),
-    ...(btw.length ? [{ id: 'btw' as const, label: t('Side questions'), icon: 'btw' as const }] : []),
-    { id: 'memory' as const, label: t('Memory'), icon: 'remember' as const },
-  ];
-  const tabStrip = <SideTabs tools={tools} files={recent} active={sideTab} current={preview?.path} onTool={(id) => setSideTab(id)} onFile={(p) => setPreview(p)} onCloseFile={closeFile} />;
+  const TOOLS: Record<ToolTab, ToolChoice | null> = {
+    changes: main ? null : { id: 'changes', label: t('Changes'), icon: 'diff' },
+    files: main ? null : { id: 'files', label: t('Files'), icon: 'folder' },
+    map: hasMap ? { id: 'map', label: main ? t('Agents') : t('Task index'), icon: 'list' } : null,
+    btw: btw.length ? { id: 'btw', label: t('Side questions'), icon: 'btw' } : null,
+    memory: { id: 'memory', label: t('Memory'), icon: 'remember' },
+  };
+  const shownTabs: SideTabSpec[] = tabs.flatMap((k): SideTabSpec[] => {
+    const f = tabFile(k);
+    if (f) return [{ key: k, label: f.split('/').pop() ?? f, icon: 'file', title: f }];
+    const tool = TOOLS[tabTool(k)!];
+    return tool ? [{ key: k, label: tool.label, icon: tool.icon, ...(tool.id === 'changes' && changes.which === 'current' && changes.files.length ? { count: changes.files.length } : {}) }] : [];
+  });
+  const choices = Object.values(TOOLS).filter((c): c is ToolChoice => !!c && !tabs.includes(toolKey(c.id)));
+  const tabStrip = (
+    <SideTabs
+      tabs={shownTabs}
+      active={active}
+      onSelect={(k) => (tabFile(k) ? setPreview(tabFile(k)!) : setActive(k))}
+      onClose={closeTab}
+      choices={choices}
+      onAdd={openTool}
+      onQuickOpen={main ? undefined : () => setQuickOpen(true)}
+    />
+  );
   /** The frame every side panel shares: one width, maximize (unless it already covers), close, the tabs. */
   const frame = (onClose: () => void) => ({ width: shownWidth, maximized: covering, onToggleMax: narrow ? undefined : () => setPreviewMax(!previewMax), onClose, tabs: tabStrip });
   /** In the conversation's place, acting on the conversation closes the panel first, so it is seen. */
@@ -404,7 +426,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 showDiff={!!preview.diff && (previewGit || !!previewDiffs?.length)}
                 onPick={(p) => {
                   // The chosen file takes the ambiguous name's tab.
-                  setRecent(recent.map((x) => (x === preview.path ? p : x)).filter((x, i, all) => all.indexOf(x) === i));
+                  setTabs(tabs.map((x) => (x === fileKey(preview.path) ? fileKey(p) : x)).filter((x, i, all) => all.indexOf(x) === i));
                   setPreview(p);
                 }}
                 strip={tabStrip}

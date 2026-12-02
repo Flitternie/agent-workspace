@@ -760,6 +760,15 @@ body.resizing .sidebar-resizer {
 .stage-side .preview-top :is(button, input, select, a, label, .open-in-menu) {
   -webkit-app-region: no-drag;
 }
+/* With tabs, the tab row lines up with the agent's header the same way, its tabs on the bottom edge. */
+.stage-side .side-top-tabs {
+  min-height: 65px;
+  justify-content: flex-end;
+  -webkit-app-region: drag;
+}
+.stage-side .side-top-tabs :is(button, .side-tab-menu) {
+  -webkit-app-region: no-drag;
+}
 .stage-head {
   height: 52px;
   flex: none;
@@ -9375,72 +9384,60 @@ code.nowrap {
   color: var(--text-2);
 }
 
-/* The agent's side column as tabs: tools (icon only, the shown one named), then open files. */
-.side-tabstrip {
+/* The agent's side column as tabs, as a browser's (the research page's look): every tab alike, the shown
+   one the content's own colour running into it, the others flat and divided; each closable; "+" adds one. */
+.side-tabs-row {
   display: flex;
-  align-items: center;
-  gap: 2px;
+  align-items: flex-end;
   flex: 1;
   min-width: 0;
+}
+.side-tabs {
+  display: flex;
+  align-items: flex-end;
+  min-width: 0;
+  margin-bottom: -1px;
   overflow-x: auto;
   scrollbar-width: none;
 }
-.side-tabstrip::-webkit-scrollbar {
+.side-tabs::-webkit-scrollbar {
   display: none;
 }
 .side-tab {
+  position: relative;
   display: inline-flex;
   align-items: center;
   flex: none;
-  gap: 5px;
-  height: 26px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
+  max-width: 180px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 9px 9px 0 0;
   color: var(--text-2);
-  font: inherit;
-  font-size: 12px;
-  white-space: nowrap;
+  font-size: 12.5px;
 }
-.side-tab.tool {
-  padding: 0 7px;
-  cursor: pointer;
+.side-tab + .side-tab::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 25%;
+  bottom: 25%;
+  width: 1px;
+  background: var(--border-strong);
 }
-.side-tab.tool .side-tab-label {
+.side-tab.on::before,
+.side-tab.on + .side-tab::before {
   display: none;
 }
-.side-tab.tool.on .side-tab-label {
-  display: inline;
-}
-.side-tab:hover {
-  background: var(--hover);
+.side-tab:not(.on):hover {
+  background: color-mix(in srgb, var(--panel-2) 70%, transparent);
   color: var(--text);
 }
 .side-tab.on {
-  background: var(--panel);
+  background: var(--panel-2);
+  border-color: var(--border);
   color: var(--text);
-  box-shadow: var(--shadow-1);
-}
-.side-tab-count {
-  min-width: 14px;
-  padding: 0 4px;
-  border-radius: 7px;
-  background: var(--hover);
-  color: var(--text-2);
-  font-size: 10px;
   font-weight: 600;
-  line-height: 14px;
-  text-align: center;
-}
-.side-tab-gap {
-  flex: none;
-  width: 1px;
-  height: 16px;
-  margin: 0 4px;
-  background: var(--border);
-}
-.side-tab.file {
-  max-width: 170px;
+  z-index: 1;
 }
 .side-tab-name,
 .side-tab-x {
@@ -9453,21 +9450,98 @@ code.nowrap {
   cursor: pointer;
 }
 .side-tab-name {
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
-  padding: 0 2px 0 8px;
+  padding: 7px 4px 8px 12px;
+  white-space: nowrap;
+}
+.side-tab-name .icon {
+  flex: none;
+  color: var(--text-3);
 }
 .side-tab-x {
-  padding: 0 6px 0 3px;
+  padding: 4px 8px 4px 2px;
   opacity: 0;
 }
-.side-tab.file:hover .side-tab-x,
-.side-tab.file.on .side-tab-x {
-  opacity: 0.7;
+.side-tab:hover .side-tab-x,
+.side-tab.on .side-tab-x {
+  opacity: 0.65;
 }
-.preview-strip {
+.side-tab-x:hover {
+  opacity: 1;
+}
+.side-tab-count {
+  min-width: 15px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--hover);
+  color: var(--text-2);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  text-align: center;
+}
+.side-tab-add-wrap {
+  position: relative;
+  flex: none;
+  align-self: center;
+  margin: 0 2px 2px 4px;
+}
+.side-tab-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
   display: flex;
-  margin-bottom: 6px;
+  flex-direction: column;
+  min-width: 180px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: var(--shadow-2, 0 8px 24px rgba(0, 0, 0, 0.14));
+}
+.side-tab-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.side-tab-menu button:hover {
+  background: var(--hover);
+}
+.menu-kbd {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 11px;
+}
+/* Every tab's title line, under the tabs: its name (and where it is), then its own actions. */
+.side-panel.with-tabs .side-title-line {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.side-title-text {
+  flex: 1;
+  min-width: 0;
+}
+.preview-title-line .preview-head {
+  flex: 1;
+  min-width: 0;
+}
+.side-panel.with-tabs .preview-title-line {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
 }
 
 /* A Jupyter notebook. */

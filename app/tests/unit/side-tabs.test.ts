@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { RECENT_MAX, withTab } from '../../src/renderer/preview-store';
+import { fileKey, MAX_FILE_TABS, toolKey, withTab } from '../../src/renderer/preview-store';
 
-describe('file tabs in the side column', () => {
-  it('adds a file at the end (one already there moves to the end) and drops the oldest past the limit', () => {
-    expect(withTab(['a', 'b'], 'c')).toEqual(['a', 'b', 'c']);
-    expect(withTab(['a', 'b', 'c'], 'b')).toEqual(['a', 'c', 'b']);
-    const full = Array.from({ length: RECENT_MAX }, (_, i) => `f${i}`);
-    expect(withTab(full, 'new')).toEqual([...full.slice(1), 'new']);
+describe('tabs in the side column', () => {
+  it('adds a tab at the end, leaves an open one where it is, and drops the oldest file past the limit', () => {
+    const a = fileKey('/r/a.ts');
+    const changes = toolKey('changes');
+    expect(withTab([changes], a)).toEqual([changes, a]);
+    expect(withTab([changes, a], changes)).toEqual([changes, a]);
+    const files = Array.from({ length: MAX_FILE_TABS }, (_, i) => fileKey(`/r/f${i}`));
+    // Tools are never dropped for room; the oldest file is.
+    expect(withTab([changes, ...files], fileKey('/r/new'))).toEqual([changes, ...files.slice(1), fileKey('/r/new')]);
   });
 });
