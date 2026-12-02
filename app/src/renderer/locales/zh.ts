@@ -1461,4 +1461,12 @@ export const zh: Record<string, string> = {
   'Binary file, {size}. It is not shown as text.': '二进制文件，{size}，不按文本显示。',
   'Showing the first {shown} of {total}.': '显示了前 {shown}，共 {total}。',
   'Load more': '加载更多',
+  'Empty folder': '空文件夹',
+  'Changed by the agent': 'Agent 改过',
+  'Show ignored files': '显示被忽略的文件',
+  'Open a file': '打开文件',
+  'Open a file by name…': '按文件名打开…',
+  'No matching files.': '没有匹配的文件。',
+  'No files found.': '没有找到文件。',
+  'Recent files': '最近打开的文件',
 };

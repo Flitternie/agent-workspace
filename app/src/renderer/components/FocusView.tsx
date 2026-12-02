@@ -28,7 +28,8 @@ import { mainLanes } from '../../shared/main-lanes';
 import { chapters } from '../../shared/chapters';
 import { sessionMap, type MapGrouping } from '../../shared/session-map';
 import { sessionChanges, turnChanges, type ChangesScope } from '../turn-changes';
-import { ChangesPanel } from './ChangesPanel';
+import { ChangesPanel, type ExplorerTab } from './ChangesPanel';
+import { QuickOpen } from './QuickOpen';
 import { resolvePosix } from '../../shared/preview';
 import { t, language } from '../i18n';
 import { OpenInApp } from './OpenInApp';
@@ -87,6 +88,12 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
     localStorage.setItem('amw.changesScope', s);
     setChangesScopeState(s);
   };
+  const [explorerTab, setExplorerTabState] = useState<ExplorerTab>(() => (localStorage.getItem('amw.explorerTab') as ExplorerTab | null) ?? 'changes');
+  const setExplorerTab = (v: ExplorerTab) => {
+    localStorage.setItem('amw.explorerTab', v);
+    setExplorerTabState(v);
+  };
+  const [quickOpen, setQuickOpen] = useState(false);
   // Side questions ("btw"): asked from the reply box, read in the side column (which they open).
   const [showBtw, setShowBtw] = useState(false);
   const [btw, setBtw] = useState<BtwEntry[]>([]);
@@ -234,8 +241,17 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   // Kept per agent: back on this agent, its file is shown again. `nonce` marks each request, so
   // asking for the file already shown jumps to the line and flashes instead of reloading it.
   const [preview, setPreviewState] = useState<ShownPreview | null>(() => restored(task.taskId));
-  const setPreview = (path: string | null, opts: { line?: number; diff?: boolean } = {}) =>
-    setPreviewState((cur) => {
+  // The files opened lately in this agent's preview, as tabs above it (most recent first, kept per agent).
+  const [recent, setRecentState] = useState<string[]>(() => readRecent(task.taskId));
+  useEffect(() => setRecentState(readRecent(task.taskId)), [task.taskId]);
+  const setRecent = (list: string[]) => {
+    const next = list.slice(0, RECENT_MAX);
+    localStorage.setItem(`amw.recent.${task.taskId}`, JSON.stringify(next));
+    setRecentState(next);
+  };
+  const setPreview = (path: string | null, opts: { line?: number; diff?: boolean } = {}) => {
+    if (path) setRecent([path, ...readRecent(task.taskId).filter((p) => p !== path)]);
+    return setPreviewState((cur) => {
       if (!path) {
         savePreview(task.taskId, null);
         return null;
@@ -243,6 +259,19 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
       savePreview(task.taskId, { path, ...(opts.line ? { line: opts.line } : {}), ...(opts.diff ? { diff: true } : {}) });
       return { path, line: opts.line, diff: opts.diff, nonce: (cur?.nonce ?? 0) + 1, again: cur?.path === path };
     });
+  };
+  // ⌘P: open any file of the agent's folder by name.
+  useEffect(() => {
+    if (isMainAgent(task)) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setQuickOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [task]);
   // The side panels go in the stage's full-height right column; the stage's width is the room the
   // conversation and the preview share, and decides the preview's width and whether it covers.
   const side = useContext(SideSlot);
@@ -353,6 +382,13 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 gitDiff={previewGit}
                 showDiff={!!preview.diff && (previewGit || !!previewDiffs?.length)}
                 onPick={(p) => setPreview(p)}
+                tabs={recent}
+                onTab={(p) => setPreview(p)}
+                onCloseTab={(p) => {
+                  const rest = recent.filter((x) => x !== p);
+                  setRecent(rest);
+                  if (p === preview.path) setPreview(rest[0] ?? null);
+                }}
                 onToggleDiff={(on) => {
                   savePreview(task.taskId, { path: preview.path, ...(preview.line ? { line: preview.line } : {}), ...(on ? { diff: true } : {}) });
                   setPreviewState((cur) => (cur ? { ...cur, diff: on } : cur));
@@ -370,6 +406,10 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
         scope={changesScope}
         onScope={setChangesScope}
         onOpen={(p, line) => setPreview(p, { line, diff: true })}
+        onOpenFile={(p) => setPreview(p)}
+        tab={explorerTab}
+        onTab={setExplorerTab}
+        current={recent[0] ? resolvePosix(task.cwd, recent[0]) : undefined}
         frame={frame(() => setShowChanges(false))}
       />
     ) : sideKind === 'map' ? (
@@ -562,6 +602,17 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
           </div>
         ) : null}
         {error ? <div className="error-text pad">{error}</div> : null}
+        {quickOpen ? (
+          <QuickOpen
+            task={task}
+            onClose={() => setQuickOpen(false)}
+            onPick={(p) => {
+              setShowMap(false);
+              setShowBtw(false);
+              setPreview(p);
+            }}
+          />
+        ) : null}
         {forking ? <ForkDialog snapshot={snapshot} task={task} fromPrompt={forking.fromPrompt} onClose={() => setForking(false)} onForked={(id) => onOpen?.(id)} /> : null}
 
         <div className="focus-body" ref={bodyRef}>
@@ -641,6 +692,18 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
 /** The side column's default share of the room it and the conversation split (about 460px in a laptop window). */
 const PREVIEW_SHARE = 0.4;
 const PREVIEW_WIDTH = 460;
+/** Files kept as tabs above an agent's preview. */
+const RECENT_MAX = 8;
+
+function readRecent(taskId: string): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(`amw.recent.${taskId}`) ?? '[]') as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, RECENT_MAX) : [];
+  } catch {
+    return [];
+  }
+}
+
 /** The preview never narrower than this; the conversation keeps at least CONVERSATION_MIN. */
 const PREVIEW_MIN = 300;
 const CONVERSATION_MIN = 400;

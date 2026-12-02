@@ -9254,3 +9254,201 @@ code.nowrap {
 .preview-more {
   padding: 10px 2px;
 }
+
+/* The agent's folder as a tree (Files tab beside Changes). */
+.side-tabs {
+  margin: 0;
+}
+.file-tree {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 12px;
+}
+.tree-ignored {
+  margin: 0 0 6px 6px;
+  color: var(--text-2);
+}
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-height: 26px;
+  padding-right: 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.tree-row:hover {
+  background: var(--hover);
+}
+.tree-row.current {
+  background: var(--accent-soft);
+}
+.tree-row.ignored {
+  color: var(--text-3);
+}
+.tree-row .icon {
+  flex: none;
+  color: var(--text-2);
+}
+.tree-chevron {
+  display: inline-flex;
+  flex: none;
+  width: 11px;
+  color: var(--text-3);
+  transition: transform 0.12s ease;
+}
+.tree-chevron.open {
+  transform: rotate(90deg);
+}
+.tree-name {
+  flex: 1;
+  min-width: 0;
+}
+.tree-mark {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.tree-note {
+  padding: 4px 0;
+}
+
+/* Quick open (⌘P). */
+.quick-open-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 12vh;
+  background: rgba(15, 18, 24, 0.18);
+}
+.quick-open {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, calc(100vw - 48px));
+  max-height: 60vh;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: var(--shadow-2, 0 12px 32px rgba(0, 0, 0, 0.18));
+  overflow: hidden;
+}
+.quick-open-input {
+  margin: 8px;
+}
+.quick-open-list {
+  display: flex;
+  flex-direction: column;
+  padding: 0 6px 6px;
+  overflow-y: auto;
+}
+.quick-open-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.quick-open-item.on {
+  background: var(--accent-soft);
+}
+.quick-open-item .icon {
+  flex: none;
+  color: var(--text-2);
+}
+
+/* Recent files as tabs above the preview. */
+.preview-tabs {
+  display: flex;
+  gap: 2px;
+  margin-bottom: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.preview-tab {
+  display: flex;
+  align-items: center;
+  flex: none;
+  max-width: 160px;
+  border-radius: 6px;
+  color: var(--text-2);
+}
+.preview-tab.on {
+  background: var(--hover);
+  color: var(--text);
+}
+.preview-tab-name,
+.preview-tab-x {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.preview-tab-name {
+  padding: 3px 4px 3px 8px;
+  font-size: 12px;
+}
+.preview-tab-x {
+  display: inline-flex;
+  padding: 3px 6px 3px 2px;
+  opacity: 0;
+}
+.preview-tab:hover .preview-tab-x,
+.preview-tab.on .preview-tab-x {
+  opacity: 0.7;
+}
+
+/* A Jupyter notebook. */
+.notebook {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.nb-in {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+}
+.nb-in > :last-child {
+  flex: 1;
+  min-width: 0;
+}
+.nb-count {
+  flex: none;
+  width: 34px;
+  padding-top: 6px;
+  color: var(--text-3);
+  font-size: 11px;
+  text-align: right;
+}
+.nb-out {
+  margin: 0 0 0 40px;
+  padding: 6px 8px;
+  border-left: 2px solid var(--border);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.nb-image {
+  max-width: calc(100% - 40px);
+  margin-left: 40px;
+}

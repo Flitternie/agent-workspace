@@ -353,6 +353,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
   // A cheap look for the preview's live refresh: changed since it was read? (A host's file: one already previewed.)
   'file:stat': (i: { taskId: string; path: string; allowOutside?: boolean }) => workspace.statPreview(i.taskId, i.path, i.allowOutside),
   'git:changes': (i: { taskId: string }) => workspace.gitChanges(i.taskId),
+  'files:list': (i: { taskId: string; dir?: string }) => workspace.listDir(i.taskId, i.dir),
   'git:diff': (i: { taskId: string; path: string }) => workspace.gitDiff(i.taskId, i.path),
   // "Open with…": installed apps from a fixed catalog, with their icons (cached).
   'apps:installed': async () => {

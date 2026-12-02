@@ -338,6 +338,10 @@ export function parseRemoteFind(stdout: string): { file: string; home: string; r
   };
 }
 
+/** Each host's home folder, as its last preview found it (for telling private places there). */
+const hostHomes = new Map<string, string>();
+export const remoteHome = (host: string): string => hostHomes.get(host) ?? '/nonexistent';
+
 /** Files read from hosts, by host and path, kept while unchanged (same size and time); the latest few. */
 const remoteCache = new Map<string, { size: number; mtimeMs: number; bytes: number; preview: FilePreview }>();
 const CACHE_BYTES = 64_000_000;
@@ -368,6 +372,7 @@ export async function readRemote(host: string, requested: string, where: Preview
   if (r.code !== 0 && !r.stdout.includes(MARK)) throw new Error(sshError(host, r.stderr));
   const found = parseRemoteFind(r.stdout);
   const home = found.home || '/nonexistent';
+  if (found.home) hostHomes.set(host, found.home);
   const allowed = (f: string) => {
     try {
       checkContained(f, found.roots, path.posix, { allowOutside: where.allowOutside, home });
@@ -405,4 +410,71 @@ export async function statRemote(host: string, file: string): Promise<{ mtimeMs:
   // The last line: a login banner may come first.
   const [size, mtime] = (r.stdout.trim().split('\n').pop() ?? '').trim().split(' ').map(Number);
   return r.code === 0 && Number.isFinite(size) && Number.isFinite(mtime) ? { size, mtimeMs: mtime * 1000 } : null;
+}
+
+/**
+ * Files an HTML page refers to, read for putting inside it (see html-assets.ts): each one below
+ * `pageDir` once symlinks are resolved, not private, within the limits; others are left out.
+ */
+export function readLocalAssets(files: string[], pageDir: string, limits: { each: number; total: number }, home = homedir()): Map<string, Buffer> {
+  const out = new Map<string, Buffer>();
+  let total = 0;
+  let realDir: string;
+  try {
+    realDir = realpathSync(pageDir);
+  } catch {
+    return out;
+  }
+  for (const f of files) {
+    try {
+      const real = realpathSync(f);
+      if (!isInside(real, realDir) || isPrivate(real, home)) continue;
+      const st = statSync(real);
+      if (!st.isFile() || st.size > limits.each || total + st.size > limits.total) continue;
+      out.set(f, readFileSync(real));
+      total += st.size;
+    } catch {
+      /* missing: left out */
+    }
+  }
+  return out;
+}
+
+const ASSET = '__AMW_ASSET__';
+
+/** The same from a host, in one round trip: each file as a marked header with its size, then its bytes. */
+export async function readRemoteAssets(host: string, files: string[], pageDir: string, limits: { each: number; total: number }, home: string): Promise<Map<string, Buffer>> {
+  const out = new Map<string, Buffer>();
+  const list = files.filter((f) => !isPrivate(f, home, path.posix));
+  if (!list.length) return out;
+  const script = [
+    `dir=$(realpath ${shq(pageDir)} 2>/dev/null) || exit 0`,
+    'total=0',
+    `for f in ${list.map(shq).join(' ')}; do`,
+    '  r=$(realpath "$f" 2>/dev/null) || continue',
+    '  case "$r" in "$dir"/*) ;; *) continue ;; esac',
+    '  [ -f "$r" ] || continue',
+    "  n=$(wc -c < \"$r\" | tr -d ' ')",
+    `  [ "$n" -le ${limits.each} ] || continue`,
+    `  [ $((total + n)) -le ${limits.total} ] || continue`,
+    '  total=$((total + n))',
+    `  printf '${ASSET} %s %s\\n' "$n" "$f"; cat "$r"`,
+    'done',
+  ].join('\n');
+  const r = await sshRunBytes(host, `sh -c ${shq(script)}`, 60_000, limits.total + 1024 * 1024);
+  const buf = r.stdout;
+  const marker = Buffer.from(`${ASSET} `);
+  let at = buf.indexOf(marker);
+  while (at >= 0) {
+    const nl = buf.indexOf(0x0a, at);
+    if (nl < 0) break;
+    const header = buf.subarray(at + marker.length, nl).toString('utf8');
+    const sp = header.indexOf(' ');
+    const n = Number(header.slice(0, sp));
+    const name = header.slice(sp + 1);
+    if (!Number.isFinite(n) || nl + 1 + n > buf.length) break;
+    out.set(name, Buffer.from(buf.subarray(nl + 1, nl + 1 + n)));
+    at = buf.indexOf(marker, nl + 1 + n);
+  }
+  return out;
 }

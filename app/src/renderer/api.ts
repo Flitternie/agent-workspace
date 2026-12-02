@@ -154,6 +154,7 @@ export interface Outputs {
   'file:stat': { mtimeMs: number; size: number } | null;
   'git:changes': { top: string; files: GitChange[] } | { noRepo: true };
   'git:diff': FileDiff | null;
+  'files:list': { dir: string; entries: Array<{ name: string; dir: boolean; ignored?: boolean }> };
   'models:list': string[];
   'openai:setKey': { ok: boolean; error?: string; overriddenByEnv?: boolean };
   'openai:clearKey': void;

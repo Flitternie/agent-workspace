@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, join, posix, resolve, sep } from 'node:path';
+import { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import type { ModelOption,
   AgentProvider,
   AttentionItem,
@@ -52,7 +52,9 @@ import { cleanLabel, labelLang, labelPrompt, labelRequest, labelRetry, needsNewL
 import { MAIN_AGENT_PROMPT, pickMainProvider, workspaceTools } from './main-agent';
 import { gitRoot, repoOf, WorktreeService } from './worktree';
 import { GROUPING_PROMPT, GROUPING_UPDATE_NOTE, GROUPING_VERSION, mergeGrouping, parseGrouping, turnsDigest, turnsOf, type MapGrouping } from '../shared/session-map';
-import { checkContained, localPath, readLocal, readRemote, statRemote, workDirs, type PreviewWhere } from './preview';
+import { checkContained, isPrivate, localPath, readLocal, readLocalAssets, readRemote, readRemoteAssets, remoteHome, statRemote, workDirs, type PreviewWhere } from './preview';
+import { listDirScript, listLocalDir, parseListDir, type DirEntry } from './file-tree';
+import { ASSET_LIMITS, inlineAssets } from './html-assets';
 import { gitChangesScript, gitDiffScript, parseGitChanges, parseGitDiff } from './git-changes';
 import { run } from './util/exec';
 import { DISTILL_SYSTEM, distillPrompt, parseDistill } from './memory-distill';
@@ -5453,15 +5455,43 @@ export class Workspace {
   async previewFile(taskId: string, path: string, opts: { allowOutside?: boolean; maxBytes?: number } = {}): Promise<FilePreview> {
     const t = this.task(taskId);
     const where = this.previewWhere(t, opts.allowOutside);
-    if (!t.host) return readLocal(path, where, { maxBytes: opts.maxBytes });
-    const p = await readRemote(t.host, path, where, { maxBytes: opts.maxBytes });
+    const host = t.host;
+    if (!host) {
+      const p = readLocal(path, where, { maxBytes: opts.maxBytes });
+      // A page's own stylesheets, scripts and images, put inside it (its frame loads nothing from disk).
+      if (p.kind === 'html' && p.text) p.text = await inlineAssets(p.text, p.path, async (files) => readLocalAssets(files, dirname(p.path), ASSET_LIMITS), (await import('node:path')).default);
+      return p;
+    }
+    const p = await readRemote(host, path, where, { maxBytes: opts.maxBytes });
     if (!p.candidates) {
       const seen = this.previewedRemote.get(taskId) ?? new Set<string>();
       seen.add(p.path);
       this.previewedRemote.set(taskId, seen);
     }
+    if (p.kind === 'html' && p.text) p.text = await inlineAssets(p.text, p.path, (files) => readRemoteAssets(host, files, posix.dirname(p.path), ASSET_LIMITS, remoteHome(host)));
     return p;
   }
+
+  /**
+   * One folder of the agent's tree: below its folder, worktree or project (what the preview may read),
+   * its entries with folders marked and git-ignored ones flagged; keys and credentials are left out.
+   */
+  async listDir(taskId: string, dir?: string): Promise<{ dir: string; entries: DirEntry[] }> {
+    const t = this.task(taskId);
+    const target = dir ?? t.cwd;
+    const p = t.host ? posix : (await import('node:path')).default;
+    const home = t.host ? remoteHome(t.host) : homedir();
+    checkContained(p.resolve(target), this.previewRoots(t), p, { home });
+    let entries: DirEntry[] | null;
+    if (t.host) {
+      const r = await sshRun(t.host, `sh -c ${shq(listDirScript(target))}`, 30_000);
+      if (r.code !== 0 && !r.stdout.includes('__AMW_LS__')) throw new Error(sshError(t.host, r.stderr));
+      entries = parseListDir(r.stdout);
+    } else entries = await listLocalDir(target);
+    if (!entries) throw new Error(`Not a folder: ${target}`);
+    return { dir: target, entries: entries.filter((e) => !isPrivate(p.join(target, e.name), home, p)) };
+  }
+
 
   /** Size and time of a previewed file, for its live refresh: on this computer, or a file already read from the agent's host. */
   async statPreview(taskId: string, path: string, allowOutside?: boolean): Promise<{ mtimeMs: number; size: number } | null> {

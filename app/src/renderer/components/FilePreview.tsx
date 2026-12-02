@@ -42,6 +42,9 @@ export function FilePreviewPanel({
   showDiff,
   onToggleDiff,
   onPick,
+  tabs,
+  onTab,
+  onCloseTab,
 }: {
   task: Task;
   path: string;
@@ -65,6 +68,10 @@ export function FilePreviewPanel({
   onToggleDiff?: (on: boolean) => void;
   /** Several files have this name: open the one chosen. */
   onPick?: (path: string) => void;
+  /** Files opened lately (most recent first): tabs above the preview. */
+  tabs?: string[];
+  onTab?: (path: string) => void;
+  onCloseTab?: (path: string) => void;
 }) {
   const panel = useRef<HTMLElement>(null);
   const bodyBox = useRef<HTMLDivElement>(null);
@@ -200,6 +207,20 @@ export function FilePreviewPanel({
     >
       {/* Stays on top while the file scrolls, so it can be closed from anywhere. */}
       <div className="preview-top">
+      {tabs && tabs.length > 1 ? (
+        <div className="preview-tabs" role="tablist" aria-label={t('Recent files')} data-testid="preview-tabs">
+          {tabs.map((p) => (
+            <div key={p} role="tab" aria-selected={p === path} className={`preview-tab${p === path ? ' on' : ''}`} title={p}>
+              <button className="preview-tab-name truncate" onClick={() => onTab?.(p)} data-testid="preview-tab">
+                {p.split('/').pop()}
+              </button>
+              <button className="preview-tab-x" aria-label={t('Close')} onClick={() => onCloseTab?.(p)}>
+                <Icon name="x" size={10} />
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
       <div className="preview-head">
         <div className="preview-ident">
           <div className="panel-title truncate" title={file?.path ?? path}>
@@ -318,6 +339,11 @@ function PreviewBody({ task, file, scripts, version, outsideOk }: { task: Task; 
   if (file.kind === 'pdf') return <iframe key={file.frameUrl} className="preview-frame preview-pdf" title={file.path} src={file.frameUrl} data-testid="preview-pdf" />;
   // A Word document as macOS converted it: no scripts, nothing loaded.
   if (file.kind === 'document') return <iframe key={file.frameUrl} className="preview-frame preview-document" title={file.path} src={file.frameUrl} sandbox="" data-testid="preview-frame" />;
+  // A Jupyter notebook: its cells and their outputs (the JSON when it cannot be read as one).
+  if (/\.ipynb$/i.test(file.path)) {
+    const nb = parseNotebook(file.text ?? '');
+    if (nb) return <NotebookView nb={nb} image={image} />;
+  }
   // CSV / TSV: a table.
   if (/\.(csv|tsv)$/i.test(file.path) && (file.text?.length ?? 0) <= HIGHLIGHT_MAX) return <TableView text={file.text ?? ''} tab={/\.tsv$/i.test(file.path)} />;
   // Source and structured text get colours (VS Code's grammars) and line numbers; very large files stay plain.
@@ -530,5 +556,72 @@ function MdImage({ taskId, dir, src, alt, outsideOk }: { taskId: string; dir: st
     <span className="muted small" title={failed || src}>
       [{alt || src}]
     </span>
+  );
+}
+
+interface NbCell {
+  kind: 'markdown' | 'code' | 'raw';
+  source: string;
+  count?: number | null;
+  outputs: Array<{ text?: string; image?: string; error?: string }>;
+}
+
+const joinSrc = (v: unknown) => (Array.isArray(v) ? v.join('') : typeof v === 'string' ? v : '');
+
+/** A notebook's cells, with what each output shows (text, an image, an error); null if it is not one. */
+export function parseNotebook(text: string): { lang: string; cells: NbCell[] } | null {
+  let nb: { cells?: unknown[]; metadata?: { language_info?: { name?: string }; kernelspec?: { language?: string } } };
+  try {
+    nb = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(nb.cells)) return null;
+  const lang = nb.metadata?.language_info?.name ?? nb.metadata?.kernelspec?.language ?? 'python';
+  const cells = nb.cells.map((raw): NbCell => {
+    const c = raw as { cell_type?: string; source?: unknown; execution_count?: number | null; outputs?: unknown[] };
+    const outputs = (Array.isArray(c.outputs) ? c.outputs : []).map((o) => {
+      const out = o as { output_type?: string; text?: unknown; data?: Record<string, unknown>; ename?: string; evalue?: string };
+      if (out.output_type === 'error') return { error: `${out.ename ?? 'Error'}: ${out.evalue ?? ''}` };
+      if (out.output_type === 'stream') return { text: joinSrc(out.text) };
+      const data = out.data ?? {};
+      for (const type of ['image/png', 'image/jpeg', 'image/gif']) if (typeof data[type] === 'string') return { image: `data:${type};base64,${(data[type] as string).replace(/\s+/g, '')}` };
+      if (data['image/svg+xml']) return { image: `data:image/svg+xml;utf8,${encodeURIComponent(joinSrc(data['image/svg+xml']))}` };
+      return { text: joinSrc(data['text/plain']) };
+    });
+    return { kind: c.cell_type === 'markdown' ? 'markdown' : c.cell_type === 'raw' ? 'raw' : 'code', source: joinSrc(c.source), count: c.execution_count, outputs: outputs.filter((x) => x.text || x.image || x.error) };
+  });
+  return { lang, cells };
+}
+
+function NotebookView({ nb, image }: { nb: { lang: string; cells: NbCell[] }; image: (src: string, alt: string) => React.ReactNode }) {
+  return (
+    <div className="notebook" data-testid="preview-notebook">
+      {nb.cells.map((c, i) => (
+        <div key={i} className={`nb-cell nb-${c.kind}`}>
+          {c.kind === 'markdown' ? (
+            <div className="preview-doc">
+              <Markdown text={c.source} image={image} />
+            </div>
+          ) : (
+            <>
+              <div className="nb-in">
+                <span className="nb-count mono">{c.kind === 'code' ? `[${c.count ?? ' '}]` : ''}</span>
+                {c.source.length <= HIGHLIGHT_MAX ? <CodeView text={c.source} lang={c.kind === 'code' ? (shikiLang(`x.${nb.lang === 'python' ? 'py' : nb.lang}`) ?? nb.lang) : 'text'} /> : <pre className="preview-text">{c.source}</pre>}
+              </div>
+              {c.outputs.map((o, j) =>
+                o.image ? (
+                  <img key={j} className="nb-image" src={o.image} alt="" />
+                ) : (
+                  <pre key={j} className={`nb-out mono${o.error ? ' error-text' : ''}`}>
+                    {(o.error ?? o.text ?? '').slice(0, 20_000)}
+                  </pre>
+                ),
+              )}
+            </>
+          )}
+        </div>
+      ))}
+    </div>
   );
 }

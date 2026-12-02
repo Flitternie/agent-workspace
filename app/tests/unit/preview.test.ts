@@ -24,7 +24,7 @@ vi.mock('../../src/main/util/ssh', async (orig) => ({
 }));
 
 const isPosix = process.platform !== 'win32';
-const { checkContained, isInside, isPrivate, localPath, readLocal, readRemote, statRemote, workDirs, MAX_BYTES } = await import('../../src/main/preview');
+const { checkContained, isInside, isPrivate, localPath, readLocal, readLocalAssets, readRemote, readRemoteAssets, statRemote, workDirs, MAX_BYTES } = await import('../../src/main/preview');
 
 /** The agent works in `cwd` with `roots` (its folder, worktree, project). */
 const w = (cwd: string, extra: { bases?: string[]; roots?: string[]; allowOutside?: boolean } = {}) => ({ cwd, bases: extra.bases ?? [], roots: extra.roots ?? [cwd], allowOutside: extra.allowOutside });
@@ -153,6 +153,24 @@ function linkedRepo() {
   symlinkSync(disk, join(projects, 'trace'), process.platform === 'win32' ? 'junction' : undefined);
   return { projects, disk };
 }
+
+describe('an HTML page’s own files', () => {
+  it.runIf(isPosix)('reads the ones below the page’s folder, within limits, here and from a host', async () => {
+    const { base, root } = fixture();
+    mkdirSync(join(root, 'site', 'css'), { recursive: true });
+    writeFileSync(join(root, 'site', 'css', 'a.css'), 'body{}');
+    writeFileSync(join(root, 'site', 'big.js'), 'x'.repeat(50));
+    writeFileSync(join(root, 'site', '.env'), 'SECRET=1');
+    symlinkSync(join(base, 'outside.txt'), join(root, 'site', 'link.css'));
+    const want = ['css/a.css', 'big.js', '.env', 'link.css', 'missing.png'].map((f) => join(root, 'site', f));
+    const limits = { each: 40, total: 1000 };
+    const local = readLocalAssets(want, join(root, 'site'), limits);
+    expect([...local.keys()]).toEqual([join(root, 'site', 'css', 'a.css')]);
+    const remote = await readRemoteAssets('host', want, join(root, 'site'), limits, '/nonexistent');
+    expect([...remote.keys()]).toEqual([join(root, 'site', 'css', 'a.css')]);
+    expect(remote.get(join(root, 'site', 'css', 'a.css'))?.toString()).toBe('body{}');
+  });
+});
 
 describe('finding the file an agent meant', () => {
   it('accepts the real path of a repo symlinked into the agent’s folder', () => {
