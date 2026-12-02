@@ -3,6 +3,9 @@ import type { TabKey, ToolTab } from '../preview-store';
 import { t } from '../i18n';
 import { Icon, type IconName } from './bits';
 
+/** The widest a tab menu gets (its CSS max-width). */
+const MENU_W = 240;
+
 export interface SideTabSpec {
   key: TabKey;
   label: string;
@@ -41,7 +44,18 @@ export function SideTabs({
   onQuickOpen?: () => void;
 }) {
   const strip = useRef<HTMLDivElement>(null);
-  const [menu, setMenu] = useState<false | 'add' | 'all'>(false);
+  const [menu, setMenuState] = useState<false | 'add' | 'all'>(false);
+  // Menus open under their button, placed in the window (the side column would clip them): kept inside it.
+  const [at, setAt] = useState<{ top: number; left?: number; right?: number }>({ top: 0 });
+  const setMenu = (m: false | 'add' | 'all', from?: HTMLElement) => {
+    if (m && from) {
+      const r = from.getBoundingClientRect();
+      // From the button rightwards; leftwards from its right edge when the window has no room.
+      setAt(r.left + MENU_W + 8 <= window.innerWidth ? { top: r.bottom + 4, left: r.left } : { top: r.bottom + 4, right: Math.max(8, window.innerWidth - r.right) });
+    }
+    setMenuState(m);
+  };
+  const menuStyle = { position: 'fixed' as const, top: at.top, left: at.left ?? 'auto', right: at.right ?? 'auto' };
   // More tabs than fit: which ends have more (faded), and a list of them all.
   const [edges, setEdges] = useState({ left: false, right: false });
   const measure = () => {
@@ -113,11 +127,11 @@ export function SideTabs({
       </div>
       {overflowing ? (
         <div className="side-tab-add-wrap" onMouseDown={(e) => e.stopPropagation()}>
-          <button className="icon-btn" title={t('All tabs')} aria-label={t('All tabs')} aria-expanded={menu === 'all'} onClick={() => setMenu(menu === 'all' ? false : 'all')} data-testid="side-tab-all">
+          <button className="icon-btn" title={t('All tabs')} aria-label={t('All tabs')} aria-expanded={menu === 'all'} onClick={(e) => setMenu(menu === 'all' ? false : 'all', e.currentTarget)} data-testid="side-tab-all">
             <Icon name="chevron" size={12} />
           </button>
           {menu === 'all' ? (
-            <div className="side-tab-menu" role="menu" data-testid="side-tab-list">
+            <div className="side-tab-menu" role="menu" data-testid="side-tab-list" style={menuStyle}>
               {tabs.map((tab) => (
                 <button
                   key={tab.key}
@@ -137,11 +151,11 @@ export function SideTabs({
         </div>
       ) : null}
       <div className="side-tab-add-wrap" onMouseDown={(e) => e.stopPropagation()}>
-        <button className="icon-btn side-tab-add" title={t('Open a tab')} aria-label={t('Open a tab')} aria-expanded={menu === 'add'} onClick={() => setMenu(menu === 'add' ? false : 'add')} data-testid="side-tab-add">
+        <button className="icon-btn side-tab-add" title={t('Open a tab')} aria-label={t('Open a tab')} aria-expanded={menu === 'add'} onClick={(e) => setMenu(menu === 'add' ? false : 'add', e.currentTarget)} data-testid="side-tab-add">
           <Icon name="plus" size={13} />
         </button>
         {menu === 'add' ? (
-          <div className="side-tab-menu" role="menu" data-testid="side-tab-menu">
+          <div className="side-tab-menu" role="menu" data-testid="side-tab-menu" style={menuStyle}>
             {choices.map((c) => (
               <button
                 key={c.id}

@@ -9442,6 +9442,8 @@ code.nowrap {
   display: flex;
   align-items: flex-end;
   min-width: 0;
+  /* Room for the shown tab's curves at either end, so they never count as overflow. */
+  padding: 0 8px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -9612,6 +9614,7 @@ code.nowrap {
 }
 .side-tab-menu {
   max-height: 60vh;
+  max-width: 240px;
   overflow-y: auto;
 }
 [data-testid='side-tab-all'] .icon {
