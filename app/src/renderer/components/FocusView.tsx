@@ -905,6 +905,10 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
   // Right-click on a message: Copy, and on what the user said themselves, Keep as memory.
   const menu = useContextMenu();
   const stick = useRef(true);
+  // Whether the view is at the end of the conversation: it leaves it only by moving up (content growing below,
+  // as highlighting does, is no leaving), and is back when it reaches the end again.
+  const atEnd = useRef(true);
+  const lastTop = useRef(0);
   // ⌘F: find in this conversation (folded turns included).
   const inner = useRef<HTMLDivElement>(null);
   const [finding, setFinding] = useState(false);
@@ -952,7 +956,9 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const keep = () => stick.current && (el.scrollTop = el.scrollHeight);
+    // Only if the view was at its end: messages coming into view higher up take their real height then (they are
+    // not laid out off screen), which must not pull a conversation read further up back to its end.
+    const keep = () => stick.current && atEnd.current && (el.scrollTop = el.scrollHeight);
     const ro = new ResizeObserver(keep);
     ro.observe(el);
     if (el.firstElementChild) ro.observe(el.firstElementChild);
@@ -1065,8 +1071,10 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
       onKeyDown={byUser}
       onScroll={(e) => {
         const el = e.currentTarget;
-        const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-        if (atEnd) stick.current = true;
+        if (el.scrollHeight - el.scrollTop - el.clientHeight < 60) atEnd.current = true;
+        else if (el.scrollTop < lastTop.current - 2) atEnd.current = false;
+        lastTop.current = el.scrollTop;
+        if (atEnd.current) stick.current = true;
         else if (Date.now() - userScrolledAt.current < 800) stick.current = false;
       }}
     >

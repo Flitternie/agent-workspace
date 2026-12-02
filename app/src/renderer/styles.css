@@ -9206,3 +9206,22 @@ code.nowrap {
   stroke-width: 2;
   filter: drop-shadow(0 0 4px rgba(37, 99, 235, 0.45));
 }
+
+/* Long content off screen is not laid out or painted until it comes near: a conversation's messages and folded
+   turns, a previewed file's lines and blocks. (Not a table's rows: skipping them makes a table's layout slower.) A resize, a zoom or a move to another display then lays out
+   what is on screen, not a whole day's conversation and a 5,000-line file beside it (each frame of a drag did).
+   The size an element had when last shown stands in for it meanwhile (auto), so scrolling stays put. */
+.transcript-inner > .msg,
+.transcript-inner > .turn-fold {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+.preview-lines .pl {
+  content-visibility: auto;
+  /* One line exactly (12px at 1.6), so jumping to a line far down lands on it. */
+  contain-intrinsic-size: auto 19.2px;
+}
+.preview-doc > .md > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+}
