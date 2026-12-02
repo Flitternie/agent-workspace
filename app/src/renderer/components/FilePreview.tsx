@@ -15,6 +15,13 @@ import { OpenInApp } from './OpenInApp';
  * main process (which only serves files inside the task's folders); the file is read
  * again whenever a later tool call in the conversation touches it.
  */
+/** The most of a text file "Load more" asks for (the main process's limit). */
+const MAX_TEXT = 16_000_000;
+
+function sizeText(n: number): string {
+  return n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} KB` : `${n} B`;
+}
+
 /** Where each preview was scrolled to when its panel unmounted (taskId + path). */
 const scrollKept = new Map<string, number>();
 
@@ -31,8 +38,10 @@ export function FilePreviewPanel({
   onClose,
   onOpenExternal,
   diffs,
+  gitDiff,
   showDiff,
   onToggleDiff,
+  onPick,
 }: {
   task: Task;
   path: string;
@@ -48,10 +57,14 @@ export function FilePreviewPanel({
   onToggleMax?: () => void;
   onClose: () => void;
   onOpenExternal?: () => void;
-  /** This file's changes in the agent's latest turn: offers File / Changes. */
+  /** This file's changes (latest turn or whole conversation, from the transcript): offers File / Changes. */
   diffs?: FileDiff[];
+  /** Its changes are what git has not committed: read them from the repository instead. */
+  gitDiff?: boolean;
   showDiff?: boolean;
   onToggleDiff?: (on: boolean) => void;
+  /** Several files have this name: open the one chosen. */
+  onPick?: (path: string) => void;
 }) {
   const panel = useRef<HTMLElement>(null);
   const bodyBox = useRef<HTMLDivElement>(null);
@@ -63,6 +76,11 @@ export function FilePreviewPanel({
   const [loading, setLoading] = useState(false);
   const [scripts, setScripts] = useState(false);
   const [manual, setManual] = useState(0);
+  // A long text file shows its start; "Load more" asks for more of it.
+  const [maxBytes, setMaxBytes] = useState<number | undefined>(undefined);
+  useEffect(() => setMaxBytes(undefined), [path]);
+  // Uncommitted changes, read from the repository when they are what this preview shows.
+  const [repoDiff, setRepoDiff] = useState<FileDiff | null | undefined>(undefined);
   // A file outside the agent's folder and project is shown as well, without asking: it is shown only
   // to the user, here. Keys and credentials stay refused in the main process whatever is passed.
   const outsideOk = true;
@@ -77,25 +95,36 @@ export function FilePreviewPanel({
   useEffect(() => {
     let live = true;
     setLoading(true);
-    call('file:preview', { taskId: task.taskId, path, allowOutside: outsideOk || undefined })
+    call('file:preview', { taskId: task.taskId, path, allowOutside: outsideOk || undefined, ...(maxBytes ? { maxBytes } : {}) })
       .then((f) => live && (setFile(f), setLoadedFor(path), setError('')))
       .catch((e) => live && (setFile(null), setError(errorText(e))))
       .finally(() => live && setLoading(false));
     return () => {
       live = false;
     };
-  }, [task.taskId, path, stamp, manual, outsideOk]);
+  }, [task.taskId, path, stamp, manual, outsideOk, maxBytes]);
+  useEffect(() => {
+    if (!gitDiff) return setRepoDiff(undefined);
+    let live = true;
+    call('git:diff', { taskId: task.taskId, path: file?.path ?? resolvePosix(task.cwd, path) })
+      .then((d) => live && setRepoDiff(d))
+      .catch((e) => live && (setRepoDiff(null), setError(errorText(e))));
+    return () => {
+      live = false;
+    };
+  }, [gitDiff, task.taskId, task.cwd, path, file?.path, stamp, manual]);
   useEffect(() => {
     setScripts(false);
   }, [path]);
-  // Changed on disk by anything (a command, the user's editor), not only by the agent's file tools:
-  // read again. A cheap stat every two seconds, on this computer.
+  // Changed on disk by anything (a command, the user's editor, `git checkout`), not only by the agent's
+  // file tools: read again. A cheap look at its size and time: every two seconds here, every four on a host.
+  const statPath = task.host ? file?.path : path;
   useEffect(() => {
-    if (task.host || !file) return;
+    if (!file || !statPath || file.candidates) return;
     let seen: string | null = null;
     let live = true;
     const look = () =>
-      call('file:stat', { taskId: task.taskId, path, allowOutside: outsideOk || undefined })
+      call('file:stat', { taskId: task.taskId, path: statPath, allowOutside: outsideOk || undefined })
         .then((st) => {
           if (!live || !st) return;
           const sig = `${st.mtimeMs}:${st.size}`;
@@ -104,12 +133,12 @@ export function FilePreviewPanel({
         })
         .catch(() => {});
     void look();
-    const id = setInterval(look, 2000);
+    const id = setInterval(look, task.host ? 4000 : 2000);
     return () => {
       live = false;
       clearInterval(id);
     };
-  }, [task.host, task.taskId, path, outsideOk, !!file]);
+  }, [task.host, task.taskId, statPath, outsideOk, !!file]);
   // Asked for again while shown: the panel flashes, as DeepSeek Harness's does.
   const [pulse, setPulse] = useState(0);
   useEffect(() => {
@@ -158,6 +187,7 @@ export function FilePreviewPanel({
   }, [file, loadedFor, path, line, nonce]);
 
   const name = path.split('/').pop() ?? path;
+  const shownDiffs = (gitDiff ? (repoDiff ? [repoDiff] : []) : diffs) ?? [];
   return (
     <aside
       ref={panel}
@@ -219,25 +249,49 @@ export function FilePreviewPanel({
         <div className="error-text">{error}</div>
       ) : null}
       {!file && loading ? <div className="muted small">{t('Loading…')}</div> : null}
-      {diffs?.length && onToggleDiff ? (
+      {file?.candidates ? (
+        <div className="preview-candidates" data-testid="preview-candidates">
+          <div className="muted small">{t('Several files are named {name}. Which one?', { name })}</div>
+          {file.candidates.map((c) => (
+            <button key={c} className="changes-row" onClick={() => onPick?.(c)} title={c} data-testid="preview-candidate">
+              <span className="changes-name truncate mono">{c}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {(gitDiff ? repoDiff : diffs?.length) && onToggleDiff ? (
         <div className="seg preview-seg" role="tablist">
           <button role="tab" aria-selected={!showDiff} className={showDiff ? '' : 'on'} onClick={() => onToggleDiff(false)} data-testid="show-file">
             {t('File')}
           </button>
           <button role="tab" aria-selected={!!showDiff} className={showDiff ? 'on' : ''} onClick={() => onToggleDiff(true)} data-testid="show-diff">
-            {t('Changes')} <DiffStat added={diffs.reduce((n, d) => n + d.added, 0)} removed={diffs.reduce((n, d) => n + d.removed, 0)} />
+            {t('Changes')} <DiffStat added={shownDiffs.reduce((n, d) => n + d.added, 0)} removed={shownDiffs.reduce((n, d) => n + d.removed, 0)} />
           </button>
         </div>
       ) : null}
-      {showDiff && diffs?.length ? (
+      {showDiff && shownDiffs.length ? (
         <div className="preview-diffs" data-testid="preview-diffs">
-          {diffs.map((d, i) => (
+          {shownDiffs.map((d, i) => (
             <DiffView key={i} diff={d} />
           ))}
         </div>
-      ) : file ? (
+      ) : file?.binary ? (
+        <div className="preview-binary muted small" data-testid="preview-binary">
+          {t('Binary file, {size}. It is not shown as text.', { size: sizeText(file.size) })}
+        </div>
+      ) : file && !file.candidates ? (
         <div className="preview-body" ref={bodyBox}>
           <PreviewBody task={task} file={file} scripts={scripts} version={stamp + manual} outsideOk={outsideOk} />
+          {file.truncated ? (
+            <div className="preview-more muted small" data-testid="preview-truncated">
+              {t('Showing the first {shown} of {total}.', { shown: sizeText(file.truncated.shown), total: sizeText(file.truncated.total) })}{' '}
+              {file.truncated.shown < MAX_TEXT ? (
+                <button className="link" onClick={() => setMaxBytes(Math.min(file.truncated!.shown * 4, MAX_TEXT))} data-testid="preview-more">
+                  {t('Load more')}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           {flash ? <div key={flash.key} className="line-flash" style={{ top: flash.top, height: flash.height }} data-testid="line-flash" /> : null}
         </div>
       ) : null}

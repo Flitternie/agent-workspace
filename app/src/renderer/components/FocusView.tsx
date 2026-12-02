@@ -27,7 +27,8 @@ import { MainLanes, MainLanesMini } from './MainLanes';
 import { mainLanes } from '../../shared/main-lanes';
 import { chapters } from '../../shared/chapters';
 import { sessionMap, type MapGrouping } from '../../shared/session-map';
-import { turnChanges } from '../turn-changes';
+import { sessionChanges, turnChanges, type ChangesScope } from '../turn-changes';
+import { ChangesPanel } from './ChangesPanel';
 import { resolvePosix } from '../../shared/preview';
 import { t, language } from '../i18n';
 import { OpenInApp } from './OpenInApp';
@@ -76,9 +77,16 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
     localStorage.setItem('amw.showMemory', on ? '1' : '0');
     setShowMemoryState(on);
   };
-  // The files the agent changed in its latest turn; their list shares the side column (closing a
-  // file previewed from it brings the list back). Follow: each file it changes opens as it changes.
+  // The files the agent changed: in its latest turn, the whole conversation, or not committed yet. Their
+  // list shares the side column; closing a file opened from it brings the list back.
   const changes = useMemo(() => turnChanges(transcript), [transcript]);
+  const allChanges = useMemo(() => sessionChanges(transcript), [transcript]);
+  const [showChanges, setShowChanges] = useState(false);
+  const [changesScope, setChangesScopeState] = useState<ChangesScope>(() => (localStorage.getItem('amw.changesScope') as ChangesScope | null) ?? 'turn');
+  const setChangesScope = (s: ChangesScope) => {
+    localStorage.setItem('amw.changesScope', s);
+    setChangesScopeState(s);
+  };
   // Side questions ("btw"): asked from the reply box, read in the side column (which they open).
   const [showBtw, setShowBtw] = useState(false);
   const [btw, setBtw] = useState<BtwEntry[]>([]);
@@ -109,6 +117,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   const askBtw = (question: string) => {
     setShowBtw(true);
     setShowMap(false);
+    setShowChanges(false);
     setPreview(null);
     if (!question) return;
     const taskId = task.taskId;
@@ -275,7 +284,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   // Too narrow for both (the conversation keeps 400px, a side panel 300px): the panel covers it.
   const narrow = bodyW > 0 && bodyW < PREVIEW_MIN + CONVERSATION_MIN;
   // Which panel the side column shows: one at a time, the preview first.
-  const sideKind: 'preview' | 'map' | 'btw' | 'memory' | null = preview ? 'preview' : showMap && hasMap ? 'map' : showBtw && btw.length ? 'btw' : showMemory ? 'memory' : null;
+  const sideKind: 'preview' | 'changes' | 'map' | 'btw' | 'memory' | null = preview ? 'preview' : showChanges ? 'changes' : showMap && hasMap ? 'map' : showBtw && btw.length ? 'btw' : showMemory ? 'memory' : null;
   useEffect(() => {
     setPreviewMax(false);
   }, [sideKind]);
@@ -313,8 +322,11 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
     [hasOpenExternal],
   );
 
-  // A file previewed while it has changes in the latest turn can show them (File / Changes).
-  const previewDiffs = preview ? changes.files.find((f) => f.path === preview.path || resolvePosix(task.cwd, f.path) === resolvePosix(task.cwd, preview.path))?.diffs : undefined;
+  // A file previewed while it has changes can show them (File / Changes): from the latest turn or the whole
+  // conversation (the transcript), or uncommitted ones (read from the repository), as the changes panel shows.
+  const sameFile = (p: string) => preview && (p === preview.path || resolvePosix(task.cwd, p) === resolvePosix(task.cwd, preview.path));
+  const previewDiffs = !preview ? undefined : (changesScope === 'session' ? allChanges : changes.files).find((f) => sameFile(f.path))?.diffs;
+  const previewGit = !!preview && changesScope === 'git' && showChanges;
   /** The frame every side panel shares: one width, maximize (unless it already covers), close. */
   const frame = (onClose: () => void) => ({ width: shownWidth, maximized: covering, onToggleMax: narrow ? undefined : () => setPreviewMax(!previewMax), onClose });
   /** In the conversation's place, acting on the conversation closes the panel first, so it is seen. */
@@ -337,8 +349,10 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 onToggleMax={narrow ? undefined : () => setPreviewMax(!previewMax)}
                 onClose={() => setPreview(null)}
                 onOpenExternal={openExternal && (() => openExternal(preview.path))}
-                diffs={previewDiffs}
-                showDiff={!!preview.diff && !!previewDiffs?.length}
+                diffs={previewGit ? undefined : previewDiffs}
+                gitDiff={previewGit}
+                showDiff={!!preview.diff && (previewGit || !!previewDiffs?.length)}
+                onPick={(p) => setPreview(p)}
                 onToggleDiff={(on) => {
                   savePreview(task.taskId, { path: preview.path, ...(preview.line ? { line: preview.line } : {}), ...(on ? { diff: true } : {}) });
                   setPreviewState((cur) => (cur ? { ...cur, diff: on } : cur));
@@ -348,6 +362,16 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   const sidePanelContent =
     sideKind === 'preview' ? (
       previewPanel
+    ) : sideKind === 'changes' ? (
+      <ChangesPanel
+        task={task}
+        turn={changes}
+        session={allChanges}
+        scope={changesScope}
+        onScope={setChangesScope}
+        onOpen={(p, line) => setPreview(p, { line, diff: true })}
+        frame={frame(() => setShowChanges(false))}
+      />
     ) : sideKind === 'map' ? (
       <SidePanel title={main ? t('Agents') : t('Task index')} label={main ? t('Agents') : t('Task index')} testId="session-map-panel" frame={frame(() => setShowMap(false))}>
         {lanes ? (
@@ -399,6 +423,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 onToggle={() => {
                   const on = preview || showBtw ? true : !showMemory;
                   setShowMemory(on);
+                  setShowChanges(false);
                   setShowBtw(false);
                   setPreview(null);
                 }}
@@ -485,6 +510,28 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 <Icon name="refresh" />
               </button>
             ) : null}
+            {/* The files it changed (this turn, this conversation, or not committed), in the side column. */}
+            {!isMainAgent(task) ? (
+              <button
+                className={`btn btn-icon${showChanges ? ' on' : ''}`}
+                aria-label={t('Changes')}
+                aria-pressed={showChanges}
+                data-tip={t('Changes')}
+                data-testid="toggle-changes"
+                onClick={() => {
+                  const on = !(showChanges && !preview);
+                  setShowChanges(on);
+                  if (on) {
+                    setPreview(null);
+                    setShowMap(false);
+                    setShowBtw(false);
+                  }
+                }}
+              >
+                <Icon name="diff" />
+                {changes.files.length ? <span className="btn-count">{changes.files.length}</span> : null}
+              </button>
+            ) : null}
             {forkable ? (
               <button
                 className="btn btn-icon"
@@ -531,9 +578,9 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
               </div>
             ) : mapRoom ? (
               lanes ? (
-                <MainLanesMini lanes={lanes.lanes} rows={lanes.rows} onOpen={() => { setShowMap(true); setPreview(null); setShowBtw(false); }} />
+                <MainLanesMini lanes={lanes.lanes} rows={lanes.rows} onOpen={() => { setShowMap(true); setPreview(null); setShowBtw(false); setShowChanges(false); }} />
               ) : (
-                <SessionMiniMap tasks={mapTasks} current={currentTask} onOpen={() => { setShowMap(true); setPreview(null); setShowBtw(false); }} />
+                <SessionMiniMap tasks={mapTasks} current={currentTask} onOpen={() => { setShowMap(true); setPreview(null); setShowBtw(false); setShowChanges(false); }} />
               )
             ) : null}
             <PreviewContext.Provider value={previewCtx}>

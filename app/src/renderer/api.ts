@@ -1,3 +1,5 @@
+import type { FileDiff } from '../shared/content';
+import type { GitChange } from '../shared/types';
 import type { MapGrouping } from '../shared/session-map';
 import type { ResearchDoc, ResearchNotes } from '../shared/research';
 import type { FileMatch } from '../shared/file-match';
@@ -150,6 +152,8 @@ export interface Outputs {
   'task:remoteControl': string | undefined;
   'task:remoteControlRevoke': void;
   'file:stat': { mtimeMs: number; size: number } | null;
+  'git:changes': { top: string; files: GitChange[] } | { noRepo: true };
+  'git:diff': FileDiff | null;
   'models:list': string[];
   'openai:setKey': { ok: boolean; error?: string; overriddenByEnv?: boolean };
   'openai:clearKey': void;
