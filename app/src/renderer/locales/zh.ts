@@ -1474,4 +1474,5 @@ export const zh: Record<string, string> = {
   'Open a tab': '打开标签页',
   'Open a file…': '打开文件…',
   'Hide the side column': '收起侧栏',
+  'All tabs': '全部标签',
 };

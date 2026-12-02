@@ -41,18 +41,63 @@ export function SideTabs({
   onQuickOpen?: () => void;
 }) {
   const strip = useRef<HTMLDivElement>(null);
-  const [menu, setMenu] = useState(false);
-  // The shown tab scrolled into view when there are more than fit.
-  useEffect(() => void strip.current?.querySelector('.side-tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }), [active, tabs.length]);
+  const [menu, setMenu] = useState<false | 'add' | 'all'>(false);
+  // More tabs than fit: which ends have more (faded), and a list of them all.
+  const [edges, setEdges] = useState({ left: false, right: false });
+  const measure = () => {
+    const el = strip.current;
+    if (!el) return;
+    setEdges({ left: el.scrollLeft > 1, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 1 });
+  };
+  useEffect(() => {
+    const el = strip.current;
+    if (!el) return;
+    measure();
+    const ro = new ResizeObserver(() => {
+      reveal();
+      measure();
+    });
+    ro.observe(el);
+    // A mouse wheel scrolls the row sideways (a trackpad already does).
+    const wheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || el.scrollWidth <= el.clientWidth) return;
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    };
+    el.addEventListener('wheel', wheel, { passive: false });
+    return () => {
+      ro.disconnect();
+      el.removeEventListener('wheel', wheel);
+    };
+  }, []);
+  useEffect(measure, [tabs.length]);
+  // The shown tab scrolled fully into view, clear of the faded ends, when there are more than fit (again
+  // once laid out: the row is new each time the column switches between a tool and a file).
+  const reveal = () => {
+    const el = strip.current;
+    const on = el?.querySelector<HTMLElement>('.side-tab.on');
+    if (!el || !on) return;
+    const pad = 32;
+    const r = on.getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    const delta = r.left < box.left + pad ? r.left - (box.left + pad) : r.right > box.right - pad ? r.right - (box.right - pad) : 0;
+    if (delta) el.scrollTo({ left: el.scrollLeft + delta, behavior: 'instant' });
+  };
+  useEffect(() => {
+    reveal();
+    const id = requestAnimationFrame(reveal);
+    return () => cancelAnimationFrame(id);
+  }, [active, tabs.length]);
   useEffect(() => {
     if (!menu) return;
     const away = () => setMenu(false);
     window.addEventListener('mousedown', away);
     return () => window.removeEventListener('mousedown', away);
   }, [menu]);
+  const overflowing = edges.left || edges.right;
   return (
     <div className="side-tabs-row">
-      <div ref={strip} className="side-tabs" role="tablist" aria-label={t('Side column')} data-testid="side-tabs">
+      <div ref={strip} className={`side-tabs${edges.left ? ' more-left' : ''}${edges.right ? ' more-right' : ''}`} onScroll={measure} role="tablist" aria-label={t('Side column')} data-testid="side-tabs">
         {tabs.map((tab) => (
           <div key={tab.key} role="tab" aria-selected={active === tab.key} className={`side-tab${active === tab.key ? ' on' : ''}`} title={tab.title ?? tab.label} data-testid="side-tab" data-key={tab.key}>
             <button className="side-tab-name" onClick={() => onSelect(tab.key)}>
@@ -66,11 +111,36 @@ export function SideTabs({
           </div>
         ))}
       </div>
+      {overflowing ? (
+        <div className="side-tab-add-wrap" onMouseDown={(e) => e.stopPropagation()}>
+          <button className="icon-btn" title={t('All tabs')} aria-label={t('All tabs')} aria-expanded={menu === 'all'} onClick={() => setMenu(menu === 'all' ? false : 'all')} data-testid="side-tab-all">
+            <Icon name="chevron" size={12} />
+          </button>
+          {menu === 'all' ? (
+            <div className="side-tab-menu" role="menu" data-testid="side-tab-list">
+              {tabs.map((tab) => (
+                <button
+                  key={tab.key}
+                  role="menuitem"
+                  className={active === tab.key ? 'on' : ''}
+                  title={tab.title ?? tab.label}
+                  onClick={() => {
+                    setMenu(false);
+                    onSelect(tab.key);
+                  }}
+                >
+                  <Icon name={tab.icon} size={13} /> <span className="truncate">{tab.label}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <div className="side-tab-add-wrap" onMouseDown={(e) => e.stopPropagation()}>
-        <button className="icon-btn side-tab-add" title={t('Open a tab')} aria-label={t('Open a tab')} aria-expanded={menu} onClick={() => setMenu(!menu)} data-testid="side-tab-add">
+        <button className="icon-btn side-tab-add" title={t('Open a tab')} aria-label={t('Open a tab')} aria-expanded={menu === 'add'} onClick={() => setMenu(menu === 'add' ? false : 'add')} data-testid="side-tab-add">
           <Icon name="plus" size={13} />
         </button>
-        {menu ? (
+        {menu === 'add' ? (
           <div className="side-tab-menu" role="menu" data-testid="side-tab-menu">
             {choices.map((c) => (
               <button

@@ -9384,60 +9384,68 @@ code.nowrap {
   color: var(--text-2);
 }
 
-/* The agent's side column as tabs, as a browser's (the research page's look): every tab alike, the shown
-   one the content's own colour running into it, the others flat and divided; each closable; "+" adds one. */
+/* The agent's side column as tabs: rounded tabs centred in a row that lines up with the agent's header
+   (the app's segmented look: the shown one raised on white, the others plain); each closable; they narrow
+   to fit, then scroll sideways (a mouse wheel too), faded at the ends with more, and listed under ⌄. */
+.side-panel.with-tabs .side-top-tabs:has(.side-tabs-row) {
+  padding: 0 8px 0 10px;
+  background: var(--panel-2);
+}
+.stage-side .side-top-tabs:has(.side-tabs-row) {
+  justify-content: center;
+}
+.side-panel.with-tabs .side-top-tabs:has(.side-tabs-row) .side-head {
+  align-items: center;
+}
+.side-panel.with-tabs .side-top-tabs:has(.side-tabs-row) .side-head > .icon-btn {
+  margin-bottom: 0;
+}
 .side-tabs-row {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
+  gap: 2px;
   flex: 1;
   min-width: 0;
 }
 .side-tabs {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
+  gap: 2px;
   min-width: 0;
-  margin-bottom: -1px;
+  padding: 3px 2px;
   overflow-x: auto;
   scrollbar-width: none;
 }
 .side-tabs::-webkit-scrollbar {
   display: none;
 }
+.side-tabs.more-right {
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+.side-tabs.more-left {
+  mask-image: linear-gradient(to right, transparent, #000 28px);
+}
+.side-tabs.more-left.more-right {
+  mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+}
 .side-tab {
-  position: relative;
   display: inline-flex;
   align-items: center;
   flex: none;
-  max-width: 180px;
-  border: 1px solid transparent;
-  border-bottom: 0;
-  border-radius: 9px 9px 0 0;
+  max-width: 168px;
+  height: 28px;
+  border-radius: 7px;
   color: var(--text-2);
   font-size: 12.5px;
 }
-.side-tab + .side-tab::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 25%;
-  bottom: 25%;
-  width: 1px;
-  background: var(--border-strong);
-}
-.side-tab.on::before,
-.side-tab.on + .side-tab::before {
-  display: none;
-}
 .side-tab:not(.on):hover {
-  background: color-mix(in srgb, var(--panel-2) 70%, transparent);
+  background: var(--hover);
   color: var(--text);
 }
 .side-tab.on {
-  background: var(--panel-2);
-  border-color: var(--border);
+  background: var(--panel);
   color: var(--text);
-  font-weight: 600;
-  z-index: 1;
+  box-shadow: var(--shadow-1);
 }
 .side-tab-name,
 .side-tab-x {
@@ -9450,22 +9458,29 @@ code.nowrap {
   cursor: pointer;
 }
 .side-tab-name {
+  flex: 1;
   gap: 6px;
   min-width: 0;
-  padding: 7px 4px 8px 12px;
+  height: 100%;
+  padding: 0 2px 0 9px;
   white-space: nowrap;
 }
 .side-tab-name .icon {
   flex: none;
   color: var(--text-3);
 }
+.side-tab.on .side-tab-name .icon {
+  color: var(--text-2);
+}
 .side-tab-x {
-  padding: 4px 8px 4px 2px;
+  flex: none;
+  height: 100%;
+  padding: 0 7px 0 3px;
   opacity: 0;
 }
 .side-tab:hover .side-tab-x,
 .side-tab.on .side-tab-x {
-  opacity: 0.65;
+  opacity: 0.6;
 }
 .side-tab-x:hover {
   opacity: 1;
@@ -9490,7 +9505,7 @@ code.nowrap {
 .side-tab-menu {
   position: absolute;
   top: calc(100% + 4px);
-  left: 0;
+  right: 0;
   z-index: 20;
   display: flex;
   flex-direction: column;
@@ -9517,6 +9532,16 @@ code.nowrap {
 }
 .side-tab-menu button:hover {
   background: var(--hover);
+}
+.side-tab-menu button.on {
+  font-weight: 600;
+}
+.side-tab-menu {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+[data-testid='side-tab-all'] .icon {
+  transform: rotate(90deg);
 }
 .menu-kbd {
   margin-left: auto;
