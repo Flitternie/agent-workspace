@@ -202,9 +202,45 @@ export function FilePreviewPanel({
       data-path={path}
       style={width && !maximized ? { width } : undefined}
     >
-      {strip ? <SideTopRow tabs={strip} maximized={maximized} onToggleMax={onToggleMax} onClose={onClose} testIds={{ max: 'preview-maximize', close: 'preview-close' }} /> : null}
-      {/* The file's own line: its name and where it is, refresh, open with… (with tabs, under them, as every tab's title). */}
-      <div className={strip ? 'side-title-line preview-title-line' : 'preview-top'}>
+      {/* With tabs: the shared browser-like top, its toolbar the file's (name, where it is, refresh, open with…). */}
+      {strip ? (
+        <SideTopRow
+          tabs={strip}
+          maximized={maximized}
+          onToggleMax={onToggleMax}
+          onClose={onClose}
+          testIds={{ max: 'preview-maximize', close: 'preview-close' }}
+          toolbar={
+            <>
+              <span className="side-toolbar-title truncate" title={file?.path ?? path}>
+                <span className="panel-title">{name}</span>{' '}
+                <bdi className="side-sub mono">
+                  {task.host ? `${task.host}:` : ''}
+                  {file?.path ?? path}
+                </bdi>
+              </span>
+              <button className="icon-btn" title={t('Refresh')} aria-label={t('Refresh')} data-testid="preview-refresh" onClick={() => setManual((n) => n + 1)}>
+                <Icon name="refresh" size={13} />
+              </button>
+              {!task.host ? (
+                <OpenInApp
+                  taskId={task.taskId}
+                  path={path}
+                  line={line}
+                  allowOutside={outsideOk}
+                  compact
+                  extra={
+                    onOpenExternal && openableKind(path)
+                      ? [{ label: t('Open in default app'), run: () => (outsideOk ? void call('file:open', { taskId: task.taskId, path, allowOutside: true }).catch((e) => setError(errorText(e))) : onOpenExternal()) }]
+                      : undefined
+                  }
+                />
+              ) : null}
+            </>
+          }
+        />
+      ) : (
+      <div className="preview-top">
       <div className="preview-head">
         <div className="preview-ident">
           <div className="panel-title truncate" title={file?.path ?? path}>
@@ -220,7 +256,6 @@ export function FilePreviewPanel({
         <button className="icon-btn" title={t('Refresh')} aria-label={t('Refresh')} data-testid="preview-refresh" onClick={() => setManual((n) => n + 1)}>
           <Icon name="refresh" size={13} />
         </button>
-        {/* In the user's own editor (at this line where it can), Finder, or the default app for documents. */}
         {!task.host ? (
           <OpenInApp
             taskId={task.taskId}
@@ -235,23 +270,22 @@ export function FilePreviewPanel({
             }
           />
         ) : null}
-        {!strip && onToggleMax ? (
+        {onToggleMax ? (
           <button className="icon-btn" title={maximized ? t('Back to the side (Esc)') : t('Maximize')} aria-label={maximized ? t('Back to the side (Esc)') : t('Maximize')} data-testid="preview-maximize" onClick={onToggleMax}>
             <Icon name={maximized ? 'collapse' : 'expand'} size={13} />
           </button>
         ) : null}
-        {!strip ? (
-          <button className="icon-btn" title={t('Close preview')} aria-label={t('Close preview')} data-testid="preview-close" onClick={onClose}>
-            <Icon name="x" size={13} />
-          </button>
-        ) : null}
+        <button className="icon-btn" title={t('Close preview')} aria-label={t('Close preview')} data-testid="preview-close" onClick={onClose}>
+          <Icon name="x" size={13} />
+        </button>
       </div>
+      </div>
+      )}
       {file?.kind === 'html' ? (
         <label className="small check preview-scripts" title={t('Runs the page’s own scripts, still isolated from the app and the network.')}>
           <input type="checkbox" checked={scripts} onChange={(e) => setScripts(e.target.checked)} data-testid="preview-scripts" /> {t('Allow scripts')}
         </label>
       ) : null}
-      </div>
       {error ? (
         <div className="error-text">{error}</div>
       ) : null}

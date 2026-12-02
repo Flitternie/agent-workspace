@@ -508,10 +508,17 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                   {workTitle}
                 </span>
               ) : null}
-              <span title={task.host ? `${task.host}:${task.cwd}` : task.cwd}>
-                <Icon name="folder" size={12} /> {task.host ? `${task.host}:` : ''}
-                {project?.name}
-              </span>
+              {/* Its folder: a click opens it as a tree in the side column. */}
+              {main ? (
+                <span title={task.cwd}>
+                  <Icon name="folder" size={12} /> {project?.name}
+                </span>
+              ) : (
+                <button className="meta-link" title={`${task.host ? `${task.host}:${task.cwd}` : task.cwd}\n${t('Show its files')}`} onClick={() => openTool('files')} data-testid="open-files">
+                  <Icon name="folder" size={12} /> {task.host ? `${task.host}:` : ''}
+                  {project?.name}
+                </button>
+              )}
               {task.worktree ? (
                 <span title={task.worktree.path}>
                   <Icon name="branch" size={12} /> {task.worktree.branch}

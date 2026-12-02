@@ -23,14 +23,16 @@ export interface SideFrame {
  * moves down to a quiet line at the top of the content.
  */
 /**
- * The top row of a side column with tabs: the tabs, then maximize and close. The same row for every
- * kind of content (a tool, a file), so switching tabs never moves it.
+ * The top of a side column with tabs, as a browser's: the tab strip, then a toolbar the shown tab runs
+ * into (its title and actions, then maximize and hide). The same for every kind of content (a tool, a
+ * file), so switching tabs never moves it; together as tall as the agent's header beside it.
  */
-export function SideTopRow({ tabs, maximized, onToggleMax, onClose, testIds = {} }: { tabs: ReactNode; maximized?: boolean; onToggleMax?: () => void; onClose: () => void; testIds?: { max?: string; close?: string } }) {
+export function SideTopRow({ tabs, toolbar, maximized, onToggleMax, onClose, testIds = {} }: { tabs: ReactNode; toolbar?: ReactNode; maximized?: boolean; onToggleMax?: () => void; onClose: () => void; testIds?: { max?: string; close?: string } }) {
   return (
     <div className="side-top side-top-tabs">
-      <div className="side-head">
-        {tabs}
+      <div className="side-strip">{tabs}</div>
+      <div className="side-toolbar">
+        <div className="side-toolbar-main">{toolbar}</div>
         {onToggleMax ? (
           <button className="icon-btn" title={maximized ? t('Back to the side (Esc)') : t('Maximize')} aria-label={maximized ? t('Back to the side (Esc)') : t('Maximize')} data-testid={testIds.max ?? 'side-maximize'} onClick={onToggleMax}>
             <Icon name={maximized ? 'collapse' : 'expand'} size={13} />
@@ -51,14 +53,21 @@ export function SidePanel({ title, subtitle, actions, options, tabs: ownTabs, la
     // Tabs: the shared top row, then the panel's own title (and its actions, options) above its content.
     return (
       <aside className={`memory side-panel with-tabs${maximized ? ' maximized' : ''}`} aria-label={label} data-testid={testId} style={width && !maximized ? { width } : undefined}>
-        <SideTopRow tabs={tabs} maximized={maximized} onToggleMax={onToggleMax} onClose={onClose} />
-        <div className="side-title-line" data-testid="side-title-line">
-          <span className="side-title-text truncate">
-            <span className="panel-title">{title}</span>
-            {subtitle ? <span className="side-sub"> · {subtitle}</span> : null}
-          </span>
-          {actions}
-        </div>
+        <SideTopRow
+          tabs={tabs}
+          maximized={maximized}
+          onToggleMax={onToggleMax}
+          onClose={onClose}
+          toolbar={
+            <>
+              <span className="side-toolbar-title truncate" data-testid="side-title-line">
+                <span className="panel-title">{title}</span>
+                {subtitle ? <span className="side-sub"> {subtitle}</span> : null}
+              </span>
+              {actions}
+            </>
+          }
+        />
         {options}
         {children}
       </aside>

@@ -227,7 +227,7 @@ describe('research page (demo)', () => {
     expect(await page.getByTestId('research-total').count()).toBe(0);
 
     // The goal's agent is the research's lead: the first message starts it; a double-click on the goal opens it.
-    await page.getByTestId('research-panel').locator('.side-head').click();
+    await page.getByTestId('research-panel').locator('.side-toolbar').click();
     await page.locator('[data-testid="research-node"][data-kind="goal"]').click();
     await expect.poll(() => panel.innerText()).toMatch(/No research lead yet/);
     await page.getByTestId('composer-input').fill('Help me lay out the next aspect.');

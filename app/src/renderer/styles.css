@@ -760,15 +760,6 @@ body.resizing .sidebar-resizer {
 .stage-side .preview-top :is(button, input, select, a, label, .open-in-menu) {
   -webkit-app-region: no-drag;
 }
-/* With tabs, the tab row lines up with the agent's header the same way, its tabs on the bottom edge. */
-.stage-side .side-top-tabs {
-  min-height: 65px;
-  justify-content: flex-end;
-  -webkit-app-region: drag;
-}
-.stage-side .side-top-tabs :is(button, .side-tab-menu) {
-  -webkit-app-region: no-drag;
-}
 .stage-head {
   height: 52px;
   flex: none;
@@ -9384,35 +9375,73 @@ code.nowrap {
   color: var(--text-2);
 }
 
-/* The agent's side column as tabs: rounded tabs centred in a row that lines up with the agent's header
-   (the app's segmented look: the shown one raised on white, the others plain); each closable; they narrow
-   to fit, then scroll sideways (a mouse wheel too), faded at the ends with more, and listed under ⌄. */
-.side-panel.with-tabs .side-top-tabs:has(.side-tabs-row) {
-  padding: 0 8px 0 10px;
+/* The agent's side column as tabs, as a browser's: a strip of tabs (the shown one runs into the toolbar
+   under it, the others flat and divided), then that toolbar (the tab's title and actions, maximize, hide),
+   together as tall as the agent's header. Tabs keep their names; more than fit scroll sideways (a mouse
+   wheel too), fade at the ends with more, and are listed under the chevron. */
+.side-panel.with-tabs .side-top.side-top-tabs {
+  gap: 0;
+  padding: 0;
   background: var(--panel-2);
 }
-.stage-side .side-top-tabs:has(.side-tabs-row) {
-  justify-content: center;
+.stage-side .side-top.side-top-tabs {
+  min-height: 65px;
+  justify-content: flex-start;
 }
-.side-panel.with-tabs .side-top-tabs:has(.side-tabs-row) .side-head {
+.side-strip {
+  display: flex;
+  align-items: flex-end;
+  min-height: 36px;
+  padding: 6px 6px 0 6px;
+  background: color-mix(in srgb, var(--panel-2) 80%, var(--text) 7%);
+  -webkit-app-region: drag;
+}
+.side-strip :is(button, .side-tab-menu) {
+  -webkit-app-region: no-drag;
+}
+.side-toolbar {
+  display: flex;
   align-items: center;
+  gap: 2px;
+  flex: 1;
+  min-height: 29px;
+  padding: 0 6px 0 12px;
 }
-.side-panel.with-tabs .side-top-tabs:has(.side-tabs-row) .side-head > .icon-btn {
-  margin-bottom: 0;
-}
-.side-tabs-row {
+.side-toolbar-main {
   display: flex;
   align-items: center;
   gap: 2px;
   flex: 1;
   min-width: 0;
 }
+.side-toolbar-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+}
+.side-toolbar-title .panel-title {
+  font-size: 12.5px;
+}
+.side-toolbar-title .side-sub {
+  font-size: 11px;
+  color: var(--text-3);
+}
+.side-toolbar .icon-btn {
+  width: 24px;
+  height: 24px;
+}
+.side-tabs-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+}
 .side-tabs {
   display: flex;
-  align-items: center;
-  gap: 2px;
+  align-items: flex-end;
   min-width: 0;
-  padding: 3px 2px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -9429,23 +9458,53 @@ code.nowrap {
   mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
 }
 .side-tab {
+  position: relative;
   display: inline-flex;
   align-items: center;
   flex: none;
-  max-width: 168px;
-  height: 28px;
-  border-radius: 7px;
+  max-width: 180px;
+  height: 30px;
+  border-radius: 8px 8px 0 0;
   color: var(--text-2);
   font-size: 12.5px;
 }
+/* A thin divider between flat tabs; none beside the shown one (or the one under the pointer). */
+.side-tab + .side-tab::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 1px;
+  background: var(--border-strong);
+}
+.side-tab.on::before,
+.side-tab.on + .side-tab::before,
+.side-tab:hover::before,
+.side-tab:hover + .side-tab::before {
+  display: none;
+}
 .side-tab:not(.on):hover {
-  background: var(--hover);
+  background: color-mix(in srgb, var(--panel-2) 55%, transparent);
   color: var(--text);
 }
+/* The shown tab is the toolbar's own colour and runs into it, with the curve browsers give it. */
 .side-tab.on {
-  background: var(--panel);
+  background: var(--panel-2);
   color: var(--text);
-  box-shadow: var(--shadow-1);
+  z-index: 1;
+}
+.side-tab.on::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: -8px;
+  right: -8px;
+  height: 8px;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 0 0, transparent 8px, var(--panel-2) 8.5px) left bottom / 8px 8px no-repeat,
+    radial-gradient(circle at 100% 0, transparent 8px, var(--panel-2) 8.5px) right bottom / 8px 8px no-repeat;
 }
 .side-tab-name,
 .side-tab-x {
@@ -9462,7 +9521,7 @@ code.nowrap {
   gap: 6px;
   min-width: 0;
   height: 100%;
-  padding: 0 2px 0 9px;
+  padding: 0 2px 0 11px;
   white-space: nowrap;
 }
 .side-tab-name .icon {
@@ -9475,7 +9534,7 @@ code.nowrap {
 .side-tab-x {
   flex: none;
   height: 100%;
-  padding: 0 7px 0 3px;
+  padding: 0 8px 0 3px;
   opacity: 0;
 }
 .side-tab:hover .side-tab-x,
@@ -9484,6 +9543,27 @@ code.nowrap {
 }
 .side-tab-x:hover {
   opacity: 1;
+}
+.side-tab-add-wrap {
+  position: relative;
+  flex: none;
+  align-self: center;
+  margin: 0 0 2px 2px;
+}
+.meta-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.meta-link:hover {
+  color: var(--text);
+  text-decoration: underline;
 }
 .side-tab-count {
   min-width: 15px;
@@ -9495,12 +9575,6 @@ code.nowrap {
   font-weight: 600;
   line-height: 15px;
   text-align: center;
-}
-.side-tab-add-wrap {
-  position: relative;
-  flex: none;
-  align-self: center;
-  margin: 0 2px 2px 4px;
 }
 .side-tab-menu {
   position: absolute;
