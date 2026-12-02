@@ -9,6 +9,8 @@ export interface SideFrame {
   maximized?: boolean;
   onToggleMax?: () => void;
   onClose: () => void;
+  /** The side column's tabs (an agent's: changes, files, open files, map, side questions, memory): every panel shows them on top. */
+  tabs?: ReactNode;
 }
 
 /**
@@ -20,8 +22,9 @@ export interface SideFrame {
  * `tabs`: the panel has tabs, as a browser's: they take the top row (with maximize and close), and the title
  * moves down to a quiet line at the top of the content.
  */
-export function SidePanel({ title, subtitle, actions, options, tabs, label, testId, frame, children }: { title: ReactNode; subtitle?: ReactNode; actions?: ReactNode; options?: ReactNode; tabs?: ReactNode; label: string; testId: string; frame: SideFrame; children: ReactNode }) {
+export function SidePanel({ title, subtitle, actions, options, tabs: ownTabs, label, testId, frame, children }: { title: ReactNode; subtitle?: ReactNode; actions?: ReactNode; options?: ReactNode; tabs?: ReactNode; label: string; testId: string; frame: SideFrame; children: ReactNode }) {
   const { width, maximized, onToggleMax, onClose } = frame;
+  const tabs = ownTabs ?? frame.tabs;
   return (
     <aside className={`memory side-panel${maximized ? ' maximized' : ''}${tabs ? ' with-tabs' : ''}`} aria-label={label} data-testid={testId} style={width && !maximized ? { width } : undefined}>
       <div className="side-top">

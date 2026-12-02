@@ -42,9 +42,7 @@ export function FilePreviewPanel({
   showDiff,
   onToggleDiff,
   onPick,
-  tabs,
-  onTab,
-  onCloseTab,
+  strip,
 }: {
   task: Task;
   path: string;
@@ -68,10 +66,8 @@ export function FilePreviewPanel({
   onToggleDiff?: (on: boolean) => void;
   /** Several files have this name: open the one chosen. */
   onPick?: (path: string) => void;
-  /** Files opened lately (most recent first): tabs above the preview. */
-  tabs?: string[];
-  onTab?: (path: string) => void;
-  onCloseTab?: (path: string) => void;
+  /** The side column's tabs, on top. */
+  strip?: React.ReactNode;
 }) {
   const panel = useRef<HTMLElement>(null);
   const bodyBox = useRef<HTMLDivElement>(null);
@@ -207,20 +203,7 @@ export function FilePreviewPanel({
     >
       {/* Stays on top while the file scrolls, so it can be closed from anywhere. */}
       <div className="preview-top">
-      {tabs && tabs.length > 1 ? (
-        <div className="preview-tabs" role="tablist" aria-label={t('Recent files')} data-testid="preview-tabs">
-          {tabs.map((p) => (
-            <div key={p} role="tab" aria-selected={p === path} className={`preview-tab${p === path ? ' on' : ''}`} title={p}>
-              <button className="preview-tab-name truncate" onClick={() => onTab?.(p)} data-testid="preview-tab">
-                {p.split('/').pop()}
-              </button>
-              <button className="preview-tab-x" aria-label={t('Close')} onClick={() => onCloseTab?.(p)}>
-                <Icon name="x" size={10} />
-              </button>
-            </div>
-          ))}
-        </div>
-      ) : null}
+      {strip ? <div className="preview-strip">{strip}</div> : null}
       <div className="preview-head">
         <div className="preview-ident">
           <div className="panel-title truncate" title={file?.path ?? path}>

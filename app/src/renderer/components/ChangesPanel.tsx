@@ -43,7 +43,6 @@ export function ChangesPanel({
   onOpen,
   onOpenFile,
   tab,
-  onTab,
   current,
   frame,
 }: {
@@ -56,7 +55,6 @@ export function ChangesPanel({
   /** A file from the tree: opened as it is (not its changes). */
   onOpenFile: (path: string) => void;
   tab: ExplorerTab;
-  onTab: (t: ExplorerTab) => void;
   /** The file the preview showed last (highlighted in the tree). */
   current?: string;
   frame: SideFrame;
@@ -86,16 +84,6 @@ export function ChangesPanel({
   const files = scope === 'turn' ? turn.files : scope === 'session' ? session : [];
   // Marked in the tree: what the agent changed in this conversation, and what git has not committed.
   const changed = new Set<string>([...session.map((f) => resolvePosix(task.cwd, f.path)), ...(git && 'files' in git ? git.files.map((f) => f.path) : [])]);
-  const topTabs = (
-    <div className="seg side-tabs" role="tablist" aria-label={t('Files')}>
-      <button role="tab" aria-selected={tab === 'changes'} className={tab === 'changes' ? 'on' : ''} onClick={() => onTab('changes')} data-testid="explorer-changes">
-        {t('Changes')}
-      </button>
-      <button role="tab" aria-selected={tab === 'files'} className={tab === 'files' ? 'on' : ''} onClick={() => onTab('files')} data-testid="explorer-files">
-        {t('Files')}
-      </button>
-    </div>
-  );
   const tabs = (
     <div className="seg changes-scope" role="tablist" aria-label={t('Changes')}>
       {(
@@ -118,7 +106,6 @@ export function ChangesPanel({
       label={tab === 'files' ? t('Files') : t('Changes')}
       testId="changes-panel"
       frame={frame}
-      tabs={topTabs}
       options={tab === 'changes' ? tabs : undefined}
       actions={
         scope === 'git' || tab === 'files' ? (

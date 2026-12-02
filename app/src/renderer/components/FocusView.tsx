@@ -28,7 +28,8 @@ import { mainLanes } from '../../shared/main-lanes';
 import { chapters } from '../../shared/chapters';
 import { sessionMap, type MapGrouping } from '../../shared/session-map';
 import { sessionChanges, turnChanges, type ChangesScope } from '../turn-changes';
-import { ChangesPanel, type ExplorerTab } from './ChangesPanel';
+import { ChangesPanel } from './ChangesPanel';
+import { SideTabs, type SideTab, type ToolTab, type ToolTabSpec } from './SideTabs';
 import { QuickOpen } from './QuickOpen';
 import { resolvePosix } from '../../shared/preview';
 import { t, language } from '../i18n';
@@ -36,7 +37,7 @@ import { OpenInApp } from './OpenInApp';
 import { AttachButton, AttachmentStrip, MessageImages, useAttachments } from './Attachments';
 import { findAgentIn } from '../../shared/agent-ref';
 import { agentMention, dropMentions, MentionHighlight, MentionMenu, useMentions } from './Mentions';
-import { savedPreview, savePreview, type PreviewState } from '../preview-store';
+import { readRecent, readSide, saveRecent, savedPreview, savePreview, saveSide, withTab, type PreviewState } from '../preview-store';
 import { useDraft } from '../drafts';
 
 export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapshot: WorkspaceSnapshot; task: Task; transcript: TranscriptItem[]; now: number; onOpen?: (taskId: string) => void }) {
@@ -72,30 +73,25 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   const connected = snapshot.connectedTaskIds.includes(task.taskId);
   const session = snapshot.sessions.find((s) => s.localId === task.sessionLocalId);
   const project = snapshot.projects.find((p) => p.projectId === task.projectId);
-  // Closed by default; once opened it stays open for every agent.
-  const [showMemory, setShowMemoryState] = useState(() => localStorage.getItem('amw.showMemory') === '1');
-  const setShowMemory = (on: boolean) => {
-    localStorage.setItem('amw.showMemory', on ? '1' : '0');
-    setShowMemoryState(on);
+  // The side column: one tab shown at a time (a tool, or a file from the open ones), or closed. Kept per agent.
+  const [sideTab, setSideTabState] = useState<SideTab | null>(() => readSide(task.taskId));
+  const setSideTab = (v: SideTab | null) => {
+    saveSide(task.taskId, v);
+    setSideTabState(v);
   };
+  useEffect(() => setSideTabState(readSide(task.taskId)), [task.taskId]);
+  const toggleTool = (id: ToolTab) => setSideTab(sideTab === id ? null : id);
   // The files the agent changed: in its latest turn, the whole conversation, or not committed yet. Their
   // list shares the side column; closing a file opened from it brings the list back.
   const changes = useMemo(() => turnChanges(transcript), [transcript]);
   const allChanges = useMemo(() => sessionChanges(transcript), [transcript]);
-  const [showChanges, setShowChanges] = useState(false);
   const [changesScope, setChangesScopeState] = useState<ChangesScope>(() => (localStorage.getItem('amw.changesScope') as ChangesScope | null) ?? 'turn');
   const setChangesScope = (s: ChangesScope) => {
     localStorage.setItem('amw.changesScope', s);
     setChangesScopeState(s);
   };
-  const [explorerTab, setExplorerTabState] = useState<ExplorerTab>(() => (localStorage.getItem('amw.explorerTab') as ExplorerTab | null) ?? 'changes');
-  const setExplorerTab = (v: ExplorerTab) => {
-    localStorage.setItem('amw.explorerTab', v);
-    setExplorerTabState(v);
-  };
   const [quickOpen, setQuickOpen] = useState(false);
   // Side questions ("btw"): asked from the reply box, read in the side column (which they open).
-  const [showBtw, setShowBtw] = useState(false);
   const [btw, setBtw] = useState<BtwEntry[]>([]);
   const [inject, setInject] = useState({ text: '', n: 0 });
   // Main agent: the request the user unfolded in "waiting on you"; what they write is likely about it.
@@ -122,10 +118,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
     };
   }, [task.taskId]);
   const askBtw = (question: string) => {
-    setShowBtw(true);
-    setShowMap(false);
-    setShowChanges(false);
-    setPreview(null);
+    setSideTab('btw');
     if (!question) return;
     const taskId = task.taskId;
     // Shown at once, answered when the agent answers; the main conversation is not touched.
@@ -180,7 +173,6 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
     const parent = snapshot.tasks.find((x) => x.taskId === from.taskId);
     return { taskId: from.taskId, alias: parent?.alias ?? from.alias, name: parent?.name ?? from.alias };
   }, [task.forkedFrom, snapshot.tasks]);
-  const [showMap, setShowMap] = useState(false);
   /** The conversation pane's width (px), and the task whose turns are in view. */
   const [threadW, setThreadW] = useState(0);
   const [currentTask, setCurrentTask] = useState<string | null>(null);
@@ -232,7 +224,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   const MAP_ROOM = 250;
   // Opened in the side column by the user, it stays there (dragging the column narrower does not move it
   // beside the conversation under the pointer); closed, it comes back beside when there is room.
-  const mapBeside = hasMap && !showMap && threadW - MAP_ROOM - 32 >= 720;
+  const mapBeside = hasMap && sideTab !== 'map' && threadW - MAP_ROOM - 32 >= 720;
   // No room for it: its outline (no words) in a strip the column gives up on its right, unless even that
   // would leave too narrow a column; then nothing (nothing floats over the messages).
   const MINI_ROOM = 48;
@@ -245,12 +237,16 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   const [recent, setRecentState] = useState<string[]>(() => readRecent(task.taskId));
   useEffect(() => setRecentState(readRecent(task.taskId)), [task.taskId]);
   const setRecent = (list: string[]) => {
-    const next = list.slice(0, RECENT_MAX);
-    localStorage.setItem(`amw.recent.${task.taskId}`, JSON.stringify(next));
-    setRecentState(next);
+    saveRecent(task.taskId, list);
+    setRecentState(readRecent(task.taskId));
   };
+  // A file opened in the side column: its tab (added, or the one it has) is shown.
   const setPreview = (path: string | null, opts: { line?: number; diff?: boolean } = {}) => {
-    if (path) setRecent([path, ...readRecent(task.taskId).filter((p) => p !== path)]);
+    if (path) {
+      const list = readRecent(task.taskId);
+      if (!list.includes(path)) setRecent(withTab(list, path));
+      setSideTab('file');
+    }
     return setPreviewState((cur) => {
       if (!path) {
         savePreview(task.taskId, null);
@@ -313,7 +309,8 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   // Too narrow for both (the conversation keeps 400px, a side panel 300px): the panel covers it.
   const narrow = bodyW > 0 && bodyW < PREVIEW_MIN + CONVERSATION_MIN;
   // Which panel the side column shows: one at a time, the preview first.
-  const sideKind: 'preview' | 'changes' | 'map' | 'btw' | 'memory' | null = preview ? 'preview' : showChanges ? 'changes' : showMap && hasMap ? 'map' : showBtw && btw.length ? 'btw' : showMemory ? 'memory' : null;
+  const sideKind: 'preview' | ToolTab | null =
+    sideTab === 'file' ? (preview ? 'preview' : null) : sideTab === 'map' && !hasMap ? null : sideTab === 'btw' && !btw.length ? null : (sideTab === 'changes' || sideTab === 'files') && main ? null : sideTab;
   useEffect(() => {
     setPreviewMax(false);
   }, [sideKind]);
@@ -321,7 +318,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   const covering = !!sideKind && (previewMax || narrow);
   // The room the map takes right of the conversation: all of it beside, a strip for the outline, or none
   // while the full map is open in the side column.
-  const mapRoom = mapBeside ? MAP_ROOM : miniFits && !(showMap && !preview) ? MINI_ROOM : 0;
+  const mapRoom = mapBeside ? MAP_ROOM : miniFits && sideKind !== 'map' ? MINI_ROOM : 0;
   const shownWidth = Math.min(Math.max(previewShare !== null && bodyW ? previewShare * bodyW : PREVIEW_WIDTH, PREVIEW_MIN), previewMaxWidth(bodyW));
   // The fork dialog: open, and the message it was opened from (its context menu), if any.
   const [forking, setForking] = useState<false | { fromPrompt?: string }>(false);
@@ -355,14 +352,38 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   // conversation (the transcript), or uncommitted ones (read from the repository), as the changes panel shows.
   const sameFile = (p: string) => preview && (p === preview.path || resolvePosix(task.cwd, p) === resolvePosix(task.cwd, preview.path));
   const previewDiffs = !preview ? undefined : (changesScope === 'session' ? allChanges : changes.files).find((f) => sameFile(f.path))?.diffs;
-  const previewGit = !!preview && changesScope === 'git' && showChanges;
-  /** The frame every side panel shares: one width, maximize (unless it already covers), close. */
-  const frame = (onClose: () => void) => ({ width: shownWidth, maximized: covering, onToggleMax: narrow ? undefined : () => setPreviewMax(!previewMax), onClose });
+  const previewGit = !!preview && changesScope === 'git';
+  // Closing a file's tab: the next open file, else the tool shown before, else the column closes.
+  const closeFile = (p: string) => {
+    const rest = recent.filter((x) => x !== p);
+    setRecent(rest);
+    if (sideTab !== 'file' || preview?.path !== p) return;
+    // The neighbour to its left, as an editor does (else the first).
+    const at = recent.indexOf(p);
+    const next = rest[Math.max(0, at - 1)];
+    if (next) return setPreview(next);
+    savePreview(task.taskId, null);
+    setPreviewState(null);
+    setSideTab(main ? null : 'changes');
+  };
+  const tools: ToolTabSpec[] = [
+    ...(!main
+      ? [
+          { id: 'changes' as const, label: t('Changes'), icon: 'diff' as const, count: changes.which === 'current' ? changes.files.length : 0 },
+          { id: 'files' as const, label: t('Files'), icon: 'folder' as const },
+        ]
+      : []),
+    ...(hasMap ? [{ id: 'map' as const, label: main ? t('Agents') : t('Task index'), icon: 'list' as const }] : []),
+    ...(btw.length ? [{ id: 'btw' as const, label: t('Side questions'), icon: 'btw' as const }] : []),
+    { id: 'memory' as const, label: t('Memory'), icon: 'remember' as const },
+  ];
+  const tabStrip = <SideTabs tools={tools} files={recent} active={sideTab} current={preview?.path} onTool={(id) => setSideTab(id)} onFile={(p) => setPreview(p)} onCloseFile={closeFile} />;
+  /** The frame every side panel shares: one width, maximize (unless it already covers), close, the tabs. */
+  const frame = (onClose: () => void) => ({ width: shownWidth, maximized: covering, onToggleMax: narrow ? undefined : () => setPreviewMax(!previewMax), onClose, tabs: tabStrip });
   /** In the conversation's place, acting on the conversation closes the panel first, so it is seen. */
   const thenConversation = (fn: () => void) => {
     if (!covering) return fn();
-    setShowMap(false);
-    setShowBtw(false);
+    setSideTab(null);
     setTimeout(fn, 50);
   };
   const previewPanel = preview ? (
@@ -376,19 +397,17 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 width={shownWidth}
                 maximized={covering}
                 onToggleMax={narrow ? undefined : () => setPreviewMax(!previewMax)}
-                onClose={() => setPreview(null)}
+                onClose={() => setSideTab(null)}
                 onOpenExternal={openExternal && (() => openExternal(preview.path))}
                 diffs={previewGit ? undefined : previewDiffs}
                 gitDiff={previewGit}
                 showDiff={!!preview.diff && (previewGit || !!previewDiffs?.length)}
-                onPick={(p) => setPreview(p)}
-                tabs={recent}
-                onTab={(p) => setPreview(p)}
-                onCloseTab={(p) => {
-                  const rest = recent.filter((x) => x !== p);
-                  setRecent(rest);
-                  if (p === preview.path) setPreview(rest[0] ?? null);
+                onPick={(p) => {
+                  // The chosen file takes the ambiguous name's tab.
+                  setRecent(recent.map((x) => (x === preview.path ? p : x)).filter((x, i, all) => all.indexOf(x) === i));
+                  setPreview(p);
                 }}
+                strip={tabStrip}
                 onToggleDiff={(on) => {
                   savePreview(task.taskId, { path: preview.path, ...(preview.line ? { line: preview.line } : {}), ...(on ? { diff: true } : {}) });
                   setPreviewState((cur) => (cur ? { ...cur, diff: on } : cur));
@@ -398,7 +417,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   const sidePanelContent =
     sideKind === 'preview' ? (
       previewPanel
-    ) : sideKind === 'changes' ? (
+    ) : sideKind === 'changes' || sideKind === 'files' ? (
       <ChangesPanel
         task={task}
         turn={changes}
@@ -407,13 +426,12 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
         onScope={setChangesScope}
         onOpen={(p, line) => setPreview(p, { line, diff: true })}
         onOpenFile={(p) => setPreview(p)}
-        tab={explorerTab}
-        onTab={setExplorerTab}
-        current={recent[0] ? resolvePosix(task.cwd, recent[0]) : undefined}
-        frame={frame(() => setShowChanges(false))}
+        tab={sideKind}
+        current={preview ? resolvePosix(task.cwd, preview.path) : undefined}
+        frame={frame(() => setSideTab(null))}
       />
     ) : sideKind === 'map' ? (
-      <SidePanel title={main ? t('Agents') : t('Task index')} label={main ? t('Agents') : t('Task index')} testId="session-map-panel" frame={frame(() => setShowMap(false))}>
+      <SidePanel title={main ? t('Agents') : t('Task index')} label={main ? t('Agents') : t('Task index')} testId="session-map-panel" frame={frame(() => setSideTab(null))}>
         {lanes ? (
           <MainLanes earlier={earlier} tasks={snapshot.tasks} projects={snapshot.projects} lanes={lanes.lanes} rows={lanes.rows} outcomes={outcomes} onJump={(id) => thenConversation(() => jumpTo(id))} onOpenAgent={(id) => onOpen?.(id)} />
         ) : (
@@ -424,16 +442,16 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
       <BtwPanel
         task={task}
         entries={btw}
-        frame={frame(() => setShowBtw(false))}
+        frame={frame(() => setSideTab(null))}
         onClear={() => {
           setBtw([]);
-          setShowBtw(false);
+          setSideTab(null);
           void call('btw:clear', { taskId: task.taskId }).catch(() => {});
         }}
         onBring={(text) => thenConversation(() => setInject((cur) => ({ text, n: cur.n + 1 })))}
       />
     ) : sideKind === 'memory' ? (
-      <AgentMemoryPanel snapshot={snapshot} task={task} frame={frame(() => setShowMemory(false))} />
+      <AgentMemoryPanel snapshot={snapshot} task={task} frame={frame(() => setSideTab(null))} />
     ) : null;
   const sidePanel = sidePanelContent ? (
     <ErrorBoundary compact resetKey={`${task.taskId}:${sideKind}:${preview?.path ?? ''}:${preview?.nonce ?? 0}`}>
@@ -459,14 +477,8 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
               <MemoryChip
                 snapshot={snapshot}
                 task={task}
-                open={showMemory && !preview && !showBtw}
-                onToggle={() => {
-                  const on = preview || showBtw ? true : !showMemory;
-                  setShowMemory(on);
-                  setShowChanges(false);
-                  setShowBtw(false);
-                  setPreview(null);
-                }}
+                open={sideKind === 'memory'}
+                onToggle={() => toggleTool('memory')}
               />
               <UsageChips task={task} limits={snapshot.limits?.[accountKey(task)]} now={now} only={['tokens']} />
               {workTitle ? (
@@ -553,20 +565,12 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
             {/* The files it changed (this turn, this conversation, or not committed), in the side column. */}
             {!isMainAgent(task) ? (
               <button
-                className={`btn btn-icon${showChanges ? ' on' : ''}`}
+                className={`btn btn-icon${sideKind === 'changes' ? ' on' : ''}`}
                 aria-label={t('Changes')}
-                aria-pressed={showChanges}
+                aria-pressed={sideKind === 'changes'}
                 data-tip={t('Changes')}
                 data-testid="toggle-changes"
-                onClick={() => {
-                  const on = !(showChanges && !preview);
-                  setShowChanges(on);
-                  if (on) {
-                    setPreview(null);
-                    setShowMap(false);
-                    setShowBtw(false);
-                  }
-                }}
+                onClick={() => toggleTool('changes')}
               >
                 <Icon name="diff" />
                 {changes.files.length ? <span className="btn-count">{changes.files.length}</span> : null}
@@ -606,11 +610,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
           <QuickOpen
             task={task}
             onClose={() => setQuickOpen(false)}
-            onPick={(p) => {
-              setShowMap(false);
-              setShowBtw(false);
-              setPreview(p);
-            }}
+            onPick={(p) => setPreview(p)}
           />
         ) : null}
         {forking ? <ForkDialog snapshot={snapshot} task={task} fromPrompt={forking.fromPrompt} onClose={() => setForking(false)} onForked={(id) => onOpen?.(id)} /> : null}
@@ -629,9 +629,9 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
               </div>
             ) : mapRoom ? (
               lanes ? (
-                <MainLanesMini lanes={lanes.lanes} rows={lanes.rows} onOpen={() => { setShowMap(true); setPreview(null); setShowBtw(false); setShowChanges(false); }} />
+                <MainLanesMini lanes={lanes.lanes} rows={lanes.rows} onOpen={() => setSideTab('map')} />
               ) : (
-                <SessionMiniMap tasks={mapTasks} current={currentTask} onOpen={() => { setShowMap(true); setPreview(null); setShowBtw(false); setShowChanges(false); }} />
+                <SessionMiniMap tasks={mapTasks} current={currentTask} onOpen={() => setSideTab('map')} />
               )
             ) : null}
             <PreviewContext.Provider value={previewCtx}>
@@ -692,18 +692,6 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
 /** The side column's default share of the room it and the conversation split (about 460px in a laptop window). */
 const PREVIEW_SHARE = 0.4;
 const PREVIEW_WIDTH = 460;
-/** Files kept as tabs above an agent's preview. */
-const RECENT_MAX = 8;
-
-function readRecent(taskId: string): string[] {
-  try {
-    const v = JSON.parse(localStorage.getItem(`amw.recent.${taskId}`) ?? '[]') as unknown;
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, RECENT_MAX) : [];
-  } catch {
-    return [];
-  }
-}
-
 /** The preview never narrower than this; the conversation keeps at least CONVERSATION_MIN. */
 const PREVIEW_MIN = 300;
 const CONVERSATION_MIN = 400;

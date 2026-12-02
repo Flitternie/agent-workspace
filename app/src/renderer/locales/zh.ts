@@ -1469,4 +1469,6 @@ export const zh: Record<string, string> = {
   'No matching files.': '没有匹配的文件。',
   'No files found.': '没有找到文件。',
   'Recent files': '最近打开的文件',
+  'Side column': '侧栏',
+  'Close {name}': '关闭 {name}',
 };

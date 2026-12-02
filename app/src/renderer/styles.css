@@ -9375,46 +9375,99 @@ code.nowrap {
   color: var(--text-2);
 }
 
-/* Recent files as tabs above the preview. */
-.preview-tabs {
+/* The agent's side column as tabs: tools (icon only, the shown one named), then open files. */
+.side-tabstrip {
   display: flex;
+  align-items: center;
   gap: 2px;
-  margin-bottom: 6px;
+  flex: 1;
+  min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
-.preview-tab {
-  display: flex;
+.side-tabstrip::-webkit-scrollbar {
+  display: none;
+}
+.side-tab {
+  display: inline-flex;
   align-items: center;
   flex: none;
-  max-width: 160px;
+  gap: 5px;
+  height: 26px;
+  border: 0;
   border-radius: 6px;
+  background: transparent;
   color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
 }
-.preview-tab.on {
+.side-tab.tool {
+  padding: 0 7px;
+  cursor: pointer;
+}
+.side-tab.tool .side-tab-label {
+  display: none;
+}
+.side-tab.tool.on .side-tab-label {
+  display: inline;
+}
+.side-tab:hover {
   background: var(--hover);
   color: var(--text);
 }
-.preview-tab-name,
-.preview-tab-x {
+.side-tab.on {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: var(--shadow-1);
+}
+.side-tab-count {
+  min-width: 14px;
+  padding: 0 4px;
+  border-radius: 7px;
+  background: var(--hover);
+  color: var(--text-2);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+  text-align: center;
+}
+.side-tab-gap {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--border);
+}
+.side-tab.file {
+  max-width: 170px;
+}
+.side-tab-name,
+.side-tab-x {
+  display: inline-flex;
+  align-items: center;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
   cursor: pointer;
 }
-.preview-tab-name {
-  padding: 3px 4px 3px 8px;
-  font-size: 12px;
+.side-tab-name {
+  gap: 5px;
+  min-width: 0;
+  padding: 0 2px 0 8px;
 }
-.preview-tab-x {
-  display: inline-flex;
-  padding: 3px 6px 3px 2px;
+.side-tab-x {
+  padding: 0 6px 0 3px;
   opacity: 0;
 }
-.preview-tab:hover .preview-tab-x,
-.preview-tab.on .preview-tab-x {
+.side-tab.file:hover .side-tab-x,
+.side-tab.file.on .side-tab-x {
   opacity: 0.7;
+}
+.preview-strip {
+  display: flex;
+  margin-bottom: 6px;
 }
 
 /* A Jupyter notebook. */
