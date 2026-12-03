@@ -359,9 +359,9 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
   const chatRoute = routeFor(doc, selected);
   const chatTask = chatRoute.kind === 'experiment' ? taskOf(chatRoute.node.taskId) : chatRoute.kind === 'aspect' ? taskOf(chatRoute.aspect.taskId) : taskOf(doc.leadTaskId);
   const chatUnread = !!chatTask?.unread;
-  const RTOOLS: Record<string, { label: string; icon: 'grid' | 'reply' | 'folder'; testId?: string }> = {
+  const RTOOLS: Record<string, { label: string; icon: 'grid' | 'chat' | 'folder'; testId?: string }> = {
     view: { label: t('Node view'), icon: 'grid', testId: 'research-tab-view' },
-    chat: { label: chatTask ? t('Chat · {alias}', { alias: chatTask.alias }) : t('Chat'), icon: 'reply', testId: 'research-tab-chat' },
+    chat: { label: chatTask ? t('Chat · {alias}', { alias: chatTask.alias }) : t('Chat'), icon: 'chat', testId: 'research-tab-chat' },
     files: { label: t('Files'), icon: 'folder' },
   };
   const rtabs: SideTabSpec[] = rtabKeys.map((k) => {
