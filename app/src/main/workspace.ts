@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, join, posix, resolve, sep } from 'node:path';
+import { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import type { ModelOption,
   AgentProvider,
   AttentionItem,
   CoordinatorEntry,
   DispatchResult,
   FilePreview,
+  GitChange,
   ForkPoint,
   MemoryCandidate,
   MemoryRecord,
@@ -30,7 +31,7 @@ import type { ModelOption,
   WorkspaceSnapshot, BtwEntry, ImageRef, AgentStatus, TaskUsage, ProviderLimits, LimitWindow } from '../shared/types';
 import { accountKey, CODING_PROVIDERS, type CodingProvider, type UpdateState } from '../shared/types';
 import { acpAgent, isAcpProvider } from '../shared/acp-agents';
-import { clipOutput } from '../shared/content';
+import { clipOutput, type FileDiff } from '../shared/content';
 import { CARRY_NOTE, conversationCopy, parseCopy, type SaidLine } from '../shared/conversation-copy';
 import { statusGroup, type Group } from '../shared/agent-order';
 import { asksUser, clip, headlineFor, summaryFor, userDecides } from './attention';
@@ -51,7 +52,10 @@ import { cleanLabel, labelLang, labelPrompt, labelRequest, labelRetry, needsNewL
 import { MAIN_AGENT_PROMPT, pickMainProvider, workspaceTools } from './main-agent';
 import { gitRoot, repoOf, WorktreeService } from './worktree';
 import { GROUPING_PROMPT, GROUPING_UPDATE_NOTE, GROUPING_VERSION, mergeGrouping, parseGrouping, turnsDigest, turnsOf, type MapGrouping } from '../shared/session-map';
-import { localPath, readLocal, readRemote, workDirs, type PreviewWhere } from './preview';
+import { checkContained, isPrivate, localPath, readLocal, readLocalAssets, readRemote, readRemoteAssets, remoteHome, statRemote, workDirs, type PreviewWhere } from './preview';
+import { listDirScript, listLocalDir, parseListDir, type DirEntry } from './file-tree';
+import { ASSET_LIMITS, inlineAssets } from './html-assets';
+import { gitChangesScript, gitDiffScript, parseGitChanges, parseGitDiff } from './git-changes';
 import { run } from './util/exec';
 import { DISTILL_SYSTEM, distillPrompt, parseDistill } from './memory-distill';
 import { chapterDue, chapterStart, IDLE_NEW } from '../shared/chapters';
@@ -1046,7 +1050,7 @@ export class Workspace {
           nameSource: ref.name ? 'user' : 'auto',
           title: ref.title?.trim() || ids.alias,
           status: 'disconnected',
-          summary: 'Taken up again from the research. Send a message to continue.',
+          summary: 'Taken up again from the team. Send a message to continue.',
           session: { nativeSessionId: ref.id, integrationMode: 'resumed' },
           keepsOriginalFolder: true,
         });
@@ -1307,7 +1311,7 @@ export class Workspace {
     const task = await this.createTask({
       projectId: parseResearchId(projectId).projectId,
       provider,
-      title: node.type === 'aspect' ? (zh ? `${node.title}（研究）` : `${node.title} (research)`) : `${aspect?.title ?? ''} · ${node.title}`,
+      title: node.type === 'aspect' ? (zh ? `${node.title}（团队）` : `${node.title} (team)`) : `${aspect?.title ?? ''} · ${node.title}`,
       isolate: opts.isolate,
       researchAgent: true,
       ...(node.type === 'aspect' ? { researchManager: true } : {}),
@@ -1333,7 +1337,7 @@ export class Workspace {
     const task = await this.createTask({
       projectId: parseResearchId(projectId).projectId,
       provider: leadProvider,
-      title: zh ? `${doc.title}（研究负责人）` : `${doc.title} (research lead)`,
+      title: zh ? `${doc.title}（团队负责人）` : `${doc.title} (team lead)`,
       isolate: false,
       researchManager: true,
       ...(parseResearchId(projectId).dir ? { subdir: parseResearchId(projectId).dir } : {}),
@@ -1473,7 +1477,7 @@ export class Workspace {
       task.cwd = target;
       const s = this.currentSession(task);
       if (s) s.cwd = target;
-      this.appendSystem(task.taskId, this.language() === 'zh' ? `已移到研究文件夹 ${target}，对话保留；项目根目录的记忆不再带上。` : `Moved into the research's folder ${target} with its conversation; the project root's memory no longer comes with it.`);
+      this.appendSystem(task.taskId, this.language() === 'zh' ? `已移到团队文件夹 ${target}，对话保留；项目根目录的记忆不再带上。` : `Moved into the team's folder ${target} with its conversation; the project root's memory no longer comes with it.`);
       moved.push(task.alias);
       if (live) this.warm(task.taskId);
     }
@@ -1807,7 +1811,7 @@ export class Workspace {
     await clearRuntimeState(runner, taken, inbox.length);
     for (const [researchId, lines] of notes) {
       const lead = this.researchGet(researchId)?.leadTaskId;
-      if (lead && this.findTask(lead)) this.appendSystem(lead, (zh ? '桌面端不在时，研究运行时在主机上：' : 'While the app was away, the research runtime on the host: ') + lines.join(zh ? '；' : '; '));
+      if (lead && this.findTask(lead)) this.appendSystem(lead, (zh ? '桌面端不在时，团队在主机上：' : 'While the app was away, the team on the host: ') + lines.join(zh ? '；' : '; '));
     }
     this.store.save();
     this.changed();
@@ -2854,7 +2858,7 @@ export class Workspace {
    * skips dependency and build folders; at most 50,000.
    */
   async searchFiles(taskId: string, query: string): Promise<FileMatch[]> {
-    const task = this.task(taskId);
+    const task = this.previewTarget(taskId);
     const browse = browsePath(query);
     // The main agent has no folder of its own to search; it can still be given a file by its full path (~/ or /) to pass on.
     if (task === this.store.data.mainAgent) return browse && !browse.parent.startsWith('..') ? this.browseFiles(homedir(), undefined, browse.parent, browse.prefix) : [];
@@ -4342,7 +4346,7 @@ export class Workspace {
     if (names('lost')) parts.push(zh ? `与 ${host} 的连接断开，${names('lost')} 的工作被打断，恢复后自动继续` : `lost the connection to ${host}; ${names('lost')} will carry on when it is back`);
     if (names('failed')) parts.push(zh ? `${names('failed')} 的会话出错` : `${names('failed')}: session failed`);
     const what = parts.join(zh ? '；' : '; ');
-    item.headline = research ? (zh ? `研究「${research}」：${what}` : `Research "${research}": ${what}`) : zh ? what : what.charAt(0).toUpperCase() + what.slice(1);
+    item.headline = research ? (zh ? `团队「${research}」：${what}` : `Team "${research}": ${what}`) : zh ? what : what.charAt(0).toUpperCase() + what.slice(1);
     item.details = members.map((m) => `${this.findTask(m.taskId)?.alias ?? m.taskId}: ${m.reason}`).join('\n');
     if (!members.some((m) => m.taskId === item.taskId) && members.length) item.taskId = members[0].taskId;
   }
@@ -4473,7 +4477,7 @@ export class Workspace {
       if (a.kind !== 'question') throw new Error(`Request ${attentionId} is a permission request: allow, deny or ask_user.`);
       clearTimeout(this.delegated.get(attentionId));
       this.delegated.delete(attentionId);
-      this.closeAttention(a, 'resolved', `Not a question (${holder?.alias ?? 'its research'})${note ? `: ${clip(note, 120)}` : ''}`);
+      this.closeAttention(a, 'resolved', `Not a question (${holder?.alias ?? 'its team'})${note ? `: ${clip(note, 120)}` : ''}`);
       this.changed();
       return 'Closed: not a question.';
     }
@@ -5445,10 +5449,108 @@ export class Workspace {
     return { cwd: t.cwd, bases: workDirs(this.store.transcript(t.taskId), t.cwd, t.host ? posix : undefined), roots: this.previewRoots(t), allowOutside };
   }
 
-  async previewFile(taskId: string, path: string, allowOutside?: boolean): Promise<FilePreview> {
-    const t = this.task(taskId);
-    const where = this.previewWhere(t, allowOutside);
-    return t.host ? readRemote(t.host, path, where) : readLocal(path, where);
+  /**
+   * Whose files a preview, tree or search is about: an agent, or a research (`research:<id>`), as an
+   * agent working in the research's folder of its project (on the project's machine).
+   */
+  private previewTarget(id: string): Task {
+    if (!id.startsWith('research:')) return this.task(id);
+    const researchId = id.slice('research:'.length);
+    const project = this.project(parseResearchId(researchId).projectId);
+    return { taskId: id, projectId: project.projectId, cwd: this.researchProject(researchId).rootPath, ...(project.host ? { host: project.host } : {}) } as unknown as Task;
+  }
+
+  /** Files previewed from a host, per agent: the only ones its live refresh may look at again. */
+  private previewedRemote = new Map<string, Set<string>>();
+
+  async previewFile(taskId: string, path: string, opts: { allowOutside?: boolean; maxBytes?: number } = {}): Promise<FilePreview> {
+    const t = this.previewTarget(taskId);
+    const where = this.previewWhere(t, opts.allowOutside);
+    const host = t.host;
+    if (!host) {
+      const p = readLocal(path, where, { maxBytes: opts.maxBytes });
+      // A page's own stylesheets, scripts and images, put inside it (its frame loads nothing from disk).
+      if (p.kind === 'html' && p.text) p.text = await inlineAssets(p.text, p.path, async (files) => readLocalAssets(files, dirname(p.path), ASSET_LIMITS), (await import('node:path')).default);
+      return p;
+    }
+    const p = await readRemote(host, path, where, { maxBytes: opts.maxBytes });
+    if (!p.candidates) {
+      const seen = this.previewedRemote.get(taskId) ?? new Set<string>();
+      seen.add(p.path);
+      this.previewedRemote.set(taskId, seen);
+    }
+    if (p.kind === 'html' && p.text) p.text = await inlineAssets(p.text, p.path, (files) => readRemoteAssets(host, files, posix.dirname(p.path), ASSET_LIMITS, remoteHome(host)));
+    return p;
+  }
+
+  /**
+   * One folder of the agent's tree: below its folder, worktree or project (what the preview may read),
+   * its entries with folders marked and git-ignored ones flagged; keys and credentials are left out.
+   */
+  async listDir(taskId: string, dir?: string): Promise<{ dir: string; entries: DirEntry[] }> {
+    const t = this.previewTarget(taskId);
+    const target = dir ?? t.cwd;
+    const p = t.host ? posix : (await import('node:path')).default;
+    const home = t.host ? remoteHome(t.host) : homedir();
+    checkContained(p.resolve(target), this.previewRoots(t), p, { home });
+    let entries: DirEntry[] | null;
+    if (t.host) {
+      const r = await sshRun(t.host, `sh -c ${shq(listDirScript(target))}`, 30_000);
+      if (r.code !== 0 && !r.stdout.includes('__AMW_LS__')) throw new Error(sshError(t.host, r.stderr));
+      entries = parseListDir(r.stdout);
+    } else entries = await listLocalDir(target);
+    if (!entries) throw new Error(`Not a folder: ${target}`);
+    return { dir: target, entries: entries.filter((e) => !isPrivate(p.join(target, e.name), home, p)) };
+  }
+
+
+  /** Size and time of a previewed file, for its live refresh: on this computer, or a file already read from the agent's host. */
+  async statPreview(taskId: string, path: string, allowOutside?: boolean): Promise<{ mtimeMs: number; size: number } | null> {
+    const t = this.previewTarget(taskId);
+    try {
+      if (!t.host) {
+        const s = statSync(this.previewLocalPath(taskId, path, allowOutside));
+        return { mtimeMs: s.mtimeMs, size: s.size };
+      }
+      if (!this.previewedRemote.get(taskId)?.has(path)) return null;
+      return await statRemote(t.host, path);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Runs a short script in the agent's folder, on this computer or its host. */
+  private runInAgentFolder(t: Task, script: string, timeoutMs = 30_000): Promise<{ code: number; stdout: string; stderr: string }> {
+    return t.host ? sshRun(t.host, `cd ${shq(t.cwd)} && sh -c ${shq(script)}`, timeoutMs) : run('sh', ['-c', script], { cwd: t.cwd, timeoutMs });
+  }
+
+  /** The repository top folder per agent, as the last look at its changes found it. */
+  private gitTops = new Map<string, string>();
+
+  /** What the agent's repository has not committed (against HEAD), for the changes panel. */
+  async gitChanges(taskId: string): Promise<{ top: string; files: GitChange[] } | { noRepo: true }> {
+    const t = this.previewTarget(taskId);
+    const r = await this.runInAgentFolder(t, gitChangesScript());
+    if (r.code !== 0 && !r.stdout.includes('__AMW_GIT__')) throw new Error(t.host ? sshError(t.host, r.stderr) : r.stderr.trim() || 'git did not answer.');
+    const parsed = parseGitChanges(r.stdout);
+    if ('top' in parsed) this.gitTops.set(taskId, parsed.top);
+    return parsed;
+  }
+
+  /** One uncommitted file's diff against HEAD, in the agent's repository. */
+  async gitDiff(taskId: string, path: string): Promise<FileDiff | null> {
+    const t = this.previewTarget(taskId);
+    let top = this.gitTops.get(taskId);
+    if (!top) {
+      const c = await this.gitChanges(taskId);
+      if (!('top' in c)) throw new Error('The agent’s folder is not a git repository.');
+      top = c.top;
+    }
+    const p = t.host ? posix : await import('node:path').then((m) => m.default);
+    checkContained(path, [top], p, { home: t.host ? '/nonexistent' : homedir() });
+    const r = await this.runInAgentFolder(t, gitDiffScript(top, p.relative(top, path)), 60_000);
+    if (r.code === 3) throw new Error(`Could not open ${top}.`);
+    return parseGitDiff(p.relative(top, path), r.stdout) ?? null;
   }
 
   /** The checked local path to hand to the default app (this computer only). */
@@ -5460,7 +5562,7 @@ export class Workspace {
   }
 
   previewLocalPath(taskId: string, path: string, allowOutside?: boolean): string {
-    const t = this.task(taskId);
+    const t = this.previewTarget(taskId);
     if (t.host) throw new Error(`The file is on ${t.host}; it can only be previewed here.`);
     return localPath(path, this.previewWhere(t, allowOutside));
   }

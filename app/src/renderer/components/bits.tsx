@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { useTick } from '../state';
 import { createPortal } from 'react-dom';
 import type { AgentProvider, AgentStatus, AttentionItem, AttentionKind, SubtaskInfo } from '../../shared/types';
 import { digestSubtasks, orderSubtasks, type SubtaskDigest } from '../../shared/subtasks';
@@ -183,7 +184,7 @@ const ICONS = {
   play: 'M7 5l12 7-12 7z',
   power: 'M12 3v8 M6.3 6.3a8 8 0 1 0 11.4 0',
   branch: 'M6 3v12 M18 9a3 3 0 1 0 0-.01 M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z M18 9a9 9 0 0 1-9 9',
-  flask: 'M9 3h6 M10 3v6l-5 9.2A1.9 1.9 0 0 0 6.7 21h10.6a1.9 1.9 0 0 0 1.7-2.8L14 9V3 M7.3 15h9.4',
+  team: 'M12 8a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z M6 21a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z M18 21a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z M12 8v3.5 M6 16v-2.5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2V16',
   subtasks: 'M6 4v14a2 2 0 0 0 2 2h10 M6 11h12 M14 7l4 4-4 4',
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z',
   check: 'M5 12l5 5 9-10',
@@ -216,6 +217,8 @@ const ICONS = {
   agent: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z M4 20a8 8 0 0 1 16 0',
   image: 'M4 5h16v14H4z M4 16l5-5 4 4 3-3 4 4 M15 9h.01',
   sidebar: 'M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5z M9 3v18',
+  // A conversation: two speech bubbles, one answering the other.
+  chat: 'M3 4h12v8H8l-3 3v-3H3z M9 15v2h7l3 3v-3h2V9h-4',
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -242,6 +245,16 @@ export function clock(fromIso: string, to: number): string {
 /** m:ss since a sub-agent started (or until it ended). */
 export function elapsed(s: SubtaskInfo, now: number): string {
   return clock(s.startedAt, s.endedAt ? Date.parse(s.endedAt) : now);
+}
+
+/**
+ * A sub-agent's running time, ticking every second by itself while it works: only this re-renders each second,
+ * not the window around it (a whole-window tick kept it repainting, and stalled resizes and zooms).
+ */
+export function Elapsed({ s, format }: { s: SubtaskInfo; format?: (time: string) => string }) {
+  const now = useTick(s.status === 'running' && !s.endedAt ? 1000 : 60_000);
+  const time = elapsed(s, now);
+  return <>{format ? format(time) : time}</>;
 }
 
 /**
@@ -362,7 +375,7 @@ export function SubtaskThread({
             {s.description}
             {steps && s.status === 'running' && s.step ? <span className="subtask-step"> · {s.step}</span> : null}
           </span>
-          <span className="subtask-time">{s.status === 'done' ? <StatusIcon status="completed" /> : s.status === 'failed' ? <StatusIcon status="failed" /> : elapsed(s, now)}</span>
+          <span className="subtask-time">{s.status === 'done' ? <StatusIcon status="completed" /> : s.status === 'failed' ? <StatusIcon status="failed" /> : <Elapsed s={s} />}</span>
         </button>
       ))}
       {digest.hidden.total ? (

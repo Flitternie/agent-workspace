@@ -1,6 +1,6 @@
 import type { SubtaskInfo, Task } from '../../shared/types';
 import { t } from '../i18n';
-import { AgentName, Alias, clock, elapsed, Icon, labelOf } from './bits';
+import { AgentName, Alias, clock, Elapsed, elapsed, Icon, labelOf } from './bits';
 
 /**
  * A sub-agent's run, read-only: what it was asked, each step it took, what it reported back.
@@ -25,7 +25,7 @@ export function SubtaskView({ task, subtask, now, onBack }: { task: Task; subtas
               <span className={`sdot sdot-${subtask.status}`} />
               <h2>{subtask.description}</h2>
               <span className={`subtask-view-status st-${subtask.status}`}>
-                {subtask.status === 'running' ? t('Working · {time}', { time: elapsed(subtask, now) }) : subtask.status === 'done' ? t('Done in {time}', { time: elapsed(subtask, now) }) : t('Failed')}
+                {subtask.status === 'running' ? <Elapsed s={subtask} format={(time) => t('Working · {time}', { time })} /> : subtask.status === 'done' ? t('Done in {time}', { time: elapsed(subtask, now) }) : t('Failed')}
               </span>
             </div>
             <ol className="subtask-steps" data-testid="subtask-steps">

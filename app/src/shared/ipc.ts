@@ -164,6 +164,8 @@ export const ipcSchemas = {
   'task:viewed': z.object({ taskId: id }),
   'task:setPermissionMode': z.object({ taskId: id, mode: z.enum(['auto', 'edits', 'ask']) }),
   'task:remove': z.object({ taskId: id, purge: z.boolean().optional() }),
+  // A frame of the window that took long (stall-log.ts): what was on screen, kept in logs/stalls.jsonl.
+  'diag:stall': z.object({ ms: z.number().min(0).max(600_000), blockingMs: z.number().min(0).max(600_000), view: z.string().max(40), zoom: z.number().min(0).max(10), width: z.number().int().min(0).max(20_000), height: z.number().int().min(0).max(20_000), nodes: z.number().int().min(0).max(10_000_000), working: z.number().int().min(0).max(10_000), scripts: z.array(z.string().max(200)).max(5) }),
   'task:removeInfo': z.object({ taskId: id }),
   'sessions:discover': z.object({ projectId: id, provider: z.enum(CODING_PROVIDERS as [CodingProvider, ...CodingProvider[]]) }),
   'sessions:discoverAll': z.object({}),
@@ -217,7 +219,10 @@ export const ipcSchemas = {
     typed: z.boolean().optional(),
   }),
   // A file the agent wrote, for the preview column (main checks it lies inside the task's folders).
-  'file:preview': z.object({ taskId: id, path: z.string().min(1).max(4096), allowOutside: z.boolean().optional() }),
+  'file:preview': z.object({ taskId: id, path: z.string().min(1).max(4096), allowOutside: z.boolean().optional(), maxBytes: z.number().int().positive().max(16_000_000).optional() }),
+  'git:changes': z.object({ taskId: id }),
+  'files:list': z.object({ taskId: id, dir: z.string().min(1).max(4096).optional() }),
+  'git:diff': z.object({ taskId: id, path: z.string().min(1).max(4096) }),
   'file:open': z.object({ taskId: id, path: z.string().min(1).max(4096), allowOutside: z.boolean().optional() }),
   'file:stat': z.object({ taskId: id, path: z.string().min(1).max(4096), allowOutside: z.boolean().optional() }),
   'task:setAside': z.object({ taskId: z.string(), on: z.boolean() }),

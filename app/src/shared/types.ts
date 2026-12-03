@@ -204,6 +204,25 @@ export interface FilePreview {
   frameUrl?: string;
   /** pdf / document: the bytes, main process only (served to the frame, never sent to the window). */
   data?: Uint8Array;
+  /** Last modified (ms), to notice later changes. */
+  mtimeMs?: number;
+  /** A long text file: only its first `shown` bytes are here (ask again with a larger `maxBytes` for more). */
+  truncated?: { shown: number; total: number };
+  /** Not text (zero bytes inside): no `text`, only its size. */
+  binary?: boolean;
+  /** Several files match the name: their paths, to choose one (nothing else is set). */
+  candidates?: string[];
+}
+
+/** A file with changes not committed yet (git status against HEAD), in the agent's repository. */
+export interface GitChange {
+  /** Absolute path. */
+  path: string;
+  /** Relative to the repository's top folder. */
+  rel: string;
+  status: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked';
+  added?: number;
+  removed?: number;
 }
 
 /** A place an agent's conversation can be forked: just before one of the user's earlier prompts. */

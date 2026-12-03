@@ -106,11 +106,11 @@ export function IconRail({
                 className={`shell-rail-btn shell-rail-research${active ? ' active' : ''}`}
                 style={{ ['--rail-tint' as string]: researchColor(r) }}
                 onClick={() => onOpenResearch(r.id)}
-                title={`${r.title} · ${t('Research')}`}
+                title={`${r.title} · ${t('Team')}`}
                 aria-label={r.title}
                 data-testid={`rail-research-${r.id}`}
               >
-                <Icon name="flask" size={15} />
+                <Icon name="team" size={15} />
               </button>
             );
           })}
@@ -237,7 +237,7 @@ export function TopTabBar({
             onClick={() => onOpenResearch(r.id)}
             title={r.title}
           >
-            <Icon name="flask" size={12} />
+            <Icon name="team" size={12} />
             <span className="truncate">{r.title}</span>
           </button>
         ))}

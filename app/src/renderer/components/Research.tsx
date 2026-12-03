@@ -40,12 +40,17 @@ import {
 import { call, errorText } from '../api';
 import { language as currentLanguage, t } from '../i18n';
 import { SideSlot } from '../side-slot';
-import { Alias, Icon, iconPath, PROVIDER_LABEL, STATUS_LABEL as AGENT_STATUS } from './bits';
+import { Alias, Icon, iconPath, PROVIDER_LABEL, ProviderIcon, STATUS_LABEL as AGENT_STATUS } from './bits';
 import { Markdown } from './Markdown';
 import { timeAgo } from '../state';
 import { Modal } from './Dialogs';
 import { Composer, PanelResizer, WaitingOnYou, type ComposerTarget } from './FocusView';
 import { SidePanel } from './SidePanel';
+import { SideTabs, type SideTabSpec } from './SideTabs';
+import { ChangesPanel, type FilesFilter } from './ChangesPanel';
+import { FilePreviewPanel } from './FilePreview';
+import { QuickOpen } from './QuickOpen';
+import { PreviewContext } from './filePaths';
 import { defaultProject, ProjectChooser } from './ProjectChooser';
 import { menuAt, useContextMenu } from './ContextMenu';
 import { ResearchFolderField } from './ResearchFolderField';
@@ -101,11 +106,76 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
   const [looked, setLooked] = useState<ReadonlySet<string>>(new Set());
   /** Nodes to bring into view (the graph pans to them): a click on a count at the top. */
   const [look, setLook] = useState<{ ids: string[]; n: number }>({ ids: [], n: 0 });
-  // The side column's tab: the node's view, or the conversation with its agent (kept from last time).
-  const [tab, setTabState] = useState<'view' | 'chat'>(() => (localStorage.getItem('amw.research.tab') === 'chat' ? 'chat' : 'view'));
-  const setTab = (v: 'view' | 'chat') => {
-    localStorage.setItem('amw.research.tab', v);
-    setTabState(v);
+  // The side column, by the agent column's rules: the tabs the user opened (View, Chat, Files, files), in the
+  // order opened, each closable; one shown. Kept per research. Selecting a node brings up View; sending, Chat.
+  const { dir: researchDir } = parseResearchId(researchId);
+  const researchRoot = project ? (researchDir ? `${project.rootPath.replace(/\/+$/, '')}/${researchDir}` : project.rootPath) : '';
+  const scope = useMemo(() => ({ taskId: `research:${researchId}`, projectId: project?.projectId ?? '', cwd: researchRoot, ...(project?.host ? { host: project.host } : {}) }) as unknown as Task, [researchId, project?.projectId, project?.host, researchRoot]);
+  const tabsKey = `amw.research.tabs.${researchId}`;
+  const readRtabs = (): string[] => {
+    try {
+      const v = JSON.parse(localStorage.getItem(tabsKey) ?? 'null') as unknown;
+      if (Array.isArray(v)) return v.filter((x): x is string => typeof x === 'string' && (['view', 'chat', 'files'].includes(x) || x.startsWith('file:')));
+    } catch {
+      /* below */
+    }
+    return ['view'];
+  };
+  const [rtabKeys, setRtabKeysState] = useState<string[]>(readRtabs);
+  const setRtabKeys = (v: string[]) => {
+    localStorage.setItem(tabsKey, JSON.stringify(v));
+    setRtabKeysState(v);
+  };
+  const [rActive, setRActive] = useState<string | null>(() => readRtabs()[0] ?? null);
+  useEffect(() => {
+    const keys = readRtabs();
+    setRtabKeysState(keys);
+    setRActive(keys[0] ?? null);
+    setRpreview(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [researchId]);
+  const tab: 'view' | 'chat' = rActive === 'chat' ? 'chat' : 'view';
+  const rside: 'tab' | 'files' | 'file' = rActive === 'files' ? 'files' : rActive?.startsWith('file:') ? 'file' : 'tab';
+  const [rpreview, setRpreview] = useState<{ path: string; line?: number; diff?: boolean; git?: boolean; nonce: number } | null>(null);
+  const [rfilter, setRfilter] = useState<FilesFilter>('all');
+  const [quick, setQuick] = useState(false);
+  /** A tab opened (at the end, if it is not open) and shown, the column with it. Past 8 files the oldest goes. */
+  const openRtab = (k: string) => {
+    const cur = readRtabs();
+    if (!cur.includes(k)) {
+      const next = [...cur, k];
+      const files = next.filter((x) => x.startsWith('file:'));
+      setRtabKeys(files.length > 8 ? next.filter((x) => x !== files[0]) : next);
+    }
+    setRActive(k);
+    setPanel(true);
+  };
+  const setTab = (v: 'view' | 'chat') => openRtab(v);
+  const openFile = (path: string, opts: { line?: number; diff?: boolean } = {}) => {
+    setRpreview((p) => ({ path, line: opts.line, diff: opts.diff, git: opts.diff, nonce: (p?.nonce ?? 0) + 1 }));
+    openRtab(`file:${path}`);
+  };
+  const openTree = () => openRtab('files');
+  // A node picked in the graph is shown: its View comes up unless its Chat is showing.
+  const picked = sel.join(',');
+  useEffect(() => {
+    if (!picked || rActive === 'view' || rActive === 'chat') return;
+    openRtab('view');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [picked]);
+  /** Closing a tab: the one to its left is shown (else the next); the last one hides the column. */
+  const closeRtab = (k: string) => {
+    const cur = readRtabs();
+    const at = cur.indexOf(k);
+    const rest = cur.filter((x) => x !== k);
+    setRtabKeys(rest);
+    if (rActive !== k) return;
+    const next = rest[Math.max(0, at - 1)] ?? null;
+    if (!next) {
+      setRActive(null);
+      setPanel(false);
+    } else if (next.startsWith('file:')) openFile(next.slice(5));
+    else setRActive(next);
   };
   const menu = useContextMenu();
   useEffect(() => {
@@ -171,7 +241,7 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
 
   if (!project) return null;
   if (doc === undefined) return <div className="research-empty muted">{t('Loading…')}</div>;
-  if (!doc) return <div className="research-empty muted">{error || t('This project has no research yet.')}</div>;
+  if (!doc) return <div className="research-empty muted">{error || t('This project has no team yet.')}</div>;
 
   // Read as the settings are now (an agent's change shows at the next render).
   UI = parseUi(notes.ui?.text);
@@ -229,9 +299,9 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
       const set = (p: AgentProvider | null) => void call('research:setProvider', { researchId, ...(n ? { nodeId: n.id } : {}), provider: p }).catch((err) => setError(errorText(err)));
       items.push({
         id: 'cli',
-        label: n ? t('New agents here start on') : t('New agents in this research start on'),
+        label: n ? t('New agents here start on') : t('New agents in this team start on'),
         items: [
-          ...(n ? [{ id: 'cli-inherit', label: t('As the research'), checked: !now, onSelect: () => set(null) }] : []),
+          ...(n ? [{ id: 'cli-inherit', label: t('As the team'), checked: !now, onSelect: () => set(null) }] : []),
           ...clis.map((p) => ({ id: `cli-${p}`, label: PROVIDER_LABEL[p], checked: now === p, onSelect: () => set(p) })),
         ],
       });
@@ -246,8 +316,8 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
         id: 'approvals',
         label: t('Questions and requests go to'),
         items: [
-          { id: 'approvals-tree', label: t('Up the research'), checked: !apart && now === 'tree', onSelect: () => set('tree') },
-          { id: 'approvals-lead', label: t('The research lead'), checked: !apart && now === 'lead', onSelect: () => set('lead') },
+          { id: 'approvals-tree', label: t('Up the team'), checked: !apart && now === 'tree', onSelect: () => set('tree') },
+          { id: 'approvals-lead', label: t('The team lead'), checked: !apart && now === 'lead', onSelect: () => set('lead') },
           { id: 'approvals-user', label: t('Me'), checked: !apart && now === 'user', onSelect: () => set('user') },
         ],
       });
@@ -261,13 +331,13 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
         id: 'asks',
         label: t('Questions and requests go to'),
         items: [
-          { id: 'asks-tree', label: t('Up the research'), checked: mine === 'tree', onSelect: () => set('tree') },
-          { id: 'asks-lead', label: t('The research lead'), checked: mine === 'lead', onSelect: () => set('lead') },
+          { id: 'asks-tree', label: t('Up the team'), checked: mine === 'tree', onSelect: () => set('tree') },
+          { id: 'asks-lead', label: t('The team lead'), checked: mine === 'lead', onSelect: () => set('lead') },
           { id: 'asks-user', label: t('Me'), checked: mine === 'user', onSelect: () => set('user') },
         ],
       });
     }
-    if (task) items.push('-', { id: 'node-out', label: t('Take {alias} out of the research', { alias: task.alias }), onSelect: () => void call('research:save', { researchId, doc: { ...(n ? { ...doc, nodes: doc.nodes.map((x) => (x.id === n.id ? { ...x, taskId: undefined } : x)) } : { ...doc, leadTaskId: undefined }), updatedAt: new Date().toISOString() } }).catch((err) => setError(errorText(err))) });
+    if (task) items.push('-', { id: 'node-out', label: t('Take {alias} out of the team', { alias: task.alias }), onSelect: () => void call('research:save', { researchId, doc: { ...(n ? { ...doc, nodes: doc.nodes.map((x) => (x.id === n.id ? { ...x, taskId: undefined } : x)) } : { ...doc, leadTaskId: undefined }), updatedAt: new Date().toISOString() } }).catch((err) => setError(errorText(err))) });
     if (items.length) menu.open(menuAt(e, items, 'research-node-menu'));
   };
   const ringFresh = () => {
@@ -289,30 +359,78 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
   const chatRoute = routeFor(doc, selected);
   const chatTask = chatRoute.kind === 'experiment' ? taskOf(chatRoute.node.taskId) : chatRoute.kind === 'aspect' ? taskOf(chatRoute.aspect.taskId) : taskOf(doc.leadTaskId);
   const chatUnread = !!chatTask?.unread;
+  const RTOOLS: Record<string, { label: string; icon: 'grid' | 'chat' | 'folder'; testId?: string }> = {
+    view: { label: t('Node view'), icon: 'grid', testId: 'research-tab-view' },
+    chat: { label: chatTask ? t('Chat · {alias}', { alias: chatTask.alias }) : t('Chat'), icon: 'chat', testId: 'research-tab-chat' },
+    files: { label: t('Files'), icon: 'folder' },
+  };
+  const rtabs: SideTabSpec[] = rtabKeys.map((k) => {
+    if (k.startsWith('file:')) return { key: k, label: k.slice(5).split('/').pop() ?? k, icon: 'file' as const, title: k.slice(5) };
+    const tool = RTOOLS[k];
+    return {
+      key: k,
+      label: tool.label,
+      icon: tool.icon,
+      ...(tool.testId ? { testId: tool.testId } : {}),
+      ...(k === 'chat' && chatTask && ['running', 'starting'].includes(chatTask.status) ? { mark: 'running' as const } : k === 'chat' && chatUnread && rActive !== 'chat' ? { mark: 'fresh' as const } : {}),
+    };
+  });
   const tabs = (
-    <div className="research-tabs" role="tablist" data-testid="research-tabs">
-      <button role="tab" aria-selected={tab === 'view'} className={tab === 'view' ? 'on' : ''} onClick={() => setTab('view')} data-testid="research-tab-view">
-        {t('Node view')}
-      </button>
-      <button role="tab" aria-selected={tab === 'chat'} className={tab === 'chat' ? 'on' : ''} onClick={() => setTab('chat')} data-testid="research-tab-chat">
-        {chatTask ? t('Chat · {alias}', { alias: chatTask.alias }) : t('Chat')}
-        {chatTask && ['running', 'starting'].includes(chatTask.status) ? <i className="rg-dot st-running" aria-label={t('running')} /> : chatUnread && tab !== 'chat' ? <i className="rg-fresh-dot" aria-label={t('New reply')} /> : null}
-      </button>
-    </div>
+    <SideTabs
+      tabs={rtabs}
+      active={rActive}
+      onSelect={(k) => (k.startsWith('file:') ? openFile(k.slice(5)) : openRtab(k))}
+      onClose={closeRtab}
+      choices={(['view', 'chat', 'files'] as const).filter((k) => !rtabKeys.includes(k)).map((k) => ({ id: k, label: RTOOLS[k].label, icon: RTOOLS[k].icon }))}
+      onAdd={(id) => openRtab(id)}
+      onQuickOpen={() => setQuick(true)}
+    />
   );
-  const sidePanel = panel ? (
+  const rframe = { width: shownW, maximized: panelMax, onToggleMax: () => setPanelMax(!panelMax), onClose: () => (setPanel(false), setPanelMax(false)) };
+  const sidePanel = !panel ? null : rside === 'files' ? (
+    <ChangesPanel
+      task={scope}
+      turn={{ which: 'current', files: [] }}
+      session={[]}
+      filter={rfilter}
+      onFilter={setRfilter}
+      filters={['all', 'git']}
+      onOpen={(p, line) => openFile(p, { line, diff: true })}
+      onOpenFile={(p) => openFile(p)}
+      current={rpreview?.path}
+      frame={{ ...rframe, tabs }}
+    />
+  ) : rside === 'file' && rpreview ? (
+    <FilePreviewPanel
+      key={rpreview.path}
+      task={scope}
+      path={rpreview.path}
+      line={rpreview.line}
+      nonce={rpreview.nonce}
+      transcript={[]}
+      width={shownW}
+      maximized={panelMax}
+      onToggleMax={rframe.onToggleMax}
+      onClose={rframe.onClose}
+      gitDiff={!!rpreview.git}
+      showDiff={!!rpreview.diff}
+      onToggleDiff={(on) => setRpreview((p) => (p ? { ...p, diff: on } : p))}
+      onPick={(p) => openFile(p)}
+      strip={tabs}
+    />
+  ) : (
     <SidePanel
       tabs={tabs}
       title={selected.length > 1 ? t('{n} selected', { n: selected.length }) : selected[0] ? selected[0].title : doc.title}
       subtitle={levelName(selected)}
-      label={t('Research details')}
+      label={t('Team details')}
       testId="research-panel"
       frame={{ width: shownW, maximized: panelMax, onToggleMax: () => setPanelMax(!panelMax), onClose: () => (setPanel(false), setPanelMax(false)) }}
     >
       <div className="research-side">
         <ErrorBoundary compact resetKey={`${researchId}:${tab}:${selected.map((n) => n.id).join(',')}`}>
           {tab === 'chat' ? (
-            <AgentChat ctx={ctx} task={chatTask} none={chatRoute.kind === 'lead' ? t('No research lead yet: what you say below starts one; lay the research out with it step by step.') : t('No agent yet: the first thing you say to it below starts one.')} />
+            <AgentChat ctx={ctx} task={chatTask} none={chatRoute.kind === 'lead' ? t('No team lead yet: what you say below starts one; lay the team out with it step by step.') : t('No agent yet: the first thing you say to it below starts one.')} />
           ) : selected.length > 1 ? (
             <MultiPanel ctx={ctx} nodes={selected} />
           ) : (
@@ -321,9 +439,13 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
         </ErrorBoundary>
       </div>
     </SidePanel>
-  ) : null;
+  );
 
+  // A file named in a node's view or a conversation opens in the side column, beside View and Chat.
+  const previewCtx = { preview: (p: string, opts?: { line?: number }) => openFile(p, opts) };
   return (
+    <PreviewContext.Provider value={previewCtx}>
+    {quick ? <QuickOpen task={scope} onClose={() => setQuick(false)} onPick={(p) => openFile(p)} /> : null}
     <div className="research" ref={rootRef} data-testid="research" style={{ ['--research-color' as string]: researchColor(summary ?? { id: researchId }) }}>
       <header className="stage-head drag research-head">
         <div className="research-title">
@@ -360,7 +482,7 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
               </button>
             ) : null}
             {fresh.size ? (
-              <button className="research-chip new" onClick={ringFresh} title={t('Results recorded since you last had this research open')} data-testid="research-now-new">
+              <button className="research-chip new" onClick={ringFresh} title={t('Results recorded since you last had this team open')} data-testid="research-now-new">
                 <i className="rg-fresh-dot" /> {fresh.size === 1 ? t('1 new result') : t('{n} new results', { n: fresh.size })}
               </button>
             ) : null}
@@ -368,7 +490,7 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
         ) : null}
         <div className="stage-actions">
           {panel ? null : (
-            <button className="btn" onClick={() => setPanel(true)} data-testid="research-panel-open">
+            <button className="btn" onClick={() => openRtab(rActive ?? 'view')} data-testid="research-panel-open">
               {t('Details')}
             </button>
           )}
@@ -394,6 +516,7 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
           : sidePanel
         : null}
     </div>
+    </PreviewContext.Provider>
   );
 }
 
@@ -648,6 +771,8 @@ const sinceText = (iso?: string) => {
 
 function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskOf, snapshot, fresh, onMenu }: { it: GraphItem; doc: ResearchDoc; sel: string[]; select: (id: string, add: boolean) => void; toggleOpen: (id: string) => void; openNode: (n?: ResearchNode) => void; statusOf: (n: ResearchNode) => ResearchStatus; taskOf: (id?: string) => Task | undefined; snapshot: WorkspaceSnapshot; fresh: ReadonlySet<string>; onMenu: (e: ReactMouseEvent, n?: ResearchNode) => void }) {
   const { nodeW: W, nodeH: H } = GRAPH;
+  const lead = taskOf(doc.leadTaskId);
+  const leadCli = lead && lead.provider !== 'mock' ? lead.provider : undefined;
   const waiting = (taskId?: string) => (taskId ? snapshot.attention.filter((a) => a.taskId === taskId && a.state === 'open' && a.kind !== 'completion').length : 0);
   /** What an agent is up to, as far as the user cares: waiting on them, or running (for how long); else nothing. */
   const doing = (task?: Task): string => {
@@ -676,7 +801,7 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
   const apart = (n: ResearchNode) =>
     n.asks && n.asks !== asksTo(doc) ? (
       <g transform="translate(3,3)" className={`rg-asks to-${n.asks}`} data-testid="research-asks">
-        <title>{n.asks === 'user' ? t('Its questions and requests come to you') : n.asks === 'lead' ? t('Its questions and requests go to the research lead') : t('Its questions and requests go up the research')}</title>
+        <title>{n.asks === 'user' ? t('Its questions and requests come to you') : n.asks === 'lead' ? t('Its questions and requests go to the team lead') : t('Its questions and requests go up the team')}</title>
         <circle r={9} />
         <svg x={-6} y={-6} width={12} height={12} viewBox="0 0 24 24">
           <path d={iconPath('approve')} />
@@ -708,8 +833,17 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
         <text x={12} y={22} className="t1 inv">
           {clip(doc.title, 16)}
         </text>
-        <text x={12} y={41} className="t2 inv">
-          {taskOf(doc.leadTaskId) ? `◇ ${taskOf(doc.leadTaskId)!.alias} · ${t('research lead')}` : t('Which aspects move the result?')}
+        {leadCli ? (
+          <g className="rg-cli">
+            <title>{PROVIDER_LABEL[leadCli]}</title>
+            <circle cx={19} cy={37} r={8} fill="#fff" />
+            <g transform="translate(13.5,31.5)">
+              <ProviderIcon provider={leadCli} size={11} />
+            </g>
+          </g>
+        ) : null}
+        <text x={leadCli ? 32 : 12} y={41} className="t2 inv">
+          {lead ? `${leadCli ? '' : '◇ '}${lead.alias} · ${t('team lead')}` : t('Which aspects move the result?')}
         </text>
       </g>
     );
@@ -760,12 +894,20 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
     const exps = experimentsUnder(doc, n);
     const bestG = Math.max(-Infinity, ...exps.filter((e) => statusOf(e) === 'pass').map((e) => gain(n.metric, e.value) ?? -Infinity));
     const own = custom(n, { agent: agent?.alias, tally: tally(exps), findings: exps.reduce((a, e) => a + (e.findings?.length ?? 0), 0) });
+    /** The CLI its agent works on: one team mixes them. */
+    const cli = agent && agent.provider !== 'mock' ? agent.provider : n.provider;
     return (
       <g className={`rg-node aspect${n.combos ? ' combos' : ''}${isSel ? ' sel' : ''}${waiting(n.taskId) ? ' waiting' : ''}`} transform={at} onClick={click} onDoubleClick={dbl} onContextMenu={(e) => onMenu(e, n)} data-testid="research-node" data-kind="aspect" data-title={n.title}>
         {tip([n.title, n.takeaway, n.metric ? `${n.metric.name} (${n.metric.higherIsBetter ? '↑' : '↓'})` : t('judged by hand'), agent ? `${agent.alias} · ${t(AGENT_STATUS[agent.status])}` : t('no agent yet'), tally(exps)])}
         <rect className="box" width={W} height={H} rx={10} />
-        <text x={12} y={22} className="t1 strong">
-          {clip(n.title, 13)}
+        {cli ? (
+          <g transform="translate(12,11)" className="rg-cli">
+            <title>{PROVIDER_LABEL[cli]}</title>
+            <ProviderIcon provider={cli} size={13} />
+          </g>
+        ) : null}
+        <text x={cli ? 30 : 12} y={22} className="t1 strong">
+          {clip(n.title, cli ? 12 : 13)}
         </text>
         <text x={W - 10} y={22} className={`t2${bestG > -Infinity ? ' gain' : ''}`} textAnchor="end">
           {bestG > -Infinity ? pct(bestG) : methods.length === 1 ? t('1 method') : t('{n} methods', { n: methods.length })}
@@ -936,13 +1078,13 @@ function NodeView({ ctx, node }: { ctx: Ctx; node?: ResearchNode }) {
   const text = own?.text ?? UI.views?.[level] ?? defaultView(level);
   const aspect = node ? aspectOf(doc, node) : undefined;
   const method = node?.type === 'experiment' ? doc.nodes.find((n) => n.id === node.parent) : undefined;
-  const lead = { task: ctx.taskOf(doc.leadTaskId), role: t('research lead'), none: t('No research lead yet: what you say below starts one; lay the research out with it step by step.') };
+  const lead = { task: ctx.taskOf(doc.leadTaskId), role: t('team lead'), none: t('No team lead yet: what you say below starts one; lay the team out with it step by step.') };
   const who = !node
     ? lead
     : node.type === 'experiment'
       ? { task: ctx.taskOf(node.taskId), role: ctx.taskOf(node.taskId)?.worktree ? t('one variant, own worktree') : t('one variant'), none: t('No agent on this one.') }
       : aspect?.combos
-        ? { ...lead, none: t('The research lead looks after combinations across aspects.') }
+        ? { ...lead, none: t('The team lead looks after combinations across aspects.') }
         : { task: ctx.taskOf(aspect?.taskId), role: node.type === 'aspect' ? t('owns this aspect') : t('owns "{aspect}"', { aspect: aspect?.title ?? '' }), none: t('No agent yet: the first thing you say to it below starts one.') };
   const asked = UI.questions?.[level]?.replaceAll('{title}', node?.title ?? doc.title);
   const question = asked ? asked : !node
@@ -1000,7 +1142,7 @@ function MemoryCard({ text }: { text: string }) {
     <div className="rs-memory" data-testid="research-memory">
       <button className="rs-memory-head" onClick={() => setOpen(!open)} aria-expanded={open}>
         <Icon name="remember" size={13} />
-        <span>{t('This research’s memory')}</span>
+        <span>{t('This team’s memory')}</span>
         <span className="muted small">{t('{n} entries', { n: entries })}</span>
         <span className={`rs-memory-chevron${open ? ' open' : ''}`} aria-hidden>
           <Icon name="chevron" size={11} />
@@ -1054,7 +1196,7 @@ function renderBlock(ctx: Ctx, node: ResearchNode | undefined, kind: ViewBlockKi
       return <SummaryNote ctx={ctx} />;
     case 'memory':
       return ctx.notes.memory?.text.trim() ? (
-        <NoteCard title={t('This research’s memory')} note={ctx.notes.memory} behind={0} empty="" testId="research-memory" />
+        <NoteCard title={t('This team’s memory')} note={ctx.notes.memory} behind={0} empty="" testId="research-memory" />
       ) : null;
     case 'notes':
       return !aspect ? <SummaryNote ctx={ctx} /> : aspect.combos ? null : (
@@ -1629,8 +1771,8 @@ function ResearchComposer({ ctx, selected, onClear, onSent }: { ctx: Ctx; select
           ? t('{agent} ({aspect} aspect)', { agent: routed.alias, aspect: route.aspect.title })
           : t('a new agent for "{aspect}"', { aspect: route.aspect.title })
         : routed
-          ? t('{agent} (research lead)', { agent: routed.alias })
-          : t('a new research lead');
+          ? t('{agent} (team lead)', { agent: routed.alias })
+          : t('a new team lead');
   const replying: ComposerTarget | undefined =
     replyItem && replyTask
       ? {
@@ -1668,7 +1810,7 @@ function ResearchComposer({ ctx, selected, onClear, onSent }: { ctx: Ctx; select
               ? [t('Compare these'), t('Combine these into one method')]
               : doc.nodes.length
                 ? [t('Where do things stand?'), t('Which aspect deserves the next experiments?')]
-                : [t('Help me lay out this research'), t('Turn earlier conversations into this tree')],
+                : [t('Help me lay out this team'), t('Turn earlier conversations into this tree')],
     placeholder: selected.length > 1
         ? t('e.g. Combine these into one method')
         : one?.type === 'aspect'
@@ -1679,7 +1821,7 @@ function ResearchComposer({ ctx, selected, onClear, onSent }: { ctx: Ctx; select
               ? t('e.g. Run it again to confirm')
               : doc.nodes.length
                 ? t('e.g. Add an aspect, or record an end-to-end run')
-                : t('Tell the lead what the research is about; lay out its aspects together'),
+                : t('Tell the lead what the team is about; lay out its aspects together'),
     // The selection is what the message is about: shown above the box, as on an agent's page.
     about: selected.length
       ? {
@@ -1761,12 +1903,12 @@ export function ImportResearchPanel({ snapshot, onClose, onImported }: { snapsho
   };
   return (
     <>
-      <p className="muted small">{t('A research kept in a project’s files, with its agents’ conversations.')}</p>
+      <p className="muted small">{t('A team kept in a project’s files, with its agents’ conversations.')}</p>
       <ProjectChooser snapshot={snapshot} value={projectId} onChange={setProjectId} />
       <div className="field" data-testid="research-import">
-        <label>{t('Researches in this project')}</label>
+        <label>{t('Teams in this project')}</label>
         {found === null && projectId ? <div className="muted small">{t('Reading the project’s folders…')}</div> : null}
-        {found && !found.length ? <div className="muted small">{t('No research in this project.')}</div> : null}
+        {found && !found.length ? <div className="muted small">{t('No team in this project.')}</div> : null}
         {found?.map((f) => {
           const id = researchId(projectId, f.name || undefined);
           const shown = snapshot.research.find((r) => r.id === id);
@@ -1805,12 +1947,12 @@ export function NewResearchDialog({ snapshot, projectId: suggested, onClose, onC
       .then(() => onCreated(researchId(projectId, folder || undefined)))
       .catch((e) => setError(errorText(e)));
   return (
-    <Modal title={t('New research')} onClose={onClose}>
+    <Modal title={t('New team')} onClose={onClose}>
       {onContinue ? (
         <div className="hint new-continue" data-testid="new-continue-research-hint">
-          {t('Continuing a research you already have?')}{' '}
+          {t('Continuing a team you already have?')}{' '}
           <button className="link" onClick={onContinue} data-testid="new-continue-research">
-            {t('Continue a research…')}
+            {t('Continue a team…')}
           </button>
         </div>
       ) : null}

@@ -15,10 +15,16 @@ vi.mock('../../src/main/util/ssh', async (orig) => ({
         resolve({ code: e ? (typeof e.code === 'number' ? e.code : 1) : 0, stdout, stderr }),
       ),
     ),
+  sshRunBytes: (_host: string, command: string) =>
+    new Promise((resolve) =>
+      execFile('/bin/sh', ['-c', command], { maxBuffer: 64 << 20, encoding: 'buffer' }, (e, stdout, stderr) =>
+        resolve({ code: e ? (typeof e.code === 'number' ? e.code : 1) : 0, stdout, stderr: String(stderr) }),
+      ),
+    ),
 }));
 
 const isPosix = process.platform !== 'win32';
-const { checkContained, isInside, isPrivate, localPath, readLocal, readRemote, workDirs, MAX_BYTES } = await import('../../src/main/preview');
+const { checkContained, isInside, isPrivate, localPath, readLocal, readLocalAssets, readRemote, readRemoteAssets, statRemote, workDirs, MAX_BYTES } = await import('../../src/main/preview');
 
 /** The agent works in `cwd` with `roots` (its folder, worktree, project). */
 const w = (cwd: string, extra: { bases?: string[]; roots?: string[]; allowOutside?: boolean } = {}) => ({ cwd, bases: extra.bases ?? [], roots: extra.roots ?? [cwd], allowOutside: extra.allowOutside });
@@ -78,11 +84,59 @@ describe('preview path containment', () => {
     expect(() => readLocal('tool.bin', w(root))).toThrow(/cannot be previewed/);
   });
 
-  it('caps the size', async () => {
+  it('shows the start of a long text file, more on request; other kinds are refused when too large', async () => {
     const { root } = fixture();
-    writeFileSync(join(root, 'big.log'), Buffer.alloc(MAX_BYTES.text + 1, 'a'));
-    expect(() => readLocal('big.log', w(root))).toThrow(/too large/);
-    if (isPosix) await expect(readRemote('host', 'big.log', w(root))).rejects.toThrow(/too large/);
+    writeFileSync(join(root, 'big.log'), Buffer.alloc(MAX_BYTES.text + 10, 'a'));
+    writeFileSync(join(root, 'big.pdf'), Buffer.alloc(MAX_BYTES.pdf + 1, 'a'));
+    const local = readLocal('big.log', w(root));
+    expect(local.truncated).toEqual({ shown: MAX_BYTES.text, total: MAX_BYTES.text + 10 });
+    expect(local.text).toHaveLength(MAX_BYTES.text);
+    const all = readLocal('big.log', w(root), { maxBytes: MAX_BYTES.text * 4 });
+    expect(all.truncated).toBeUndefined();
+    expect(all.text).toHaveLength(MAX_BYTES.text + 10);
+    expect(() => readLocal('big.pdf', w(root))).toThrow(/too large/);
+    if (isPosix) {
+      await expect(readRemote('host', 'big.log', w(root))).resolves.toMatchObject({ truncated: { shown: MAX_BYTES.text, total: MAX_BYTES.text + 10 } });
+      await expect(readRemote('host', 'big.pdf', w(root))).rejects.toThrow(/too large/);
+    }
+  });
+
+  it('tells a binary file from text, whatever its name', async () => {
+    const { root } = fixture();
+    writeFileSync(join(root, 'dump.log'), Buffer.from([0x41, 0, 0x42, 0xff]));
+    const bin = readLocal('dump.log', w(root));
+    expect(bin).toMatchObject({ binary: true, size: 4 });
+    expect(bin.text).toBeUndefined();
+    if (isPosix) await expect(readRemote('host', 'dump.log', w(root))).resolves.toMatchObject({ binary: true, size: 4 });
+  });
+
+  it('offers a choice when a searched-for name is in several places', async () => {
+    const { root } = fixture();
+    mkdirSync(join(root, 'a'), { recursive: true });
+    mkdirSync(join(root, 'b'), { recursive: true });
+    writeFileSync(join(root, 'a', 'notes.md'), '# a');
+    writeFileSync(join(root, 'b', 'notes.md'), '# b');
+    expect(readLocal('notes.md', w(root)).candidates?.sort()).toEqual([join(root, 'a', 'notes.md'), join(root, 'b', 'notes.md')]);
+    // Where the agent worked decides, when it can.
+    expect(readLocal('notes.md', w(root, { bases: [join(root, 'b')] }))).toMatchObject({ text: '# b' });
+    if (isPosix) {
+      expect((await readRemote('host', 'notes.md', w(root))).candidates?.sort()).toEqual([join(root, 'a', 'notes.md'), join(root, 'b', 'notes.md')]);
+      await expect(readRemote('host', join(root, 'a', 'notes.md'), w(root))).resolves.toMatchObject({ text: '# a' });
+    }
+  });
+
+  it.runIf(isPosix)('reads a host’s file again only when it changed, and can look at its size and time', async () => {
+    const { root } = fixture();
+    writeFileSync(join(root, 'live.md'), '# one');
+    const first = await readRemote('host', 'live.md', w(root));
+    expect(first).toMatchObject({ text: '# one', size: 5 });
+    expect(first.mtimeMs).toBeGreaterThan(0);
+    // Unchanged: the same preview comes back (no second read).
+    expect(await readRemote('host', 'live.md', w(root))).toBe(first);
+    writeFileSync(join(root, 'live.md'), '# two!');
+    expect(await readRemote('host', 'live.md', w(root))).toMatchObject({ text: '# two!', size: 6 });
+    expect(await statRemote('host', join(root, 'live.md'))).toMatchObject({ size: 6 });
+    expect(await statRemote('host', join(root, 'gone.md'))).toBeNull();
   });
 });
 
@@ -99,6 +153,24 @@ function linkedRepo() {
   symlinkSync(disk, join(projects, 'trace'), process.platform === 'win32' ? 'junction' : undefined);
   return { projects, disk };
 }
+
+describe('an HTML page’s own files', () => {
+  it.runIf(isPosix)('reads the ones below the page’s folder, within limits, here and from a host', async () => {
+    const { base, root } = fixture();
+    mkdirSync(join(root, 'site', 'css'), { recursive: true });
+    writeFileSync(join(root, 'site', 'css', 'a.css'), 'body{}');
+    writeFileSync(join(root, 'site', 'big.js'), 'x'.repeat(50));
+    writeFileSync(join(root, 'site', '.env'), 'SECRET=1');
+    symlinkSync(join(base, 'outside.txt'), join(root, 'site', 'link.css'));
+    const want = ['css/a.css', 'big.js', '.env', 'link.css', 'missing.png'].map((f) => join(root, 'site', f));
+    const limits = { each: 40, total: 1000 };
+    const local = readLocalAssets(want, join(root, 'site'), limits);
+    expect([...local.keys()]).toEqual([join(root, 'site', 'css', 'a.css')]);
+    const remote = await readRemoteAssets('host', want, join(root, 'site'), limits, '/nonexistent');
+    expect([...remote.keys()]).toEqual([join(root, 'site', 'css', 'a.css')]);
+    expect(remote.get(join(root, 'site', 'css', 'a.css'))?.toString()).toBe('body{}');
+  });
+});
 
 describe('finding the file an agent meant', () => {
   it('accepts the real path of a repo symlinked into the agent’s folder', () => {
@@ -145,7 +217,13 @@ describe('preview kinds and renderer paths', () => {
     expect(previewKind('main.ts')).toBe('code');
     expect(previewKind('a.tsx')).toBe('code');
     expect(previewKind('photo.heic')).toBeUndefined();
-    expect(previewKind('Makefile')).toBeUndefined();
+    expect(previewKind('Makefile')).toBe('code');
+    expect(previewKind('docker/Dockerfile.dev')).toBe('code');
+    expect(previewKind('.bashrc')).toBe('code');
+    expect(previewKind('LICENSE')).toBe('text');
+    expect(previewKind('readme.md')).toBe('markdown');
+    expect(previewKind('.env')).toBeUndefined();
+    expect(previewKind('somefile')).toBeUndefined();
   });
 
   it('colours source and structured text; only documents open in the default app', () => {
