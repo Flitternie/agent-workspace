@@ -1913,9 +1913,34 @@ body.resizing iframe {
   direction: rtl;
   text-align: left;
 }
-.preview-scripts {
-  font-size: 12px;
+.preview-scripts-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px 0 4px;
+  margin-right: 4px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel);
   color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  transition: background 120ms var(--ease), border-color 120ms var(--ease), color 120ms var(--ease);
+}
+.preview-scripts-pill:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.preview-scripts-pill.on {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--accent-soft);
+  color: var(--text);
 }
 .preview-doc,
 .preview-text,
@@ -9045,6 +9070,20 @@ button.subtask-row:hover {
   opacity: 0.5;
   cursor: default;
 }
+.switch-sm {
+  width: 24px;
+  height: 14px;
+  border-radius: 7px;
+}
+.switch-sm::after {
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+}
+.switch-sm:checked::after {
+  transform: translateX(10px);
+}
 @media (prefers-reduced-motion: reduce) {
   .switch,
   .switch::after {
@@ -10338,8 +10377,21 @@ code.nowrap {
   padding-bottom: 12px;
 }
 .tree-ignored {
-  margin: 0 0 6px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 2px 6px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
   color: var(--text-2);
+  font-size: 11.5px;
+  cursor: pointer;
+  user-select: none;
+}
+.tree-ignored:hover {
+  background: var(--hover);
+  color: var(--text);
 }
 .tree-row {
   display: flex;

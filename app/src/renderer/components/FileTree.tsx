@@ -159,17 +159,19 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
   return (
     <div className="file-tree" data-testid="file-tree">
       {only ? null : (
-      <label className="check small tree-ignored">
+      <label className="tree-ignored">
+        <span>{t('Show ignored files')}</span>
         <input
           type="checkbox"
+          role="switch"
+          className="switch switch-sm"
           checked={showIgnored}
           onChange={(e) => {
             setShowIgnored(e.target.checked);
             localStorage.setItem(IGNORED_KEY, e.target.checked ? '1' : '0');
           }}
           data-testid="tree-show-ignored"
-        />{' '}
-        {t('Show ignored files')}
+        />
       </label>
       )}
       {rows(root, 0)}

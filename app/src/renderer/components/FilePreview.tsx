@@ -217,6 +217,23 @@ export function FilePreviewPanel({
 
   const name = path.split('/').pop() ?? path;
   const shownDiffs = (gitDiff ? (repoDiff ? [repoDiff] : []) : diffs) ?? [];
+  const scriptsToggle = file?.kind === 'html' ? (
+    <label
+      className={`preview-scripts-pill${scripts ? ' on' : ''}`}
+      title={t('Runs the page’s own scripts, still isolated from the app and the network.')}
+    >
+      <input
+        type="checkbox"
+        role="switch"
+        className="switch switch-sm"
+        checked={scripts}
+        onChange={(e) => setScripts(e.target.checked)}
+        data-testid="preview-scripts"
+      />
+      <span>{t('Allow scripts')}</span>
+    </label>
+  ) : null;
+
   return (
     <aside
       ref={panel}
@@ -237,13 +254,16 @@ export function FilePreviewPanel({
           testIds={{ max: 'preview-maximize', close: 'preview-close' }}
           toolbar={
             <>
-              <span className="side-toolbar-title truncate" title={file?.path ?? path}>
-                <span className="panel-title">{name}</span>{' '}
-                <bdi className="side-sub mono">
-                  {task.host ? `${task.host}:` : ''}
-                  {file?.path ?? path}
-                </bdi>
+              <span className="side-toolbar-title" title={file?.path ?? path}>
+                <span className="panel-title">{name}</span>
+                <span className="side-sub mono">
+                  <bdi>
+                    {task.host ? `${task.host}:` : ''}
+                    {file?.path ?? path}
+                  </bdi>
+                </span>
               </span>
+              {scriptsToggle}
               <button className="icon-btn" title={t('Refresh')} aria-label={t('Refresh')} data-testid="preview-refresh" onClick={() => setManual((n) => n + 1)}>
                 <Icon name="refresh" size={13} />
               </button>
@@ -278,6 +298,7 @@ export function FilePreviewPanel({
             </bdi>
           </div>
         </div>
+        {scriptsToggle}
         <button className="icon-btn" title={t('Refresh')} aria-label={t('Refresh')} data-testid="preview-refresh" onClick={() => setManual((n) => n + 1)}>
           <Icon name="refresh" size={13} />
         </button>
@@ -306,11 +327,6 @@ export function FilePreviewPanel({
       </div>
       </div>
       )}
-      {file?.kind === 'html' ? (
-        <label className="small check preview-scripts" title={t('Runs the page’s own scripts, still isolated from the app and the network.')}>
-          <input type="checkbox" checked={scripts} onChange={(e) => setScripts(e.target.checked)} data-testid="preview-scripts" /> {t('Allow scripts')}
-        </label>
-      ) : null}
       {error ? (
         error.includes(SENSITIVE_ERROR) ? (
           <div className="preview-notice preview-notice-warn" role="status" data-testid="preview-sensitive-notice">
