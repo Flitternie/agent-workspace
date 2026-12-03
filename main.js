@@ -152,6 +152,8 @@ Object.assign(ZH, {"sc.short": "对话旁的侧栏"});
 // 0.16: Antigravity and OpenCode join Claude Code and Codex; Remote Control for Codex too
 Object.assign(ZH, {"ov.c3": "Claude Code、Codex、Antigravity、OpenCode 随意搭配。", "mm.c2": "不管用哪个 Agent，每台机器都同步。", "compat.title": "各 Agent 支持的功能", "c7": "图片和 @文件", "c8": "接上已有会话", "c9": "手机远程控制", "st1.t": "装好一个 Agent", "st1.p": "用现有账号登录就行。", "st3.t": "添加项目，或导入已有的", "st3.p": "新建 Agent，或把终端里开过的会话导入进来，历史都在。", "m6.t": "导入已有会话", "m6.p": "终端里的会话直接接上，历史都在。"});
 
+Object.assign(ZH, {"tv.title": "长上下文论文", "tv.sum": "团队 · 4 个 Agent", "tv.prog": "5 次实验，3 次通过", "tv.lead": "团队负责人", "tv.aE": "实验", "tv.aW": "写作", "tv.aR": "审查", "tv.eA": "在 neptune 上运行", "tv.wA": "正在写第 4 节", "tv.wB": "正在给第 4 节加表格", "tv.rA": "核对结论中", "tv.rB": "问：s=8 用 3 个种子？", "tv.m1": "YaRN", "tv.m2": "NTK 缩放", "tv.m3": "第 1–4 节", "tv.m4": "相关工作", "tv.m5": "核对结论", "tv.b1": "最好 0.871", "tv.b1b": "最好 0.874", "tv.b2": "最好 0.858", "tv.s3": "初稿完成", "tv.s4": "进行中", "tv.s5": "2 处退回实验", "tv.to": "小钱 · 写作", "tv.msg": "在第 4 节加一张表，对比 YaRN s=4 和 s=8。", "tv.nh": "小赵", "tv.ih": "赵", "tv.ni": "小孙", "tv.ii": "孙", "tv.nj": "小钱", "tv.ij": "钱", "tv.nk": "小郑", "tv.ik": "郑"});
+
 const EN = {};
 document.querySelectorAll('[data-k]').forEach((el) => (EN[el.dataset.k] = el.innerHTML));
 
@@ -162,6 +164,11 @@ function setLang(lang) {
   document.querySelectorAll('[data-k]').forEach((el) => {
     const v = dict[el.dataset.k] ?? EN[el.dataset.k];
     if (v !== undefined) el.innerHTML = v;
+  });
+  const INI = { A: '王', B: '李', C: '张', D: '刘', E: '陈', F: '周', G: '吴' };
+  document.querySelectorAll('.aw-av, .alias-xs, .av').forEach((el) => {
+    const l = (el.dataset.l ??= el.textContent.trim());
+    if (INI[l]) el.textContent = lang === 'zh' ? INI[l] : l;
   });
   document.querySelectorAll('img[data-shot]').forEach((img) => (img.src = `assets/${lang}/${img.dataset.shot}.png`));
   document.title = 'Agent Workspace';
@@ -425,6 +432,7 @@ const laneOutcomes = () => [{ kind: 'out', lane: 1, st: 'w' }, { kind: 'out', la
 (function heroApp() {
   const app = document.querySelector('.hero-app');
   if (!app) return;
+  app.appendChild(app.querySelector('.ha-cursor'));
   const grid = app.querySelector('.ha-grid');
   const card = (id) => grid.querySelector(`[data-id="${id}"]`);
   const SLOTS = [[0, 0], [1, 0], [0, 1], [1, 1]];
@@ -444,13 +452,14 @@ const laneOutcomes = () => [{ kind: 'out', lane: 1, st: 'w' }, { kind: 'out', la
   const sortSide = () => {
     const items = [...side.querySelectorAll('.hs-proj, .hs-row')];
     const before = new Map(items.map((el) => [el, el.getBoundingClientRect().top]));
-    const projs = [...side.querySelectorAll('.hs-proj')];
+    const projs = [...side.querySelectorAll('.hs-proj:not(.tv-proj)')];
     for (const p of projs) {
       const rows = [...p.querySelectorAll('.hs-row')];
       rows.sort((x, y) => rankOf(x) - rankOf(y) || x.dataset.home - y.dataset.home).forEach((r) => p.appendChild(r));
       p.dataset.rank = Math.min(...rows.map(rankOf));
     }
     projs.sort((x, y) => x.dataset.rank - y.dataset.rank || x.dataset.home - y.dataset.home).forEach((p) => side.appendChild(p));
+    side.appendChild(side.querySelector('.tv-proj'));
     const moved = new Map(items.map((el) => [el, before.get(el) - el.getBoundingClientRect().top]));
     for (const el of items) {
       const parent = el.classList.contains('hs-row') ? el.closest('.hs-proj') : null;
@@ -469,6 +478,14 @@ const laneOutcomes = () => [{ kind: 'out', lane: 1, st: 'w' }, { kind: 'out', la
     if (r) { r.dataset.st = st; sortSide(); }
   };
   const mode = (m) => (app.dataset.scene = m);
+  let typer;
+  const typeIn = () => {
+    const box = app.querySelector('.tv-msg');
+    const text = document.documentElement.dataset.lang === 'zh' ? ZH['tv.msg'] : box.dataset.en;
+    let n = 0; box.textContent = ''; app.classList.add('tv-typing');
+    clearInterval(typer);
+    typer = setInterval(() => { box.textContent = [...text].slice(0, ++n).join(''); if (n >= [...text].length) clearInterval(typer); }, document.documentElement.dataset.lang === 'zh' ? 70 : 38);
+  };
   const view = (v) => (app.dataset.view = v);
   const ask = () => app.querySelector('.ha-agent .cv-ask');
   const cursorTo = (el) => {
@@ -479,7 +496,7 @@ const laneOutcomes = () => [{ kind: 'out', lane: 1, st: 'w' }, { kind: 'out', la
   };
   const click = () => { app.classList.add('clicking'); setTimeout(() => app.classList.remove('clicking'), 260); };
   const reset = () => {
-    mode('0'); view('overview'); app.classList.remove('cursor-on', 'answered', 'team', 'said'); ask().classList.remove('picked');
+    mode('0'); view('overview'); app.classList.remove('cursor-on', 'answered', 'team', 'said', 'tv-asking', 'tv-typing', 'tv-sent'); ask().classList.remove('picked'); clearInterval(typer); app.querySelector('.tv-msg').textContent = ''; app.querySelector('.tv-row').classList.remove('act');
     drawLanes(app.querySelector('.mv-lanes'), [...LANE_ROWS, ...laneOutcomes()], LANES);
     side.querySelector('.hs-row.act')?.classList.remove('act');
     place(['a', 'b', 'c', 'd'], true);
@@ -503,9 +520,15 @@ const laneOutcomes = () => [{ kind: 'out', lane: 1, st: 'w' }, { kind: 'out', la
     [12000, () => { click(); }],
     [12200, () => { view('main'); app.classList.remove('cursor-on'); side.querySelector('.ha-side .aw-row + .aw-row').classList.add('act'); }],
     [13200, () => { app.classList.add('said'); mode('4'); set('a', 'w', 70); set('d', 'w', 85); drawLanes(app.querySelector('.mv-lanes'), [...LANE_ROWS.filter((r) => r.kind !== 'wait'), ...LANE_BROADCAST, ...laneOutcomes()], LANES); }],
-    [16400, () => { view('overview'); side.querySelector('.ha-side .aw-row + .aw-row').classList.remove('act'); }],
+    [15700, () => cursorTo(side.querySelector('.tv-row'))],
+    [17000, () => click()],
+    [17200, () => { view('team'); app.classList.remove('cursor-on'); side.querySelector('.ha-side .aw-row + .aw-row').classList.remove('act'); side.querySelector('.tv-row').classList.add('act'); }],
+    [18300, () => app.classList.add('tv-asking')],
+    [19500, () => typeIn()],
+    [22300, () => { clearInterval(typer); app.querySelector('.tv-msg').textContent = ''; app.classList.remove('tv-typing'); app.classList.add('tv-sent'); }],
+    [25200, () => { view('overview'); side.querySelector('.tv-row').classList.remove('act'); }],
   ];
-  const LOOP = 19500;
+  const LOOP = 28000;
   reset();
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const run = () => {
