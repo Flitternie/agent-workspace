@@ -589,7 +589,7 @@ describe('moving a research’s agents into its folder', () => {
     expect(t.cwd).toBe(join(p.rootPath, 'trace'));
     expect(ws.snapshot().research.find((r) => r.id === rid)!.atRoot).toBeUndefined();
     expect(ws.transcript(a.taskId).some((i) => i.role === 'user' && i.text === 'go')).toBe(true);
-    expect(ws.transcript(a.taskId).at(-1)!.text).toMatch(/research's folder/);
+    expect(ws.transcript(a.taskId).at(-1)!.text).toMatch(/team's folder/);
   });
 
   it('a Claude session is copied to the new folder without the root memory it was given', async () => {
@@ -725,7 +725,7 @@ describe('a research’s agents work through the research', () => {
     // The lead and the aspect's agent: the research tools, no built-in sub-agents, .research/ read-only.
     const lead = await ws.researchMessage(p.projectId, [], 'Lay it out.');
     const aspect = await ws.researchMessage(p.projectId, [node('Data').id], 'What would you try?');
-    for (const title of ['Tuning (research lead)', 'Data (research)']) {
+    for (const title of ['Tuning (team lead)', 'Data (team)']) {
       const s0 = started.find((x) => x.title === title)!;
       expect(s0.tools).toEqual(expect.arrayContaining(['research_overview', 'research_try', 'research_record', 'research_tell']));
       expect(s0.disallowed).toEqual(['Agent', 'Task']);
@@ -733,7 +733,7 @@ describe('a research’s agents work through the research', () => {
       expect(s0.denyEdit).toEqual(['**/.research/**', '~/.claude/projects/**/memory/**', '~/.claude/**/CLAUDE.md', '~/.codex/**', '~/.gemini/**', '~/.config/opencode/**']);
     }
     // How it works here: with its instructions (every connect), not in its first message.
-    expect(started.filter((x) => x.title === 'Data (research)').at(-1)!.instructions).toMatch(/research_try[\s\S]*no built-in sub-agent tool[\s\S]*research_tell/);
+    expect(started.filter((x) => x.title === 'Data (team)').at(-1)!.instructions).toMatch(/research_try[\s\S]*no built-in sub-agent tool[\s\S]*research_tell/);
     await idle(lead.taskId);
     await idle(aspect.taskId);
 
