@@ -57,6 +57,10 @@ If you run several coding agents at once, you know how it goes: a dozen terminal
 - **One chart of the work:** the goal, its parts, the methods tried and their experiments, as a tree with a one-line takeaway on each node. Select a node and say what you want; the message goes to the agent in charge. Results show as live tables the agents keep up to date.
 - **Kept in your repository:** the tree, notes and views are plain files next to your code. Start a team from **+**, or right-click conversations to bring them into one.
 
+<p align="center">
+  <img src="docs/assets/en/team.png" alt="A team in the app: a lead on Claude Code and aspects on Codex, Antigravity, OpenCode and Claude Code">
+</p>
+
 ## Work Map
 
 **Read back a long session without scrolling through it.**

@@ -40,7 +40,7 @@ import {
 import { call, errorText } from '../api';
 import { language as currentLanguage, t } from '../i18n';
 import { SideSlot } from '../side-slot';
-import { Alias, Icon, iconPath, PROVIDER_LABEL, STATUS_LABEL as AGENT_STATUS } from './bits';
+import { Alias, Icon, iconPath, PROVIDER_LABEL, ProviderIcon, STATUS_LABEL as AGENT_STATUS } from './bits';
 import { Markdown } from './Markdown';
 import { timeAgo } from '../state';
 import { Modal } from './Dialogs';
@@ -760,12 +760,20 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
     const exps = experimentsUnder(doc, n);
     const bestG = Math.max(-Infinity, ...exps.filter((e) => statusOf(e) === 'pass').map((e) => gain(n.metric, e.value) ?? -Infinity));
     const own = custom(n, { agent: agent?.alias, tally: tally(exps), findings: exps.reduce((a, e) => a + (e.findings?.length ?? 0), 0) });
+    /** The CLI its agent works on: one team mixes them. */
+    const cli = agent && agent.provider !== 'mock' ? agent.provider : n.provider;
     return (
       <g className={`rg-node aspect${n.combos ? ' combos' : ''}${isSel ? ' sel' : ''}${waiting(n.taskId) ? ' waiting' : ''}`} transform={at} onClick={click} onDoubleClick={dbl} onContextMenu={(e) => onMenu(e, n)} data-testid="research-node" data-kind="aspect" data-title={n.title}>
         {tip([n.title, n.takeaway, n.metric ? `${n.metric.name} (${n.metric.higherIsBetter ? '↑' : '↓'})` : t('judged by hand'), agent ? `${agent.alias} · ${t(AGENT_STATUS[agent.status])}` : t('no agent yet'), tally(exps)])}
         <rect className="box" width={W} height={H} rx={10} />
-        <text x={12} y={22} className="t1 strong">
-          {clip(n.title, 13)}
+        {cli ? (
+          <g transform="translate(12,11)" className="rg-cli">
+            <title>{PROVIDER_LABEL[cli]}</title>
+            <ProviderIcon provider={cli} size={13} />
+          </g>
+        ) : null}
+        <text x={cli ? 30 : 12} y={22} className="t1 strong">
+          {clip(n.title, cli ? 12 : 13)}
         </text>
         <text x={W - 10} y={22} className={`t2${bestG > -Infinity ? ' gain' : ''}`} textAnchor="end">
           {bestG > -Infinity ? pct(bestG) : methods.length === 1 ? t('1 method') : t('{n} methods', { n: methods.length })}
