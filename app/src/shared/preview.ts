@@ -37,6 +37,9 @@ export const PREVIEW_EXTENSIONS = Object.keys(KINDS);
 
 /** The highlight.js language for a file, if it gets colours. */
 export function codeLanguage(file: string): string | undefined {
+  const name = baseName(file);
+  const named = NAMED_LANG[name] ?? NAMED_LANG[name.split('.')[0]];
+  if (named) return named;
   const m = /\.([A-Za-z0-9]+)$/.exec(file);
   const ext = m?.[1].toLowerCase() ?? '';
   return CODE[ext] ?? TEXT_LANG[ext];
@@ -51,9 +54,24 @@ export function openableKind(file: string): boolean {
   return !!k && k !== 'code';
 }
 
+/** Files known by their name rather than an extension (Makefile, Dockerfile, dotfiles, LICENSE…). */
+const NAMED: Record<string, PreviewKind> = {
+  ...Object.fromEntries(['makefile', 'gnumakefile', 'dockerfile', 'containerfile', 'justfile', 'rakefile', 'gemfile', 'podfile', 'procfile', 'vagrantfile', 'jenkinsfile', 'brewfile', 'cmakelists.txt'].map((n) => [n, 'code' as const])),
+  ...Object.fromEntries(['.bashrc', '.bash_profile', '.zshrc', '.zprofile', '.profile', '.gitignore', '.gitattributes', '.gitmodules', '.dockerignore', '.editorconfig', '.npmignore', '.prettierrc', '.eslintrc', '.nvmrc', '.python-version', '.tool-versions'].map((n) => [n, 'code' as const])),
+  ...Object.fromEntries(['license', 'licence', 'copying', 'notice', 'authors', 'contributors', 'changelog', 'readme', 'todo', 'version', 'owners', 'codeowners'].map((n) => [n, 'text' as const])),
+};
+
+const NAMED_LANG: Record<string, string> = { makefile: 'make', gnumakefile: 'make', dockerfile: 'docker', containerfile: 'docker', justfile: 'make', rakefile: 'ruby', gemfile: 'ruby', podfile: 'ruby', vagrantfile: 'ruby', jenkinsfile: 'groovy', brewfile: 'ruby', 'cmakelists.txt': 'cmake', '.bashrc': 'bash', '.bash_profile': 'bash', '.zshrc': 'bash', '.zprofile': 'bash', '.profile': 'bash', '.editorconfig': 'ini' };
+
+const baseName = (file: string) => (file.split(/[\\/]/).pop() ?? '').toLowerCase();
+
 export function previewKind(file: string): PreviewKind | undefined {
-  const m = /\.([A-Za-z0-9]+)$/.exec(file);
-  return m ? KINDS[m[1].toLowerCase()] : undefined;
+  const name = baseName(file);
+  const ext = /\.([a-z0-9]+)$/.exec(name)?.[1];
+  // Dockerfile.dev, Makefile.local: the name decides, unless the extension is one we know (README.md).
+  const named = NAMED[name] ?? (ext && KINDS[ext] ? undefined : NAMED[name.split('.')[0]]);
+  if (named) return named;
+  return ext ? KINDS[ext] : undefined;
 }
 
 /** POSIX `path.resolve` for the renderer (no node:path there): `p` against `base`, `.` and `..` folded. */

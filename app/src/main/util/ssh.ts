@@ -146,6 +146,21 @@ export async function sshRun(host: string, command: string, timeoutMs = 30_000):
   return run('ssh', sshArgs(host, command), childEnv(), timeoutMs);
 }
 
+/** Like sshRun, with stdout as raw bytes (a file's contents, no base64 on the way). */
+export async function sshRunBytes(host: string, command: string, timeoutMs = 60_000, maxBytes = 64 * 1024 * 1024): Promise<{ code: number; stdout: Buffer; stderr: string }> {
+  const once = () =>
+    new Promise<{ code: number; stdout: Buffer; stderr: string }>((resolve) => {
+      execFile('ssh', sshArgs(host, command), { timeout: timeoutMs, env: childEnv(), maxBuffer: maxBytes, encoding: 'buffer' }, (error, stdout, stderr) => {
+        const code = error ? (typeof error.code === 'number' ? error.code : 1) : 0;
+        resolve({ code, stdout: Buffer.from(stdout), stderr: String(stderr) });
+      });
+    });
+  const r = await once();
+  if (r.code !== 255 || !MUX_FAILURE.test(r.stderr)) return r;
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  return once();
+}
+
 /** Like sshRun, with `input` as the remote command's stdin (binary-safe: ssh -T passes bytes through). */
 export function sshRunInput(host: string, command: string, input: Buffer, timeoutMs = 120_000): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {

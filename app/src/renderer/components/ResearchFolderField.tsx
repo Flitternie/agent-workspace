@@ -117,13 +117,13 @@ export function ResearchFolderField({ snapshot, projectId, value, onChange, test
                 <span className="project-item-text">
                   <span className="project-item-name mono">{parent ? `${parent}/` : ''}{f.name}</span>
                 </span>
-                {f.research ? <span className="muted small">{t('Has a research')}</span> : f.git ? <span className="tag">{t('Repository')}</span> : null}
+                {f.research ? <span className="muted small">{t('Has a team')}</span> : f.git ? <span className="tag">{t('Repository')}</span> : null}
               </button>
             ))}
           </div>
         </div>
       ) : null}
-      <div className="muted small">{t('The research and its agents work here; empty is the project’s own folder.')}</div>
+      <div className="muted small">{t('The team and its agents work here; empty is the project’s own folder.')}</div>
     </div>
   );
 }

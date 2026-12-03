@@ -69,10 +69,18 @@ const BY_EXT: Record<string, string> = {
 };
 
 /** The grammar for a file, if one ships. */
+/** Files known by their name (Dockerfile.dev, Makefile, shell dotfiles…). */
+const BY_NAME: Record<string, string> = {
+  dockerfile: 'dockerfile', containerfile: 'dockerfile', makefile: 'makefile', gnumakefile: 'makefile', justfile: 'makefile',
+  rakefile: 'ruby', gemfile: 'ruby', podfile: 'ruby', vagrantfile: 'ruby', brewfile: 'ruby', jenkinsfile: 'groovy',
+  '.bashrc': 'bash', '.bash_profile': 'bash', '.zshrc': 'bash', '.zprofile': 'bash', '.profile': 'bash', '.editorconfig': 'ini',
+};
+
 export function shikiLang(file: string): string | undefined {
   const name = file.split('/').pop()!.toLowerCase();
+  const byName = BY_NAME[name] ?? BY_NAME[name.split('.')[0]];
   const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : name;
-  return BY_EXT[ext];
+  return BY_EXT[ext] ?? byName;
 }
 
 let core: Promise<HighlighterCore> | undefined;

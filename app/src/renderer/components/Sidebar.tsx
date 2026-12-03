@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from 'react';
+import { useEffect, useState, type MouseEvent } from 'react';
 import { AGENT_DRAG } from './Attachments';
 import { needsYou, visibleOrder, type Team } from '../../shared/agent-order';
 import type { Task, WorkspaceSnapshot } from '../../shared/types';
@@ -78,6 +78,14 @@ export function Sidebar({
   const menu = useContextMenu();
   // Forking from a row's menu (the dialog asks from where and on which CLI).
   const [forking, setForking] = useState<Task | null>(null);
+  // The fork just made: opened once it is in the snapshot (the dialog returns before the snapshot has it).
+  const [opening, setOpening] = useState<string | null>(null);
+  useEffect(() => {
+    if (!opening || !snapshot.tasks.some((x) => x.taskId === opening)) return;
+    onSelect(opening);
+    setOpening(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opening, snapshot.tasks]);
   const [removing, setRemoving] = useState<Task | null>(null);
   const [editing, setEditing] = useState<{ taskId: string; field: AgentField; needs: boolean } | { projectId: string } | null>(null);
   const editingField = (t: Task, needs: boolean) => (editing && 'taskId' in editing && editing.taskId === t.taskId && editing.needs === needs ? editing.field : null);
@@ -106,7 +114,7 @@ export function Sidebar({
     const ids = (picked.has(t.taskId) ? [...picked] : [t.taskId]).filter((id) => snapshot.tasks.find((x) => x.taskId === id)?.projectId === t.projectId);
     return [
       '-',
-      { id: 'merge', label: ids.length === 1 ? tr('Make a research from this conversation…') : tr('Merge {n} conversations into a research…', { n: ids.length }), icon: 'flask', onSelect: () => setDlg({ kind: 'merge', projectId: t.projectId, taskIds: ids }) },
+      { id: 'merge', label: ids.length === 1 ? tr('Make a team from this conversation…') : tr('Merge {n} conversations into a team…', { n: ids.length }), icon: 'team', onSelect: () => setDlg({ kind: 'merge', projectId: t.projectId, taskIds: ids }) },
       ...snapshot.research
         .filter((r) => r.projectId === t.projectId)
         .map((r): MenuItem => ({
@@ -162,9 +170,9 @@ export function Sidebar({
     const on = researchOpen === r.id;
     return (
       <div key={`research-${r.id}`} className={`agent-item${on ? ' active' : ''}`}>
-        <button className={`agent-row research-row${on ? ' active' : ''}${waiting ? ' needs' : ''}`} onClick={() => onOpenResearch(r.id)} onContextMenu={(e) => menu.open(menuAt(e, researchMenuItems(r)))} data-testid="research-row" title={tr('Research: {title}', { title: r.title })}>
+        <button className={`agent-row research-row${on ? ' active' : ''}${waiting ? ' needs' : ''}`} onClick={() => onOpenResearch(r.id)} onContextMenu={(e) => menu.open(menuAt(e, researchMenuItems(r)))} data-testid="research-row" title={tr('Team: {title}', { title: r.title })}>
           <span className="alias alias-sm research-mark" style={{ background: researchColor(r) }} aria-hidden>
-            <Icon name="flask" size={12} />
+            <Icon name="team" size={12} />
           </span>
           <span className="agent-row-text">
             <span className="agent-row-name">
@@ -172,7 +180,7 @@ export function Sidebar({
               {waiting ? <span className="team-count needs">⚑ {waiting}</span> : null}
             </span>
             <span className="agent-row-sub">
-              {tr('Research')}
+              {tr('Team')}
               {r.dir ? ` · ${r.dir}` : ''}
               {r.taskIds.length ? ` · ${r.taskIds.length === 1 ? tr('1 agent') : tr('{n} agents', { n: r.taskIds.length })}` : ''}
               {running ? ` · ${tr('{n} working', { n: running })}` : ''}
@@ -416,7 +424,7 @@ export function Sidebar({
           <button
             className="icon-btn"
             aria-label={tr('New')}
-            title={tr('New agent or research')}
+            title={tr('New agent or team')}
             aria-haspopup="menu"
             onClick={(e) => {
               const r = e.currentTarget.getBoundingClientRect();
@@ -425,7 +433,7 @@ export function Sidebar({
                 y: r.bottom + 4,
                 items: [
                   { id: 'new-agent', label: tr('New agent'), icon: 'plus', onSelect: onNewTask },
-                  { id: 'new-research', label: tr('New research'), icon: 'flask', onSelect: () => onNewResearch('') },
+                  { id: 'new-research', label: tr('New team'), icon: 'team', onSelect: () => onNewResearch('') },
                 ],
               });
             }}
@@ -498,7 +506,7 @@ export function Sidebar({
           changeResearch={changeResearch}
         />
       ) : null}
-      {forking ? <ForkDialog snapshot={snapshot} task={forking} onClose={() => setForking(null)} onForked={(id) => onSelect(id)} /> : null}
+      {forking ? <ForkDialog snapshot={snapshot} task={forking} onClose={() => setForking(null)} onForked={(id) => setOpening(id)} /> : null}
       {removing ? <RemoveAgentDialog task={removing} snapshot={snapshot} onClose={() => setRemoving(null)} /> : null}
     </aside>
   );
@@ -555,7 +563,7 @@ function ResearchDialog({
     return (
       <Modal title={tr('Dissolve "{title}"?', { title: dlg.research.title })} onClose={onClose}>
         <div className="rs-text" data-testid="research-dissolve">
-          {tr('Its agents go back to the project’s list as ordinary agents. Nothing is deleted: the tree, notes and views stay in the repository, in a renamed folder (.research.dissolved-…).')}
+          {tr('Its agents go back to the project’s list as ordinary agents. Nothing is deleted: the tree, notes and views stay in the repository, in a renamed folder (.team.dissolved-…).')}
         </div>
         {error ? <div className="error-text">{error}</div> : null}
         <div className="modal-foot">
@@ -583,7 +591,7 @@ function ResearchDialog({
   }
   if (dlg.kind === 'rename')
     return (
-      <Modal title={tr('Rename the research')} onClose={onClose}>
+      <Modal title={tr('Rename the team')} onClose={onClose}>
         <div className="field">
           <input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && title.trim() && run(() => changeResearch(dlg.research.id, (d) => ({ ...d, title: title.trim() })))} data-testid="research-rename-input" />
         </div>
@@ -599,7 +607,7 @@ function ResearchDialog({
       </Modal>
     );
   return (
-    <Modal title={tasks.length === 1 ? tr('A research from this conversation') : tr('A research from {n} conversations', { n: tasks.length })} onClose={onClose}>
+    <Modal title={tasks.length === 1 ? tr('A team from this conversation') : tr('A team from {n} conversations', { n: tasks.length })} onClose={onClose}>
       <div className="muted small" data-testid="research-merge">
         {tasks.map((t) => t.alias).join(', ')}
       </div>
@@ -608,7 +616,7 @@ function ResearchDialog({
         <input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} data-testid="research-merge-title" />
       </div>
       <ResearchFolderField snapshot={snapshot} projectId={dlg.projectId} value={dir} onChange={setDir} testId="research-merge-dir" />
-      <div className="muted small">{tr('A research lead sorts these conversations into a tree.')}</div>
+      <div className="muted small">{tr('A team lead sorts these conversations into a tree.')}</div>
       {error ? <div className="error-text">{error}</div> : null}
       <div className="modal-foot">
         <button className="btn" onClick={onClose}>

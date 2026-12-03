@@ -20,7 +20,7 @@ export interface TurnChanges {
   files: FileChange[];
 }
 
-function fileChanges(items: TranscriptItem[]): FileChange[] {
+export function fileChanges(items: TranscriptItem[]): FileChange[] {
   const byPath = new Map<string, FileChange>();
   for (const item of items) {
     if (item.role !== 'tool' || !item.tool || item.toolStatus === 'failed' || item.toolStatus === 'declined') continue;
@@ -52,4 +52,12 @@ export function turnChanges(transcript: TranscriptItem[]): TurnChanges {
   if (current.length || last < 0) return { which: 'current', files: current };
   const before = userAt.at(-2) ?? -1;
   return { which: 'previous', files: fileChanges(transcript.slice(before + 1, last)) };
+}
+
+/** Where the changes panel looks: the latest turn, the whole conversation, or what git has not committed. */
+export type ChangesScope = 'turn' | 'session' | 'git';
+
+/** Every file the agent changed in this conversation (the transcript the app has). */
+export function sessionChanges(transcript: TranscriptItem[]): FileChange[] {
+  return fileChanges(transcript);
 }
