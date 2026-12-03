@@ -58,7 +58,7 @@
 - **存在你的仓库里：** 树、笔记和视图都是放在代码旁边的普通文件。从 **+** 新建团队，或者右键已有的对话，把它们加进一个团队。
 
 <p align="center">
-  <img src="docs/assets/zh/team.png" alt="一个团队：负责人用 Claude Code，实验用 OpenCode，写作用 Antigravity，审查用 Codex">
+  <img src="docs/assets/zh/team.png" alt="一个团队：负责人小王用 Claude Code，实验用 OpenCode，写作用 Antigravity，审查用 Codex">
 </p>
 
 ## 工作地图（Work Map）
