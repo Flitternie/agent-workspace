@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Select } from './Select';
 import type { Language, MicMode, PermissionMode, ProviderCapabilities, RemoteHostStatus, WorkspaceSnapshot } from '../../shared/types';
 import type { ThemePayload } from '../../shared/themes';
 import { AppearanceSettings } from './AppearanceSettings';
@@ -1166,13 +1167,14 @@ export function SettingsPage({ snapshot, theme, section, onClose }: { snapshot: 
           const label = (p: (typeof choices)[number]) => (p === 'off' ? t('Off') : PROVIDER_LABEL[p]);
           if (choiceControl(choices.length) === 'dropdown')
             return (
-              <select className="input select main-agent-select" aria-label={t('Main agent')} value={current} onChange={(e) => update({ mainAgent: e.target.value as (typeof choices)[number] })} data-testid="main-agent-select">
-                {choices.map((p) => (
-                  <option key={p} value={p} disabled={!usable(p)}>
-                    {usable(p) ? label(p) : `${label(p)} — ${t('Not installed or not signed in')}`}
-                  </option>
-                ))}
-              </select>
+              <Select
+                className="main-agent-select"
+                ariaLabel={t('Main agent')}
+                value={current}
+                onChange={(v) => update({ mainAgent: v as (typeof choices)[number] })}
+                testId="main-agent-select"
+                options={choices.map((p) => ({ value: p, label: label(p), disabled: !usable(p), ...(usable(p) ? {} : { hint: t('Not installed or not signed in') }) }))}
+              />
             );
           return (
             <div className="segmented" role="radiogroup" aria-label={t('Main agent')}>
@@ -1268,19 +1270,13 @@ export function SettingsPage({ snapshot, theme, section, onClose }: { snapshot: 
         {ADVANCED.map((a) => (
           <div className="settings-inline advanced-row" key={a.key}>
             <span>{t(a.label)}</span>
-            <select
-              className="input select"
-              aria-label={t(a.label)}
+            <Select
+              ariaLabel={t(a.label)}
               value={String(s[a.key] ?? a.def)}
-              onChange={(e) => update({ [a.key]: a.options.find((o) => String(o.v) === e.target.value)!.v })}
-              data-testid={`adv-${a.key}`}
-            >
-              {a.options.map((o) => (
-                <option key={String(o.v)} value={String(o.v)}>
-                  {o.label()}
-                </option>
-              ))}
-            </select>
+              onChange={(v) => update({ [a.key]: a.options.find((o) => String(o.v) === v)!.v })}
+              testId={`adv-${a.key}`}
+              options={a.options.map((o) => ({ value: String(o.v), label: o.label() }))}
+            />
           </div>
         ))}
       </Section>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
+import { Select } from './Select';
 import { createPortal } from 'react-dom';
 import { CODING_PROVIDERS, type AgentProvider, type RouteDecision, type Task, type TranscriptItem, type WorkspaceSnapshot } from '../../shared/types';
 import { isAcpProvider } from '../../shared/acp-agents';
@@ -1118,21 +1119,15 @@ function RoutePreview({
             <strong>{tr('New task')}:</strong> <span>{decision.proposedTitle}</span>
           </div>
           <div className="route-actions">
-            <select className="input select" value={newProvider} onChange={(e) => setNewProvider(e.target.value as AgentProvider)}>
-              {[...CODING_PROVIDERS.filter((p) => !isAcpProvider(p) || snapshot.capabilities.find((c) => c.provider === p)?.available), ...(snapshot.demo ? (['mock'] as const) : [])].map((p) => (
-                <option key={p} value={p} disabled={!snapshot.capabilities.find((c) => c.provider === p)?.available} title={providerTooltip(p, snapshot.capabilities.find((c) => c.provider === p))}>
-                  {snapshot.capabilities.find((c) => c.provider === p)?.available ? PROVIDER_LABEL[p] : `${PROVIDER_LABEL[p]} — ${tr('not installed')}`}
-                </option>
-              ))}
-            </select>
-            <select className="input select" value={newProject} onChange={(e) => setNewProject(e.target.value)}>
-              <option value="">{tr('Choose project…')}</option>
-              {snapshot.projects.map((p) => (
-                <option key={p.projectId} value={p.projectId}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+            <Select
+              value={newProvider}
+              onChange={(p) => setNewProvider(p as AgentProvider)}
+              options={[...CODING_PROVIDERS.filter((p) => !isAcpProvider(p) || snapshot.capabilities.find((c) => c.provider === p)?.available), ...(snapshot.demo ? (['mock'] as const) : [])].map((p) => {
+                const cap = snapshot.capabilities.find((c) => c.provider === p);
+                return { value: p, label: PROVIDER_LABEL[p], disabled: !cap?.available, title: providerTooltip(p, cap), ...(cap?.available ? {} : { hint: tr('not installed') }) };
+              })}
+            />
+            <Select value={newProject} onChange={setNewProject} placeholder={tr('Choose project…')} options={[{ value: '', label: tr('Choose project…') }, ...snapshot.projects.map((p) => ({ value: p.projectId, label: p.name }))]} />
             <button
               className="btn btn-primary"
               disabled={busy || !newProject}

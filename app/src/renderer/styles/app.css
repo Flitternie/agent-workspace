@@ -10664,3 +10664,130 @@ code.nowrap {
   content-visibility: auto;
   contain-intrinsic-size: auto 48px;
 }
+
+/* The app's own dropdown (components/Select.tsx): a field like the others, and its list drawn in the page
+   with the theme's colours, as the right-click menu is, instead of the system's grey menu. */
+.app-select {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.app-select:disabled {
+  color: var(--text-3);
+  cursor: default;
+}
+.app-select-label {
+  min-width: 0;
+}
+.app-select-chevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-3);
+  transform: rotate(90deg);
+}
+.app-select[aria-expanded='true'] {
+  border-color: var(--accent);
+}
+.select-menu {
+  position: fixed;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  max-width: min(360px, calc(100vw - 16px));
+  padding: 4px;
+  overflow-y: auto;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-2);
+}
+.select-menu button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 10px 6px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.select-menu button.active {
+  background: var(--hover);
+}
+.select-menu button:disabled {
+  color: var(--text-3);
+  cursor: default;
+}
+.select-check {
+  display: inline-flex;
+  flex: none;
+  width: 14px;
+  color: var(--accent);
+}
+.select-option-label {
+  flex: 1;
+  min-width: 0;
+}
+.select-option-hint {
+  flex: none;
+  margin-left: 12px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+/* The panel view picker is a quiet, small field. */
+.rs-viewpick.app-select {
+  height: 26px;
+}
+
+/* One look for every menu and pop-up panel, from the menu tokens (tokens.css): the same surface, and in
+   menus the same rows. Each keeps its own layout; a skin changes the tokens. */
+:is(.select-menu, .context-menu, .model-menu, .open-in-menu, .side-tab-menu, .mention-pop, .project-pop, .subtask-pop, .usage-pop, .remote-pop, .popover) {
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
+  box-shadow: var(--menu-shadow);
+}
+:is(.select-menu, .context-menu, .model-menu, .open-in-menu, .side-tab-menu, .mention-pop) {
+  padding: var(--menu-padding);
+}
+:is(.select-menu button, .context-menu button, .model-option, .open-in-item, .side-tab-menu button, .mention-pop .project-item) {
+  border-radius: var(--menu-item-radius);
+  padding: var(--menu-item-padding);
+  font-size: var(--menu-item-font-size);
+}
+:is(.select-menu button.active, .context-menu button.active, .context-menu button:not(:disabled):hover, .model-option:hover, .open-in-item:hover, .open-in-item.on, .side-tab-menu button:hover, .mention-pop .project-item.active, .mention-pop .project-item:hover) {
+  background: var(--menu-item-hover);
+  color: var(--text);
+}
+:is(.select-check, .model-option-check) {
+  color: var(--menu-item-selected);
+}
+
+/* The header's info line: what the agent is on gives way first (it is in the sidebar too); the rest keeps
+   its full text, and when the column is narrow the work title goes rather than shrinking to a letter. */
+.focus-meta > * {
+  flex: none;
+}
+.focus-meta > [data-testid='focus-work'] {
+  flex: 0 1 auto;
+  min-width: 4em;
+}
+@container focus-main (max-width: 760px) {
+  .focus-meta > [data-testid='focus-work'] {
+    display: none;
+  }
+}

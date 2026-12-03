@@ -115,7 +115,8 @@ describe.runIf(host)('Claude Code and Codex on an SSH host', () => {
     }
 
     await page.getByRole('button', { name: /Continue a session/ }).click();
-    await page.getByTestId('session-host').selectOption('all');
+    await page.getByTestId('session-host').click();
+    await page.getByTestId('session-host-menu').locator('[data-value="all"]').click();
     await expect.poll(() => page.locator('[data-testid="session-row"]').filter({ hasText: `${host}:` }).count(), { timeout: 120_000 }).toBeGreaterThan(0);
     await page.locator('.modal').screenshot({ path: join(shots, 'ssh-03-import.png') });
     await page.keyboard.press('Escape');

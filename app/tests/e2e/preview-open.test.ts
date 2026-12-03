@@ -128,7 +128,8 @@ describe('preview and open with…', () => {
     expect(Math.abs((await box('.side-top-tabs')).height - (await box('.focus-head')).height)).toBeLessThanOrEqual(1);
     // In the narrow agent column the permission menu is its shield icon, and still a working menu.
     expect(Math.round((await box('.perm')).height)).toBe(30);
-    await page.getByTestId('task-permission').selectOption('ask');
+    await page.getByTestId('task-permission').click();
+    await page.getByTestId('task-permission-menu').locator('[data-value="ask"]').click();
     await expect.poll(async () => (await invoke<{ tasks: Task[] }>(page, 'workspace:snapshot', {})).tasks.find((t) => t.taskId === a.taskId)?.permissionMode).toBe('ask');
     expect((await box('[data-testid="mic-button"]')).left).toBeLessThan((await box('[data-testid="file-preview"]')).left);
 

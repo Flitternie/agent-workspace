@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Select } from './Select';
 import { ImportResearchPanel } from './Research';
 import { CODING_PROVIDERS, type AgentProvider, type CodingProvider, type ForkPoint, type NativeSessionInfo, type Task, type WorkspaceSnapshot } from '../../shared/types';
 import { ACP_IDS, isAcpProvider } from '../../shared/acp-agents';
@@ -294,15 +295,7 @@ export function ImportDialog({ snapshot, onClose, onImported, onImportedResearch
       <p className="muted small">{t('Continues a conversation from one of your coding agents here, with its history. Close it in the terminal first.')}</p>
       <div className="row">
         {hosts.length ? (
-          <select className="input select" value={source} onChange={(e) => setSource(e.target.value)} title={t('Where the sessions are')} data-testid="session-host">
-            <option value="all">{t('All machines')}</option>
-            <option value={LOCAL}>{t('Local')}</option>
-            {hosts.map((h) => (
-              <option key={h} value={h}>
-                {h}
-              </option>
-            ))}
-          </select>
+          <Select value={source} onChange={setSource} title={t('Where the sessions are')} testId="session-host" options={[{ value: 'all', label: t('All machines') }, { value: LOCAL, label: t('Local') }, ...hosts.map((h) => ({ value: h, label: h }))]} />
         ) : null}
         <input className="input grow" autoFocus placeholder={t('Search by title or folder')} value={query} onChange={(e) => setQuery(e.target.value)} data-testid="session-search" />
         {choiceControl(offered.length + 1) === 'grid' ? (
@@ -314,14 +307,7 @@ export function ImportDialog({ snapshot, onClose, onImported, onImportedResearch
             ))}
           </div>
         ) : (
-          <select className="input select" value={provider} onChange={(e) => setProvider(e.target.value as 'all' | CodingProvider)} title={t('Coding agent')} data-testid="session-provider">
-            <option value="all">{t('All agents')}</option>
-            {offered.map((p) => (
-              <option key={p} value={p}>
-                {PROVIDER_LABEL[p]}
-              </option>
-            ))}
-          </select>
+          <Select value={provider} onChange={(p) => setProvider(p as 'all' | CodingProvider)} title={t('Coding agent')} testId="session-provider" options={[{ value: 'all', label: t('All agents') }, ...offered.map((p) => ({ value: p, label: PROVIDER_LABEL[p] }))]} />
         )}
       </div>
       {automatedCount || showAutomated ? (

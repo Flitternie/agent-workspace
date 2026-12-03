@@ -74,7 +74,6 @@ async function checkPicker(page: Page, name: string, count: number, expected: { 
     });
     return {
       opts,
-      options: el.querySelectorAll('option').length,
       overflow: el.scrollWidth - el.clientWidth,
       modalOverflow: (body ?? modal).scrollWidth - (body ?? modal).clientWidth,
       right: el.getBoundingClientRect().right,
@@ -98,7 +97,11 @@ async function checkPicker(page: Page, name: string, count: number, expected: { 
     // Equal widths in a row.
     expect(new Set(m.opts.map((o) => o.w)).size, name).toBe(1);
   } else {
-    expect(m.options, name).toBe(count);
+    // The app's dropdown: its list opens in the page, one option per agent.
+    await picker.locator('.app-select').click();
+    expect(await page.locator('.select-menu [role="option"]').count(), name).toBe(count);
+    await page.keyboard.press('Escape');
+    await page.locator('.select-menu').waitFor({ state: 'detached' });
   }
   await page.screenshot({ path: join(shots, `provider-picker-${name}.png`) });
   await page.keyboard.press('Escape');
@@ -214,8 +217,9 @@ describe('provider picker', () => {
     await eachLook(page, 5, { control: 'dropdown' }, { control: 'dropdown' });
     // Picking from it works, and the choice is used.
     await page.getByTestId('new-task').first().click();
-    const select = page.getByRole('dialog').getByTestId('provider-picker').locator('select');
-    await select.selectOption('opencode');
+    const select = page.getByRole('dialog').getByTestId('provider-picker').locator('.app-select');
+    await select.click();
+    await page.locator('.select-menu [data-value="opencode"]').click();
     await page.getByRole('dialog').getByTestId('create-agent').click();
     await expect.poll(async () => (await snapshot(page)).tasks.find((t) => t.provider === 'opencode')?.provider, { timeout: 30_000 }).toBe('opencode');
   }, 120_000);

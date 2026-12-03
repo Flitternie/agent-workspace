@@ -1,4 +1,5 @@
 import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { Select } from './Select';
 import { createPortal } from 'react-dom';
 import type { AgentProvider, Task, TranscriptItem, WorkspaceSnapshot } from '../../shared/types';
 import type { HealthKind } from '../../shared/research-health';
@@ -1165,22 +1166,16 @@ function ViewBar({ ctx, level, viewKey: key, text, own }: { ctx: Ctx; level: Vie
   return (
     <div className="rs-viewbar" title={t('What this panel shows is a view an agent can rewrite: ask below for what you want to see.')}>
       <span className="muted small">{t('Panel view')}</span>
-      <select
+      <Select
         className="rs-viewpick"
         value={at?.id ?? ''}
-        onChange={(e) => {
-          const v = list.find((x) => x.id === e.target.value);
+        onChange={(id) => {
+          const v = list.find((x) => x.id === id);
           if (v) void call('research:view', { researchId: ctx.research, key, text: v.text }).catch((err) => ctx.setError(String((err as Error).message)));
         }}
-        data-testid="research-view-pick"
-      >
-        {at ? null : <option value="">{own ? t('Its own view') : t('Template')}</option>}
-        {list.map((v) => (
-          <option key={v.id} value={v.id}>
-            {v.name[lang]}
-          </option>
-        ))}
-      </select>
+        testId="research-view-pick"
+        options={[...(at ? [] : [{ value: '', label: own ? t('Its own view') : t('Template') }]), ...list.map((v) => ({ value: v.id, label: v.name[lang] }))]}
+      />
     </div>
   );
 }

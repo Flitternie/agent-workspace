@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { Select } from './Select';
 import type { AgentProvider, ProviderCapabilities } from '../../shared/types';
 import { CHOICE_GAP, choiceColumns, choiceControl } from '../choice-layout';
 import { t } from '../i18n';
@@ -54,13 +55,13 @@ export function ProviderPicker({
     const cap = capOf(value);
     return (
       <div className="provider-select" data-testid={testId} data-control="dropdown">
-        <select className="input select" value={value} onChange={(e) => onChange(e.target.value as AgentProvider)} title={providerTooltip(value, cap)} aria-label={t('Agent')}>
-          {providers.map((p) => (
-            <option key={p} value={p} disabled={!usable(p)} title={providerTooltip(p, capOf(p))}>
-              {usable(p) ? PROVIDER_LABEL[p] : `${PROVIDER_LABEL[p]} — ${note(p)}`}
-            </option>
-          ))}
-        </select>
+        <Select
+          value={value}
+          onChange={(p) => onChange(p as AgentProvider)}
+          title={providerTooltip(value, cap)}
+          ariaLabel={t('Agent')}
+          options={providers.map((p) => ({ value: p, label: PROVIDER_LABEL[p], disabled: !usable(p), title: providerTooltip(p, capOf(p)), ...(usable(p) ? {} : { hint: note(p) }) }))}
+        />
       </div>
     );
   }
