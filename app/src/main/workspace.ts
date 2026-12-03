@@ -1046,7 +1046,7 @@ export class Workspace {
           nameSource: ref.name ? 'user' : 'auto',
           title: ref.title?.trim() || ids.alias,
           status: 'disconnected',
-          summary: 'Taken up again from the research. Send a message to continue.',
+          summary: 'Taken up again from the team. Send a message to continue.',
           session: { nativeSessionId: ref.id, integrationMode: 'resumed' },
           keepsOriginalFolder: true,
         });
@@ -1307,7 +1307,7 @@ export class Workspace {
     const task = await this.createTask({
       projectId: parseResearchId(projectId).projectId,
       provider,
-      title: node.type === 'aspect' ? (zh ? `${node.title}（研究）` : `${node.title} (research)`) : `${aspect?.title ?? ''} · ${node.title}`,
+      title: node.type === 'aspect' ? (zh ? `${node.title}（团队）` : `${node.title} (team)`) : `${aspect?.title ?? ''} · ${node.title}`,
       isolate: opts.isolate,
       researchAgent: true,
       ...(node.type === 'aspect' ? { researchManager: true } : {}),
@@ -1333,7 +1333,7 @@ export class Workspace {
     const task = await this.createTask({
       projectId: parseResearchId(projectId).projectId,
       provider: leadProvider,
-      title: zh ? `${doc.title}（研究负责人）` : `${doc.title} (research lead)`,
+      title: zh ? `${doc.title}（团队负责人）` : `${doc.title} (team lead)`,
       isolate: false,
       researchManager: true,
       ...(parseResearchId(projectId).dir ? { subdir: parseResearchId(projectId).dir } : {}),
@@ -1473,7 +1473,7 @@ export class Workspace {
       task.cwd = target;
       const s = this.currentSession(task);
       if (s) s.cwd = target;
-      this.appendSystem(task.taskId, this.language() === 'zh' ? `已移到研究文件夹 ${target}，对话保留；项目根目录的记忆不再带上。` : `Moved into the research's folder ${target} with its conversation; the project root's memory no longer comes with it.`);
+      this.appendSystem(task.taskId, this.language() === 'zh' ? `已移到团队文件夹 ${target}，对话保留；项目根目录的记忆不再带上。` : `Moved into the team's folder ${target} with its conversation; the project root's memory no longer comes with it.`);
       moved.push(task.alias);
       if (live) this.warm(task.taskId);
     }
@@ -1807,7 +1807,7 @@ export class Workspace {
     await clearRuntimeState(runner, taken, inbox.length);
     for (const [researchId, lines] of notes) {
       const lead = this.researchGet(researchId)?.leadTaskId;
-      if (lead && this.findTask(lead)) this.appendSystem(lead, (zh ? '桌面端不在时，研究运行时在主机上：' : 'While the app was away, the research runtime on the host: ') + lines.join(zh ? '；' : '; '));
+      if (lead && this.findTask(lead)) this.appendSystem(lead, (zh ? '桌面端不在时，团队在主机上：' : 'While the app was away, the team on the host: ') + lines.join(zh ? '；' : '; '));
     }
     this.store.save();
     this.changed();
@@ -4342,7 +4342,7 @@ export class Workspace {
     if (names('lost')) parts.push(zh ? `与 ${host} 的连接断开，${names('lost')} 的工作被打断，恢复后自动继续` : `lost the connection to ${host}; ${names('lost')} will carry on when it is back`);
     if (names('failed')) parts.push(zh ? `${names('failed')} 的会话出错` : `${names('failed')}: session failed`);
     const what = parts.join(zh ? '；' : '; ');
-    item.headline = research ? (zh ? `研究「${research}」：${what}` : `Research "${research}": ${what}`) : zh ? what : what.charAt(0).toUpperCase() + what.slice(1);
+    item.headline = research ? (zh ? `团队「${research}」：${what}` : `Team "${research}": ${what}`) : zh ? what : what.charAt(0).toUpperCase() + what.slice(1);
     item.details = members.map((m) => `${this.findTask(m.taskId)?.alias ?? m.taskId}: ${m.reason}`).join('\n');
     if (!members.some((m) => m.taskId === item.taskId) && members.length) item.taskId = members[0].taskId;
   }
@@ -4473,7 +4473,7 @@ export class Workspace {
       if (a.kind !== 'question') throw new Error(`Request ${attentionId} is a permission request: allow, deny or ask_user.`);
       clearTimeout(this.delegated.get(attentionId));
       this.delegated.delete(attentionId);
-      this.closeAttention(a, 'resolved', `Not a question (${holder?.alias ?? 'its research'})${note ? `: ${clip(note, 120)}` : ''}`);
+      this.closeAttention(a, 'resolved', `Not a question (${holder?.alias ?? 'its team'})${note ? `: ${clip(note, 120)}` : ''}`);
       this.changed();
       return 'Closed: not a question.';
     }

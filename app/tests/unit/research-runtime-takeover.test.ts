@@ -64,7 +64,7 @@ describe.runIf(process.platform !== 'win32')('the app taking over what the resea
     expect(t).toMatchObject({ host: 'testhost', name: 'Model', status: 'running' });
     expect(ws.snapshot().sessions.find((s) => s.localId === t.sessionLocalId)?.nativeSessionId).toBe('mock-sess-1');
     // The lead hears what happened.
-    expect(ws.transcript(lead.taskId).some((i) => i.role === 'system' && /research runtime on the host: started .* \(Model\)/.test(i.text) && /permission request/.test(i.text))).toBe(true);
+    expect(ws.transcript(lead.taskId).some((i) => i.role === 'system' && /the team on the host: started .* \(Model\)/.test(i.text) && /permission request/.test(i.text))).toBe(true);
     // Taken: the host's files are emptied.
     expect(JSON.parse(readFileSync(join(base, 'launched.json'), 'utf8'))).toEqual([]);
     expect(readFileSync(join(base, 'inbox.jsonl'), 'utf8').trim()).toBe('');

@@ -353,9 +353,9 @@ describe('a research reports its agents’ session troubles once', () => {
     }
     const open_ = () => ws.snapshot().attention.filter((i) => i.state === 'open' && i.kind === 'error');
     expect(open_()).toHaveLength(1);
-    expect(open_()[0].headline).toBe(`Research "Tuning": ${a.alias}, ${b.alias}: session failed`);
+    expect(open_()[0].headline).toBe(`Team "Tuning": ${a.alias}, ${b.alias}: session failed`);
     await ws.send(a.taskId, 'go on', 'text');
-    expect(open_()[0].headline).toBe(`Research "Tuning": ${b.alias}: session failed`);
+    expect(open_()[0].headline).toBe(`Team "Tuning": ${b.alias}: session failed`);
     await ws.send(b.taskId, 'go on', 'text');
     expect(open_()).toEqual([]);
   });
