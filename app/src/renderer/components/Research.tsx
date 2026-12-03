@@ -106,66 +106,77 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
   const [looked, setLooked] = useState<ReadonlySet<string>>(new Set());
   /** Nodes to bring into view (the graph pans to them): a click on a count at the top. */
   const [look, setLook] = useState<{ ids: string[]; n: number }>({ ids: [], n: 0 });
-  // The side column's tab: the node's view, or the conversation with its agent (kept from last time).
-  const [tab, setTabState] = useState<'view' | 'chat'>(() => (localStorage.getItem('amw.research.tab') === 'chat' ? 'chat' : 'view'));
-  const setTab = (v: 'view' | 'chat') => {
-    localStorage.setItem('amw.research.tab', v);
-    setTabState(v);
-  };
-  // Its files: the research's folder as a tree, and files opened from it (or from what its agents wrote)
-  // as tabs beside View and Chat, kept per research. `rside` is the tab shown: View / Chat (`tab`), Files, or a file.
+  // The side column, by the agent column's rules: the tabs the user opened (View, Chat, Files, files), in the
+  // order opened, each closable; one shown. Kept per research. Selecting a node brings up View; sending, Chat.
   const { dir: researchDir } = parseResearchId(researchId);
   const researchRoot = project ? (researchDir ? `${project.rootPath.replace(/\/+$/, '')}/${researchDir}` : project.rootPath) : '';
   const scope = useMemo(() => ({ taskId: `research:${researchId}`, projectId: project?.projectId ?? '', cwd: researchRoot, ...(project?.host ? { host: project.host } : {}) }) as unknown as Task, [researchId, project?.projectId, project?.host, researchRoot]);
-  const filesKey = `amw.research.files.${researchId}`;
-  const [rfiles, setRfilesState] = useState<{ tree: boolean; files: string[] }>(() => {
+  const tabsKey = `amw.research.tabs.${researchId}`;
+  const readRtabs = (): string[] => {
     try {
-      const v = JSON.parse(localStorage.getItem(filesKey) ?? 'null') as { tree?: boolean; files?: string[] } | null;
-      return { tree: !!v?.tree, files: Array.isArray(v?.files) ? v!.files!.filter((x) => typeof x === 'string').slice(-8) : [] };
+      const v = JSON.parse(localStorage.getItem(tabsKey) ?? 'null') as unknown;
+      if (Array.isArray(v)) return v.filter((x): x is string => typeof x === 'string' && (['view', 'chat', 'files'].includes(x) || x.startsWith('file:')));
     } catch {
-      return { tree: false, files: [] };
+      /* below */
     }
-  });
-  const setRfiles = (v: { tree: boolean; files: string[] }) => {
-    localStorage.setItem(filesKey, JSON.stringify(v));
-    setRfilesState(v);
+    return ['view'];
   };
-  const [rside, setRside] = useState<'tab' | 'files' | 'file'>('tab');
+  const [rtabKeys, setRtabKeysState] = useState<string[]>(readRtabs);
+  const setRtabKeys = (v: string[]) => {
+    localStorage.setItem(tabsKey, JSON.stringify(v));
+    setRtabKeysState(v);
+  };
+  const [rActive, setRActive] = useState<string | null>(() => readRtabs()[0] ?? null);
+  useEffect(() => {
+    const keys = readRtabs();
+    setRtabKeysState(keys);
+    setRActive(keys[0] ?? null);
+    setRpreview(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [researchId]);
+  const tab: 'view' | 'chat' = rActive === 'chat' ? 'chat' : 'view';
+  const rside: 'tab' | 'files' | 'file' = rActive === 'files' ? 'files' : rActive?.startsWith('file:') ? 'file' : 'tab';
   const [rpreview, setRpreview] = useState<{ path: string; line?: number; diff?: boolean; git?: boolean; nonce: number } | null>(null);
   const [rfilter, setRfilter] = useState<FilesFilter>('all');
   const [quick, setQuick] = useState(false);
+  /** A tab opened (at the end, if it is not open) and shown, the column with it. Past 8 files the oldest goes. */
+  const openRtab = (k: string) => {
+    const cur = readRtabs();
+    if (!cur.includes(k)) {
+      const next = [...cur, k];
+      const files = next.filter((x) => x.startsWith('file:'));
+      setRtabKeys(files.length > 8 ? next.filter((x) => x !== files[0]) : next);
+    }
+    setRActive(k);
+    setPanel(true);
+  };
+  const setTab = (v: 'view' | 'chat') => openRtab(v);
   const openFile = (path: string, opts: { line?: number; diff?: boolean } = {}) => {
-    const cur = JSON.parse(localStorage.getItem(filesKey) ?? 'null')?.files ?? rfiles.files;
-    if (!cur.includes(path)) setRfiles({ ...rfiles, files: [...cur, path].slice(-8) });
     setRpreview((p) => ({ path, line: opts.line, diff: opts.diff, git: opts.diff, nonce: (p?.nonce ?? 0) + 1 }));
-    setRside('file');
-    setPanel(true);
+    openRtab(`file:${path}`);
   };
-  const openTree = () => {
-    setRfiles({ ...rfiles, tree: true });
-    setRside('files');
-    setPanel(true);
-  };
-  const closeRtab = (k: string) => {
-    if (k === 'files') {
-      setRfiles({ ...rfiles, tree: false });
-      if (rside === 'files') setRside('tab');
-      return;
-    }
-    const path = k.slice(5);
-    const at = rfiles.files.indexOf(path);
-    const rest = rfiles.files.filter((x) => x !== path);
-    setRfiles({ ...rfiles, files: rest });
-    if (rside === 'file' && rpreview?.path === path) {
-      const next = rest[Math.max(0, at - 1)];
-      if (next) openFile(next);
-      else setRside(rfiles.tree ? 'files' : 'tab');
-    }
-  };
+  const openTree = () => openRtab('files');
+  // A node picked in the graph is shown: its View comes up unless its Chat is showing.
+  const picked = sel.join(',');
   useEffect(() => {
-    setRside('tab');
-    setRpreview(null);
-  }, [researchId]);
+    if (!picked || rActive === 'view' || rActive === 'chat') return;
+    openRtab('view');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [picked]);
+  /** Closing a tab: the one to its left is shown (else the next); the last one hides the column. */
+  const closeRtab = (k: string) => {
+    const cur = readRtabs();
+    const at = cur.indexOf(k);
+    const rest = cur.filter((x) => x !== k);
+    setRtabKeys(rest);
+    if (rActive !== k) return;
+    const next = rest[Math.max(0, at - 1)] ?? null;
+    if (!next) {
+      setRActive(null);
+      setPanel(false);
+    } else if (next.startsWith('file:')) openFile(next.slice(5));
+    else setRActive(next);
+  };
   const menu = useContextMenu();
   useEffect(() => {
     setLooked(new Set());
@@ -348,33 +359,30 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
   const chatRoute = routeFor(doc, selected);
   const chatTask = chatRoute.kind === 'experiment' ? taskOf(chatRoute.node.taskId) : chatRoute.kind === 'aspect' ? taskOf(chatRoute.aspect.taskId) : taskOf(doc.leadTaskId);
   const chatUnread = !!chatTask?.unread;
-  const rtabs: SideTabSpec[] = [
-    { key: 'view', label: t('Node view'), icon: 'grid', fixed: true, testId: 'research-tab-view' },
-    {
-      key: 'chat',
-      label: chatTask ? t('Chat · {alias}', { alias: chatTask.alias }) : t('Chat'),
-      icon: 'reply',
-      fixed: true,
-      testId: 'research-tab-chat',
-      ...(chatTask && ['running', 'starting'].includes(chatTask.status) ? { mark: 'running' as const } : chatUnread && tab !== 'chat' ? { mark: 'fresh' as const } : {}),
-    },
-    ...(rfiles.tree ? [{ key: 'files', label: t('Files'), icon: 'folder' as const }] : []),
-    ...rfiles.files.map((f) => ({ key: `file:${f}`, label: f.split('/').pop() ?? f, icon: 'file' as const, title: f })),
-  ];
+  const RTOOLS: Record<string, { label: string; icon: 'grid' | 'reply' | 'folder'; testId?: string }> = {
+    view: { label: t('Node view'), icon: 'grid', testId: 'research-tab-view' },
+    chat: { label: chatTask ? t('Chat · {alias}', { alias: chatTask.alias }) : t('Chat'), icon: 'reply', testId: 'research-tab-chat' },
+    files: { label: t('Files'), icon: 'folder' },
+  };
+  const rtabs: SideTabSpec[] = rtabKeys.map((k) => {
+    if (k.startsWith('file:')) return { key: k, label: k.slice(5).split('/').pop() ?? k, icon: 'file' as const, title: k.slice(5) };
+    const tool = RTOOLS[k];
+    return {
+      key: k,
+      label: tool.label,
+      icon: tool.icon,
+      ...(tool.testId ? { testId: tool.testId } : {}),
+      ...(k === 'chat' && chatTask && ['running', 'starting'].includes(chatTask.status) ? { mark: 'running' as const } : k === 'chat' && chatUnread && rActive !== 'chat' ? { mark: 'fresh' as const } : {}),
+    };
+  });
   const tabs = (
     <SideTabs
       tabs={rtabs}
-      active={rside === 'tab' ? tab : rside === 'files' ? 'files' : rpreview ? `file:${rpreview.path}` : null}
-      onSelect={(k) => {
-        if (k === 'view' || k === 'chat') {
-          setTab(k);
-          setRside('tab');
-        } else if (k === 'files') setRside('files');
-        else openFile(k.slice(5));
-      }}
+      active={rActive}
+      onSelect={(k) => (k.startsWith('file:') ? openFile(k.slice(5)) : openRtab(k))}
       onClose={closeRtab}
-      choices={rfiles.tree ? [] : [{ id: 'files', label: t('Files'), icon: 'folder' }]}
-      onAdd={() => openTree()}
+      choices={(['view', 'chat', 'files'] as const).filter((k) => !rtabKeys.includes(k)).map((k) => ({ id: k, label: RTOOLS[k].label, icon: RTOOLS[k].icon }))}
+      onAdd={(id) => openRtab(id)}
       onQuickOpen={() => setQuick(true)}
     />
   );
@@ -482,7 +490,7 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
         ) : null}
         <div className="stage-actions">
           {panel ? null : (
-            <button className="btn" onClick={() => setPanel(true)} data-testid="research-panel-open">
+            <button className="btn" onClick={() => openRtab(rActive ?? 'view')} data-testid="research-panel-open">
               {t('Details')}
             </button>
           )}

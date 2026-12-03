@@ -9396,8 +9396,11 @@ code.nowrap {
   background: color-mix(in srgb, var(--panel-2) 80%, var(--text) 7%);
   -webkit-app-region: drag;
 }
-.side-strip :is(button, .side-tab-menu) {
+.side-strip :is(button, .side-tab, .side-tab-menu) {
   -webkit-app-region: no-drag;
+}
+.side-tab {
+  cursor: pointer;
 }
 .side-toolbar {
   display: flex;
@@ -9501,10 +9504,6 @@ code.nowrap {
 }
 .side-tab:not(.on) {
   z-index: 0;
-}
-.side-tab-pad {
-  flex: none;
-  width: 9px;
 }
 /* The shown tab is the toolbar's own colour and runs into it, with the curve browsers give it. */
 .side-tab.on {

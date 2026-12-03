@@ -7,8 +7,6 @@ const MENU_W = 240;
 
 export interface SideTabSpec {
   key: string;
-  /** Always there (no close button): a page's own tabs, such as a research's View and Chat. */
-  fixed?: boolean;
   /** Its own test id (default: side-tab). */
   testId?: string;
   label: string;
@@ -118,15 +116,24 @@ export function SideTabs<Id extends string = string>({
     <div className="side-tabs-row">
       <div ref={strip} className={`side-tabs${edges.left ? ' more-left' : ''}${edges.right ? ' more-right' : ''}`} onScroll={measure} role="tablist" aria-label={t('Side column')} data-testid="side-tabs">
         {tabs.map((tab) => (
-          <div key={tab.key} role="tab" aria-selected={active === tab.key} className={`side-tab${active === tab.key ? ' on' : ''}`} title={tab.title} data-testid={tab.testId ?? 'side-tab'} data-key={tab.key}>
-            <button className="side-tab-name" onClick={() => onSelect(tab.key)}>
+          // The whole tab picks it (its close button aside), as a browser's.
+          <div key={tab.key} role="tab" aria-selected={active === tab.key} className={`side-tab${active === tab.key ? ' on' : ''}`} title={tab.title} data-testid={tab.testId ?? 'side-tab'} data-key={tab.key} onClick={() => onSelect(tab.key)}>
+            <button className="side-tab-name" tabIndex={0}>
               <Icon name={tab.icon} size={12} />
               <span className="truncate">{tab.label}</span>
               {tab.count ? <span className="side-tab-count">{tab.count}</span> : null}
               {tab.mark === 'running' ? <i className="rg-dot st-running" aria-label={t('running')} /> : tab.mark === 'fresh' ? <i className="rg-fresh-dot" aria-label={t('New reply')} /> : null}
             </button>
-            {tab.fixed ? <span className="side-tab-pad" aria-hidden /> : (
-              <button className="side-tab-x" aria-label={t('Close {name}', { name: tab.label })} onClick={() => onClose(tab.key)} data-testid="side-tab-close">
+            {(
+              <button
+                className="side-tab-x"
+                aria-label={t('Close {name}', { name: tab.label })}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose(tab.key);
+                }}
+                data-testid="side-tab-close"
+              >
                 <Icon name="x" size={10} />
               </button>
             )}
