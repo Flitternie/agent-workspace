@@ -118,7 +118,7 @@ export function SideTabs<Id extends string = string>({
     <div className="side-tabs-row">
       <div ref={strip} className={`side-tabs${edges.left ? ' more-left' : ''}${edges.right ? ' more-right' : ''}`} onScroll={measure} role="tablist" aria-label={t('Side column')} data-testid="side-tabs">
         {tabs.map((tab) => (
-          <div key={tab.key} role="tab" aria-selected={active === tab.key} className={`side-tab${active === tab.key ? ' on' : ''}`} title={tab.title ?? tab.label} data-testid={tab.testId ?? 'side-tab'} data-key={tab.key}>
+          <div key={tab.key} role="tab" aria-selected={active === tab.key} className={`side-tab${active === tab.key ? ' on' : ''}`} title={tab.title} data-testid={tab.testId ?? 'side-tab'} data-key={tab.key}>
             <button className="side-tab-name" onClick={() => onSelect(tab.key)}>
               <Icon name={tab.icon} size={12} />
               <span className="truncate">{tab.label}</span>

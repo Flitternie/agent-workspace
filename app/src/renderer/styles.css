@@ -9487,8 +9487,24 @@ code.nowrap {
   display: none;
 }
 .side-tab:not(.on):hover {
-  background: color-mix(in srgb, var(--panel-2) 55%, transparent);
   color: var(--text);
+}
+/* Under the pointer, a flat tab shows a soft rounded patch inside it (not the shown tab's shape). */
+.side-tab:not(.on):hover::after {
+  content: '';
+  position: absolute;
+  inset: 3px 2px 4px;
+  z-index: -1;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--panel-2) 60%, transparent);
+  pointer-events: none;
+}
+.side-tab:not(.on) {
+  z-index: 0;
+}
+.side-tab-pad {
+  flex: none;
+  width: 9px;
 }
 /* The shown tab is the toolbar's own colour and runs into it, with the curve browsers give it. */
 .side-tab.on {
