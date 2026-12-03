@@ -28,7 +28,7 @@ function ask(taskId: string, kind: AttentionItem['kind'], minutesAgo: number): A
 }
 
 describe('agent order', () => {
-  it('puts what waits on you first (longest waiting first), then work in progress (first started on top), then the rest', () => {
+  it('puts what waits on you first (longest waiting first), then work in progress (first started on top), then the rest (latest first)', () => {
     const tasks = [
       task('idleLate', { statusSince: ago(1 * H) }),
       task('runningLate', { status: 'running', statusSince: ago(2 * H) }),
@@ -39,7 +39,7 @@ describe('agent order', () => {
       task('idleEarly', { statusSince: ago(5 * H) }),
     ];
     const open = [ask('askedLate', 'question', 5), ask('askedEarly', 'approval', 30), ask('unread', 'completion', 1)];
-    expect(rank(tasks, open).map((t) => t.taskId)).toEqual(['askedEarly', 'askedLate', 'runningEarly', 'runningLate', 'idleEarly', 'unread', 'idleLate']);
+    expect(rank(tasks, open).map((t) => t.taskId)).toEqual(['askedEarly', 'askedLate', 'runningEarly', 'runningLate', 'idleLate', 'unread', 'idleEarly']);
     expect(needsYou(tasks, open).map((t) => t.taskId)).toEqual(['askedEarly', 'askedLate']);
     expect(tierOf(tasks[5], open)).toBe(2);
   });
@@ -71,9 +71,9 @@ describe('agent order', () => {
     const open = [ask('c', 'approval', 0)];
     expect(rank([a, b, asking, idle], open).map((t) => t.taskId)).toEqual(['c', 'a', 'b', 'idle']);
     expect(teams([a, b, asking, idle], projects, open, NOW).map((t) => t.project.name)).toEqual(['legal', 'shop']);
-    // a finishes: it joins the end of the rest, b now leads, so does b's team.
+    // a finishes: it goes to the top of the rest (the latest first), b now leads, so does b's team.
     const done = { ...a, status: 'done' as const, statusSince: ago(0) };
-    expect(rank([done, b, c, idle], []).map((t) => t.taskId)).toEqual(['b', 'c', 'idle', 'a']);
+    expect(rank([done, b, c, idle], []).map((t) => t.taskId)).toEqual(['b', 'c', 'a', 'idle']);
     expect(teams([done, b, c, idle], projects, [], NOW).map((t) => t.project.name)).toEqual(['legal', 'shop']);
   });
 
@@ -81,11 +81,11 @@ describe('agent order', () => {
     const a = task('a', { status: 'running', statusSince: ago(2 * H), updatedAt: ago(2 * H) });
     const b = task('b', { status: 'running', statusSince: ago(1 * H), updatedAt: ago(0), lastUserActivityAt: ago(0) });
     expect(rank([b, a], []).map((t) => t.taskId)).toEqual(['a', 'b']);
-    // An unread report and a read one sit in the same group: reading it moves nothing.
+    // An unread report and a read one sit in the same group, the latest first: reading it moves nothing.
     const x = task('x', { status: 'done', statusSince: ago(2 * H) });
     const y = task('y', { status: 'done', statusSince: ago(1 * H) });
-    expect(rank([y, x], [ask('y', 'completion', 60)]).map((t) => t.taskId)).toEqual(['x', 'y']);
-    expect(rank([y, x], []).map((t) => t.taskId)).toEqual(['x', 'y']);
+    expect(rank([y, x], [ask('y', 'completion', 60)]).map((t) => t.taskId)).toEqual(['y', 'x']);
+    expect(rank([y, x], []).map((t) => t.taskId)).toEqual(['y', 'x']);
   });
 
   it('groups agents into project teams; idle members fold away; the team with someone waiting comes first', () => {

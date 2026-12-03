@@ -1940,8 +1940,10 @@ body.resizing iframe {
 }
 .file-actions {
   display: inline-flex;
+  flex: none;
   gap: 10px;
   margin-left: auto;
+  white-space: nowrap;
   font-family:
     -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
 }
@@ -10790,4 +10792,11 @@ code.nowrap {
   .focus-meta > [data-testid='focus-work'] {
     display: none;
   }
+}
+
+/* A tool row's own actions (details, preview) never break onto two lines: the title gives way instead. */
+.file-action,
+.file-action .link {
+  flex: none;
+  white-space: nowrap;
 }

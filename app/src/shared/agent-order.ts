@@ -81,10 +81,12 @@ function enteredAt(t: Task, group: Group, open: AttentionItem[]): number {
 }
 
 /**
- * Waiting on you first, then working, then the rest; within a group, whoever entered it first stays
- * on top, so an agent that just started (or just finished) joins the end of its group and nothing
- * above it moves.
+ * Waiting on you first, then working, then the rest. Waiting and working keep whoever entered first on
+ * top (the oldest question, the longest run), so a newcomer joins the end and nothing above it moves.
+ * The rest show the latest first: an agent that just finished comes to the top of them, where its report
+ * is, and stays there once read.
  */
+const newestFirst = (g: Group) => g === 2;
 export function rank(tasks: Task[], open: AttentionItem[]): Task[] {
   const key = new Map(
     tasks.map((t) => {
@@ -95,7 +97,7 @@ export function rank(tasks: Task[], open: AttentionItem[]): Task[] {
   return [...tasks].sort((a, b) => {
     const ka = key.get(a.taskId)!;
     const kb = key.get(b.taskId)!;
-    return ka.g - kb.g || ka.at - kb.at || ms(a.createdAt) - ms(b.createdAt) || a.taskId.localeCompare(b.taskId);
+    return ka.g - kb.g || (newestFirst(ka.g) ? kb.at - ka.at : ka.at - kb.at) || ms(a.createdAt) - ms(b.createdAt) || a.taskId.localeCompare(b.taskId);
   });
 }
 
@@ -154,7 +156,7 @@ export function teams(tasks: Task[], projects: Array<Pick<Project, 'projectId' |
     });
   }
   return out
-    .sort((a, b) => a.lead.g - b.lead.g || Number(b.active) - Number(a.active) || a.lead.at - b.lead.at || a.project.name.localeCompare(b.project.name))
+    .sort((a, b) => a.lead.g - b.lead.g || Number(b.active) - Number(a.active) || (newestFirst(a.lead.g) ? b.lead.at - a.lead.at : a.lead.at - b.lead.at) || a.project.name.localeCompare(b.project.name))
     .map(({ lead: _lead, ...team }) => team);
 }
 

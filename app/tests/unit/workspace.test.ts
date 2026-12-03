@@ -189,9 +189,9 @@ describe('sidebar order', () => {
     expect(order()).toEqual([A.alias, B.alias, C.alias]);
     expect(teamOrder()).toEqual(['shop', 'legal']);
 
-    // A finishes: it joins the end of the rest; B (and its team) now leads.
+    // A finishes: it goes to the top of the rest (the latest first); B (and its team) now leads.
     await until(() => task(A.taskId).status === 'done', 5000);
-    expect(order()).toEqual([B.alias, C.alias, A.alias]);
+    expect(order()).toEqual([B.alias, A.alias, C.alias]);
     expect(teamOrder()).toEqual(['legal', 'shop']);
 
     // Restart: B was cut off mid-turn (now disconnected); every stamp is kept, so is the order.
@@ -201,7 +201,8 @@ describe('sidebar order', () => {
     const s2 = ws2.snapshot();
     expect(s2.tasks.find((t) => t.taskId === B.taskId)!.status).toBe('disconnected');
     expect(Object.fromEntries(s2.tasks.map((t) => [t.taskId, t.statusSince]))).toEqual(before);
-    expect(rank(s2.tasks, s2.attention.filter((a) => a.state === 'open')).map((t) => t.alias)).toEqual([B.alias, C.alias, A.alias]);
+    // (B, cut off, is with the rest now; it last changed group longest ago.)
+    expect(rank(s2.tasks, s2.attention.filter((a) => a.state === 'open')).map((t) => t.alias)).toEqual([A.alias, C.alias, B.alias]);
   }, 15_000);
 });
 
