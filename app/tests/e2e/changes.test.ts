@@ -55,6 +55,16 @@ describe('changed this turn', () => {
     await expect.poll(() => row.count(), { timeout: 30_000 }).toBe(1);
     await row.getByTestId('preview-file').click();
     await expect.poll(() => page.getByTestId('file-preview').getAttribute('data-path')).toContain('orders.ts');
+    // With the preview open the conversation is narrower; a row's own actions still sit on one line each.
+    await page.setViewportSize({ width: 1000, height: 900 });
+    const wrapped = await page.evaluate(() => {
+      // A long title (a long command or description) gives way; the actions beside it do not.
+      for (const label of document.querySelectorAll<HTMLElement>('[data-testid="tool-call"] .tool-label')) label.textContent = `Edit ${'src/components/orders/'.repeat(8)}OrderList.tsx`;
+      return [...document.querySelectorAll<HTMLElement>('[data-testid="preview-file"], .tool-more')].filter((el) => el.offsetParent && el.getBoundingClientRect().height > parseFloat(getComputedStyle(el).lineHeight || '16') * 1.5 + 4).map((el) => el.textContent);
+    });
+    expect(wrapped).toEqual([]);
+    await page.screenshot({ path: join(shots, 'changes-00-narrow-row.png') });
+    await page.setViewportSize({ width: 1440, height: 900 });
     // It changed in this turn: its diff is a tab away.
     await page.getByTestId('show-diff').click();
     await expect.poll(() => page.getByTestId('preview-diffs').innerText()).toContain('api.get');
