@@ -276,7 +276,7 @@ export function ImportDialog({ snapshot, onClose, onImported, onImportedResearch
         {t('Session')}
       </button>
       <button role="tab" aria-selected={what === 'research'} className={what === 'research' ? 'on' : ''} onClick={() => setWhat('research')} data-testid="import-what-research">
-        <Icon name="flask" size={14} />
+        <Icon name="team" size={14} />
         {t('Team')}
       </button>
     </div>

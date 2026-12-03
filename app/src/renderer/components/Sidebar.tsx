@@ -106,7 +106,7 @@ export function Sidebar({
     const ids = (picked.has(t.taskId) ? [...picked] : [t.taskId]).filter((id) => snapshot.tasks.find((x) => x.taskId === id)?.projectId === t.projectId);
     return [
       '-',
-      { id: 'merge', label: ids.length === 1 ? tr('Make a team from this conversation…') : tr('Merge {n} conversations into a team…', { n: ids.length }), icon: 'flask', onSelect: () => setDlg({ kind: 'merge', projectId: t.projectId, taskIds: ids }) },
+      { id: 'merge', label: ids.length === 1 ? tr('Make a team from this conversation…') : tr('Merge {n} conversations into a team…', { n: ids.length }), icon: 'team', onSelect: () => setDlg({ kind: 'merge', projectId: t.projectId, taskIds: ids }) },
       ...snapshot.research
         .filter((r) => r.projectId === t.projectId)
         .map((r): MenuItem => ({
@@ -163,7 +163,7 @@ export function Sidebar({
       <div key={`research-${r.id}`} className={`agent-item${on ? ' active' : ''}`}>
         <button className={`agent-row research-row${on ? ' active' : ''}${waiting ? ' needs' : ''}`} onClick={() => onOpenResearch(r.id)} onContextMenu={(e) => menu.open(menuAt(e, researchMenuItems(r)))} data-testid="research-row" title={tr('Team: {title}', { title: r.title })}>
           <span className="alias alias-sm research-mark" style={{ background: researchColor(r) }} aria-hidden>
-            <Icon name="flask" size={12} />
+            <Icon name="team" size={12} />
           </span>
           <span className="agent-row-text">
             <span className="agent-row-name">
@@ -424,7 +424,7 @@ export function Sidebar({
                 y: r.bottom + 4,
                 items: [
                   { id: 'new-agent', label: tr('New agent'), icon: 'plus', onSelect: onNewTask },
-                  { id: 'new-research', label: tr('New team'), icon: 'flask', onSelect: () => onNewResearch('') },
+                  { id: 'new-research', label: tr('New team'), icon: 'team', onSelect: () => onNewResearch('') },
                 ],
               });
             }}
