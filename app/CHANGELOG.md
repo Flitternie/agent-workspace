@@ -2,6 +2,19 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.22.1](https://github.com/Flitternie/agent-workspace/compare/v0.22.0...v0.22.1) (2026-12-03)
+
+
+### Features
+
+* one dropdown and menu look across skins; header info shown once ([#148](https://github.com/Flitternie/agent-workspace/issues/148)) ([96d7365](https://github.com/Flitternie/agent-workspace/commit/96d736517d181e2a2ccc7033757fafb83f81e66f))
+
+
+### Bug Fixes
+
+* **preview:** worktree previews, dark code highlighting, and unified control tokens ([#149](https://github.com/Flitternie/agent-workspace/issues/149)) ([a318a27](https://github.com/Flitternie/agent-workspace/commit/a318a2715e15278f06ec82093c95697f24156b41))
+* **ui:** finished agents rise to the top; tool row actions stay on one line ([#151](https://github.com/Flitternie/agent-workspace/issues/151)) ([4b7601b](https://github.com/Flitternie/agent-workspace/commit/4b7601be39545b3aca877b4b9aafd31158001407))
+
 ## [0.22.0](https://github.com/Flitternie/agent-workspace/compare/v0.21.0...v0.22.0) (2026-12-03)
 
 ### Features
