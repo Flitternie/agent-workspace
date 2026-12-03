@@ -2,6 +2,21 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.22.0](https://github.com/Flitternie/agent-workspace/compare/v0.21.0...v0.22.0) (2026-12-03)
+
+
+### Features
+
+* **agent-view:** files, previews and changes in a tabbed side column, remote included ([#141](https://github.com/Flitternie/agent-workspace/issues/141)) ([83f2f95](https://github.com/Flitternie/agent-workspace/commit/83f2f9536e112e1f63aa4f8b6634ad837c761d96))
+* **research:** files and previews in the research page's side column ([#142](https://github.com/Flitternie/agent-workspace/issues/142)) ([bf49315](https://github.com/Flitternie/agent-workspace/commit/bf493158b43b15e8cf6be5457538cbd6e4d511b8))
+* **team:** call research a team, in the README and the app ([#140](https://github.com/Flitternie/agent-workspace/issues/140)) ([8e1850b](https://github.com/Flitternie/agent-workspace/commit/8e1850be6c316b32bfa33da819fe7dab62b89de9))
+* **themes:** headless skin SDK, built-in skins, and hot-pluggable skin packs ([#143](https://github.com/Flitternie/agent-workspace/issues/143)) ([1cca93f](https://github.com/Flitternie/agent-workspace/commit/1cca93f44c710288cd635cfcf4b93ba13f875ab6))
+
+
+### Performance
+
+* **window:** stay responsive on resize, zoom and display moves, and note long frames ([#139](https://github.com/Flitternie/agent-workspace/issues/139)) ([9786cc7](https://github.com/Flitternie/agent-workspace/commit/9786cc792beba34fa997be879acbbfb4faa9cc8f))
+
 ## [0.21.0](https://github.com/Flitternie/agent-workspace/compare/v0.20.3...v0.21.0) (2026-12-01)
 
 ### Features
