@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/zh/demo.webp" alt="应用演示：几个 Agent 在工作，其中一个提问后排到最前；点进去在它的会话地图旁边回答；最后主 Agent 把一条指令转给所有人" width="900">
+  <img src="docs/assets/zh/demo.webp" alt="应用演示：几个 Agent 在工作，其中一个提问后排到最前；点进去在它的会话地图旁边回答；然后主 Agent 把一条指令转给所有人；接着打开一个团队，里面的 Agent 用着不同的 CLI，一个在提问，你给另一个发了一条指令" width="900">
 </p>
 
 同时开过几个 Agent 的人都有体会：终端开了一堆，某个 Agent 等了你二十分钟你都没发现，想回头看它们之前试过什么也很费劲。Agent Workspace 把它们都放进一个窗口里，不管用的是 Claude Code、Codex、Antigravity 还是 OpenCode。一个目标需要很多 Agent 时，它们还能组成一个团队：负责人分派工作，每个 Agent 用最适合自己那部分的 CLI 和模型。
@@ -58,7 +58,7 @@
 - **存在你的仓库里：** 树、笔记和视图都是放在代码旁边的普通文件。从 **+** 新建团队，或者右键已有的对话，把它们加进一个团队。
 
 <p align="center">
-  <img src="docs/assets/zh/team.png" alt="一个团队：负责人小王用 Claude Code，实验用 OpenCode，写作用 Antigravity，审查用 Codex">
+  <img src="docs/assets/zh/team.png" alt="一个团队：负责人小赵用 Claude Code，实验用 OpenCode，写作用 Antigravity，审查用 Codex">
 </p>
 
 ## 工作地图（Work Map）

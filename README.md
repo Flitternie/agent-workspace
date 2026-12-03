@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/en/demo.webp" alt="A run through the app: agents at work, one asks a question and moves to the top, you answer it on its page beside its Session Map, then the main agent passes an instruction to everyone" width="900">
+  <img src="docs/assets/en/demo.webp" alt="A run through the app: agents at work, one asks a question and moves to the top, you answer it on its page beside its Session Map, then the main agent passes an instruction to everyone, then a team whose agents work on different CLIs: one asks a question and you send another an instruction" width="900">
 </p>
 
 If you run several coding agents at once, you know how it goes: a dozen terminals, an agent that has been waiting on you for twenty minutes, and no easy way to see what each one already tried. Agent Workspace puts them all in one window, whichever CLI they run on: Claude Code, Codex, Antigravity or OpenCode. And when one goal needs many of them, they work as a team: a lead hands out the work, and each agent runs on the CLI and model that suits its part.
