@@ -101,7 +101,16 @@ export function ChangesPanel({
         </button>
       }
     >
-      {filter === 'git' && error ? <div className="error-text">{error}</div> : null}
+      {filter === 'git' && error ? (
+        <div className="preview-notice preview-notice-error" role="alert">
+          <span className="preview-notice-icon" aria-hidden>
+            <Icon name="alert" size={15} />
+          </span>
+          <div className="preview-notice-body">
+            <div className="preview-notice-title">{error}</div>
+          </div>
+        </div>
+      ) : null}
       {filter === 'git' && git && 'noRepo' in git ? <div className="muted small pad-x">{t('The agent’s folder is not a git repository.')}</div> : null}
       {empty ? <div className="muted small pad-x">{filter === 'turn' ? t('No files changed in this turn.') : filter === 'session' ? t('No files changed in this conversation.') : t('Nothing uncommitted.')}</div> : null}
       {!empty ? <FileTree task={task} marks={marks} only={filter !== 'all'} current={current} onOpen={open} reload={again + session.length} /> : null}

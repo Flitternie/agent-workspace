@@ -24,6 +24,25 @@ function sizeText(n: number): string {
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} KB` : `${n} B`;
 }
 
+/** Shortens a disambiguation candidate path against the agent's worktree or main repository. */
+function formatCandidate(candidate: string, task: Task): { label: string; scope?: string } {
+  const norm = (s: string) => s.replace(/\/+$/, '');
+  const cwd = norm(task.cwd);
+  if (candidate.startsWith(`${cwd}/`)) {
+    return { label: candidate.slice(cwd.length + 1), scope: task.worktree ? t('Worktree') : undefined };
+  }
+  const repoRoot = task.worktree?.parentRepo ? norm(task.worktree.parentRepo) : '';
+  if (repoRoot && candidate.startsWith(`${repoRoot}/`)) {
+    return { label: candidate.slice(repoRoot.length + 1), scope: t('Main repo') };
+  }
+  // Handle macOS `/private/tmp` vs `/tmp` alias when matching against repoRoot.
+  if (repoRoot && candidate.startsWith(`/private${repoRoot}/`)) {
+    return { label: candidate.slice(repoRoot.length + 9), scope: t('Main repo') };
+  }
+  const parts = candidate.split('/').filter(Boolean);
+  return { label: parts.slice(-2).join('/') || candidate };
+}
+
 /** Where each preview was scrolled to when its panel unmounted (taskId + path). */
 const scrollKept = new Map<string, number>();
 
@@ -331,12 +350,27 @@ export function FilePreviewPanel({
       {!file && loading ? <div className="muted small">{t('Loading…')}</div> : null}
       {file?.candidates ? (
         <div className="preview-candidates" data-testid="preview-candidates">
-          <div className="muted small">{t('Several files are named {name}. Which one?', { name })}</div>
-          {file.candidates.map((c) => (
-            <button key={c} className="changes-row" onClick={() => onPick?.(c)} title={c} data-testid="preview-candidate">
-              <span className="changes-name truncate mono">{c}</span>
-            </button>
-          ))}
+          <div className="preview-candidates-head">
+            <Icon name="file" size={14} />
+            <span>{t('Several files are named {name}. Which one?', { name })}</span>
+          </div>
+          <div className="preview-candidates-list">
+            {file.candidates.map((c) => {
+              const info = formatCandidate(c, task);
+              return (
+                <button key={c} type="button" className="preview-candidate-btn" onClick={() => onPick?.(c)} title={c} data-testid="preview-candidate">
+                  <span className="preview-candidate-top">
+                    <Icon name="file" size={13} />
+                    <span className="preview-candidate-name truncate mono">{info.label}</span>
+                    {info.scope ? <span className="preview-candidate-tag">{info.scope}</span> : null}
+                  </span>
+                  <span className="preview-candidate-path mono">
+                    <bdi>{c}</bdi>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       ) : null}
       {(gitDiff ? repoDiff : diffs?.length) && onToggleDiff ? (
@@ -356,17 +390,22 @@ export function FilePreviewPanel({
           ))}
         </div>
       ) : file?.binary ? (
-        <div className="preview-binary muted small" data-testid="preview-binary">
-          {t('Binary file, {size}. It is not shown as text.', { size: sizeText(file.size) })}
+        <div className="preview-notice preview-binary" data-testid="preview-binary">
+          <span className="preview-notice-icon" aria-hidden>
+            <Icon name="file" size={15} />
+          </span>
+          <div className="preview-notice-body">
+            <div className="preview-notice-title">{t('Binary file, {size}. It is not shown as text.', { size: sizeText(file.size) })}</div>
+          </div>
         </div>
       ) : file && !file.candidates ? (
         <div className="preview-body" ref={bodyBox}>
           <PreviewBody task={task} file={file} scripts={scripts} version={stamp + manual} outsideOk={outsideOk} />
           {file.truncated ? (
             <div className="preview-more muted small" data-testid="preview-truncated">
-              {t('Showing the first {shown} of {total}.', { shown: sizeText(file.truncated.shown), total: sizeText(file.truncated.total) })}{' '}
+              <span>{t('Showing the first {shown} of {total}.', { shown: sizeText(file.truncated.shown), total: sizeText(file.truncated.total) })}</span>
               {file.truncated.shown < MAX_TEXT ? (
-                <button className="link" onClick={() => setMaxBytes(Math.min(file.truncated!.shown * 4, MAX_TEXT))} data-testid="preview-more">
+                <button type="button" className="btn btn-sm" onClick={() => setMaxBytes(Math.min(file.truncated!.shown * 4, MAX_TEXT))} data-testid="preview-more">
                   {t('Load more')}
                 </button>
               ) : null}

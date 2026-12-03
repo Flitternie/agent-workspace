@@ -10102,15 +10102,96 @@ code.nowrap {
 .changes-scope {
   margin: 2px 0 6px;
 }
-.changes-list,
-.preview-candidates {
+.changes-list {
   display: flex;
   flex-direction: column;
   gap: 1px;
 }
 .preview-candidates {
-  gap: 4px;
-  margin: 4px 0 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 6px 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+}
+.preview-candidates-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.preview-candidates-head > .icon {
+  flex: none;
+  color: var(--text-2);
+}
+.preview-candidates-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.preview-candidate-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 100ms var(--ease), border-color 100ms var(--ease);
+}
+.preview-candidate-btn:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+.preview-candidate-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+.preview-candidate-top > .icon {
+  flex: none;
+  color: var(--text-2);
+}
+.preview-candidate-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+.preview-candidate-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+.preview-candidate-path {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+  color: var(--text-3);
+  font-size: 11px;
 }
 .changes-row {
   display: flex;
@@ -10226,8 +10307,14 @@ code.nowrap {
   flex: none;
   color: var(--risk);
 }
-.preview-binary,
+.preview-binary .preview-notice-icon {
+  color: var(--text-2);
+}
 .preview-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   margin-top: 8px;
   padding: 10px 14px;
   border-radius: var(--radius-md);

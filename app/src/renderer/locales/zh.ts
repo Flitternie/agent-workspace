@@ -827,6 +827,8 @@ export const zh: Record<string, string> = {
   'This file may contain credentials (private location) and is not previewed automatically.': '此文件可能包含凭据或密钥，默认不自动预览。',
   'Read-only preview stays local and is not sent to the agent.': '只读预览仅在本机显示，不会发送给 Agent 或模型。',
   'Preview read-only anyway': '仍要只读预览',
+  Worktree: '独立工作区',
+  'Main repo': '主仓库',
   'Not an image': '不是图片',
   'Open in {app}': '用 {app} 打开',
   'Open with…': '打开方式…',
