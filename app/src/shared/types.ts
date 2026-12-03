@@ -540,6 +540,8 @@ export interface SubtaskInfo {
 }
 
 export interface Settings {
+  /** Built-in theme skin and lightweight metadata for an optional custom CSS file (CSS itself lives on disk). */
+  appearance?: import('./themes').AppearanceSettings;
   /** First-run guide: shown on a fresh workspace until finished or skipped; reopened from Settings. */
   onboarding?: { started?: boolean; dismissed?: boolean; voiceSkipped?: boolean; remoteSkipped?: boolean; languageChosen?: boolean };
   /** Overview tiles: 1, 2, 4, 6 or 9; unset or 0 = automatic (every agent that is busy or recently was). */

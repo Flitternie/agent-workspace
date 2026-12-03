@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CODING_PROVIDERS } from '../shared/types';
 import { isAcpProvider } from '../shared/acp-agents';
 import { fillSlots, IDLE_AFTER_MS, OVERVIEW_SLOTS, overviewCandidates, slotsFor, teams, visibleOrder } from '../shared/agent-order';
@@ -21,6 +21,58 @@ import { useTick, useTranscripts, useWorkspace } from './state';
 import { useTeamExpansion } from './teams';
 import { pruneDrafts } from './drafts';
 import { ToolsOpenContext } from './components/Content';
+import { useThemeHost, StatusBarSlot } from './theme-host';
+import { ActiveSkinContext, SkinErrorBoundary, StandardShell, useActiveSkin } from './skins';
+import type { SkinBlocks, SkinWorkspaceActions, SkinWorkspaceState } from './skins/sdk';
+
+interface HostBlocksRuntime {
+  renderSidebar: (opts?: { hideHeader?: boolean; hideSettings?: boolean; onCollapse?: () => void }) => ReactNode;
+  renderResizer: (side?: 'left' | 'right') => ReactNode;
+  renderMainStage: (showExpandToggle?: boolean) => ReactNode;
+  setStatusLeftEl: (el: HTMLSpanElement | null) => void;
+  setStatusRightEl: (el: HTMLSpanElement | null) => void;
+}
+
+const HostBlocksContext = createContext<HostBlocksRuntime | null>(null);
+
+function HostSidebar(props: { hideHeader?: boolean; hideSettings?: boolean; onCollapse?: () => void }) {
+  const ctx = useContext(HostBlocksContext);
+  return <>{ctx?.renderSidebar(props)}</>;
+}
+
+function HostSidebarResizer({ side = 'left' }: { side?: 'left' | 'right' }) {
+  const ctx = useContext(HostBlocksContext);
+  return <>{ctx?.renderResizer(side)}</>;
+}
+
+function HostMainStage({ showExpandToggle = false }: { showExpandToggle?: boolean }) {
+  const ctx = useContext(HostBlocksContext);
+  const parent = useActiveSkin();
+  const nested = useMemo(
+    () => ({ ...parent, showHeaderExpandBtn: showExpandToggle }),
+    [parent, showExpandToggle],
+  );
+  return <ActiveSkinContext.Provider value={nested}>{ctx?.renderMainStage(showExpandToggle)}</ActiveSkinContext.Provider>;
+}
+
+function HostStatusBarLeft({ className }: { className?: string }) {
+  const ctx = useContext(HostBlocksContext);
+  return <span className={className} ref={ctx?.setStatusLeftEl} />;
+}
+
+function HostStatusBarRight({ className }: { className?: string }) {
+  const ctx = useContext(HostBlocksContext);
+  return <span className={className} ref={ctx?.setStatusRightEl} />;
+}
+
+/** Referentially stable block kit passed to every Skin Module so child views never remount on state ticks. */
+const HOST_BLOCKS: SkinBlocks = {
+  Sidebar: HostSidebar,
+  SidebarResizer: HostSidebarResizer,
+  MainStage: HostMainStage,
+  StatusBarPortalLeft: HostStatusBarLeft,
+  StatusBarPortalRight: HostStatusBarRight,
+};
 
 interface Toast {
   id: number;
@@ -34,7 +86,7 @@ const SIDEBAR_WIDTH = 252;
 const clampSidebar = (w: number, min = 224) => Math.min(460, Math.max(min, Math.round(w)));
 
 /** The sidebar's edge: drag to widen (long labels), double-click for the default width. */
-function SidebarResizer({ width, min, onChange }: { width: number; min: number; onChange: (w: number) => void }) {
+function SidebarResizer({ width, min, onChange, side = 'left' }: { width: number; min: number; onChange: (w: number) => void; side?: 'left' | 'right' }) {
   const stop = useRef<(() => void) | null>(null);
   useEffect(() => () => stop.current?.(), []);
   const save = (w: number) => {
@@ -59,7 +111,8 @@ function SidebarResizer({ width, min, onChange }: { width: number; min: number; 
         document.body.classList.add('resizing');
         // On the window, so a fast drag that outruns the thin bar keeps going.
         const move = (ev: PointerEvent) => {
-          w = clampSidebar(startW + ev.clientX - startX, min);
+          const delta = side === 'right' ? startX - ev.clientX : ev.clientX - startX;
+          w = clampSidebar(startW + delta, min);
           onChange(w);
         };
         const up = () => {
@@ -134,6 +187,8 @@ function columnsFor(n: number): number {
 
 export function App() {
   const [sideEl, setSideEl] = useState<HTMLDivElement | null>(null);
+  const [statusLeftEl, setStatusLeftEl] = useState<HTMLSpanElement | null>(null);
+  const [statusRightEl, setStatusRightEl] = useState<HTMLSpanElement | null>(null);
   const snapshot = useWorkspace();
   const { transcripts, load } = useTranscripts();
   // Merging tasks in a session map is gone (it could not be undone): earlier merges stop applying.
@@ -151,6 +206,12 @@ export function App() {
   const [newResearchIn, setNewResearchIn] = useState<string | null>(null);
   // Settings is a page in the main area, like VS Code, not a dialog.
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const { payload: themePayload, resolved: resolvedSkin, skinKey, recoveryNotice, onSkinCrash, dismissRecovery } = useThemeHost(settingsOpen, !!snapshot);
+  const canCollapseSidebar = !!(resolvedSkin.module.options?.collapsibleSidebar ?? themePayload.skin.collapsible);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  useEffect(() => {
+    if (!canCollapseSidebar) setSidebarCollapsed(false);
+  }, [canCollapseSidebar]);
   // Opened from elsewhere (e.g. an agent's memory chip) at a given section.
   const [settingsSection, setSettingsSection] = useState<string | undefined>();
   useEffect(() => {
@@ -164,9 +225,18 @@ export function App() {
       setSettingsSection(undefined);
       setFocusId(null);
     };
+    const offAppAction = window.amw.onAppAction?.((evt) => {
+      if (evt.action === 'open-settings') {
+        setSettingsSection(evt.section);
+        setSettingsOpen(true);
+      } else if (evt.action === 'reset-theme') {
+        dismissRecovery();
+      }
+    });
     window.addEventListener('amw:open-settings', open);
     window.addEventListener('amw:open-guide', guide);
     return () => {
+      offAppAction?.();
       window.removeEventListener('amw:open-settings', open);
       window.removeEventListener('amw:open-guide', guide);
     };
@@ -196,8 +266,9 @@ export function App() {
     const px = (el: HTMLElement, k: 'paddingLeft' | 'paddingRight') => parseFloat(getComputedStyle(el)[k]) || 0;
     // The name itself (a Demo badge after it may be cut short; the name may not).
     const badge = brand.querySelector<HTMLElement>('.demo-badge');
+    const toggleW = top.querySelector('.sidebar-top-toggle') ? 32 : 0;
     const name = brand.scrollWidth - (badge ? badge.scrollWidth + (parseFloat(getComputedStyle(brand).columnGap) || 0) : 0);
-    const need = Math.ceil(px(top, 'paddingLeft') + name + px(bar, 'paddingLeft') + px(bar, 'paddingRight') + 16);
+    const need = Math.ceil(px(top, 'paddingLeft') + name + toggleW + px(bar, 'paddingLeft') + px(bar, 'paddingRight') + 16);
     if (need !== sidebarMin) setSidebarMin(need);
     if (sidebarW < need) setSidebarW(need);
   });
@@ -304,6 +375,16 @@ export function App() {
         } else if (researchOf) setResearchOf(null);
         else setSelectedId(null);
       }
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === ',') {
+        e.preventDefault();
+        setSettingsOpen(true);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b' && canCollapseSidebar) {
+        e.preventDefault();
+        setSidebarCollapsed((c) => !c);
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && /^[0-9]$/.test(e.key) && snapshot) {
         e.preventDefault();
         if (e.key === '0') setFocusId(null);
@@ -313,7 +394,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dialog, snapshot, settingsOpen, focusId, subView, researchOf]);
+  }, [dialog, snapshot, settingsOpen, focusId, subView, researchOf, canCollapseSidebar]);
 
   if (!snapshot) return <div className="loading">{t('Loading workspace…')}</div>;
   // First run: the guide takes the Overview's place on a fresh workspace until finished or skipped
@@ -334,49 +415,77 @@ export function App() {
       .then(() => toast(t('Demo loaded: three mock agents in a throwaway repo.')))
       .catch((e) => setError(errorText(e)));
 
-  return (
-    <ToolsOpenContext.Provider value={snapshot?.settings.toolsOpen ?? 'folded'}>
-    <div className={`app${researchOf && !focusTask && !settingsOpen && !subView ? ' research-open' : ''}`} style={{ ['--sidebar-w' as string]: `${sidebarW}px` }}>
-      <SidebarResizer width={sidebarW} min={sidebarMin} onChange={setSidebarW} />
-      <Sidebar
-        snapshot={snapshot}
-        focusId={focusTask ? focusId : null}
-        onSelect={(id) => {
-          setSettingsOpen(false);
-          setSubView(null);
-          setResearchOf(null);
-          setFocusId(id);
-        }}
-        onOverview={() => {
-          setSettingsOpen(false);
-          setSubView(null);
-          setResearchOf(null);
-          setFocusId(null);
-        }}
-        researchOpen={!focusTask && !settingsOpen ? researchOf : null}
-        onOpenResearch={(id) => {
-          setSettingsOpen(false);
-          setSubView(null);
-          setFocusId(null);
-          setResearchOf(id);
-        }}
-        onNewResearch={setNewResearchIn}
-        onOpenSubtask={(taskId, subtaskId) => {
-          setSettingsOpen(false);
-          setSubView({ taskId, subtaskId });
-        }}
-        onNewTask={() => setDialog('new')}
-        onResume={() => setDialog('import')}
-        onSettings={() => setSettingsOpen(true)}
-        settingsOpen={settingsOpen}
-        teamList={teamList}
-        expanded={expanded}
-        toggle={toggle}
-      />
+  const collapsed = sidebarCollapsed && canCollapseSidebar;
+  const onSelectTask = (id: string) => {
+    setSettingsOpen(false);
+    setSubView(null);
+    setResearchOf(null);
+    setFocusId(id);
+  };
+  const onOverviewNav = () => {
+    setSettingsOpen(false);
+    setSubView(null);
+    setResearchOf(null);
+    setFocusId(null);
+  };
+  const onOpenResearchNav = (id: string) => {
+    setSettingsOpen(false);
+    setSubView(null);
+    setFocusId(null);
+    setResearchOf(id);
+  };
+  const onOpenSettingsNav = (section?: string) => {
+    setSettingsSection(section);
+    setSettingsOpen(true);
+  };
 
+  const renderSidebar = (opts?: { hideHeader?: boolean; hideSettings?: boolean; onCollapse?: () => void }) => (
+    <Sidebar
+      snapshot={snapshot}
+      focusId={focusTask ? focusId : null}
+      onSelect={onSelectTask}
+      onOverview={onOverviewNav}
+      researchOpen={!focusTask && !settingsOpen ? researchOf : null}
+      onOpenResearch={onOpenResearchNav}
+      onNewResearch={setNewResearchIn}
+      onOpenSubtask={(taskId, subtaskId) => {
+        setSettingsOpen(false);
+        setSubView({ taskId, subtaskId });
+      }}
+      onNewTask={() => setDialog('new')}
+      onResume={() => setDialog('import')}
+      onSettings={() => onOpenSettingsNav()}
+      settingsOpen={settingsOpen}
+      teamList={teamList}
+      expanded={expanded}
+      toggle={toggle}
+      hideHeader={opts?.hideHeader}
+      hideSettings={opts?.hideSettings}
+      onCollapse={opts?.onCollapse}
+    />
+  );
+
+  const renderResizer = (side: 'left' | 'right' = 'left') => (
+    <SidebarResizer width={sidebarW} min={sidebarMin} onChange={setSidebarW} side={side} />
+  );
+
+  const renderMainStage = (showExpandToggle = false) => (
       <div className="stage">
         <SideSlot.Provider value={sideEl}>
         <div className="stage-main">
+        {recoveryNotice ? (
+          <div className="theme-recovery-banner" role="alert" data-testid="theme-recovery-banner" data-amw-protected="">
+            <span>{t('Custom CSS hid core workspace controls and was paused automatically.')}</span>
+            <div className="row">
+              <button type="button" className="btn btn-sm" onClick={() => (setSettingsSection('appearance'), setSettingsOpen(true), dismissRecovery())}>
+                {t('Open Appearance')}
+              </button>
+              <button type="button" className="btn btn-sm btn-ghost" onClick={dismissRecovery}>
+                {t('Dismiss')}
+              </button>
+            </div>
+          </div>
+        ) : null}
         {subView && !settingsOpen && snapshot.tasks.some((x) => x.taskId === subView.taskId) ? (
           <SubtaskView
             task={snapshot.tasks.find((x) => x.taskId === subView.taskId)!}
@@ -388,7 +497,7 @@ export function App() {
             }}
           />
         ) : settingsOpen ? (
-          <SettingsPage snapshot={snapshot} section={settingsSection} onClose={() => (setSettingsOpen(false), setSettingsSection(undefined))} />
+          <SettingsPage snapshot={snapshot} theme={themePayload} section={settingsSection} onClose={() => (setSettingsOpen(false), setSettingsSection(undefined))} />
         ) : focusTask ? (
           <FocusView
             snapshot={snapshot}
@@ -405,6 +514,11 @@ export function App() {
         ) : (
           <>
             <header className="stage-head drag">
+              {showExpandToggle ? (
+                <button type="button" className="btn btn-icon sidebar-toggle" onClick={() => setSidebarCollapsed(false)} title={t('Toggle sidebar')} aria-label={t('Toggle sidebar')} data-testid="toggle-sidebar">
+                  <Icon name="sidebar" size={14} />
+                </button>
+              ) : null}
               <h1>{t('Overview')}</h1>
               <div className="stage-summary" data-testid="topbar-summary">
                 {t('{n} agents', { n: snapshot.tasks.length })}
@@ -526,8 +640,62 @@ export function App() {
         </div>
         </SideSlot.Provider>
         {/* The agent view's preview and memory panels, full height on the right. */}
-        <div className="stage-side" ref={setSideEl} data-testid="stage-side" />
+        <div className="stage-side" ref={setSideEl} data-testid="stage-side" data-skin="side-panel" />
       </div>
+  );
+
+  const skinState: SkinWorkspaceState = {
+    snapshot,
+    focusTask,
+    focusId: focusTask ? focusId : null,
+    researchOpen: !focusTask && !settingsOpen ? researchOf : null,
+    settingsOpen,
+    subView,
+    needYou,
+    working,
+    sidebarWidth: sidebarW,
+    sidebarMin,
+    sidebarCollapsed: collapsed,
+  };
+  const skinActions: SkinWorkspaceActions = {
+    selectTask: onSelectTask,
+    openOverview: onOverviewNav,
+    openResearch: onOpenResearchNav,
+    openSettings: onOpenSettingsNav,
+    newTask: () => setDialog('new'),
+    resumeSession: () => setDialog('import'),
+    setSidebarWidth: setSidebarW,
+    setSidebarCollapsed,
+    call,
+  };
+  const ActiveShell = resolvedSkin.Shell;
+  const hostBlocksValue: HostBlocksRuntime = {
+    renderSidebar,
+    renderResizer,
+    renderMainStage,
+    setStatusLeftEl,
+    setStatusRightEl,
+  };
+
+  return (
+    <ToolsOpenContext.Provider value={snapshot?.settings.toolsOpen ?? 'folded'}>
+    <StatusBarSlot.Provider value={{ left: statusLeftEl, right: statusRightEl }}>
+    <HostBlocksContext.Provider value={hostBlocksValue}>
+    <ActiveSkinContext.Provider
+      value={{
+        module: resolvedSkin.module,
+        sidebarCollapsed: collapsed,
+        toggleSidebar: () => setSidebarCollapsed((c) => !c),
+        showHeaderExpandBtn: false,
+      }}
+    >
+      <SkinErrorBoundary
+        resetKey={skinKey}
+        onCrash={onSkinCrash}
+        fallback={<StandardShell state={skinState} actions={skinActions} blocks={HOST_BLOCKS} />}
+      >
+        <ActiveShell state={skinState} actions={skinActions} blocks={HOST_BLOCKS} />
+      </SkinErrorBoundary>
 
       <div className="toasts" aria-live="polite">
         {toasts.map((x) => (
@@ -577,7 +745,9 @@ export function App() {
           }}
         />
       ) : null}
-    </div>
+    </ActiveSkinContext.Provider>
+    </HostBlocksContext.Provider>
+    </StatusBarSlot.Provider>
     </ToolsOpenContext.Provider>
   );
 }

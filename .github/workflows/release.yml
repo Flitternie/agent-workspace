@@ -99,7 +99,7 @@ jobs:
 
       - name: Unit tests (Windows)
         if: runner.os == 'Windows'
-        run: npx vitest run tests/unit/security-fixes.test.ts
+        run: npx vitest run tests/unit/security-fixes.test.ts tests/unit/themes.test.ts
 
   build:
     needs: [plan, verify]

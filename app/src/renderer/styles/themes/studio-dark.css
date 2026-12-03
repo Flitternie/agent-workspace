@@ -1,0 +1,112 @@
+/*
+ * Studio Dark: deep charcoal outer macOS frame cradling a floating rounded dark stage card,
+ * hairline borders, clean distraction-free thread rows, floating dark composer, and white send button.
+ */
+:root[data-theme="studio-dark"] {
+  color-scheme: dark;
+
+  --shell-bg: rgba(17, 17, 19, 0.78);
+  --stage-bg: #18181b;
+  --stage-inset: 8px 8px 8px 0;
+  --stage-radius: 12px;
+  --stage-border: 1px solid rgba(255, 255, 255, 0.08);
+  --stage-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+  --stage-overflow: hidden;
+
+  --bg: #18181b;
+  --sidebar: transparent;
+  --panel: #1f1f23;
+  --panel-2: #1c1c20;
+  --hover: rgba(255, 255, 255, 0.06);
+  --selected: rgba(255, 255, 255, 0.1);
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text: #ececef;
+  --text-2: #a1a1aa;
+  --text-3: #71717a;
+  --accent: #e4e4e7;
+  --accent-soft: rgba(228, 228, 231, 0.14);
+  --ink: #f4f4f5;
+  --ink-fg: #111113;
+  --code-bg: #121215;
+  --needs: #fbbf24;
+  --needs-bg: #2a2112;
+  --needs-border: #664d1a;
+  --risk: #f87171;
+  --risk-bg: #2d1619;
+  --risk-border: #6b262c;
+  --ok: #4ade80;
+  --run: #93c5fd;
+  --live: #4ade80;
+  --font: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+
+  --sidebar-px: 10px;
+  --sidebar-font-size: 13.5px;
+  --sidebar-border: transparent;
+  --sidebar-nav-h: 32px;
+  --sidebar-nav-px: 10px;
+  --sidebar-active-bg: var(--selected);
+  --sidebar-active-shadow: none;
+  --sidebar-section-size: 11.5px;
+  --sidebar-section-tracking: normal;
+  --sidebar-section-transform: none;
+  --sidebar-list-gap: 2px;
+  --sidebar-row-padding: 7px 10px;
+  --sidebar-row-name-size: 13.5px;
+  --sidebar-row-name-weight: 450;
+  --sidebar-team-size: 13px;
+  --sidebar-team-weight: 500;
+  --sidebar-team-color: var(--text-2);
+  --sidebar-team-indent: 18px;
+
+  --header-h: 48px;
+  --header-bg: #18181b;
+  --header-border: rgba(255, 255, 255, 0.07);
+  --header-title-size: 14.5px;
+  --header-title-weight: 550;
+
+  --chat-w: min(860px, 100cqw);
+  --chat-padding: 24px 28px 44px;
+  --msg-gap: 22px;
+  --msg-font-size: 14px;
+  --msg-line-height: 1.7;
+  --msg-user-bg: #27272c;
+  --msg-user-border: 0;
+  --msg-user-radius: 18px;
+  --msg-user-padding: 10px 16px;
+  --msg-user-align: flex-end;
+  --msg-user-max-w: 78%;
+  --msg-assistant-indent: 0px;
+  --msg-assistant-dot: none;
+  --msg-tool-bg: #1f1f24;
+  --msg-tool-radius: 10px;
+  --msg-tool-padding: 7px 11px;
+  --turn-fold-bg: transparent;
+  --turn-fold-border: var(--border);
+  --turn-fold-radius: 999px;
+  --turn-fold-padding: 4px 10px;
+
+  --composer-bg: #202024;
+  --composer-border: rgba(255, 255, 255, 0.12);
+  --composer-focus-border: rgba(255, 255, 255, 0.28);
+  --composer-focus-ring: none;
+  --composer-radius: 20px;
+  --composer-shadow: 0 2px 16px rgba(0, 0, 0, 0.3);
+  --composer-padding: 12px 12px 10px 16px;
+
+  --settings-bg: #18181b;
+  --settings-nav-bg: #151518;
+  --settings-card-bg: #1f1f24;
+  --settings-card-border: rgba(255, 255, 255, 0.08);
+  --settings-card-radius: 12px;
+  --modal-bg: #1f1f24;
+  --modal-backdrop: rgba(0, 0, 0, 0.6);
+  --modal-radius: 16px;
+
+  --slot-sidebar-avatar: none;
+  --slot-kbd-hints: none;
+  --slot-sidebar-tips: none;
+  --slot-header-avatar: none;
+  --slot-composer-target: none;
+  --slot-composer-hints: none;
+}

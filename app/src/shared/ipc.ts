@@ -1,6 +1,23 @@
 import { z } from 'zod';
 import { CODING_PROVIDERS, type AgentProvider, type CodingProvider } from './types';
 import { ACP_IDS, type AcpProvider } from './acp-agents';
+import { BUILTIN_THEMES, MAX_THEME_BYTES, THEME_SHELLS } from './themes';
+
+const appearanceSchema = z.object({
+  theme: z.enum(BUILTIN_THEMES),
+  shell: z.enum(THEME_SHELLS).optional(),
+  customCss: z
+    .object({
+      name: z.string().min(1).max(200),
+      file: z.string().min(1).max(200).optional(),
+      kind: z.enum(['css', 'pack']).optional(),
+      enabled: z.boolean(),
+      rev: z.number().int().min(0),
+    })
+    .nullable()
+    .optional(),
+  trustedPacks: z.array(z.string().min(1).max(120)).max(200).optional(),
+});
 
 // Every renderer -> main call goes through one of these named channels. The main
 // process validates the payload with the schema before acting on it; the preload
@@ -237,7 +254,20 @@ export const ipcSchemas = {
   'memory:scanImports': z.object({}),
   'memory:import': z.object({ items: z.array(z.object({ key: z.string().min(1).max(5000), scope: z.enum(['global', 'project']), projectId: id.optional() })).min(1).max(1000) }),
   'memory:syncNow': z.object({}),
-  'settings:update': z.object({ onboarding: z.object({ started: z.boolean().optional(), dismissed: z.boolean().optional(), voiceSkipped: z.boolean().optional(), remoteSkipped: z.boolean().optional(), languageChosen: z.boolean().optional() }).optional(), overviewSlots: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(4), z.literal(6), z.literal(9)]).optional(), alwaysConfirmVoice: z.boolean().optional(), autoListen: z.boolean().optional(), language: z.enum(['en', 'zh']).optional(), permissionMode: z.enum(['auto', 'edits', 'ask']).optional(), mainAgent: z.enum(['off', ...CODING_PROVIDERS] as ['off', ...CodingProvider[]]).optional(), sttModel: z.string().regex(/^[\w.:-]{1,80}$/).optional(), routerModel: z.string().regex(/^[\w.:-]{1,80}$/).optional(), voicePauseMs: z.number().int().min(800).max(8000).optional(), micMode: z.enum(['open', 'toggle', 'hold', 'both']).optional(), micShortcut: z.string().regex(/^((Meta|Control|Alt|Shift)\+){0,4}(Space|[A-Z0-9]|F([1-9]|1[0-9])|Up|Down|Left|Right)$/).optional(), mainChapters: z.enum(['auto', 'off']).optional(), memorySync: z.boolean().optional(), openTurns: z.number().int().min(0).max(5).optional(), toolsOpen: z.enum(['folded', 'failed', 'all']).optional(), idleAfterDays: z.number().int().min(0).max(30).optional(), mainCallsPerTurn: z.number().int().min(5).max(100).optional(), mainForksPerTurn: z.number().int().min(1).max(5).optional(), commandTimeoutMin: z.number().int().min(1).max(120).optional(), keepAwake: z.boolean().optional() }),
+  'settings:update': z.object({ appearance: appearanceSchema.optional(), onboarding: z.object({ started: z.boolean().optional(), dismissed: z.boolean().optional(), voiceSkipped: z.boolean().optional(), remoteSkipped: z.boolean().optional(), languageChosen: z.boolean().optional() }).optional(), overviewSlots: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(4), z.literal(6), z.literal(9)]).optional(), alwaysConfirmVoice: z.boolean().optional(), autoListen: z.boolean().optional(), language: z.enum(['en', 'zh']).optional(), permissionMode: z.enum(['auto', 'edits', 'ask']).optional(), mainAgent: z.enum(['off', ...CODING_PROVIDERS] as ['off', ...CodingProvider[]]).optional(), sttModel: z.string().regex(/^[\w.:-]{1,80}$/).optional(), routerModel: z.string().regex(/^[\w.:-]{1,80}$/).optional(), voicePauseMs: z.number().int().min(800).max(8000).optional(), micMode: z.enum(['open', 'toggle', 'hold', 'both']).optional(), micShortcut: z.string().regex(/^((Meta|Control|Alt|Shift)\+){0,4}(Space|[A-Z0-9]|F([1-9]|1[0-9])|Up|Down|Left|Right)$/).optional(), mainChapters: z.enum(['auto', 'off']).optional(), memorySync: z.boolean().optional(), openTurns: z.number().int().min(0).max(5).optional(), toolsOpen: z.enum(['folded', 'failed', 'all']).optional(), idleAfterDays: z.number().int().min(0).max(30).optional(), mainCallsPerTurn: z.number().int().min(5).max(100).optional(), mainForksPerTurn: z.number().int().min(1).max(5).optional(), commandTimeoutMin: z.number().int().min(1).max(120).optional(), keepAwake: z.boolean().optional() }),
+  'theme:get': z.object({}),
+  'theme:set': z.object({ theme: z.enum(BUILTIN_THEMES) }),
+  'theme:setShell': z.object({ shell: z.enum(THEME_SHELLS) }),
+  'theme:import': z.object({ name: z.string().min(1).max(200), css: z.string().min(1).max(MAX_THEME_BYTES) }),
+  'theme:selectCustom': z.object({ file: z.string().min(1).max(200) }),
+  'theme:trustPack': z.object({ packId: z.string().min(1).max(120), trusted: z.boolean(), activate: z.boolean().optional() }),
+  'theme:createStarter': z.object({}),
+  'theme:createStarterPack': z.object({ packId: z.string().min(1).max(120).optional() }),
+  'theme:setCustomEnabled': z.object({ enabled: z.boolean() }),
+  'theme:removeCustom': z.object({ file: z.string().min(1).max(200).optional() }),
+  'theme:openFile': z.object({ file: z.string().min(1).max(200).optional(), target: z.enum(['auto', 'css', 'script']).optional() }),
+  'theme:openDir': z.object({}),
+  'theme:reset': z.object({}),
   'capabilities:refresh': z.object({ localOnly: z.boolean().optional() }),
   'provider:login': z.object({ provider: z.enum(['claude', 'codex']), method: z.enum(['claudeai', 'console', 'chatgpt', 'device']).optional() }),
   'provider:loginCancel': z.object({ provider: z.enum(['claude', 'codex']) }),
@@ -259,3 +289,7 @@ export const IPC_CHANNELS = Object.keys(ipcSchemas) as IpcChannel[];
 
 export const EVENT_WORKSPACE = 'event:workspace';
 export const EVENT_TRANSCRIPT = 'event:transcript';
+export const EVENT_THEME = 'event:theme';
+export const EVENT_APP_ACTION = 'event:app-action';
+
+export type AppActionEvent = { action: 'open-settings'; section?: string } | { action: 'reset-theme' };

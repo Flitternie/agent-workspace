@@ -46,6 +46,9 @@ export function Sidebar({
   researchOpen,
   onOpenResearch,
   onNewResearch,
+  hideHeader,
+  hideSettings,
+  onCollapse,
 }: {
   snapshot: WorkspaceSnapshot;
   focusId: string | null;
@@ -55,6 +58,12 @@ export function Sidebar({
   onResume: () => void;
   onSettings: () => void;
   settingsOpen?: boolean;
+  /** Omits the brand header row when an outer top bar (`tabs`) owns the window titlebar. */
+  hideHeader?: boolean;
+  /** Omits the bottom Settings button when another chrome bar (`tabs`) owns `open-settings`. */
+  hideSettings?: boolean;
+  /** Renders a crisp collapse toggle inside `.sidebar-top` (Codex / Claude desktop behavior). */
+  onCollapse?: () => void;
   /** Opens a sub-agent's read-only view. */
   onOpenSubtask: (taskId: string, subtaskId: string) => void;
   /** Project teams, in order (App computes them so ⌘1–9 match). */
@@ -171,7 +180,7 @@ export function Sidebar({
     return (
       <div key={`research-${r.id}`} className={`agent-item${on ? ' active' : ''}`}>
         <button className={`agent-row research-row${on ? ' active' : ''}${waiting ? ' needs' : ''}`} onClick={() => onOpenResearch(r.id)} onContextMenu={(e) => menu.open(menuAt(e, researchMenuItems(r)))} data-testid="research-row" title={tr('Team: {title}', { title: r.title })}>
-          <span className="alias alias-sm research-mark" style={{ background: researchColor(r) }} aria-hidden>
+          <span className="alias alias-sm research-mark" style={{ background: researchColor(r) }} aria-hidden data-skin-slot="sidebar-avatar">
             <Icon name="team" size={12} />
           </span>
           <span className="agent-row-text">
@@ -179,7 +188,7 @@ export function Sidebar({
               <span className="truncate">{r.title}</span>
               {waiting ? <span className="team-count needs">⚑ {waiting}</span> : null}
             </span>
-            <span className="agent-row-sub">
+            <span className="agent-row-sub" data-skin-slot="sidebar-subtitle">
               {tr('Team')}
               {r.dir ? ` · ${r.dir}` : ''}
               {r.taskIds.length ? ` · ${r.taskIds.length === 1 ? tr('1 agent') : tr('{n} agents', { n: r.taskIds.length })}` : ''}
@@ -286,16 +295,16 @@ export function Sidebar({
     const cls = `agent-row status-${t.status}${t.taskId === focusId ? ' active' : ''}${pending.length ? ' needs' : ''}${opts.needs ? ' compact' : ''}${picked.has(t.taskId) ? ' picked' : ''}`;
     const inner = (
       <>
-        <Alias alias={t.alias} size="sm" />
+        <Alias alias={t.alias} size="sm" slot="sidebar-avatar" />
         <span className="agent-row-text">
           <span className="agent-row-name">
             <EditableAgentName task={t} tasks={snapshot.tasks} editing={field} onDone={() => setEditing(null)} />
-            {n && !field ? <span className="kbd-hint">⌘{n}</span> : null}
+            {n && !field ? <span className="kbd-hint" data-skin-slot="kbd-hints">⌘{n}</span> : null}
             <span className={`status status-${dotStatus(t)}`} data-testid="row-dot" data-dot={dotStatus(t)}>
               <span className="dot" aria-label={tr(STATUS_LABEL[t.status])} />
             </span>
           </span>
-          <span className="agent-row-sub">
+          <span className="agent-row-sub" data-skin-slot="sidebar-subtitle">
             <SubtaskDots subtasks={subs} open={unfolded} onToggle={() => toggleSub(t.taskId)} />
             {opts.project ? <span className="row-project">{opts.project} · </span> : null}
             {/* What it is on: the last task of its session map, never its latest message (which reads as noise
@@ -365,13 +374,27 @@ export function Sidebar({
     );
   };
   return (
-    <aside className="sidebar">
-      <div className="sidebar-top drag">
-        <span className="brand">
-          Agent Workspace
-          {snapshot.demo ? <span className="demo-badge" title={tr('Demo entry: mock agents, separate data (npm run demo)')}>{tr('Demo')}</span> : null}
-        </span>
-      </div>
+    <aside className="sidebar" data-skin="sidebar">
+      {!hideHeader ? (
+        <div className="sidebar-top drag">
+          <span className="brand" data-skin-slot="sidebar-brand">
+            Agent Workspace
+            {snapshot.demo ? <span className="demo-badge" title={tr('Demo entry: mock agents, separate data (npm run demo)')}>{tr('Demo')}</span> : null}
+          </span>
+          {onCollapse ? (
+            <button
+              type="button"
+              className="btn btn-icon sidebar-top-toggle"
+              onClick={onCollapse}
+              title={tr('Toggle sidebar')}
+              aria-label={tr('Toggle sidebar')}
+              data-testid="toggle-sidebar"
+            >
+              <Icon name="sidebar" size={14} />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       <button className={`nav-item${focusId || settingsOpen || researchOpen ? '' : ' active'}`} onClick={onOverview} title={tr('Overview (⌘0 / Esc)')}>
         <Icon name="grid" />
@@ -386,7 +409,7 @@ export function Sidebar({
           data-testid="main-agent-row"
           title={`${tr('Main agent')} · ${PROVIDER_LABEL[snapshot.main.provider]}`}
         >
-          <span className="alias alias-sm main-mark" aria-hidden>
+          <span className="alias alias-sm main-mark" aria-hidden data-skin-slot="sidebar-avatar">
             <Icon name="spark" size={12} />
           </span>
           <span className="agent-row-text">
@@ -396,7 +419,7 @@ export function Sidebar({
                 <span className="dot" aria-label={tr(STATUS_LABEL[snapshot.main.status])} />
               </span>
             </span>
-            {snapshot.workTitles?.[snapshot.main.taskId] ? <span className="agent-row-sub">{snapshot.workTitles[snapshot.main.taskId]}</span> : null}
+            {snapshot.workTitles?.[snapshot.main.taskId] ? <span className="agent-row-sub" data-skin-slot="sidebar-subtitle">{snapshot.workTitles[snapshot.main.taskId]}</span> : null}
           </span>
         </button>
       ) : null}
@@ -479,10 +502,12 @@ export function Sidebar({
           </button>
         ) : null}
         <UpdateNotice snapshot={snapshot} />
-        <button className={`sidebar-settings${settingsOpen ? ' active' : ''}`} onClick={onSettings} title={tr('Settings')} data-testid="open-settings">
-          <Icon name="gear" /> {tr('Settings')}
-        </button>
-        <div className="tips">
+        {hideSettings ? null : (
+          <button className={`sidebar-settings${settingsOpen ? ' active' : ''}`} onClick={onSettings} title={tr('Settings (⌘,)')} data-testid="open-settings" data-amw-protected="">
+            <Icon name="gear" /> {tr('Settings')}
+          </button>
+        )}
+        <div className="tips" data-skin-slot="sidebar-tips">
           <div>
             <Kbd>{shortcutLabel(snapshot.settings.micShortcut ?? defaultShortcut())}</Kbd>{' '}
             {tr(micMode === 'open' ? 'mute / unmute' : micMode === 'hold' ? 'hold to talk' : 'talk')}

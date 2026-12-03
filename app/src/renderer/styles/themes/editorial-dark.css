@@ -1,0 +1,88 @@
+/*
+ * Editorial Dark: warm-charcoal editorial dark mode (#1F1E1B) with terracotta accent (#D97757).
+ */
+:root[data-theme="editorial-dark"] {
+  color-scheme: dark;
+  --bg: #1f1e1b;
+  --sidebar: #181714;
+  --panel: #282622;
+  --panel-2: #24221e;
+  --hover: #302d28;
+  --selected: #38352f;
+  --border: #34312b;
+  --border-strong: #49453d;
+  --text: #eceae4;
+  --text-2: #b4afa4;
+  --text-3: #837e73;
+  --accent: #d97757;
+  --accent-soft: rgba(217, 119, 87, 0.2);
+  --ink: #c96442;
+  --ink-fg: #ffffff;
+  --code-bg: #161512;
+  --needs: #f5b942;
+  --needs-bg: #2e2414;
+  --needs-border: #695020;
+  --risk: #f87171;
+  --risk-bg: #301919;
+  --risk-border: #6b2b2b;
+  --ok: #65c47a;
+  --live: #65c47a;
+
+  --sidebar-px: 12px;
+  --sidebar-font-size: 13.5px;
+  --sidebar-nav-h: 34px;
+  --sidebar-active-bg: var(--selected);
+  --sidebar-active-shadow: none;
+  --sidebar-section-size: 11.5px;
+  --sidebar-section-tracking: normal;
+  --sidebar-section-transform: none;
+  --sidebar-row-padding: 7px 10px;
+  --sidebar-row-name-weight: 450;
+
+  --header-h: 48px;
+  --header-bg: #1f1e1b;
+  --header-border: transparent;
+  --header-title-size: 16px;
+  --header-title-weight: 500;
+
+  --chat-w: min(800px, 94cqw);
+  --chat-padding: 28px 28px 44px;
+  --msg-gap: 24px;
+  --msg-font-size: 15px;
+  --msg-line-height: 1.78;
+  --msg-user-bg: #2c2a25;
+  --msg-user-border: 1px solid rgba(255, 255, 255, 0.06);
+  --msg-user-radius: 14px;
+  --msg-user-padding: 10px 15px;
+  --msg-user-align: flex-end;
+  --msg-user-max-w: 80%;
+  --msg-assistant-indent: 0px;
+  --msg-assistant-dot: none;
+  --msg-tool-bg: #262420;
+  --msg-tool-radius: 10px;
+  --msg-tool-padding: 7px 11px;
+
+  --composer-bg: #282622;
+  --composer-border: #3d3932;
+  --composer-focus-border: #d97757;
+  --composer-focus-ring: 0 0 0 3px rgba(217, 119, 87, 0.16);
+  --composer-radius: 20px;
+  --composer-shadow: 0 2px 16px rgba(0, 0, 0, 0.28);
+  --composer-padding: 12px 12px 10px 16px;
+
+  --settings-bg: #1f1e1b;
+  --settings-nav-bg: #181714;
+  --settings-card-bg: #282622;
+  --settings-card-border: #34312b;
+  --settings-card-radius: 12px;
+  --modal-bg: #282622;
+  --modal-backdrop: rgba(0, 0, 0, 0.62);
+  --modal-radius: 16px;
+
+  --slot-sidebar-avatar: none;
+  --slot-kbd-hints: none;
+  --slot-sidebar-tips: none;
+  --slot-header-avatar: none;
+  --slot-composer-target: none;
+  --slot-composer-hints: none;
+}

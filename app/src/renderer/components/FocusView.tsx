@@ -12,6 +12,8 @@ import { ErrorBoundary } from './ErrorBoundary';
 import { AgentName, Alias, attentionHeadline, displayName, Icon, isMainAgent, Kbd, PROVIDER_LABEL, ProviderTag, StatusDot, systemText, warningText } from './bits';
 import { Markdown } from './Markdown';
 import { ModelPicker } from './ModelPicker';
+import { useStatusBarSlot } from '../theme-host';
+import { useActiveSkin, type SkinFocusSlotProps } from '../skins';
 import { AgentMemoryPanel, MemoryChip, RememberButton, RememberDialog } from './SessionMemory';
 import { menuAt, useContextMenu } from './ContextMenu';
 import { agentMenuItems, canFork, EditableAgentName, RemoveAgentDialog, type AgentField } from './AgentMenu';
@@ -480,22 +482,58 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
       {sidePanelContent}
     </ErrorBoundary>
   ) : null;
+  const { module: activeSkin, sidebarCollapsed, toggleSidebar, showHeaderExpandBtn } = useActiveSkin();
+  const statusBar = useStatusBarSlot();
+  const canToggleSidebar = showHeaderExpandBtn;
+  const hideHeaderControls = !!activeSkin.options?.hideHeaderControls;
+  const controlsInBar = !!activeSkin.options?.bottomStatusBar;
+  const ComposerControlsSlot = activeSkin.slots?.ComposerControls;
+  const ComposerFooterSlot = activeSkin.slots?.ComposerFooter;
+  const EmptyStageSlot = activeSkin.slots?.EmptyStage;
+  const centeredEmpty = !!activeSkin.options?.centeredEmpty && transcript.length === 0 && items.length === 0 && !task.retry;
+  const modelControl = <ModelPicker task={task} placement={ComposerControlsSlot || controlsInBar ? 'up' : 'down'} />;
+  const permControl = isMainAgent(task) ? null : (
+    <span className="perm" data-tip={t('Permissions')}>
+      <span className="perm-icon btn btn-icon" aria-hidden>
+        <Icon name="shield" />
+      </span>
+      <select
+        className="input select perm-select"
+        value={task.permissionMode ?? snapshot.settings.permissionMode ?? 'auto'}
+        aria-label={t('Permissions')}
+        data-testid="task-permission"
+        onChange={(e) => run(() => call('task:setPermissionMode', { taskId: task.taskId, mode: e.target.value as PermissionMode }))}
+      >
+        {PERMISSION_MODES.map((m) => (
+          <option key={m.id} value={m.id} title={t(m.detail)}>
+            {t(m.label)}
+          </option>
+        ))}
+      </select>
+    </span>
+  );
+
   return (
     <div className="focus">
       <section className="focus-main">
-        <header className="focus-head drag">
+        <header className="focus-head drag" data-skin="header">
+          {canToggleSidebar ? (
+            <button type="button" className="btn btn-icon sidebar-toggle" onClick={toggleSidebar} title={t('Toggle sidebar')} aria-label={t('Toggle sidebar')} data-testid="toggle-sidebar">
+              <Icon name="sidebar" size={14} />
+            </button>
+          ) : null}
           {isMainAgent(task) ? (
-            <span className="alias alias-lg main-mark" aria-hidden>
+            <span className="alias alias-lg main-mark" aria-hidden data-skin-slot="header-avatar">
               <Icon name="spark" size={18} />
             </span>
           ) : (
-            <Alias alias={task.alias} size="lg" />
+            <Alias alias={task.alias} size="lg" slot="header-avatar" />
           )}
           <div className="focus-ident">
             <div className="focus-name">
-              <TaskName task={task} tasks={snapshot.tasks} snapshot={snapshot} /> <SessionTag provider={task.provider} id={session?.nativeSessionId} mode={session?.integrationMode} /> <ModelPicker task={task} /> <StatusDot status={task.status} connected={connected} />
+              <TaskName task={task} tasks={snapshot.tasks} snapshot={snapshot} /> <SessionTag provider={task.provider} id={session?.nativeSessionId} mode={session?.integrationMode} /> {!hideHeaderControls ? modelControl : null} <StatusDot status={task.status} connected={connected} />
             </div>
-            <div className="focus-meta mono">
+            <div className="focus-meta mono" data-skin-slot="header-meta">
               <MemoryChip
                 snapshot={snapshot}
                 task={task}
@@ -534,26 +572,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
           <div className="focus-actions">
             {/* In order of use: running it, opening its folder, its session, putting it away (remove last). */}
             {/* Permissions: a menu with its mode's name; in a narrow agent column the same menu behind a shield icon. */}
-            {isMainAgent(task) ? null : (
-              <span className="perm" data-tip={t('Permissions')}>
-                <span className="perm-icon btn btn-icon" aria-hidden>
-                  <Icon name="shield" />
-                </span>
-                <select
-                  className="input select perm-select"
-                  value={task.permissionMode ?? snapshot.settings.permissionMode ?? 'auto'}
-                  aria-label={t('Permissions')}
-                  data-testid="task-permission"
-                  onChange={(e) => run(() => call('task:setPermissionMode', { taskId: task.taskId, mode: e.target.value as PermissionMode }))}
-                >
-                  {PERMISSION_MODES.map((m) => (
-                    <option key={m.id} value={m.id} title={t(m.detail)}>
-                      {t(m.label)}
-                    </option>
-                  ))}
-                </select>
-              </span>
-            )}
+            {!hideHeaderControls ? permControl : null}
             {task.status === 'running' && connected ? (
               <button className="btn btn-icon" data-tip={t('Interrupt')} aria-label={t('Interrupt')} onClick={() => run(() => call('task:interrupt', { taskId: task.taskId }))}>
                 <Icon name="pause" />
@@ -633,12 +652,12 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
         ) : null}
         {forking ? <ForkDialog snapshot={snapshot} task={task} fromPrompt={forking.fromPrompt} onClose={() => setForking(false)} onForked={(id) => onOpen?.(id)} /> : null}
 
-        <div className="focus-body" ref={bodyRef}>
+        <div className={`focus-body${centeredEmpty ? ' centered-empty' : ''}`} ref={bodyRef}>
           {/* Kept mounted while the preview is maximized, so the conversation keeps its place. */}
-          <div className={`focus-thread${mapRoom ? ' with-map' : ''}`} hidden={covering} ref={threadRef} style={mapRoom ? { ['--map-room' as string]: `${mapRoom}px` } : undefined}>
+          <div className={`focus-thread${mapRoom ? ' with-map' : ''}${centeredEmpty ? ' centered-empty' : ''}`} hidden={covering} ref={threadRef} style={mapRoom ? { ['--map-room' as string]: `${mapRoom}px` } : undefined}>
             {/* The session map in the room right of the conversation; with no room, its outline, opening the side column. */}
             {mapBeside ? (
-              <div className="session-map-beside" style={{ width: MAP_ROOM - 44 }} data-testid="session-map-beside">
+              <div className="session-map-beside" style={{ width: MAP_ROOM - 44 }} data-testid="session-map-beside" data-skin="workmap" data-skin-slot="workmap">
                 {lanes ? (
                   <MainLanes earlier={earlier} tasks={snapshot.tasks} projects={snapshot.projects} lanes={lanesBeside!.lanes} rows={lanesBeside!.rows} outcomes={outcomes} compact onJump={jumpTo} onOpenAgent={(id) => onOpen?.(id)} />
                 ) : (
@@ -646,11 +665,13 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 )}
               </div>
             ) : mapRoom ? (
-              lanes ? (
-                <MainLanesMini lanes={lanes.lanes} rows={lanes.rows} onOpen={() => setSideTab('map')} />
-              ) : (
-                <SessionMiniMap tasks={mapTasks} current={currentTask} onOpen={() => setSideTab('map')} />
-              )
+              <div data-skin="workmap" data-skin-slot="workmap">
+                {lanes ? (
+                  <MainLanesMini lanes={lanes.lanes} rows={lanes.rows} onOpen={() => setSideTab('map')} />
+                ) : (
+                  <SessionMiniMap tasks={mapTasks} current={currentTask} onOpen={() => setSideTab('map')} />
+                )}
+              </div>
             ) : null}
             <PreviewContext.Provider value={previewCtx}>
               <ErrorBoundary compact resetKey={task.taskId}>
@@ -673,25 +694,84 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
             ) : null}
             {/* What the agents wait on: one line right above the reply box, unfolding to answer them here. */}
             {isMainAgent(task) ? <WaitingOnYou snapshot={snapshot} now={now} onOpen={onOpen} bar onPick={setAboutId} /> : null}
-            <Composer
-              key={task.taskId}
-              task={task}
-              isAgent={isAgentRef}
-              onBtw={isMainAgent(task) || snapshot.capabilities.find((c) => c.provider === task.provider)?.sideQuestions === false ? undefined : askBtw}
-              btwCount={btw.length}
-              inject={inject}
-              about={about}
-              onClearAbout={() => setAboutId(null)}
-              // The context is this agent's (beside the box); its account's limits only when they are close
-              // (they are the account's: in the sidebar).
-              side={<UsageChips task={task} limits={snapshot.limits?.[accountKey(task)]} now={now} only={['context']} />}
-              under={<UsageChips task={task} limits={snapshot.limits?.[accountKey(task)]} now={now} only={['limits-if-hot']} />}
-            />
+            {(() => {
+              const contextUsage = <UsageChips task={task} limits={snapshot.limits?.[accountKey(task)]} now={now} only={['context']} />;
+              const limitsUsage = <UsageChips task={task} limits={snapshot.limits?.[accountKey(task)]} now={now} only={['limits-if-hot']} />;
+              const slotProps: SkinFocusSlotProps = {
+                snapshot,
+                task,
+                project,
+                transcript,
+                now,
+                connected,
+                isMain: isMainAgent(task),
+                sidebarCollapsed,
+                toggleSidebar,
+                modelControl,
+                permControl,
+                contextUsage,
+                limitsUsage,
+              };
+              return (
+                <>
+                  {centeredEmpty && EmptyStageSlot ? <EmptyStageSlot {...slotProps} /> : null}
+                  <Composer
+                    key={task.taskId}
+                    task={task}
+                    isAgent={isAgentRef}
+                    onBtw={isMainAgent(task) || snapshot.capabilities.find((c) => c.provider === task.provider)?.sideQuestions === false ? undefined : askBtw}
+                    btwCount={btw.length}
+                    inject={inject}
+                    about={about}
+                    onClearAbout={() => setAboutId(null)}
+                    footerControls={ComposerControlsSlot ? <ComposerControlsSlot {...slotProps} /> : undefined}
+                    side={controlsInBar ? undefined : contextUsage}
+                    under={ComposerFooterSlot ? <ComposerFooterSlot {...slotProps} /> : limitsUsage}
+                  />
+                </>
+              );
+            })()}
           </div>
           {/* Maximized or too narrow, the preview takes the conversation's place under the header;
               beside it, it is a full-height column on the right (the side slot). */}
           {covering ? sidePanel : null}
         </div>
+        {(() => {
+          if (!controlsInBar) return null;
+          const leftContent = (
+            <>
+              <span className="workbench-loc mono truncate" title={task.host ? `${task.host}:${task.cwd}` : task.cwd}>
+                <Icon name="folder" size={11} /> {task.host ? `${task.host}:` : ''}{project?.name ?? task.cwd}
+              </span>
+              {task.worktree ? (
+                <span className="workbench-branch mono truncate" title={task.worktree.path}>
+                  <Icon name="branch" size={11} /> {task.worktree.branch}
+                </span>
+              ) : null}
+            </>
+          );
+          const rightContent = (
+            <>
+              {modelControl}
+              {permControl}
+              <UsageChips task={task} limits={snapshot.limits?.[accountKey(task)]} now={now} only={['context', 'tokens']} />
+            </>
+          );
+          if (statusBar.left && statusBar.right) {
+            return (
+              <>
+                {createPortal(leftContent, statusBar.left)}
+                {createPortal(rightContent, statusBar.right)}
+              </>
+            );
+          }
+          return (
+            <footer className="workbench-bar" data-testid="workbench-bar">
+              <span className="workbench-bar-group">{leftContent}</span>
+              <span className="workbench-bar-group workbench-bar-right">{rightContent}</span>
+            </footer>
+          );
+        })()}
       </section>
       {(() => {
         if (!sidePanel || covering) return null;
@@ -1181,6 +1261,7 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
       className="transcript"
       ref={ref}
       data-testid="transcript"
+      data-skin="chat"
       onWheel={byUser}
       onTouchMove={byUser}
       onPointerDown={byUser}
@@ -1297,6 +1378,7 @@ export function Composer({
   onClearAbout,
   side,
   under,
+  footerControls,
   isAgent,
   voiceKey,
 }: {
@@ -1309,6 +1391,8 @@ export function Composer({
   side?: ReactNode;
   /** Shown under the box, on the right (the account's limits, when close). */
   under?: ReactNode;
+  /** Optional model/permission controls docked inside the composer toolbar (Codex / Claude layouts). */
+  footerControls?: ReactNode;
   onBtw?: (question: string) => void;
   btwCount?: number;
   inject?: { text: string; n: number };
@@ -1456,7 +1540,7 @@ export function Composer({
     }
   };
   return (
-    <div className="composer">
+    <div className="composer" data-skin="composer">
       {target?.about ? (
         <div className="composer-about" data-testid="composer-about">
           <span className="composer-about-label">{target.about.label}</span>
@@ -1541,7 +1625,8 @@ export function Composer({
           {/* The mic, on an agent's page: here, like the buttons on the right (VoiceDock renders into it). */}
           <span id="composer-voice" className="composer-voice" />
           {!shell ? <AttachButton onFiles={(files) => void attach.add(files)} /> : null}
-          <span className="to-label" data-testid="composer-target">
+          {footerControls ? <span className="composer-controls" data-testid="composer-controls">{footerControls}</span> : null}
+          <span className="to-label" data-testid="composer-target" data-skin-slot="composer-target">
             {shell ? (
               <>
                 {t('Command')} · {task.host ?? t('Local')}
@@ -1556,7 +1641,7 @@ export function Composer({
               </>
             )}
           </span>
-          <span className="hint" data-testid="composer-hint">
+          <span className="hint" data-testid="composer-hint" data-skin-slot="composer-hints">
             {suggestion ? (
               <>
                 <Kbd>→</Kbd> {t('use suggestion')}{shell || working ? ' · ' : ''}
@@ -1597,11 +1682,12 @@ export function Composer({
 /** The provider's tag; it carries the native session id (in its tooltip; a click copies it). */
 function SessionTag({ provider, id, mode }: { provider: Task['provider']; id?: string; mode?: string }) {
   const [copied, setCopied] = useState(false);
-  if (!id) return <ProviderTag provider={provider} />;
+  if (!id) return <ProviderTag provider={provider} slot="session-tag" />;
   return (
     <button
       className="session-tag"
       data-testid="session-tag"
+      data-skin-slot="session-tag"
       title={`${copied ? t('Copied') : t('Session {id} · click to copy', { id })}${mode === 'resumed' ? ` · ${t('resumed')}` : ''}`}
       onClick={() => {
         void navigator.clipboard.writeText(id).then(() => {

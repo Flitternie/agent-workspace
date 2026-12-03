@@ -1,0 +1,146 @@
+/*
+ * Studio (Light): native macOS inset shell framing — soft neutral outer sidebar cradling
+ * a floating rounded pure-white canvas, distraction-free thread rows, slim single-row
+ * header, pill user bubbles, and a floating white pill composer with a circular dark send button.
+ */
+:root[data-theme="studio"] {
+  --shell-bg: rgba(243, 243, 244, 0.78);
+  --stage-bg: #ffffff;
+  --stage-inset: 8px 8px 8px 0;
+  --stage-radius: 12px;
+  --stage-border: 1px solid rgba(0, 0, 0, 0.08);
+  --stage-shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 4px 16px rgba(0, 0, 0, 0.02);
+  --stage-overflow: hidden;
+
+  --bg: #ffffff;
+  --sidebar: transparent;
+  --panel: #ffffff;
+  --panel-2: #f7f7f8;
+  --hover: rgba(0, 0, 0, 0.045);
+  --selected: rgba(0, 0, 0, 0.075);
+  --border: rgba(0, 0, 0, 0.08);
+  --border-strong: rgba(0, 0, 0, 0.14);
+  --text: #18181b;
+  --text-2: #52525b;
+  --text-3: #8a8a93;
+  --accent: #18181b;
+  --accent-soft: rgba(24, 24, 27, 0.08);
+  --ink: #171717;
+  --ink-fg: #ffffff;
+  --code-bg: #f7f7f8;
+  --font: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+
+  --chart-1: #52525b;
+  --chart-2: #4d6e95;
+  --chart-3: #775b8e;
+  --chart-4: #8b622c;
+  --usage-track: var(--border-strong);
+  --usage-fill: var(--chart-1);
+  --usage-bar-bg: var(--hover);
+  --usage-bar-fill: var(--chart-1);
+  --limit-bar-bg: var(--border-strong);
+  --limit-bar-fill: var(--chart-1);
+  --map-diamond-bg: var(--chart-4);
+  --map-diamond-soft-bg: var(--chart-4);
+
+  --sidebar-px: 10px;
+  --sidebar-font-size: 13.5px;
+  --sidebar-border: transparent;
+  --sidebar-nav-h: 32px;
+  --sidebar-nav-px: 10px;
+  --sidebar-active-bg: var(--selected);
+  --sidebar-active-shadow: none;
+  --sidebar-section-size: 11.5px;
+  --sidebar-section-tracking: normal;
+  --sidebar-section-transform: none;
+  --sidebar-list-gap: 2px;
+  --sidebar-row-padding: 7px 10px;
+  --sidebar-row-name-size: 13.5px;
+  --sidebar-row-name-weight: 450;
+  --sidebar-team-size: 13px;
+  --sidebar-team-weight: 500;
+  --sidebar-team-color: var(--text-2);
+  --sidebar-team-indent: 18px;
+
+  --header-h: 48px;
+  --header-bg: #ffffff;
+  --header-border: rgba(0, 0, 0, 0.06);
+  --header-title-size: 14.5px;
+  --header-title-weight: 550;
+
+  --chat-w: min(860px, 100cqw);
+  --chat-padding: 24px 28px 44px;
+  --msg-gap: 22px;
+  --msg-font-size: 14px;
+  --msg-line-height: 1.7;
+  --msg-user-bg: #f4f4f5;
+  --msg-user-border: 0;
+  --msg-user-radius: 18px;
+  --msg-user-padding: 10px 16px;
+  --msg-user-align: flex-end;
+  --msg-user-max-w: 78%;
+  --msg-assistant-indent: 0px;
+  --msg-assistant-dot: none;
+  --msg-tool-bg: var(--panel-2);
+  --msg-tool-radius: 10px;
+  --msg-tool-padding: 7px 11px;
+  --turn-fold-bg: transparent;
+  --turn-fold-border: var(--border);
+  --turn-fold-radius: 999px;
+  --turn-fold-padding: 4px 10px;
+
+  --composer-bg: #ffffff;
+  --composer-border: rgba(0, 0, 0, 0.12);
+  --composer-focus-border: rgba(0, 0, 0, 0.26);
+  --composer-focus-ring: none;
+  --composer-radius: 20px;
+  --composer-shadow: 0 2px 12px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.03);
+  --composer-padding: 12px 12px 10px 16px;
+
+  --settings-bg: #ffffff;
+  --settings-nav-bg: #fafafa;
+  --settings-card-bg: #fafafa;
+  --settings-card-border: rgba(0, 0, 0, 0.08);
+  --settings-card-radius: 12px;
+  --modal-radius: 16px;
+
+  --slot-sidebar-avatar: none;
+  --slot-kbd-hints: none;
+  --slot-sidebar-tips: none;
+  --slot-header-avatar: none;
+  --slot-composer-target: none;
+  --slot-composer-hints: none;
+}
+
+:root[data-theme="studio"] .focus-ident,
+:root[data-theme="studio-dark"] .focus-ident {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+:root[data-theme="studio"] .focus-meta,
+:root[data-theme="studio-dark"] .focus-meta {
+  flex: 0 1 auto;
+  max-width: 34%;
+  margin-top: 0;
+}
+:root[data-theme="studio"] .msg.user,
+:root[data-theme="studio-dark"] .msg.user {
+  width: fit-content;
+}
+:root[data-theme="studio"] .msg.user.from-main,
+:root[data-theme="studio-dark"] .msg.user.from-main {
+  align-self: flex-start;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px 16px 16px 16px;
+}
+:root[data-theme="studio"] .tool-group-items > .msg.tool,
+:root[data-theme="studio-dark"] .tool-group-items > .msg.tool {
+  padding: 4px 0;
+  background: transparent;
+}
+:root[data-theme="studio"] .composer-foot .btn-primary,
+:root[data-theme="studio-dark"] .composer-foot .btn-primary {
+  border-radius: 999px;
+}

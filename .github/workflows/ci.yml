@@ -47,7 +47,7 @@ jobs:
 
       - name: Unit tests (Windows)
         if: runner.os == 'Windows'
-        run: npx vitest run tests/unit/security-fixes.test.ts
+        run: npx vitest run tests/unit/security-fixes.test.ts tests/unit/themes.test.ts
 
       - name: Build
         run: npm run build

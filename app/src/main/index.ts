@@ -2,8 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, writeFileSync, statSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, powerSaveBlocker, protocol, session, shell, systemPreferences } from 'electron';
-import { EVENT_TRANSCRIPT, EVENT_WORKSPACE, ipcSchemas, type IpcChannel } from '../shared/ipc';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, powerMonitor, powerSaveBlocker, protocol, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
+import { EVENT_APP_ACTION, EVENT_THEME, EVENT_TRANSCRIPT, EVENT_WORKSPACE, ipcSchemas, type AppActionEvent, type IpcChannel } from '../shared/ipc';
+import { parseThemeSwatch, type BuiltinThemeId, type ThemePayload, type ThemeShellId } from '../shared/themes';
 import { openableKind } from '../shared/preview';
 import type { AgentProvider, CodingProvider, ImageRef, PermissionMode, Settings, TranscriptItem } from '../shared/types';
 import { KeyStore } from './keystore';
@@ -16,6 +17,7 @@ import { ACP_AGENTS } from '../shared/acp-agents';
 import { MockAdapter } from './providers/mock';
 import { LocalStt } from './stt/local';
 import { Workspace } from './workspace';
+import { ThemeService } from './themes';
 import { Updater } from './updater';
 import type { ResearchDoc } from '../shared/research';
 import { documentToHtml } from './documents';
@@ -138,6 +140,48 @@ async function useBestKey(): Promise<void> {
 }
 
 let win: BrowserWindow | null = null;
+const sendToWin = (channel: string, payload: unknown) => {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+};
+const sendAppAction = (action: AppActionEvent) => sendToWin(EVENT_APP_ACTION, action);
+
+const BUILTIN_WINDOW_BG: Record<BuiltinThemeId, string> = {
+  standard: '#f4f5f7',
+  'standard-dark': '#111317',
+  studio: '#f3f3f4',
+  'studio-dark': '#111113',
+  editorial: '#f3f1ea',
+  'editorial-dark': '#181714',
+};
+
+/** Syncs native BrowserWindow background color & macOS vibrancy from the active skin's declarative config. */
+function syncWindowTheme(payload: ThemePayload): void {
+  if (!win || win.isDestroyed()) return;
+  const activeCustom = !!payload.customCss?.enabled && !!payload.css;
+  const swatch = activeCustom ? parseThemeSwatch(payload.css) : undefined;
+  const fallback = payload.skin?.scheme === 'dark' ? '#111317' : '#f4f5f7';
+  const bg = swatch?.sidebar?.startsWith('#') ? swatch.sidebar : (BUILTIN_WINDOW_BG[payload.theme] ?? fallback);
+  const vibrant = process.platform === 'darwin' && payload.skin?.vibrancy === 'sidebar';
+  try {
+    if (process.platform === 'darwin') {
+      win.setVibrancy(vibrant ? 'sidebar' : null);
+    }
+    win.setBackgroundColor(vibrant ? '#00000000' : bg);
+  } catch {
+    /* ignore on unsupported window states */
+  }
+}
+
+// Lightweight single-file themes + live hot-reload (custom skins live on disk, never in workspace.json).
+const themeService = new ThemeService(
+  dataDir,
+  () => workspace.snapshot().settings.appearance,
+  (appearance) => workspace.updateSettings({ appearance }),
+  (payload) => {
+    syncWindowTheme(payload);
+    sendToWin(EVENT_THEME, payload);
+  },
+);
 
 // Updating from inside the app: packaged builds (and tests, against a local release feed and a stated version).
 const updateApi = allowTestEnv ? process.env.AMW_UPDATE_API : undefined;
@@ -191,9 +235,12 @@ const DOCUMENT_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src dat
 const previewDocs = new Map<string, { body: string | Uint8Array; type: string; csp?: string }>();
 // Images in messages load from amw-image://img/<id>: only stored images, by their content name.
 const IMAGE_SCHEME = 'amw-image';
+// Trusted programmable Skin Packs load their compiled JS via amw-skin://pack/<id>/<rev>.js (zero unsafe-eval).
+const SKIN_SCHEME = 'amw-skin';
 protocol.registerSchemesAsPrivileged([
   { scheme: PREVIEW_SCHEME, privileges: { standard: true, secure: true } },
   { scheme: IMAGE_SCHEME, privileges: { standard: true, secure: true } },
+  { scheme: SKIN_SCHEME, privileges: { standard: true, secure: true } },
 ]);
 
 function servePreviews(): void {
@@ -201,6 +248,23 @@ function servePreviews(): void {
     const doc = previewDocs.get(new URL(req.url).pathname.slice(1));
     if (doc === undefined) return new Response('Preview expired. Refresh it.', { status: 404 });
     return new Response(doc.body as BodyInit, { headers: { 'content-type': doc.type, ...(doc.csp ? { 'content-security-policy': doc.csp } : {}) } });
+  });
+  protocol.handle(SKIN_SCHEME, (req) => {
+    const url = new URL(req.url);
+    const match = url.pathname.match(/^\/([^/]+)\/(\d+)\.js$/);
+    const active = themeService.current();
+    if (!match || !active.customCss?.enabled || !active.packId || !active.script) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    const requestedPack = decodeURIComponent(match[1]);
+    if (requestedPack !== active.packId) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    const rev = Number(match[2]);
+    const body = `window.__amwRegisterSkin && window.__amwRegisterSkin(${JSON.stringify(active.packId)}, ${rev}, function(React, require, exports, module) {\n'use strict';\n${active.script}\n});\n`;
+    return new Response(body, {
+      headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' },
+    });
   });
   protocol.handle(IMAGE_SCHEME, (req) => {
     const id = new URL(req.url).pathname.slice(1);
@@ -411,6 +475,28 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'memory:import': (i: { items: Parameters<Workspace['importMemory']>[0] }) => workspace.importMemory(i.items),
   'memory:syncNow': () => workspace.syncMemory(true),
   'settings:update': (i: Partial<Settings>) => workspace.updateSettings(i),
+  'theme:get': () => themeService.current(),
+  'theme:set': (i: { theme: BuiltinThemeId }) => themeService.setTheme(i.theme),
+  'theme:setShell': (i: { shell: ThemeShellId }) => themeService.setShell(i.shell),
+  'theme:import': (i: { name: string; css: string }) => themeService.importCustom(i.name, i.css),
+  'theme:selectCustom': (i: { file: string }) => themeService.selectCustom(i.file),
+  'theme:trustPack': (i: { packId: string; trusted: boolean; activate?: boolean }) => themeService.trustPack(i.packId, i.trusted, i.activate),
+  'theme:createStarter': () => themeService.createStarter(),
+  'theme:createStarterPack': (i: { packId?: string }) => themeService.createStarterPack(i?.packId),
+  'theme:setCustomEnabled': (i: { enabled: boolean }) => themeService.setCustomEnabled(i.enabled),
+  'theme:removeCustom': (i: { file?: string }) => themeService.removeCustom(i?.file),
+  'theme:openFile': async (i: { file?: string; target?: 'auto' | 'css' | 'script' }) => {
+    const file = themeService.customFilePath(i?.file, i?.target ?? 'auto');
+    if (!existsSync(file)) throw new Error('No custom CSS file yet.');
+    const problem = await shell.openPath(file);
+    if (problem) throw new Error(problem);
+  },
+  'theme:openDir': async () => {
+    const dir = themeService.ensureThemesDir();
+    const problem = await shell.openPath(dir);
+    if (problem) throw new Error(problem);
+  },
+  'theme:reset': () => themeService.reset(),
   'capabilities:refresh': (i: { localOnly?: boolean }) => workspace.refreshCapabilities({ localOnly: i?.localOnly }),
   // Sign-in runs the CLI's own login (it opens the browser); the capability check notices success.
   'provider:login': (i: { provider: 'claude' | 'codex'; method?: LoginMethod }) => startLogin(i.provider, i.method, () => void workspace.refreshCapabilities()),
@@ -482,9 +568,6 @@ function wireEvents(): void {
   // Awake again: agents whose host connection went try again now rather than at their next wait.
   powerMonitor.on('resume', () => workspace.reconnectNow());
   powerMonitor.on('unlock-screen', () => workspace.reconnectNow());
-  const sendToWin = (channel: string, payload: unknown) => {
-    if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
-  };
   let snapshotTimer: NodeJS.Timeout | undefined;
   workspace.onChange(() => {
     if (snapshotTimer) return;
@@ -557,6 +640,7 @@ function createWindow(): void {
       ...(background ? { backgroundThrottling: false } : {}),
     },
   });
+  syncWindowTheme(themeService.current());
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) void shell.openExternal(url);
     return { action: 'deny' };
@@ -574,6 +658,69 @@ app.on('second-instance', () => {
   if (win.isMinimized()) win.restore();
   win.focus();
 });
+
+function installMenu(): void {
+  const isMac = process.platform === 'darwin';
+  const openSettingsItem: MenuItemConstructorOptions = {
+    label: 'Settings…',
+    accelerator: 'CmdOrCtrl+,',
+    click: () => sendAppAction({ action: 'open-settings' }),
+  };
+  const resetAppearanceItem: MenuItemConstructorOptions = {
+    label: 'Reset Appearance',
+    click: () => {
+      themeService.reset();
+      sendAppAction({ action: 'reset-theme' });
+    },
+  };
+  const template: MenuItemConstructorOptions[] = [
+    ...(isMac
+      ? [
+          {
+            label: app.name,
+            submenu: [
+              { role: 'about' as const },
+              { type: 'separator' as const },
+              openSettingsItem,
+              resetAppearanceItem,
+              { type: 'separator' as const },
+              { role: 'services' as const },
+              { type: 'separator' as const },
+              { role: 'hide' as const },
+              { role: 'hideOthers' as const },
+              { role: 'unhide' as const },
+              { type: 'separator' as const },
+              { role: 'quit' as const },
+            ],
+          },
+        ]
+      : [
+          {
+            label: 'File',
+            submenu: [openSettingsItem, resetAppearanceItem, { type: 'separator' as const }, { role: 'quit' as const }],
+          },
+        ]),
+    { role: 'editMenu' },
+    {
+      label: 'View',
+      submenu: [
+        { role: 'reload' },
+        { role: 'forceReload' },
+        { role: 'toggleDevTools' },
+        { type: 'separator' },
+        resetAppearanceItem,
+        { type: 'separator' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
+    { role: 'windowMenu' },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
 
 app.whenReady().then(() => {
   // From source the Dock would show Electron's icon; packaged builds carry their own.
@@ -596,6 +743,7 @@ app.whenReady().then(() => {
     return permission === 'media' && (!media?.mediaType || media.mediaType === 'audio');
   });
   if (!workspace.snapshot().settings.language) workspace.updateSettings({ language: app.getLocale().startsWith('zh') ? 'zh' : 'en' });
+  installMenu();
   registerIpc();
   servePreviews();
   wireEvents();
@@ -613,6 +761,7 @@ app.on('before-quit', (e) => {
   e.preventDefault();
   quitting = true;
   stopEvents();
+  themeService.close();
   void Promise.race([workspace.shutdown(), new Promise<void>((r) => setTimeout(r, 5000))]).finally(() => app.quit());
 });
 app.on('window-all-closed', () => app.quit());
