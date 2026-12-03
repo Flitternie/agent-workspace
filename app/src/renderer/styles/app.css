@@ -9036,92 +9036,86 @@ button.subtask-row:hover {
   font-size: 12px;
   color: var(--text-3);
 }
+/* Unified token-driven toggle switch: skins customize colors/radius via --switch-*,
+   while callers pick size tiers (.switch default 34x20, .switch-sm 28x16, .switch-xs 24x14). */
 .switch {
   appearance: none;
   flex: none;
   position: relative;
-  width: 34px;
-  height: 20px;
+  width: var(--switch-w, 34px);
+  height: var(--switch-h, 20px);
   margin: 0;
-  border-radius: 10px;
-  background: var(--border-strong);
+  border-radius: var(--switch-radius, 999px);
+  background: var(--switch-track, var(--border-strong));
   cursor: pointer;
-  transition: background-color 0.15s ease;
+  transition: background-color 0.15s var(--ease);
 }
 .switch::after {
   content: '';
   position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: #fff;
+  top: var(--switch-pad, 2px);
+  left: var(--switch-pad, 2px);
+  width: calc(var(--switch-h, 20px) - var(--switch-pad, 2px) * 2);
+  height: calc(var(--switch-h, 20px) - var(--switch-pad, 2px) * 2);
+  border-radius: var(--switch-radius, 999px);
+  background: var(--switch-thumb, #fff);
   box-shadow: 0 1px 2px rgba(16, 24, 40, 0.25);
-  transition: transform 0.15s ease;
+  transition: transform 0.15s var(--ease), background-color 0.15s var(--ease);
 }
 .switch:checked {
-  background: var(--accent);
+  background: var(--switch-track-on, var(--accent));
 }
 .switch:checked::after {
-  transform: translateX(14px);
+  transform: translateX(calc(var(--switch-w, 34px) - var(--switch-h, 20px)));
   background: var(--switch-thumb-on, #fff);
 }
-.switch-danger:checked {
-  background: var(--risk);
-}
-.switch-danger:checked::after {
-  background: #fff;
+.switch-danger {
+  --switch-track-on: var(--risk);
+  --switch-thumb-on: #ffffff;
 }
 .switch:disabled {
   opacity: 0.5;
   cursor: default;
 }
 .switch-sm {
-  width: 24px;
-  height: 14px;
-  border-radius: 7px;
+  --switch-w: 28px;
+  --switch-h: 16px;
 }
-.switch-sm::after {
-  top: 2px;
-  left: 2px;
-  width: 10px;
-  height: 10px;
+.switch-xs {
+  --switch-w: 24px;
+  --switch-h: 14px;
 }
-.switch-sm:checked::after {
-  transform: translateX(10px);
-}
-/* Modern rounded checkbox for multi-select lists and Markdown task lists (replaces raw OS squares). */
+/* Modern token-driven rounded checkbox for multi-select lists and Markdown task lists. */
 input[type="checkbox"]:not(.switch) {
   appearance: none;
   flex: none;
   position: relative;
   display: inline-grid;
   place-items: center;
-  width: 15px;
-  height: 15px;
+  width: var(--checkbox-size, 15px);
+  height: var(--checkbox-size, 15px);
   margin: 0;
-  border: 1.5px solid var(--border-strong);
-  border-radius: 4px;
-  background: var(--panel);
+  border: 1.5px solid var(--checkbox-border, var(--border-strong));
+  border-radius: var(--checkbox-radius, 4px);
+  background: var(--checkbox-bg, var(--panel));
   cursor: pointer;
   vertical-align: middle;
   transition: background-color 120ms var(--ease), border-color 120ms var(--ease);
 }
 input[type="checkbox"]:not(.switch):hover:not(:disabled) {
-  border-color: var(--accent);
+  border-color: var(--checkbox-bg-on, var(--accent));
 }
 input[type="checkbox"]:not(.switch):checked {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--checkbox-bg-on, var(--accent));
+  border-color: var(--checkbox-bg-on, var(--accent));
 }
 input[type="checkbox"]:not(.switch):checked::after {
   content: '';
   width: 4px;
   height: 8px;
   margin-bottom: 1.5px;
-  border-right: 1.8px solid var(--switch-thumb-on, #fff);
-  border-bottom: 1.8px solid var(--switch-thumb-on, #fff);
+  border-right: 1.8px solid var(--checkbox-check, var(--switch-thumb-on, #fff));
+  border-bottom: 1.8px solid var(--checkbox-check, var(--switch-thumb-on, #fff));
   transform: rotate(45deg);
 }
 input[type="checkbox"]:not(.switch):disabled {

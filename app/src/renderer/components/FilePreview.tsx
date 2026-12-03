@@ -225,7 +225,7 @@ export function FilePreviewPanel({
       <input
         type="checkbox"
         role="switch"
-        className="switch switch-sm"
+        className="switch switch-xs"
         checked={scripts}
         onChange={(e) => setScripts(e.target.checked)}
         data-testid="preview-scripts"

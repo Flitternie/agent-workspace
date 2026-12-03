@@ -153,5 +153,21 @@
   --modal-bg: var(--panel);
   --modal-radius: 14px;
 
+  /* 8. Controls (switches & checkboxes — skins override once for every size) */
+  --switch-track: var(--border-strong);
+  --switch-track-on: var(--accent);
+  --switch-thumb: #ffffff;
+  --switch-thumb-on: #ffffff;
+  --switch-radius: 999px;
+  --switch-w: 34px;
+  --switch-h: 20px;
+  --switch-pad: 2px;
+  --checkbox-size: 15px;
+  --checkbox-radius: 4px;
+  --checkbox-bg: var(--panel);
+  --checkbox-border: var(--border-strong);
+  --checkbox-bg-on: var(--accent);
+  --checkbox-check: var(--switch-thumb-on);
+
   color-scheme: light;
 }
