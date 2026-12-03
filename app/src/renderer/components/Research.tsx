@@ -46,6 +46,11 @@ import { timeAgo } from '../state';
 import { Modal } from './Dialogs';
 import { Composer, PanelResizer, WaitingOnYou, type ComposerTarget } from './FocusView';
 import { SidePanel } from './SidePanel';
+import { SideTabs, type SideTabSpec } from './SideTabs';
+import { ChangesPanel, type FilesFilter } from './ChangesPanel';
+import { FilePreviewPanel } from './FilePreview';
+import { QuickOpen } from './QuickOpen';
+import { PreviewContext } from './filePaths';
 import { defaultProject, ProjectChooser } from './ProjectChooser';
 import { menuAt, useContextMenu } from './ContextMenu';
 import { ResearchFolderField } from './ResearchFolderField';
@@ -101,11 +106,76 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
   const [looked, setLooked] = useState<ReadonlySet<string>>(new Set());
   /** Nodes to bring into view (the graph pans to them): a click on a count at the top. */
   const [look, setLook] = useState<{ ids: string[]; n: number }>({ ids: [], n: 0 });
-  // The side column's tab: the node's view, or the conversation with its agent (kept from last time).
-  const [tab, setTabState] = useState<'view' | 'chat'>(() => (localStorage.getItem('amw.research.tab') === 'chat' ? 'chat' : 'view'));
-  const setTab = (v: 'view' | 'chat') => {
-    localStorage.setItem('amw.research.tab', v);
-    setTabState(v);
+  // The side column, by the agent column's rules: the tabs the user opened (View, Chat, Files, files), in the
+  // order opened, each closable; one shown. Kept per research. Selecting a node brings up View; sending, Chat.
+  const { dir: researchDir } = parseResearchId(researchId);
+  const researchRoot = project ? (researchDir ? `${project.rootPath.replace(/\/+$/, '')}/${researchDir}` : project.rootPath) : '';
+  const scope = useMemo(() => ({ taskId: `research:${researchId}`, projectId: project?.projectId ?? '', cwd: researchRoot, ...(project?.host ? { host: project.host } : {}) }) as unknown as Task, [researchId, project?.projectId, project?.host, researchRoot]);
+  const tabsKey = `amw.research.tabs.${researchId}`;
+  const readRtabs = (): string[] => {
+    try {
+      const v = JSON.parse(localStorage.getItem(tabsKey) ?? 'null') as unknown;
+      if (Array.isArray(v)) return v.filter((x): x is string => typeof x === 'string' && (['view', 'chat', 'files'].includes(x) || x.startsWith('file:')));
+    } catch {
+      /* below */
+    }
+    return ['view'];
+  };
+  const [rtabKeys, setRtabKeysState] = useState<string[]>(readRtabs);
+  const setRtabKeys = (v: string[]) => {
+    localStorage.setItem(tabsKey, JSON.stringify(v));
+    setRtabKeysState(v);
+  };
+  const [rActive, setRActive] = useState<string | null>(() => readRtabs()[0] ?? null);
+  useEffect(() => {
+    const keys = readRtabs();
+    setRtabKeysState(keys);
+    setRActive(keys[0] ?? null);
+    setRpreview(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [researchId]);
+  const tab: 'view' | 'chat' = rActive === 'chat' ? 'chat' : 'view';
+  const rside: 'tab' | 'files' | 'file' = rActive === 'files' ? 'files' : rActive?.startsWith('file:') ? 'file' : 'tab';
+  const [rpreview, setRpreview] = useState<{ path: string; line?: number; diff?: boolean; git?: boolean; nonce: number } | null>(null);
+  const [rfilter, setRfilter] = useState<FilesFilter>('all');
+  const [quick, setQuick] = useState(false);
+  /** A tab opened (at the end, if it is not open) and shown, the column with it. Past 8 files the oldest goes. */
+  const openRtab = (k: string) => {
+    const cur = readRtabs();
+    if (!cur.includes(k)) {
+      const next = [...cur, k];
+      const files = next.filter((x) => x.startsWith('file:'));
+      setRtabKeys(files.length > 8 ? next.filter((x) => x !== files[0]) : next);
+    }
+    setRActive(k);
+    setPanel(true);
+  };
+  const setTab = (v: 'view' | 'chat') => openRtab(v);
+  const openFile = (path: string, opts: { line?: number; diff?: boolean } = {}) => {
+    setRpreview((p) => ({ path, line: opts.line, diff: opts.diff, git: opts.diff, nonce: (p?.nonce ?? 0) + 1 }));
+    openRtab(`file:${path}`);
+  };
+  const openTree = () => openRtab('files');
+  // A node picked in the graph is shown: its View comes up unless its Chat is showing.
+  const picked = sel.join(',');
+  useEffect(() => {
+    if (!picked || rActive === 'view' || rActive === 'chat') return;
+    openRtab('view');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [picked]);
+  /** Closing a tab: the one to its left is shown (else the next); the last one hides the column. */
+  const closeRtab = (k: string) => {
+    const cur = readRtabs();
+    const at = cur.indexOf(k);
+    const rest = cur.filter((x) => x !== k);
+    setRtabKeys(rest);
+    if (rActive !== k) return;
+    const next = rest[Math.max(0, at - 1)] ?? null;
+    if (!next) {
+      setRActive(null);
+      setPanel(false);
+    } else if (next.startsWith('file:')) openFile(next.slice(5));
+    else setRActive(next);
   };
   const menu = useContextMenu();
   useEffect(() => {
@@ -289,18 +359,66 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
   const chatRoute = routeFor(doc, selected);
   const chatTask = chatRoute.kind === 'experiment' ? taskOf(chatRoute.node.taskId) : chatRoute.kind === 'aspect' ? taskOf(chatRoute.aspect.taskId) : taskOf(doc.leadTaskId);
   const chatUnread = !!chatTask?.unread;
+  const RTOOLS: Record<string, { label: string; icon: 'grid' | 'chat' | 'folder'; testId?: string }> = {
+    view: { label: t('Node view'), icon: 'grid', testId: 'research-tab-view' },
+    chat: { label: chatTask ? t('Chat · {alias}', { alias: chatTask.alias }) : t('Chat'), icon: 'chat', testId: 'research-tab-chat' },
+    files: { label: t('Files'), icon: 'folder' },
+  };
+  const rtabs: SideTabSpec[] = rtabKeys.map((k) => {
+    if (k.startsWith('file:')) return { key: k, label: k.slice(5).split('/').pop() ?? k, icon: 'file' as const, title: k.slice(5) };
+    const tool = RTOOLS[k];
+    return {
+      key: k,
+      label: tool.label,
+      icon: tool.icon,
+      ...(tool.testId ? { testId: tool.testId } : {}),
+      ...(k === 'chat' && chatTask && ['running', 'starting'].includes(chatTask.status) ? { mark: 'running' as const } : k === 'chat' && chatUnread && rActive !== 'chat' ? { mark: 'fresh' as const } : {}),
+    };
+  });
   const tabs = (
-    <div className="research-tabs" role="tablist" data-testid="research-tabs">
-      <button role="tab" aria-selected={tab === 'view'} className={tab === 'view' ? 'on' : ''} onClick={() => setTab('view')} data-testid="research-tab-view">
-        {t('Node view')}
-      </button>
-      <button role="tab" aria-selected={tab === 'chat'} className={tab === 'chat' ? 'on' : ''} onClick={() => setTab('chat')} data-testid="research-tab-chat">
-        {chatTask ? t('Chat · {alias}', { alias: chatTask.alias }) : t('Chat')}
-        {chatTask && ['running', 'starting'].includes(chatTask.status) ? <i className="rg-dot st-running" aria-label={t('running')} /> : chatUnread && tab !== 'chat' ? <i className="rg-fresh-dot" aria-label={t('New reply')} /> : null}
-      </button>
-    </div>
+    <SideTabs
+      tabs={rtabs}
+      active={rActive}
+      onSelect={(k) => (k.startsWith('file:') ? openFile(k.slice(5)) : openRtab(k))}
+      onClose={closeRtab}
+      choices={(['view', 'chat', 'files'] as const).filter((k) => !rtabKeys.includes(k)).map((k) => ({ id: k, label: RTOOLS[k].label, icon: RTOOLS[k].icon }))}
+      onAdd={(id) => openRtab(id)}
+      onQuickOpen={() => setQuick(true)}
+    />
   );
-  const sidePanel = panel ? (
+  const rframe = { width: shownW, maximized: panelMax, onToggleMax: () => setPanelMax(!panelMax), onClose: () => (setPanel(false), setPanelMax(false)) };
+  const sidePanel = !panel ? null : rside === 'files' ? (
+    <ChangesPanel
+      task={scope}
+      turn={{ which: 'current', files: [] }}
+      session={[]}
+      filter={rfilter}
+      onFilter={setRfilter}
+      filters={['all', 'git']}
+      onOpen={(p, line) => openFile(p, { line, diff: true })}
+      onOpenFile={(p) => openFile(p)}
+      current={rpreview?.path}
+      frame={{ ...rframe, tabs }}
+    />
+  ) : rside === 'file' && rpreview ? (
+    <FilePreviewPanel
+      key={rpreview.path}
+      task={scope}
+      path={rpreview.path}
+      line={rpreview.line}
+      nonce={rpreview.nonce}
+      transcript={[]}
+      width={shownW}
+      maximized={panelMax}
+      onToggleMax={rframe.onToggleMax}
+      onClose={rframe.onClose}
+      gitDiff={!!rpreview.git}
+      showDiff={!!rpreview.diff}
+      onToggleDiff={(on) => setRpreview((p) => (p ? { ...p, diff: on } : p))}
+      onPick={(p) => openFile(p)}
+      strip={tabs}
+    />
+  ) : (
     <SidePanel
       tabs={tabs}
       title={selected.length > 1 ? t('{n} selected', { n: selected.length }) : selected[0] ? selected[0].title : doc.title}
@@ -321,9 +439,13 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
         </ErrorBoundary>
       </div>
     </SidePanel>
-  ) : null;
+  );
 
+  // A file named in a node's view or a conversation opens in the side column, beside View and Chat.
+  const previewCtx = { preview: (p: string, opts?: { line?: number }) => openFile(p, opts) };
   return (
+    <PreviewContext.Provider value={previewCtx}>
+    {quick ? <QuickOpen task={scope} onClose={() => setQuick(false)} onPick={(p) => openFile(p)} /> : null}
     <div className="research" ref={rootRef} data-testid="research" style={{ ['--research-color' as string]: researchColor(summary ?? { id: researchId }) }}>
       <header className="stage-head drag research-head">
         <div className="research-title">
@@ -368,7 +490,7 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
         ) : null}
         <div className="stage-actions">
           {panel ? null : (
-            <button className="btn" onClick={() => setPanel(true)} data-testid="research-panel-open">
+            <button className="btn" onClick={() => openRtab(rActive ?? 'view')} data-testid="research-panel-open">
               {t('Details')}
             </button>
           )}
@@ -394,6 +516,7 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
           : sidePanel
         : null}
     </div>
+    </PreviewContext.Provider>
   );
 }
 

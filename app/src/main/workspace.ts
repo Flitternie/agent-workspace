@@ -2858,7 +2858,7 @@ export class Workspace {
    * skips dependency and build folders; at most 50,000.
    */
   async searchFiles(taskId: string, query: string): Promise<FileMatch[]> {
-    const task = this.task(taskId);
+    const task = this.previewTarget(taskId);
     const browse = browsePath(query);
     // The main agent has no folder of its own to search; it can still be given a file by its full path (~/ or /) to pass on.
     if (task === this.store.data.mainAgent) return browse && !browse.parent.startsWith('..') ? this.browseFiles(homedir(), undefined, browse.parent, browse.prefix) : [];
@@ -5449,11 +5449,22 @@ export class Workspace {
     return { cwd: t.cwd, bases: workDirs(this.store.transcript(t.taskId), t.cwd, t.host ? posix : undefined), roots: this.previewRoots(t), allowOutside };
   }
 
+  /**
+   * Whose files a preview, tree or search is about: an agent, or a research (`research:<id>`), as an
+   * agent working in the research's folder of its project (on the project's machine).
+   */
+  private previewTarget(id: string): Task {
+    if (!id.startsWith('research:')) return this.task(id);
+    const researchId = id.slice('research:'.length);
+    const project = this.project(parseResearchId(researchId).projectId);
+    return { taskId: id, projectId: project.projectId, cwd: this.researchProject(researchId).rootPath, ...(project.host ? { host: project.host } : {}) } as unknown as Task;
+  }
+
   /** Files previewed from a host, per agent: the only ones its live refresh may look at again. */
   private previewedRemote = new Map<string, Set<string>>();
 
   async previewFile(taskId: string, path: string, opts: { allowOutside?: boolean; maxBytes?: number } = {}): Promise<FilePreview> {
-    const t = this.task(taskId);
+    const t = this.previewTarget(taskId);
     const where = this.previewWhere(t, opts.allowOutside);
     const host = t.host;
     if (!host) {
@@ -5477,7 +5488,7 @@ export class Workspace {
    * its entries with folders marked and git-ignored ones flagged; keys and credentials are left out.
    */
   async listDir(taskId: string, dir?: string): Promise<{ dir: string; entries: DirEntry[] }> {
-    const t = this.task(taskId);
+    const t = this.previewTarget(taskId);
     const target = dir ?? t.cwd;
     const p = t.host ? posix : (await import('node:path')).default;
     const home = t.host ? remoteHome(t.host) : homedir();
@@ -5495,7 +5506,7 @@ export class Workspace {
 
   /** Size and time of a previewed file, for its live refresh: on this computer, or a file already read from the agent's host. */
   async statPreview(taskId: string, path: string, allowOutside?: boolean): Promise<{ mtimeMs: number; size: number } | null> {
-    const t = this.task(taskId);
+    const t = this.previewTarget(taskId);
     try {
       if (!t.host) {
         const s = statSync(this.previewLocalPath(taskId, path, allowOutside));
@@ -5518,7 +5529,7 @@ export class Workspace {
 
   /** What the agent's repository has not committed (against HEAD), for the changes panel. */
   async gitChanges(taskId: string): Promise<{ top: string; files: GitChange[] } | { noRepo: true }> {
-    const t = this.task(taskId);
+    const t = this.previewTarget(taskId);
     const r = await this.runInAgentFolder(t, gitChangesScript());
     if (r.code !== 0 && !r.stdout.includes('__AMW_GIT__')) throw new Error(t.host ? sshError(t.host, r.stderr) : r.stderr.trim() || 'git did not answer.');
     const parsed = parseGitChanges(r.stdout);
@@ -5528,7 +5539,7 @@ export class Workspace {
 
   /** One uncommitted file's diff against HEAD, in the agent's repository. */
   async gitDiff(taskId: string, path: string): Promise<FileDiff | null> {
-    const t = this.task(taskId);
+    const t = this.previewTarget(taskId);
     let top = this.gitTops.get(taskId);
     if (!top) {
       const c = await this.gitChanges(taskId);
@@ -5551,7 +5562,7 @@ export class Workspace {
   }
 
   previewLocalPath(taskId: string, path: string, allowOutside?: boolean): string {
-    const t = this.task(taskId);
+    const t = this.previewTarget(taskId);
     if (t.host) throw new Error(`The file is on ${t.host}; it can only be previewed here.`);
     return localPath(path, this.previewWhere(t, allowOutside));
   }

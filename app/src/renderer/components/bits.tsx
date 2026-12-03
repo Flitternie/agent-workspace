@@ -215,6 +215,8 @@ const ICONS = {
   btw: 'M4 5h16v11H9l-5 4z M8 9h8 M8 12h5',
   agent: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z M4 20a8 8 0 0 1 16 0',
   image: 'M4 5h16v14H4z M4 16l5-5 4 4 3-3 4 4 M15 9h.01',
+  // A conversation: two speech bubbles, one answering the other.
+  chat: 'M3 4h12v8H8l-3 3v-3H3z M9 15v2h7l3 3v-3h2V9h-4',
 } as const;
 
 export type IconName = keyof typeof ICONS;

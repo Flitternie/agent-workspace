@@ -9396,8 +9396,23 @@ code.nowrap {
   background: color-mix(in srgb, var(--panel-2) 80%, var(--text) 7%);
   -webkit-app-region: drag;
 }
-.side-strip :is(button, .side-tab-menu) {
+.side-strip :is(button, .side-tab, .side-tab-menu) {
   -webkit-app-region: no-drag;
+}
+.side-tab {
+  cursor: pointer;
+}
+.side-strip-end {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 2px;
+  align-self: center;
+  margin-left: 4px;
+}
+.side-strip-end .icon-btn {
+  width: 26px;
+  height: 26px;
 }
 .side-toolbar {
   display: flex;
@@ -9487,8 +9502,20 @@ code.nowrap {
   display: none;
 }
 .side-tab:not(.on):hover {
-  background: color-mix(in srgb, var(--panel-2) 55%, transparent);
   color: var(--text);
+}
+/* Under the pointer, a flat tab shows a soft rounded patch inside it (not the shown tab's shape). */
+.side-tab:not(.on):hover::after {
+  content: '';
+  position: absolute;
+  inset: 3px 2px 4px;
+  z-index: -1;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--panel-2) 60%, transparent);
+  pointer-events: none;
+}
+.side-tab:not(.on) {
+  z-index: 0;
 }
 /* The shown tab is the toolbar's own colour and runs into it, with the curve browsers give it. */
 .side-tab.on {
