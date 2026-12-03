@@ -9402,6 +9402,18 @@ code.nowrap {
 .side-tab {
   cursor: pointer;
 }
+.side-strip-end {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 2px;
+  align-self: center;
+  margin-left: 4px;
+}
+.side-strip-end .icon-btn {
+  width: 26px;
+  height: 26px;
+}
 .side-toolbar {
   display: flex;
   align-items: center;

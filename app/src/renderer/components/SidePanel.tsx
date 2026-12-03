@@ -30,17 +30,22 @@ export interface SideFrame {
 export function SideTopRow({ tabs, toolbar, maximized, onToggleMax, onClose, testIds = {} }: { tabs: ReactNode; toolbar?: ReactNode; maximized?: boolean; onToggleMax?: () => void; onClose: () => void; testIds?: { max?: string; close?: string } }) {
   return (
     <div className="side-top side-top-tabs">
-      <div className="side-strip">{tabs}</div>
+      {/* The column's own controls (maximize, hide) at the top right, beside the tabs; the toolbar is the shown tab's. */}
+      <div className="side-strip">
+        {tabs}
+        <div className="side-strip-end">
+          {onToggleMax ? (
+            <button className="icon-btn" title={maximized ? t('Back to the side (Esc)') : t('Maximize')} aria-label={maximized ? t('Back to the side (Esc)') : t('Maximize')} data-testid={testIds.max ?? 'side-maximize'} onClick={onToggleMax}>
+              <Icon name={maximized ? 'collapse' : 'expand'} size={13} />
+            </button>
+          ) : null}
+          <button className="icon-btn" title={t('Hide the side column')} aria-label={t('Hide the side column')} data-testid={testIds.close ?? 'side-close'} onClick={onClose}>
+            <Icon name="x" size={13} />
+          </button>
+        </div>
+      </div>
       <div className="side-toolbar">
         <div className="side-toolbar-main">{toolbar}</div>
-        {onToggleMax ? (
-          <button className="icon-btn" title={maximized ? t('Back to the side (Esc)') : t('Maximize')} aria-label={maximized ? t('Back to the side (Esc)') : t('Maximize')} data-testid={testIds.max ?? 'side-maximize'} onClick={onToggleMax}>
-            <Icon name={maximized ? 'collapse' : 'expand'} size={13} />
-          </button>
-        ) : null}
-        <button className="icon-btn" title={t('Hide the side column')} aria-label={t('Hide the side column')} data-testid={testIds.close ?? 'side-close'} onClick={onClose}>
-          <Icon name="x" size={13} />
-        </button>
       </div>
     </div>
   );
