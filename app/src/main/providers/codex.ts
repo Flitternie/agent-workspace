@@ -5,14 +5,15 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { createInterface } from 'node:readline';
-import type { CodexRemoteControl, ForkPoint, ModelOption, AttentionQuestion, NativeSessionInfo, PermissionMode, ProviderCapabilities, TransientKind } from '../../shared/types';
+import type { CodexRemoteControl, ForkPoint, ModelOption, AttentionQuestion, NativeSessionInfo, PermissionMode, ProviderCapabilities, SlashCommand, TransientKind } from '../../shared/types';
+import { slashCommandName, slashCommands } from '../../shared/types';
 import { transientKind } from '../retry';
 import { childEnv, findExecutable, needsShell, run } from '../util/exec';
 import { sshError, sshRun, sshSpawn } from '../util/ssh';
 import { leaveRun, type RunHandle, runOf } from '../util/detached';
 import { z } from 'zod';
 import { privateFolders } from '../private-folders';
-import { codexFileDiffs, codexItem, codexPlan } from './codex-content';
+import { CODEX_BUILTIN_COMMANDS, codexFileDiffs, codexItem, codexPlan, parseCodexReviewTarget } from './codex-content';
 import { CodexSubtasks } from './subtasks';
 import { findSessionFile, removePaths } from './session-file';
 import { wsPipe } from '../util/ws-pipe';
@@ -210,7 +211,7 @@ class AppServer {
 function itemEvents(value: unknown, history: boolean, completed: boolean, cwd: string): ProviderEvent[] {
   const v = codexItem(value, { history, completed, cwd });
   if (!v) return [];
-  return [{ type: 'transcriptItem', itemId: v.id, role: v.role, text: v.text, toolStatus: v.status, tool: v.tool, history, ...(v.images ? { images: v.images } : {}) }];
+  return [{ type: 'transcriptItem', itemId: v.id, role: v.role, text: v.text, toolStatus: v.status, tool: v.tool, history, ...(v.images ? { images: v.images } : {}), ...(v.commandOutput ? { commandOutput: v.commandOutput } : {}) }];
 }
 
 /** Remote Control needs a ChatGPT login (Codex refuses API keys: "remote control requires ChatGPT authentication"). */
@@ -629,6 +630,8 @@ class CodexSession implements ProviderSession {
   private usage = new CodexUsage();
   /** A turn was started in this session (token updates before one, as on resume, are history). */
   private turned = false;
+  /** Available Codex skills discovered via `skills/list` (name → SKILL.md path). */
+  private skillPaths = new Map<string, string>();
 
   constructor(
     private args: StartArgs,
@@ -713,6 +716,8 @@ class CodexSession implements ProviderSession {
       .rpc('account/rateLimits/read', {})
       .then((r) => this.emitLimits(rec(r).rateLimits))
       .catch(() => undefined);
+    // Expose Codex's native RPC commands (/compact, /review) + skills discovered via skills/list.
+    if (!this.args.tools?.length) void this.refreshCommands();
   }
 
   private emitLimits(snapshot: unknown): void {
@@ -720,9 +725,63 @@ class CodexSession implements ProviderSession {
     if (limits) this.emit({ type: 'limits', ...limits });
   }
 
+  /** Publishes built-in RPC commands plus installed Codex & workspace skills via `skills/list`. */
+  private async refreshCommands(): Promise<void> {
+    const server = this.server;
+    if (!server || server.closed) return;
+    const discovered: SlashCommand[] = [];
+    const nextPaths = new Map<string, string>();
+    try {
+      const params: Rec = { cwds: [this.args.cwd] };
+      if (this.args.skills) params.perCwdExtraUserRoots = [{ cwd: this.args.cwd, extraUserRoots: [this.args.skills.root] }];
+      const res = rec(await server.rpc('skills/list', params, 10_000));
+      const groups = Array.isArray(res.data) ? res.data : Array.isArray(res.skills) ? [{ skills: res.skills }] : [];
+      for (const g of groups) {
+        const list = Array.isArray(rec(g).skills) ? (rec(g).skills as unknown[]) : [g];
+        for (const raw of list) {
+          const s = rec(raw);
+          if (s.enabled === false) continue;
+          const name = str(s.name).trim().replace(/^\//, '');
+          const path = str(s.path).trim();
+          if (!name || !path) continue;
+          nextPaths.set(name, path);
+          discovered.push({
+            name,
+            description: str(s.shortDescription).trim() || str(s.description).trim() || undefined,
+            kind: 'skill',
+          });
+        }
+      }
+    } catch {
+      // Older Codex CLIs without skills/list still support /compact and /review.
+    }
+    this.skillPaths = nextPaths;
+    const all = slashCommands([...CODEX_BUILTIN_COMMANDS, ...discovered]);
+    if (all.length) this.emit({ type: 'commands', commands: all });
+  }
+
   async send(text: string, opts?: { interrupt?: boolean; images?: ImageInput[] }): Promise<Delivery> {
     if (!this.server || this.server.closed || !this.threadId) throw new Error('Codex session is not connected.');
-    const input = await codexInput(text, opts?.images ?? [], !!this.args.host);
+    const cmd = !opts?.images?.length ? slashCommandName(text) : undefined;
+    if (cmd === 'compact') {
+      if (this.working) await this.waitForIdle(opts?.interrupt ? () => this.interrupt() : undefined);
+      await this.startCompact();
+      return 'turn';
+    }
+    if (cmd === 'review') {
+      if (this.working) await this.waitForIdle(opts?.interrupt ? () => this.interrupt() : undefined);
+      const args = text.trim().slice('/review'.length).trim();
+      await this.startReview(args);
+      return 'turn';
+    }
+    let input: unknown[];
+    if (cmd && this.skillPaths.has(cmd)) {
+      const rest = text.trim().slice(cmd.length + 1).trim();
+      const base = await codexInput(`$${cmd}${rest ? ` ${rest}` : ''}`, opts?.images ?? [], !!this.args.host);
+      input = [{ type: 'skill', name: cmd, path: this.skillPaths.get(cmd)! }, ...base];
+    } else {
+      input = await codexInput(text, opts?.images ?? [], !!this.args.host);
+    }
     if (this.working && this.turnId && !opts?.interrupt) {
       // turn/steer adds the message to the running turn; Codex reads it right away.
       try {
@@ -740,6 +799,47 @@ class CodexSession implements ProviderSession {
     }
     await this.startTurn(input);
     return 'turn';
+  }
+
+  private async startCompact(): Promise<void> {
+    if (!this.server || !this.threadId) throw new Error('Codex session is not connected.');
+    this.working = true;
+    this.turned = true;
+    this.turnId = undefined;
+    this.interruptRequested = false;
+    this.lastAgentText = '';
+    this.emit({ type: 'turnStarted' });
+    this.emit({ type: 'progress', text: 'Compacting context…' });
+    try {
+      await this.server.rpc('thread/compact/start', { threadId: this.threadId });
+    } catch (error) {
+      this.working = false;
+      throw error;
+    }
+  }
+
+  private async startReview(args: string): Promise<void> {
+    if (!this.server || !this.threadId) throw new Error('Codex session is not connected.');
+    this.working = true;
+    this.turned = true;
+    this.turnId = undefined;
+    this.interruptRequested = false;
+    this.lastAgentText = '';
+    this.emit({ type: 'turnStarted' });
+    this.emit({ type: 'progress', text: 'Starting code review…' });
+    try {
+      const result = rec(
+        await this.server.rpc('review/start', {
+          threadId: this.threadId,
+          delivery: 'inline',
+          target: parseCodexReviewTarget(args),
+        }),
+      );
+      this.turnId = str(rec(result.turn).id) || this.turnId;
+    } catch (error) {
+      this.working = false;
+      throw error;
+    }
   }
 
   /** Resolves once the current turn has completed (after `stop`, if given). */
@@ -825,6 +925,7 @@ class CodexSession implements ProviderSession {
   async reloadSkills(): Promise<void> {
     if (!this.server || !this.args.skills) return;
     await this.server.rpc('skills/extraRoots/set', { extraRoots: [this.args.skills.root] }).catch((e: Error) => console.warn('[codex] skills', e.message));
+    if (this.threadId && !this.args.tools?.length) void this.refreshCommands();
   }
 
   async shell(command: string, timeoutMs = SHELL_TIMEOUT_MS): Promise<void> {

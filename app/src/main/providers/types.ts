@@ -1,8 +1,10 @@
 import type { RunHandle } from '../util/detached';
 import type {
   CodexRemoteControl,
+  CommandOutput,
   ForkPoint,
   PlanEntry,
+  SlashCommand,
   ToolCallInfo,
   ToolContent,
   ToolStatus,
@@ -51,6 +53,8 @@ export type ProviderEvent =
       history?: boolean;
       /** Images in a user message read back from history: base64 bytes, or a file on the agent's machine. */
       images?: HistoryImage[];
+      /** Structured output or status from a slash command. */
+      commandOutput?: CommandOutput;
     }
   /** Streaming text. For tool items it extends the terminal output. */
   | { type: 'outputDelta'; itemId: string; role: 'assistant' | 'tool' | 'thought'; delta: string }
@@ -96,6 +100,8 @@ export type ProviderEvent =
   | { type: 'suggestion'; text: string }
   /** The model the session runs on (at start, and after a switch). */
   | { type: 'model'; model: string }
+  /** The slash commands the CLI accepts in this session (replaces any earlier list). */
+  | { type: 'commands'; commands: SlashCommand[] }
   /** Tokens used since the last usage event (to add), and/or the context now; history replay never sends it. */
   | { type: 'usage'; add?: Partial<UsageTokens> & { costUsd?: number }; context?: number; contextWindow?: number }
   /** The account's usage limits (rate-limit windows), as just reported. */

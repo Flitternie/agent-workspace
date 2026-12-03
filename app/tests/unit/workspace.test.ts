@@ -1090,6 +1090,68 @@ describe('scoped memory', () => {
     expect(injected(later.taskId)).toEqual([g.id]);
   });
 
+  it('a slash command is sent alone; a pending memory update waits for the next ordinary message', async () => {
+    const ws = open();
+    const p = await ws.addProject(repo(), 'shop');
+    const t = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'api', isolate: false, instruction: 'go' });
+    const replies = () => ws.transcript(t.taskId).filter((i) => i.role === 'assistant').map((i) => i.text);
+    const idle = () => ws.snapshot().tasks.find((x) => x.taskId === t.taskId)!.status !== 'running';
+    await until(() => replies().length === 1 && idle());
+    ws.addMemory({ scope: 'project', scopeId: p.projectId, body: 'Always run integration tests', approvedForReuse: true, source: 'test' });
+
+    expect((await ws.send(t.taskId, '/review focus on auth', 'text')).ok).toBe(true);
+    await until(() => replies().length === 2 && idle());
+    expect(replies()[1]).not.toMatch(/Memory update received/);
+    expect(ws.transcript(t.taskId).some((i) => i.role === 'system' && /Memory sent/.test(i.text))).toBe(false);
+
+    expect((await ws.send(t.taskId, 'now continue', 'text')).ok).toBe(true);
+    await until(() => replies().length === 3 && idle());
+    expect(replies()[2]).toMatch(/Memory update received: .*Always run integration tests/);
+  });
+
+  it('a message starting with "/" that names no command (e.g. a file path) is an ordinary message', async () => {
+    const ws = open();
+    const p = await ws.addProject(repo(), 'shop');
+    const t = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'api', isolate: false, instruction: 'go' });
+    const replies = () => ws.transcript(t.taskId).filter((i) => i.role === 'assistant').map((i) => i.text);
+    const idle = () => ws.snapshot().tasks.find((x) => x.taskId === t.taskId)!.status !== 'running';
+    await until(() => replies().length === 1 && idle());
+    // The commands the CLI reported are kept once for its project, not on each agent.
+    expect(ws.snapshot().commands?.[`mock#${p.projectId}`]?.map((c) => c.name)).toEqual(['compact', 'review', 'usage', 'deploy-check']);
+    expect('commands' in ws.snapshot().tasks.find((x) => x.taskId === t.taskId)!).toBe(false);
+    ws.addMemory({ scope: 'project', scopeId: p.projectId, body: 'Always run integration tests', approvedForReuse: true, source: 'test' });
+
+    expect((await ws.send(t.taskId, '/tmp/logs/app.log is full, clean it', 'text')).ok).toBe(true);
+    await until(() => replies().length === 2 && idle());
+    expect(replies()[1]).toMatch(/Memory update received: .*Always run integration tests/);
+  });
+
+  it('control commands (/compact, /usage) emit structured feedback quietly without overwriting title or creating noisy completions', async () => {
+    const ws = open();
+    const p = await ws.addProject(repo(), 'shop');
+    const t = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'api', isolate: false, instruction: 'go' });
+    const task = () => ws.snapshot().tasks.find((x) => x.taskId === t.taskId)!;
+    const replies = () => ws.transcript(t.taskId).filter((i) => i.role === 'assistant');
+    await until(() => replies().length === 1 && task().status !== 'running');
+    const completionsBefore = ws.snapshot().attention.filter((a) => a.taskId === t.taskId && a.kind === 'completion' && a.state === 'open').length;
+
+    expect((await ws.send(t.taskId, '/compact', 'text')).ok).toBe(true);
+    await until(() => ws.transcript(t.taskId).some((i) => i.commandOutput?.command === '/compact') && task().status !== 'running');
+    expect(task().status).toBe('idle');
+    expect(task().summary ?? '').not.toMatch(/compact/i);
+    expect(task().title).toBe('api');
+    const compactItem = ws.transcript(t.taskId).find((i) => i.commandOutput?.command === '/compact');
+    expect(compactItem?.commandOutput).toEqual({ command: '/compact', kind: 'status', preTokens: 48200, postTokens: 11400 });
+
+    expect((await ws.send(t.taskId, '/usage', 'text')).ok).toBe(true);
+    await until(() => ws.transcript(t.taskId).some((i) => i.commandOutput?.command === '/usage') && task().status !== 'running');
+    const usageItem = ws.transcript(t.taskId).find((i) => i.commandOutput?.command === '/usage');
+    expect(usageItem?.commandOutput).toEqual({ command: '/usage', kind: 'output' });
+    expect(usageItem?.text).toMatch(/Estimated cost/);
+    const completionsAfter = ws.snapshot().attention.filter((a) => a.taskId === t.taskId && a.kind === 'completion' && a.state === 'open').length;
+    expect(completionsAfter).toBe(0);
+  });
+
   it('voice "remember … for this project" saves to the focused project scope', async () => {
     const { ws, A, project } = await demo(open());
     const r = await ws.dispatch('记住：这个项目总是先跑集成测试', { kind: 'coordinator' }, A.taskId);
