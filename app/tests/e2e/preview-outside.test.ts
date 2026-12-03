@@ -43,9 +43,12 @@ describe('preview outside the agent folder', () => {
     await page.locator(`[data-testid="md-file"][data-path="${OUT}/n.md"]`).first().click({ timeout: 30_000 });
     await expect.poll(() => page.getByTestId('file-preview').innerText()).toContain('Notes from elsewhere');
     expect(await page.getByTestId('preview-show-anyway').count()).toBe(0);
-    // A credential file: refused, whatever the location.
+    // A credential config file: refused automatically (never dumped on accidental click),
+    // with an explicit one-click read-only preview confirmation.
     await page.locator(`[data-testid="md-file"][data-path="${OUT}/token.json"]`).first().click();
     await expect.poll(() => page.getByTestId('file-preview').innerText()).toContain('private location');
     expect(await page.getByTestId('file-preview').innerText()).not.toContain('do-not-show');
+    await page.getByTestId('preview-show-sensitive').click();
+    await expect.poll(() => page.getByTestId('file-preview').innerText()).toContain('do-not-show');
   }, 120_000);
 });

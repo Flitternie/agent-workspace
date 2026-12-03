@@ -108,7 +108,13 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
   const rows = (dir: string, depth: number): React.ReactNode => {
     const got = filtered ? { entries: filtered.get(dir) ?? [] } : dirs.get(dir);
     if (!got || got === 'loading') return <div className="tree-note muted small" style={{ paddingLeft: 8 + depth * 14 }}>{t('Loading…')}</div>;
-    if ('error' in got) return <div className="tree-note error-text small" style={{ paddingLeft: 8 + depth * 14 }}>{got.error}</div>;
+    if ('error' in got)
+      return (
+        <div className="tree-error" role="alert" style={{ marginLeft: 6 + depth * 14 }}>
+          <Icon name="alert" size={12} />
+          <span>{got.error}</span>
+        </div>
+      );
     const shown = got.entries.filter((e) => showIgnored || !e.ignored);
     if (!shown.length) return <div className="tree-note muted small" style={{ paddingLeft: 8 + depth * 14 }}>{t('Empty folder')}</div>;
     return shown.map((e) => {
@@ -153,17 +159,19 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
   return (
     <div className="file-tree" data-testid="file-tree">
       {only ? null : (
-      <label className="check small tree-ignored">
+      <label className="tree-ignored">
+        <span>{t('Show ignored files')}</span>
         <input
           type="checkbox"
+          role="switch"
+          className="switch switch-sm"
           checked={showIgnored}
           onChange={(e) => {
             setShowIgnored(e.target.checked);
             localStorage.setItem(IGNORED_KEY, e.target.checked ? '1' : '0');
           }}
           data-testid="tree-show-ignored"
-        />{' '}
-        {t('Show ignored files')}
+        />
       </label>
       )}
       {rows(root, 0)}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { highlightLines, shikiLang, type Token } from '../highlight';
-import { codeLanguage, openableKind, dirnamePosix, resolvePosix } from '../../shared/preview';
+import { PRIVATE_ERROR, SENSITIVE_ERROR, codeLanguage, openableKind, dirnamePosix, resolvePosix } from '../../shared/preview';
 import type { FilePreview, Task, TranscriptItem } from '../../shared/types';
 import { call, errorText } from '../api';
 import { t } from '../i18n';
@@ -10,6 +10,7 @@ import type { FileDiff } from '../../shared/content';
 import { Markdown } from './Markdown';
 import { OpenInApp } from './OpenInApp';
 import { SideTopRow } from './SidePanel';
+import { useActiveSkin } from '../skins';
 
 /**
  * A file the agent wrote, in the Focus view's side column. Reading goes through the
@@ -21,6 +22,25 @@ const MAX_TEXT = 16_000_000;
 
 function sizeText(n: number): string {
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} KB` : `${n} B`;
+}
+
+/** Shortens a disambiguation candidate path against the agent's worktree or main repository. */
+function formatCandidate(candidate: string, task: Task): { label: string; scope?: string } {
+  const norm = (s: string) => s.replace(/\/+$/, '');
+  const cwd = norm(task.cwd);
+  if (candidate.startsWith(`${cwd}/`)) {
+    return { label: candidate.slice(cwd.length + 1), scope: task.worktree ? t('Worktree') : undefined };
+  }
+  const repoRoot = task.worktree?.parentRepo ? norm(task.worktree.parentRepo) : '';
+  if (repoRoot && candidate.startsWith(`${repoRoot}/`)) {
+    return { label: candidate.slice(repoRoot.length + 1), scope: t('Main repo') };
+  }
+  // Handle macOS `/private/tmp` vs `/tmp` alias when matching against repoRoot.
+  if (repoRoot && candidate.startsWith(`/private${repoRoot}/`)) {
+    return { label: candidate.slice(repoRoot.length + 9), scope: t('Main repo') };
+  }
+  const parts = candidate.split('/').filter(Boolean);
+  return { label: parts.slice(-2).join('/') || candidate };
 }
 
 /** Where each preview was scrolled to when its panel unmounted (taskId + path). */
@@ -82,11 +102,16 @@ export function FilePreviewPanel({
   const [manual, setManual] = useState(0);
   // A long text file shows its start; "Load more" asks for more of it.
   const [maxBytes, setMaxBytes] = useState<number | undefined>(undefined);
-  useEffect(() => setMaxBytes(undefined), [path]);
+  // Explicit one-click confirmation for soft-sensitive config files (.env, auth.json…). Resets on every path change.
+  const [sensitiveOk, setSensitiveOk] = useState(false);
+  useEffect(() => {
+    setMaxBytes(undefined);
+    setSensitiveOk(false);
+  }, [path]);
   // Uncommitted changes, read from the repository when they are what this preview shows.
   const [repoDiff, setRepoDiff] = useState<FileDiff | null | undefined>(undefined);
   // A file outside the agent's folder and project is shown as well, without asking: it is shown only
-  // to the user, here. Keys and credentials stay refused in the main process whatever is passed.
+  // to the user, here. Hard-private keys/keystores stay refused in the main process whatever is passed.
   const outsideOk = true;
   // The file as found (an agent's relative path may resolve below a folder it cd-ed into).
   const target = file?.path ?? resolvePosix(task.cwd, path);
@@ -99,14 +124,14 @@ export function FilePreviewPanel({
   useEffect(() => {
     let live = true;
     setLoading(true);
-    call('file:preview', { taskId: task.taskId, path, allowOutside: outsideOk || undefined, ...(maxBytes ? { maxBytes } : {}) })
+    call('file:preview', { taskId: task.taskId, path, allowOutside: outsideOk || undefined, allowSensitive: sensitiveOk || undefined, ...(maxBytes ? { maxBytes } : {}) })
       .then((f) => live && (setFile(f), setLoadedFor(path), setError('')))
       .catch((e) => live && (setFile(null), setError(errorText(e))))
       .finally(() => live && setLoading(false));
     return () => {
       live = false;
     };
-  }, [task.taskId, path, stamp, manual, outsideOk, maxBytes]);
+  }, [task.taskId, path, stamp, manual, outsideOk, sensitiveOk, maxBytes]);
   useEffect(() => {
     if (!gitDiff) return setRepoDiff(undefined);
     let live = true;
@@ -128,7 +153,7 @@ export function FilePreviewPanel({
     let seen: string | null = null;
     let live = true;
     const look = () =>
-      call('file:stat', { taskId: task.taskId, path: statPath, allowOutside: outsideOk || undefined })
+      call('file:stat', { taskId: task.taskId, path: statPath, allowOutside: outsideOk || undefined, allowSensitive: sensitiveOk || undefined })
         .then((st) => {
           if (!live || !st) return;
           const sig = `${st.mtimeMs}:${st.size}`;
@@ -142,7 +167,7 @@ export function FilePreviewPanel({
       live = false;
       clearInterval(id);
     };
-  }, [task.host, task.taskId, statPath, outsideOk, !!file]);
+  }, [task.host, task.taskId, statPath, outsideOk, sensitiveOk, !!file]);
   // Asked for again while shown: the panel flashes, as DeepSeek Harness's does.
   const [pulse, setPulse] = useState(0);
   useEffect(() => {
@@ -192,6 +217,23 @@ export function FilePreviewPanel({
 
   const name = path.split('/').pop() ?? path;
   const shownDiffs = (gitDiff ? (repoDiff ? [repoDiff] : []) : diffs) ?? [];
+  const scriptsToggle = file?.kind === 'html' ? (
+    <label
+      className={`preview-scripts-pill${scripts ? ' on' : ''}`}
+      title={t('Runs the page’s own scripts, still isolated from the app and the network.')}
+    >
+      <input
+        type="checkbox"
+        role="switch"
+        className="switch switch-xs"
+        checked={scripts}
+        onChange={(e) => setScripts(e.target.checked)}
+        data-testid="preview-scripts"
+      />
+      <span>{t('Allow scripts')}</span>
+    </label>
+  ) : null;
+
   return (
     <aside
       ref={panel}
@@ -212,13 +254,16 @@ export function FilePreviewPanel({
           testIds={{ max: 'preview-maximize', close: 'preview-close' }}
           toolbar={
             <>
-              <span className="side-toolbar-title truncate" title={file?.path ?? path}>
-                <span className="panel-title">{name}</span>{' '}
-                <bdi className="side-sub mono">
-                  {task.host ? `${task.host}:` : ''}
-                  {file?.path ?? path}
-                </bdi>
+              <span className="side-toolbar-title" title={file?.path ?? path}>
+                <span className="panel-title">{name}</span>
+                <span className="side-sub mono">
+                  <bdi>
+                    {task.host ? `${task.host}:` : ''}
+                    {file?.path ?? path}
+                  </bdi>
+                </span>
               </span>
+              {scriptsToggle}
               <button className="icon-btn" title={t('Refresh')} aria-label={t('Refresh')} data-testid="preview-refresh" onClick={() => setManual((n) => n + 1)}>
                 <Icon name="refresh" size={13} />
               </button>
@@ -253,6 +298,7 @@ export function FilePreviewPanel({
             </bdi>
           </div>
         </div>
+        {scriptsToggle}
         <button className="icon-btn" title={t('Refresh')} aria-label={t('Refresh')} data-testid="preview-refresh" onClick={() => setManual((n) => n + 1)}>
           <Icon name="refresh" size={13} />
         </button>
@@ -281,23 +327,66 @@ export function FilePreviewPanel({
       </div>
       </div>
       )}
-      {file?.kind === 'html' ? (
-        <label className="small check preview-scripts" title={t('Runs the page’s own scripts, still isolated from the app and the network.')}>
-          <input type="checkbox" checked={scripts} onChange={(e) => setScripts(e.target.checked)} data-testid="preview-scripts" /> {t('Allow scripts')}
-        </label>
-      ) : null}
       {error ? (
-        <div className="error-text">{error}</div>
+        error.includes(SENSITIVE_ERROR) ? (
+          <div className="preview-notice preview-notice-warn" role="status" data-testid="preview-sensitive-notice">
+            <span className="preview-notice-icon" aria-hidden>
+              <Icon name="shield" size={16} />
+            </span>
+            <div className="preview-notice-body">
+              <div className="preview-notice-title">{t(SENSITIVE_ERROR)}</div>
+              <div className="preview-notice-sub">{t('Read-only preview stays local and is not sent to the agent.')}</div>
+              <div className="preview-notice-actions">
+                <button type="button" className="btn btn-sm" onClick={() => setSensitiveOk(true)} data-testid="preview-show-sensitive">
+                  {t('Preview read-only anyway')}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : error.includes(PRIVATE_ERROR) ? (
+          <div className="preview-notice preview-notice-blocked" role="alert">
+            <span className="preview-notice-icon" aria-hidden>
+              <Icon name="shield" size={16} />
+            </span>
+            <div className="preview-notice-body">
+              <div className="preview-notice-title">{t(PRIVATE_ERROR)}</div>
+            </div>
+          </div>
+        ) : (
+          <div className="preview-notice preview-notice-error" role="alert">
+            <span className="preview-notice-icon" aria-hidden>
+              <Icon name="alert" size={16} />
+            </span>
+            <div className="preview-notice-body">
+              <div className="preview-notice-title">{error}</div>
+            </div>
+          </div>
+        )
       ) : null}
       {!file && loading ? <div className="muted small">{t('Loading…')}</div> : null}
       {file?.candidates ? (
         <div className="preview-candidates" data-testid="preview-candidates">
-          <div className="muted small">{t('Several files are named {name}. Which one?', { name })}</div>
-          {file.candidates.map((c) => (
-            <button key={c} className="changes-row" onClick={() => onPick?.(c)} title={c} data-testid="preview-candidate">
-              <span className="changes-name truncate mono">{c}</span>
-            </button>
-          ))}
+          <div className="preview-candidates-head">
+            <Icon name="file" size={14} />
+            <span>{t('Several files are named {name}. Which one?', { name })}</span>
+          </div>
+          <div className="preview-candidates-list">
+            {file.candidates.map((c) => {
+              const info = formatCandidate(c, task);
+              return (
+                <button key={c} type="button" className="preview-candidate-btn" onClick={() => onPick?.(c)} title={c} data-testid="preview-candidate">
+                  <span className="preview-candidate-top">
+                    <Icon name="file" size={13} />
+                    <span className="preview-candidate-name truncate mono">{info.label}</span>
+                    {info.scope ? <span className="preview-candidate-tag">{info.scope}</span> : null}
+                  </span>
+                  <span className="preview-candidate-path mono">
+                    <bdi>{c}</bdi>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       ) : null}
       {(gitDiff ? repoDiff : diffs?.length) && onToggleDiff ? (
@@ -317,17 +406,22 @@ export function FilePreviewPanel({
           ))}
         </div>
       ) : file?.binary ? (
-        <div className="preview-binary muted small" data-testid="preview-binary">
-          {t('Binary file, {size}. It is not shown as text.', { size: sizeText(file.size) })}
+        <div className="preview-notice preview-binary" data-testid="preview-binary">
+          <span className="preview-notice-icon" aria-hidden>
+            <Icon name="file" size={15} />
+          </span>
+          <div className="preview-notice-body">
+            <div className="preview-notice-title">{t('Binary file, {size}. It is not shown as text.', { size: sizeText(file.size) })}</div>
+          </div>
         </div>
       ) : file && !file.candidates ? (
         <div className="preview-body" ref={bodyBox}>
           <PreviewBody task={task} file={file} scripts={scripts} version={stamp + manual} outsideOk={outsideOk} />
           {file.truncated ? (
             <div className="preview-more muted small" data-testid="preview-truncated">
-              {t('Showing the first {shown} of {total}.', { shown: sizeText(file.truncated.shown), total: sizeText(file.truncated.total) })}{' '}
+              <span>{t('Showing the first {shown} of {total}.', { shown: sizeText(file.truncated.shown), total: sizeText(file.truncated.total) })}</span>
               {file.truncated.shown < MAX_TEXT ? (
-                <button className="link" onClick={() => setMaxBytes(Math.min(file.truncated!.shown * 4, MAX_TEXT))} data-testid="preview-more">
+                <button type="button" className="btn btn-sm" onClick={() => setMaxBytes(Math.min(file.truncated!.shown * 4, MAX_TEXT))} data-testid="preview-more">
                   {t('Load more')}
                 </button>
               ) : null}
@@ -430,17 +524,19 @@ const HIGHLIGHT_MAX = 200_000;
 
 /** A source file as a highlighted code block (with its Copy button). */
 function CodeView({ text, lang }: { text: string; lang: string }) {
+  const { module: activeSkin } = useActiveSkin();
+  const scheme = activeSkin.scheme === 'dark' ? 'dark' : 'light';
   const lines = text.replace(/\n$/, '').split('\n');
   // Plain rows at once (the line jump can find them), coloured when the grammar has loaded.
   const [tokens, setTokens] = useState<Token[][] | null>(null);
   useEffect(() => {
     let live = true;
     setTokens(null);
-    void highlightLines(text.replace(/\n$/, ''), lang).then((t) => live && setTokens(t));
+    void highlightLines(text.replace(/\n$/, ''), lang, scheme).then((t) => live && setTokens(t));
     return () => {
       live = false;
     };
-  }, [text, lang]);
+  }, [text, lang, scheme]);
   const [copied, setCopied] = useState(false);
   return (
     <div className="preview-code" data-testid="preview-code" data-lang={lang} data-colored={tokens ? 'true' : undefined}>

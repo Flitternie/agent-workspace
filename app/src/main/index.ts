@@ -429,8 +429,8 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'route:decide': (i: { utterance: string; focusedTaskId: string | null; namedOnly?: boolean }) => workspace.decideRoute(i.utterance, i.focusedTaskId, i.namedOnly),
   'route:dispatch': (i: { utterance: string; focusedTaskId: string | null; target: Parameters<Workspace['dispatch']>[1]; interrupt?: boolean; typed?: boolean }) =>
     workspace.dispatch(i.utterance, i.target, i.focusedTaskId, { interrupt: i.interrupt, typed: i.typed }),
-  'file:preview': async (i: { taskId: string; path: string; allowOutside?: boolean; maxBytes?: number }) => {
-    const p = await workspace.previewFile(i.taskId, i.path, { allowOutside: i.allowOutside, maxBytes: i.maxBytes });
+  'file:preview': async (i: { taskId: string; path: string; allowOutside?: boolean; allowSensitive?: boolean; maxBytes?: number }) => {
+    const p = await workspace.previewFile(i.taskId, i.path, { allowOutside: i.allowOutside, allowSensitive: i.allowSensitive, maxBytes: i.maxBytes });
     if (p.kind === 'html') return { ...p, frameUrl: addPreviewDoc(p.text ?? '') };
     const { data, ...rest } = p;
     if (p.kind === 'pdf') return { ...rest, frameUrl: addPreviewDoc(data ?? new Uint8Array(), 'application/pdf', undefined) };
@@ -438,7 +438,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
     return rest;
   },
   // A cheap look for the preview's live refresh: changed since it was read? (A host's file: one already previewed.)
-  'file:stat': (i: { taskId: string; path: string; allowOutside?: boolean }) => workspace.statPreview(i.taskId, i.path, i.allowOutside),
+  'file:stat': (i: { taskId: string; path: string; allowOutside?: boolean; allowSensitive?: boolean }) => workspace.statPreview(i.taskId, i.path, i.allowOutside, i.allowSensitive),
   'git:changes': (i: { taskId: string }) => workspace.gitChanges(i.taskId),
   'files:list': (i: { taskId: string; dir?: string }) => workspace.listDir(i.taskId, i.dir),
   'git:diff': (i: { taskId: string; path: string }) => workspace.gitDiff(i.taskId, i.path),

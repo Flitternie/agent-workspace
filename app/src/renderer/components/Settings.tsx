@@ -685,12 +685,29 @@ function OpenAiKey({ snapshot }: { snapshot: WorkspaceSnapshot }) {
           <span className={`badge ${info.source ? 'badge-ready' : 'badge-missing'}`}>{info.source ? t('Ready') : t('Not configured')}</span>
         </div>
       </div>
-      {info.error ? <div className="error-text small" role="alert">
-        {t(info.error)}{' '}
-        <button className="btn" disabled={busy || info.loading} onClick={async () => {
-          setBusy(true); try { await call('openai:retryKey', {}); } finally { setBusy(false); }
-        }} data-testid="openai-key-retry">{t('Retry access')}</button>
-      </div> : null}
+      {info.error ? (
+        <div className="notice-banner notice-banner-error" role="alert">
+          <span className="notice-banner-text">
+            <Icon name="alert" size={14} />
+            <span>{t(info.error)}</span>
+          </span>
+          <button
+            className="btn btn-sm"
+            disabled={busy || info.loading}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await call('openai:retryKey', {});
+              } finally {
+                setBusy(false);
+              }
+            }}
+            data-testid="openai-key-retry"
+          >
+            {t('Retry access')}
+          </button>
+        </div>
+      ) : null}
       <div className="row key-row">
         <input
           className="input grow"

@@ -65,9 +65,13 @@ export function SidePanel({ title, subtitle, actions, options, tabs: ownTabs, la
           onClose={onClose}
           toolbar={
             <>
-              <span className="side-toolbar-title truncate" data-testid="side-title-line">
+              <span className="side-toolbar-title" data-testid="side-title-line" title={typeof subtitle === 'string' ? subtitle : undefined}>
                 <span className="panel-title">{title}</span>
-                {subtitle ? <span className="side-sub"> {subtitle}</span> : null}
+                {subtitle ? (
+                  <span className="side-sub">
+                    <bdi>{subtitle}</bdi>
+                  </span>
+                ) : null}
               </span>
               {actions}
             </>

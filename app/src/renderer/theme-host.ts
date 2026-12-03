@@ -43,10 +43,15 @@ export function applyThemeEffect(
   layout: ThemeLayoutId = BUILTIN_THEME_LAYOUT[theme],
   skin: SkinConfig = BUILTIN_SKIN_CONFIG[theme],
   floatingSidePanelOverride?: boolean,
+  schemeOverride?: 'light' | 'dark',
 ): EffectDisposer {
   const root = doc.documentElement;
   if (theme === 'standard') delete root.dataset.theme;
   else root.dataset.theme = theme;
+
+  const scheme = schemeOverride ?? skin.scheme;
+  if (scheme === 'dark') root.dataset.scheme = 'dark';
+  else delete root.dataset.scheme;
 
   if (layout === 'standard') delete root.dataset.layout;
   else root.dataset.layout = layout;
@@ -231,8 +236,9 @@ export function useThemeHost(settingsOpen: boolean, mounted: boolean): {
       activeLayout,
       activeSkin,
       resolved.module.options?.floatingSidePanel,
+      resolved.module.scheme,
     );
-  }, [activeBuiltin, activeCss, settingsOpen, activeLayout, activeSkin, resolved.module.options?.floatingSidePanel]);
+  }, [activeBuiltin, activeCss, settingsOpen, activeLayout, activeSkin, resolved.module.options?.floatingSidePanel, resolved.module.scheme]);
 
   // Self-healing invariant check: verify core controls stay usable both in chat and in Settings.
   useEffect(() => {

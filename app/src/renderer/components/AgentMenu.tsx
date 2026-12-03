@@ -82,7 +82,7 @@ export function RemoveAgentDialog({ task, snapshot, onClose }: { task: Task; sna
     >
       {info?.canDelete ? (
         <label className={`confirm-option${purge ? ' on' : ''}`} data-testid="remove-purge">
-          <input type="checkbox" checked={purge} onChange={(e) => setPurge(e.target.checked)} />
+          <input type="checkbox" role="switch" className="switch switch-sm switch-danger" checked={purge} onChange={(e) => setPurge(e.target.checked)} />
           <span className="confirm-option-text">
             <span>{task.worktree ? t('Also delete its worktree and saved conversation') : t('Also delete its saved conversation')}</span>
             {purge && lost.length ? <span className="confirm-warn">{t('Its worktree has {what}; they are deleted too.', { what: lost.join(t(' and ')) })}</span> : null}

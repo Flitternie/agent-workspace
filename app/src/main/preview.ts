@@ -2,7 +2,7 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, r
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { FilePreview, PreviewKind, TranscriptItem } from '../shared/types';
-import { previewKind } from '../shared/preview';
+import { PRIVATE_ERROR, SENSITIVE_ERROR, previewKind } from '../shared/preview';
 import { shq, sshError, sshRun, sshRunBytes } from './util/ssh';
 
 // Files an agent mentions or wrote, read for the preview column.
@@ -67,29 +67,87 @@ export function workDirs(items: TranscriptItem[], cwd: string, p: Pick<typeof pa
 /** Error for a file outside the agent's folder and project when the caller did not allow those. */
 export const OUTSIDE = 'This file is outside the agent’s folder and project.';
 
-/** Credentials and keys: never previewed, confirmed or not. */
-export function isPrivate(file: string, home: string, p: PathApi = path): boolean {
+const SENSITIVE_LIBRARY_SUBDIRS = new Set(['keychains', 'cookies', 'accounts', 'passwords', 'safari', 'mail', 'messages', 'calendars', 'contacts', 'homekit']);
+
+/** Private keys and global auth rc files: never previewed, even with confirmation. */
+export function isHardPrivateName(file: string): boolean {
+  const name = file.split(/[\\/]/).pop() ?? '';
+  return (
+    /^\.(netrc|npmrc|pypirc|git-credentials)$/i.test(name) ||
+    /\.(pem|key|p12|pfx)$/i.test(name) ||
+    /^id_(rsa|ed25519|ecdsa|dsa)$/i.test(name)
+  );
+}
+
+/** Project/local config files that may contain secrets: require explicit read-only confirmation. */
+export function isSensitiveConfigName(file: string): boolean {
+  const name = file.split(/[\\/]/).pop() ?? '';
+  return (
+    /^(auth|credentials|\.credentials|application_default_credentials|token|tokens|secrets?)\.(json|ya?ml|toml|txt)$/i.test(name) ||
+    /^\.env(\..+)?$/i.test(name)
+  );
+}
+
+/** Filenames that hold keys, tokens, or secrets regardless of which folder they sit in. */
+export function isPrivateName(file: string): boolean {
+  return isHardPrivateName(file) || isSensitiveConfigName(file);
+}
+
+/**
+ * Whether an explicit workspace/worktree root lives in an allowed subfolder of `~/Library` or
+ * `~/AppData` (e.g. Agent Workspace's own `worktrees/` or `main-agent/`, or an iCloud Drive repo).
+ * Never approves `~`, `~/Library`, `~/Library/Application Support`, `~/Library/Keychains`, or
+ * `~/AppData/Roaming` wholesale.
+ */
+function isAllowedAppDataRoot(root: string, home: string, p: PathApi): boolean {
+  const ci = p !== path.posix && process.platform !== 'linux';
+  const norm = (s: string) => (ci ? s.toLowerCase() : s);
+  if (!isInside(norm(root), norm(home), p)) return false;
+  const rel = p
+    .relative(norm(home), norm(root))
+    .split(p.sep)
+    .filter(Boolean)
+    .map((s) => s.toLowerCase());
+  if (rel.length < 2) return false;
+  if (rel[0] === 'library') {
+    if (SENSITIVE_LIBRARY_SUBDIRS.has(rel[1])) return false;
+    if (rel[1] === 'application support' && rel.length < 3) return false;
+    return true;
+  }
+  if (rel[0] === 'appdata') {
+    return rel.length >= 3;
+  }
+  return false;
+}
+
+/** System keystores, private keys, and OS app-data dirs outside allowed roots: never previewed. */
+export function isHardPrivate(file: string, home: string, p: PathApi = path, allowedAppDataRoots: string[] = []): boolean {
+  if (isHardPrivateName(file)) return true;
   const ci = p !== path.posix && process.platform !== 'linux';
   const norm = (s: string) => (ci ? s.toLowerCase() : s);
   const rel = isInside(norm(file), norm(home), p)
     ? p
         .relative(norm(home), norm(file))
         .split(p.sep)
+        .filter(Boolean)
         .map((s) => s.toLowerCase())
     : [];
-  const dirs = ['.ssh', '.gnupg', '.aws', '.kube', '.docker', '.password-store', '.azure', 'library', 'appdata'];
+  const dirs = ['.ssh', '.gnupg', '.aws', '.kube', '.docker', '.password-store', '.azure'];
   if (rel.length && dirs.includes(rel[0])) return true;
   if (rel[0] === '.config' && ['gh', 'gcloud', 'op'].includes(rel[1] ?? '')) return true;
   if (rel[0] === '.claude.json') return true;
   if (rel[0] === '.codex' && /^(auth|config)\.(json|toml)$/i.test(rel[1] ?? '')) return true;
-  const name = file.split(/[\\/]/).pop() ?? '';
-  return (
-    /^(auth|credentials|\.credentials|application_default_credentials|token|tokens|secrets?)\.(json|ya?ml|toml|txt)$/i.test(name) ||
-    /^\.(netrc|npmrc|pypirc|git-credentials)$/i.test(name) ||
-    /^\.env(\..+)?$/i.test(name) ||
-    /\.(pem|key|p12|pfx)$/i.test(name) ||
-    /^id_(rsa|ed25519|ecdsa|dsa)$/i.test(name)
-  );
+  if (rel[0] === 'library' || rel[0] === 'appdata') {
+    // OS app-data folders stay private by default, except inside explicit workspace/worktree roots.
+    const inAllowedRoot = allowedAppDataRoots.some((r) => isAllowedAppDataRoot(r, home, p) && isInside(norm(file), norm(r), p));
+    return !inAllowedRoot;
+  }
+  return false;
+}
+
+/** Credentials and keys (hard-private locations OR sensitive config files): never auto-loaded. */
+export function isPrivate(file: string, home: string, p: PathApi = path, allowedAppDataRoots: string[] = []): boolean {
+  return isHardPrivate(file, home, p, allowedAppDataRoots) || isSensitiveConfigName(file);
 }
 
 /** A symlink inside a project root may point to a repo on another disk, never to `/`, `~`, an ancestor, or a private folder. */
@@ -101,8 +159,20 @@ function isSafeLinkedRoot(target: string, realRoot: string, home: string, p: Pat
   return true;
 }
 
-export function checkContained(target: string, roots: string[], p: PathApi = path, opts: { allowOutside?: boolean; home?: string } = {}): void {
-  if (isPrivate(target, opts.home ?? homedir(), p)) throw new Error('This file is in a private location (keys or credentials) and is not previewed.');
+export function checkContained(
+  target: string,
+  roots: string[],
+  p: PathApi = path,
+  opts: { allowOutside?: boolean; allowSensitive?: boolean; home?: string; allowedAppDataRoots?: string[] } = {},
+): void {
+  const home = opts.home ?? homedir();
+  const allowedAppDataRoots = opts.allowedAppDataRoots ?? roots;
+  if (isHardPrivate(target, home, p, allowedAppDataRoots)) {
+    throw new Error(PRIVATE_ERROR);
+  }
+  if (!opts.allowSensitive && isSensitiveConfigName(target)) {
+    throw new Error(SENSITIVE_ERROR);
+  }
   if (roots.some((r) => isInside(target, r, p)) || opts.allowOutside) return;
   throw new Error(OUTSIDE);
 }
@@ -114,7 +184,11 @@ export interface PreviewWhere {
   bases: string[];
   /** The agent's folder, worktree and project. */
   roots: string[];
+  /** App-managed local worktrees root (may live under ~/Library or ~/AppData). */
+  worktreesDir?: string;
   allowOutside?: boolean;
+  /** Explicit user confirmation for read-only preview of soft-sensitive config files (.env, auth.json…). */
+  allowSensitive?: boolean;
 }
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__', '.cache', 'dist', 'build']);
@@ -158,19 +232,21 @@ function searchLocal(root: string, rel: string, limit = MAX_CANDIDATES, depth = 
   return found;
 }
 
-/** The agent's roots, plus safe folders symlinked directly inside them (a repo linked into ~/projects). */
-function realRootsLocal(roots: string[], home = homedir()): string[] {
-  const out = new Set<string>();
+/** The agent's explicit roots, plus safe folders symlinked directly inside them (a repo linked into ~/projects). */
+function realRootsLocal(roots: string[], home = homedir()): { explicit: string[]; all: string[] } {
+  const explicit = new Set<string>();
+  const all = new Set<string>();
   for (const r of roots) {
     try {
       const realRoot = realpathSync(r);
-      out.add(realRoot);
+      explicit.add(realRoot);
+      all.add(realRoot);
       for (const e of readdirSync(r)) {
         const full = path.join(r, e);
         try {
           if (statSync(full).isDirectory()) {
             const target = realpathSync(full);
-            if (target !== path.join(realRoot, e) && isSafeLinkedRoot(target, realRoot, home, path)) out.add(target);
+            if (target !== path.join(realRoot, e) && isSafeLinkedRoot(target, realRoot, home, path)) all.add(target);
           }
         } catch {
           /* broken link */
@@ -180,7 +256,7 @@ function realRootsLocal(roots: string[], home = homedir()): string[] {
       /* missing root */
     }
   }
-  return [...out];
+  return { explicit: [...explicit], all: [...all] };
 }
 
 /** How many files with the same name are offered to choose from. */
@@ -253,13 +329,27 @@ function toPreview(file: string, kind: PreviewKind, data: Buffer, total: number,
   return { ...base, text, ...(data.length < total ? { truncated: { shown: data.length, total } } : {}) };
 }
 
+function localCheckContext(where: PreviewWhere, home: string): { roots: string[]; allowedAppDataRoots: string[] } {
+  const { explicit, all } = realRootsLocal(where.roots, home);
+  const allowedAppDataRoots = [...explicit];
+  if (where.worktreesDir) {
+    try {
+      allowedAppDataRoots.push(realpathSync(where.worktreesDir));
+    } catch {
+      /* worktrees folder does not exist yet */
+    }
+  }
+  return { roots: all, allowedAppDataRoots };
+}
+
 /** Finds `requested` on this computer (see findLocal), resolves symlinks and checks who may read it. */
 export function localPath(requested: string, where: PreviewWhere, home = homedir()): string {
   const found = findLocal(requested, where, home);
   if (!found) throw new Error(`File not found: ${requested}`);
   if (Array.isArray(found)) throw new Error(`Several files are named ${requested}; open one by its full path.`);
   const real = realpathSync(found);
-  checkContained(real, realRootsLocal(where.roots, home), path, { allowOutside: where.allowOutside, home });
+  const { roots, allowedAppDataRoots } = localCheckContext(where, home);
+  checkContained(real, roots, path, { allowOutside: where.allowOutside, allowSensitive: where.allowSensitive, home, allowedAppDataRoots });
   return real;
 }
 
@@ -267,10 +357,10 @@ export function readLocal(requested: string, where: PreviewWhere, opts: { maxByt
   const found = findLocal(requested, where, home);
   if (Array.isArray(found)) {
     // Only the ones the user may open are offered.
-    const roots = realRootsLocal(where.roots, home);
+    const { roots, allowedAppDataRoots } = localCheckContext(where, home);
     const ok = found.filter((f) => {
       try {
-        checkContained(f, roots, path, { allowOutside: where.allowOutside, home });
+        checkContained(f, roots, path, { allowOutside: where.allowOutside, allowSensitive: where.allowSensitive, home, allowedAppDataRoots });
         return true;
       } catch {
         return false;
@@ -322,17 +412,36 @@ export function remoteFindScript(requested: string, where: PreviewWhere): string
   // Size and modification time (GNU or BSD stat), so an unchanged file is not read again.
   lines.push(`[ -n "$f" ] && printf '${MARK}STAT %s\\n' "$(stat -c '%s %Y' "$f" 2>/dev/null || stat -f '%z %m' "$f" 2>/dev/null)"`);
   lines.push(`printf '${MARK}HOME %s\\n' "$HOME"`);
-  for (const r of where.roots) lines.push(`printf '${MARK}ROOT %s\\n' "$(realpath ${q(r)} 2>/dev/null)"; for l in ${q(r)}/*; do [ -L "$l" ] && [ -d "$l" ] && printf '${MARK}ROOT %s\\n' "$(realpath "$l")"; done`);
+  for (const r of where.roots) {
+    lines.push(
+      `rr=$(realpath ${q(r)} 2>/dev/null); [ -n "$rr" ] && printf '${MARK}ROOT %s\\n' "$rr"; for l in ${q(r)}/*; do [ -L "$l" ] && [ -d "$l" ] && printf '${MARK}LINK %s\\t%s\\n' "$rr" "$(realpath "$l" 2>/dev/null)"; done`,
+    );
+  }
   return lines.join('\n');
 }
 
-export function parseRemoteFind(stdout: string): { file: string; home: string; roots: string[]; candidates: string[]; size?: number; mtimeMs?: number } {
+export function parseRemoteFind(stdout: string): {
+  file: string;
+  home: string;
+  roots: string[];
+  links: { root: string; target: string }[];
+  candidates: string[];
+  size?: number;
+  mtimeMs?: number;
+} {
   const get = (k: string) => stdout.split('\n').filter((l) => l.startsWith(`${MARK}${k} `)).map((l) => l.slice(MARK.length + k.length + 1).trim());
   const [size, mtime] = (get('STAT')[0] ?? '').split(' ').map(Number);
+  const links = get('LINK')
+    .map((line) => {
+      const tab = line.indexOf('\t');
+      return tab > 0 ? { root: line.slice(0, tab), target: line.slice(tab + 1) } : null;
+    })
+    .filter((x): x is { root: string; target: string } => !!x && !!x.target);
   return {
     file: get('FILE')[0] ?? '',
     home: get('HOME')[0] ?? '',
     roots: get('ROOT').filter(Boolean),
+    links,
     candidates: [...new Set(get('CAND').filter(Boolean))].slice(0, MAX_CANDIDATES),
     ...(Number.isFinite(size) && get('STAT')[0] ? { size, mtimeMs: mtime * 1000 } : {}),
   };
@@ -373,9 +482,11 @@ export async function readRemote(host: string, requested: string, where: Preview
   const found = parseRemoteFind(r.stdout);
   const home = found.home || '/nonexistent';
   if (found.home) hostHomes.set(host, found.home);
+  const safeLinked = found.links.filter((l) => isSafeLinkedRoot(l.target, l.root, home, path.posix)).map((l) => l.target);
+  const allRoots = [...found.roots, ...safeLinked];
   const allowed = (f: string) => {
     try {
-      checkContained(f, found.roots, path.posix, { allowOutside: where.allowOutside, home });
+      checkContained(f, allRoots, path.posix, { allowOutside: where.allowOutside, allowSensitive: where.allowSensitive, home, allowedAppDataRoots: found.roots });
       return true;
     } catch {
       return false;
@@ -388,7 +499,7 @@ export async function readRemote(host: string, requested: string, where: Preview
   }
   const { file } = found;
   if (!file) throw new Error(`File not found: ${requested}`);
-  checkContained(file, found.roots, path.posix, { allowOutside: where.allowOutside, home });
+  checkContained(file, allRoots, path.posix, { allowOutside: where.allowOutside, allowSensitive: where.allowSensitive, home, allowedAppDataRoots: found.roots });
   const kind = kindOf(file); // a symlink's target decides, as on this computer
   if (found.size === undefined) throw new Error(`Not a file: ${requested}`);
   const n = readPlan(kind, found.size, opts.maxBytes);
@@ -428,7 +539,7 @@ export function readLocalAssets(files: string[], pageDir: string, limits: { each
   for (const f of files) {
     try {
       const real = realpathSync(f);
-      if (!isInside(real, realDir) || isPrivate(real, home)) continue;
+      if (!isInside(real, realDir) || isPrivate(real, home, path, [realDir])) continue;
       const st = statSync(real);
       if (!st.isFile() || st.size > limits.each || total + st.size > limits.total) continue;
       out.set(f, readFileSync(real));
@@ -445,7 +556,7 @@ const ASSET = '__AMW_ASSET__';
 /** The same from a host, in one round trip: each file as a marked header with its size, then its bytes. */
 export async function readRemoteAssets(host: string, files: string[], pageDir: string, limits: { each: number; total: number }, home: string): Promise<Map<string, Buffer>> {
   const out = new Map<string, Buffer>();
-  const list = files.filter((f) => !isPrivate(f, home, path.posix));
+  const list = files.filter((f) => !isPrivate(f, home, path.posix, [pageDir]));
   if (!list.length) return out;
   const script = [
     `dir=$(realpath ${shq(pageDir)} 2>/dev/null) || exit 0`,
