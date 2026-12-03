@@ -1,5 +1,8 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Language, MicMode, PermissionMode, ProviderCapabilities, RemoteHostStatus, WorkspaceSnapshot } from '../../shared/types';
+import type { ThemePayload } from '../../shared/themes';
+import { AppearanceSettings } from './AppearanceSettings';
+import { useActiveSkin } from '../skins';
 import { UpdateSettings } from './Update';
 import { call, errorText } from '../api';
 import { t } from '../i18n';
@@ -958,6 +961,7 @@ function ShortcutField({ value, onChange }: { value: string; onChange: (shortcut
 // The settings, grouped: general first (language), then connecting the CLIs, how agents work, what they know, voice.
 const SECTIONS: Array<{ id: string; group: string; title: string; keywords: string[] }> = [
   { id: 'language', group: 'General', title: 'Language', keywords: ['English', '中文', 'locale'] },
+  { id: 'appearance', group: 'General', title: 'Appearance', keywords: ['theme', 'skin', 'style', 'ChatGPT', 'CSS', 'custom', 'hot reload'] },
   { id: 'update', group: 'General', title: 'Updates', keywords: ['update', 'version', 'Check for updates', 'Restart to update', 'release', 'upgrade'] },
   { id: 'guide', group: 'General', title: 'Setup guide', keywords: ['guide', 'onboarding', 'first run', 'setup', 'Open the guide'] },
   { id: 'sleep', group: 'General', title: 'Sleep', keywords: ['Keep the computer awake while agents work', 'sleep', 'awake', 'caffeinate', 'lid'] },
@@ -1004,7 +1008,7 @@ function Section({ id, query, actions, children }: { id: string; query: string; 
  * Settings as a page in the main area (like VS Code): a fixed header with search,
  * a section index on the left, and the settings themselves scrolling on the right.
  */
-export function SettingsPage({ snapshot, section, onClose }: { snapshot: WorkspaceSnapshot; section?: string; onClose: () => void }) {
+export function SettingsPage({ snapshot, theme, section, onClose }: { snapshot: WorkspaceSnapshot; theme: ThemePayload; section?: string; onClose: () => void }) {
   const [query, setQuery] = useState('');
   useEffect(() => {
     if (section) document.getElementById(`settings-${section}`)?.scrollIntoView({ block: 'start' });
@@ -1021,11 +1025,17 @@ export function SettingsPage({ snapshot, section, onClose }: { snapshot: Workspa
     setChecking(false);
   };
 
+  const { showHeaderExpandBtn: canToggleSidebar, toggleSidebar } = useActiveSkin();
   const jump = (id: string) => document.getElementById(`settings-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
   return (
-    <div className="settings-page" data-testid="settings-page">
+    <div className="settings-page" data-testid="settings-page" data-skin="settings">
       <header className="stage-head drag">
+        {canToggleSidebar ? (
+          <button type="button" className="btn btn-icon sidebar-toggle" onClick={toggleSidebar} title={t('Toggle sidebar')} aria-label={t('Toggle sidebar')} data-testid="toggle-sidebar">
+            <Icon name="sidebar" size={14} />
+          </button>
+        ) : null}
         <h1>{t('Settings')}</h1>
         <input className="input settings-search" placeholder={t('Search settings')} value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -1063,6 +1073,9 @@ export function SettingsPage({ snapshot, section, onClose }: { snapshot: Workspa
             </button>
           ))}
         </div>
+      </Section>
+      <Section id="appearance" query={query}>
+        <AppearanceSettings theme={theme} />
       </Section>
       {snapshot.update ? (
         <Section id="update" query={query}>

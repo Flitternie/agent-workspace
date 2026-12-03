@@ -1,0 +1,43 @@
+/*
+ * Optional chrome slot visibility switches (in `@layer slots`, above `theme` and `user-custom`,
+ * below `protected`). Zero effect unless a theme sets `--slot-*: none` on `:root`.
+ * Core harness controls (Settings entry, recovery banner, approval actions) are never slots.
+ */
+@container style(--slot-sidebar-brand: none) {
+  [data-skin-slot="sidebar-brand"] { display: none; }
+}
+@container style(--slot-sidebar-avatar: none) {
+  [data-skin-slot="sidebar-avatar"] { display: none; }
+}
+@container style(--slot-sidebar-subtitle: none) {
+  [data-skin-slot="sidebar-subtitle"] { display: none; }
+}
+@container style(--slot-kbd-hints: none) {
+  [data-skin-slot="kbd-hints"] { display: none; }
+}
+@container style(--slot-sidebar-tips: none) {
+  [data-skin-slot="sidebar-tips"] { display: none; }
+}
+@container style(--slot-header-avatar: none) {
+  [data-skin-slot="header-avatar"] { display: none; }
+}
+@container style(--slot-header-meta: none) {
+  [data-skin-slot="header-meta"] { display: none; }
+}
+@container style(--slot-session-tag: none) {
+  [data-skin-slot="session-tag"] { display: none; }
+}
+@container style(--slot-composer-hints: none) {
+  [data-skin-slot="composer-hints"] { display: none; }
+  .composer-foot [data-skin-slot="composer-target"] { margin-right: auto; }
+}
+@container style(--slot-composer-target: none) {
+  [data-skin-slot="composer-target"] { display: none; }
+}
+@container style(--slot-composer-target: none) and style(--slot-composer-hints: none) {
+  .composer-foot > [data-skin-slot="composer-hints"] + button { margin-left: auto; }
+}
+@container style(--slot-workmap: none) {
+  [data-skin-slot="workmap"] { display: none; }
+  .focus-thread.with-map { padding-right: 0; }
+}

@@ -1,0 +1,110 @@
+/*
+ * Editorial (Light): warm parchment (#FAF9F5), terracotta accent (#D97757), humanist serif
+ * reading voice, collapsible edge icon rail, floating right side panel, and composer-docked controls.
+ */
+:root[data-theme="editorial"] {
+  --bg: #faf9f5;
+  --sidebar: #f3f1ea;
+  --panel: #ffffff;
+  --panel-2: #f4f2eb;
+  --hover: #eae6dc;
+  --selected: #e3dfd3;
+  --border: #e5e0d4;
+  --border-strong: #d0c9b7;
+  --text: #1f1e1a;
+  --text-2: #57534a;
+  --text-3: #8a8477;
+  --accent: #d97757;
+  --accent-soft: rgba(217, 119, 87, 0.16);
+  --ink: #c15f3c;
+  --ink-fg: #ffffff;
+  --code-bg: #f3f0e6;
+  --font: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+
+  --sidebar-px: 12px;
+  --sidebar-font-size: 13.5px;
+  --sidebar-nav-h: 34px;
+  --sidebar-active-bg: var(--selected);
+  --sidebar-active-shadow: none;
+  --sidebar-section-size: 11.5px;
+  --sidebar-section-tracking: normal;
+  --sidebar-section-transform: none;
+  --sidebar-row-padding: 7px 10px;
+  --sidebar-row-name-weight: 450;
+
+  --header-h: 48px;
+  --header-bg: #faf9f5;
+  --header-border: transparent;
+  --header-title-size: 16px;
+  --header-title-weight: 500;
+
+  --chat-w: min(800px, 94cqw);
+  --chat-padding: 28px 28px 44px;
+  --msg-gap: 24px;
+  --msg-font-size: 15px;
+  --msg-line-height: 1.78;
+  --msg-user-bg: #efeae0;
+  --msg-user-border: 1px solid rgba(31, 30, 26, 0.06);
+  --msg-user-radius: 14px;
+  --msg-user-padding: 10px 15px;
+  --msg-user-align: flex-end;
+  --msg-user-max-w: 80%;
+  --msg-assistant-indent: 0px;
+  --msg-assistant-dot: none;
+  --msg-tool-bg: var(--panel-2);
+  --msg-tool-radius: 10px;
+  --msg-tool-padding: 7px 11px;
+
+  --composer-bg: #ffffff;
+  --composer-border: #dcd6c6;
+  --composer-focus-border: #d97757;
+  --composer-focus-ring: 0 0 0 3px rgba(217, 119, 87, 0.14);
+  --composer-radius: 20px;
+  --composer-shadow: 0 2px 12px rgba(45, 35, 20, 0.05);
+  --composer-padding: 12px 12px 10px 16px;
+
+  --settings-bg: #faf9f5;
+  --settings-nav-bg: #f3f1ea;
+  --settings-card-bg: #ffffff;
+  --settings-card-border: #e5e0d4;
+  --settings-card-radius: 12px;
+  --modal-radius: 16px;
+
+  --slot-sidebar-avatar: none;
+  --slot-kbd-hints: none;
+  --slot-sidebar-tips: none;
+  --slot-header-avatar: none;
+  --slot-composer-target: none;
+  --slot-composer-hints: none;
+}
+
+:root[data-theme="editorial"] .focus-name,
+:root[data-theme="editorial"] .msg.assistant > .md,
+:root[data-theme="editorial-dark"] .focus-name,
+:root[data-theme="editorial-dark"] .msg.assistant > .md {
+  font-family: Georgia, "New York", "Songti SC", "STSong", serif;
+}
+
+:root[data-theme="editorial"] .focus-ident,
+:root[data-theme="editorial-dark"] .focus-ident {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+:root[data-theme="editorial"] .focus-meta,
+:root[data-theme="editorial-dark"] .focus-meta {
+  flex: 0 1 auto;
+  max-width: 34%;
+  margin-top: 0;
+}
+
+:root[data-theme="editorial"] .msg.user,
+:root[data-theme="editorial-dark"] .msg.user {
+  width: fit-content;
+}
+
+:root[data-theme="editorial"] .composer-foot .btn-primary,
+:root[data-theme="editorial-dark"] .composer-foot .btn-primary {
+  border-radius: 10px;
+}

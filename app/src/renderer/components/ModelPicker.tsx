@@ -45,7 +45,7 @@ const matches = (o: ModelOption, id?: string) => !!id && (o.id === id || o.resol
  * turn included), Codex from its next turn. The list is read again each time it opens (a new plan or
  * another sign-in changes it); the last one shows meanwhile.
  */
-export function ModelPicker({ task }: { task: Task }) {
+export function ModelPicker({ task, placement = 'down' }: { task: Task; placement?: 'down' | 'up' }) {
   const [open, setOpen] = useState(false);
   const [models, setModels] = useState<ModelOption[] | null>(null);
   const [error, setError] = useState('');
@@ -106,7 +106,7 @@ export function ModelPicker({ task }: { task: Task }) {
         <Icon name="chevron" size={10} />
       </button>
       {open ? (
-        <div className="model-menu" data-testid="model-menu">
+        <div className={`model-menu${placement === 'up' ? ' up' : ''}`} data-testid="model-menu">
           <div className="model-menu-head">{nextTurn ? t('Model for this agent · from its next turn') : t('Model for this agent')}</div>
           {error ? <div className="error-text small">{error}</div> : null}
           {!models && !error ? <div className="muted small">{t('Asking {name} for its models…', { name: PROVIDER_LABEL[task.provider] })}</div> : null}

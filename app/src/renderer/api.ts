@@ -1,8 +1,9 @@
 import type { MapGrouping } from '../shared/session-map';
 import type { ResearchDoc, ResearchNotes } from '../shared/research';
 import type { FileMatch } from '../shared/file-match';
-import type { IpcChannel, IpcInput } from '../shared/ipc';
+import type { AppActionEvent, IpcChannel, IpcInput } from '../shared/ipc';
 import type { FoundSkill, LibrarySkill } from '../shared/skills';
+import type { ThemePayload } from '../shared/themes';
 import type {
   ModelOption,
   AttentionItem,
@@ -27,6 +28,8 @@ interface Bridge {
   pathForFile(file: File): string;
   onWorkspace(cb: (s: WorkspaceSnapshot) => void): () => void;
   onTranscript(cb: (update: { items: TranscriptItem[]; resets: string[] }) => void): () => void;
+  onTheme?(cb: (payload: ThemePayload) => void): () => void;
+  onAppAction?(cb: (action: AppActionEvent) => void): () => void;
 }
 
 declare global {
@@ -139,6 +142,19 @@ export interface Outputs {
   'memory:import': number;
   'memory:syncNow': MemorySyncStatus | undefined;
   'settings:update': void;
+  'theme:get': ThemePayload;
+  'theme:set': ThemePayload;
+  'theme:setShell': ThemePayload;
+  'theme:import': ThemePayload;
+  'theme:selectCustom': ThemePayload;
+  'theme:trustPack': ThemePayload;
+  'theme:createStarter': ThemePayload;
+  'theme:createStarterPack': ThemePayload;
+  'theme:setCustomEnabled': ThemePayload;
+  'theme:removeCustom': ThemePayload;
+  'theme:openFile': void;
+  'theme:openDir': void;
+  'theme:reset': ThemePayload;
   'capabilities:refresh': void;
   'provider:login': { url?: string; code?: string };
   'provider:loginCancel': void;

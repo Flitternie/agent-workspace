@@ -1,0 +1,54 @@
+/*
+ * Minimal core harness protection layer (highest priority `@layer protected`).
+ * Visual styling of all regions (sidebar, chat, composer, settings, modals) is open
+ * to themes and custom CSS. Only the irreducible safety invariants stay protected:
+ *   1. The sidebar Settings button stays reachable (display/visibility/opacity/pointer-events)
+ *      while inheriting the active sidebar skin's colors and radii.
+ *   2. The Appearance escape controls (reset / disable custom skin) and recovery banner
+ *      stay visible and clickable even if custom CSS styles the rest of Settings.
+ *   3. Approval prompts (`AttentionView`) and `ErrorBoundary` cannot be hidden or disabled.
+ */
+[data-amw-protected],
+[data-amw-protected] button,
+[data-amw-protected] input,
+[data-amw-protected] select {
+  visibility: visible;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+.sidebar-settings[data-amw-protected] {
+  display: inline-flex;
+  opacity: 1;
+}
+
+.appearance-escape[data-amw-protected] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  opacity: 1;
+}
+
+.attention[data-amw-protected] {
+  display: block;
+  opacity: 1;
+}
+
+.error-boundary[data-amw-protected] {
+  display: flex;
+  opacity: 1;
+}
+
+.theme-recovery-banner[data-amw-protected] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  background: var(--needs-bg);
+  border-bottom: 1px solid var(--needs-border);
+  color: var(--needs);
+  font-size: 12.5px;
+  opacity: 1;
+}

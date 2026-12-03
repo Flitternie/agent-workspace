@@ -62,6 +62,7 @@ export function AttentionView({
       className={`attention kind-${item.kind} state-${item.state}${item.highRisk ? ' high-risk' : ''}${shown ? ' slim' : ''}${flat ? ' flat' : ''}`}
       data-testid="attention-item"
       data-attention-kind={item.kind}
+      data-amw-protected=""
     >
       {flat ? null : <div className="attention-head">
         <span className="attention-kind">

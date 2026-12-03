@@ -1,0 +1,37 @@
+/*
+ * Standard Dark: faithful dark counterpart of the default Agent Workspace layout.
+ * Full information density, edge-to-edge split view, crisp slate surfaces, blue accent.
+ */
+:root[data-theme="standard-dark"] {
+  color-scheme: dark;
+  --bg: #16181d;
+  --sidebar: #111317;
+  --panel: #1d2027;
+  --panel-2: #181b21;
+  --hover: #252933;
+  --selected: #2c3240;
+  --border: #2b303b;
+  --border-strong: #3c4353;
+  --text: #e7ebf2;
+  --text-2: #a9b2c1;
+  --text-3: #747e90;
+  --accent: #60a5fa;
+  --accent-soft: rgba(96, 165, 250, 0.18);
+  --ink: #e7ebf2;
+  --ink-fg: #111317;
+  --code-bg: #121419;
+  --needs: #fbbf24;
+  --needs-bg: #2a2112;
+  --needs-border: #664d1a;
+  --risk: #f87171;
+  --risk-bg: #2d1619;
+  --risk-border: #6b262c;
+  --ok: #4ade80;
+  --run: #60a5fa;
+  --live: #4ade80;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-2: 0 10px 30px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.3);
+  --sidebar-active-bg: var(--selected);
+  --sidebar-active-shadow: none;
+  --modal-backdrop: rgba(0, 0, 0, 0.56);
+}

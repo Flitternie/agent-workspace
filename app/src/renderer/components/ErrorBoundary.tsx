@@ -36,7 +36,7 @@ export class ErrorBoundary extends Component<Props, State> {
     if (!error) return this.props.children;
     const { compact } = this.props;
     return (
-      <div className={compact ? 'error-boundary error-boundary-compact' : 'error-boundary'} role="alert" data-testid="error-boundary">
+      <div className={compact ? 'error-boundary error-boundary-compact' : 'error-boundary'} role="alert" data-testid="error-boundary" data-amw-protected="">
         <div className="error-boundary-title">{t('Something went wrong')}</div>
         {error.message ? <div className="error-text small mono">{error.message}</div> : null}
         <div className="row">
