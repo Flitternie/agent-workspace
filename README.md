@@ -58,7 +58,7 @@ If you run several coding agents at once, you know how it goes: a dozen terminal
 - **Kept in your repository:** the tree, notes and views are plain files next to your code. Start a team from **+**, or right-click conversations to bring them into one.
 
 <p align="center">
-  <img src="docs/assets/en/team.png" alt="A team in the app: a lead on Claude Code and aspects on Codex, Antigravity, OpenCode and Claude Code">
+  <img src="docs/assets/en/team.png" alt="A team: the lead on OpenCode, experiments on Claude Code, writing on Antigravity, review on Codex">
 </p>
 
 ## Work Map

@@ -648,6 +648,8 @@ const sinceText = (iso?: string) => {
 
 function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskOf, snapshot, fresh, onMenu }: { it: GraphItem; doc: ResearchDoc; sel: string[]; select: (id: string, add: boolean) => void; toggleOpen: (id: string) => void; openNode: (n?: ResearchNode) => void; statusOf: (n: ResearchNode) => ResearchStatus; taskOf: (id?: string) => Task | undefined; snapshot: WorkspaceSnapshot; fresh: ReadonlySet<string>; onMenu: (e: ReactMouseEvent, n?: ResearchNode) => void }) {
   const { nodeW: W, nodeH: H } = GRAPH;
+  const lead = taskOf(doc.leadTaskId);
+  const leadCli = lead && lead.provider !== 'mock' ? lead.provider : undefined;
   const waiting = (taskId?: string) => (taskId ? snapshot.attention.filter((a) => a.taskId === taskId && a.state === 'open' && a.kind !== 'completion').length : 0);
   /** What an agent is up to, as far as the user cares: waiting on them, or running (for how long); else nothing. */
   const doing = (task?: Task): string => {
@@ -708,8 +710,17 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
         <text x={12} y={22} className="t1 inv">
           {clip(doc.title, 16)}
         </text>
-        <text x={12} y={41} className="t2 inv">
-          {taskOf(doc.leadTaskId) ? `◇ ${taskOf(doc.leadTaskId)!.alias} · ${t('team lead')}` : t('Which aspects move the result?')}
+        {leadCli ? (
+          <g className="rg-cli">
+            <title>{PROVIDER_LABEL[leadCli]}</title>
+            <circle cx={19} cy={37} r={8} fill="#fff" />
+            <g transform="translate(13.5,31.5)">
+              <ProviderIcon provider={leadCli} size={11} />
+            </g>
+          </g>
+        ) : null}
+        <text x={leadCli ? 32 : 12} y={41} className="t2 inv">
+          {lead ? `${leadCli ? '' : '◇ '}${lead.alias} · ${t('team lead')}` : t('Which aspects move the result?')}
         </text>
       </g>
     );
