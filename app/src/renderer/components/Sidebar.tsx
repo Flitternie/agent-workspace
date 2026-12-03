@@ -146,7 +146,8 @@ export function Sidebar({
       return next;
     });
   // Running sub-agents show their elapsed time.
-  const now = useTick(snapshot.tasks.some((t) => t.subtasks?.some((x) => x.status === 'running')) ? 1000 : 30_000);
+  // Every 30 s (what is idle, what the Overview shows); running times tick by themselves (Elapsed).
+  const now = useTick(30_000);
   const waiting = needsYou(snapshot.tasks, openAll);
   const inResearch = new Set(snapshot.research.flatMap((r) => r.taskIds));
   const waitingAgents = waiting.filter((t) => !inResearch.has(t.taskId));

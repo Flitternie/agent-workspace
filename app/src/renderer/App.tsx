@@ -179,7 +179,8 @@ export function App() {
   const [flash, setFlash] = useState<string | null>(null);
   const [error, setError] = useState('');
   // Every second while a sub-agent runs (its timer on the card), else every half minute.
-  const now = useTick(snapshot?.tasks.some((t) => t.subtasks?.some((x) => x.status === 'running')) ? 1000 : 30_000);
+  // Every 30 s (what is idle, what the Overview shows); running times tick by themselves (Elapsed).
+  const now = useTick(30_000);
 
   const { expanded, toggle } = useTeamExpansion();
   // The sidebar's width: the user's own, kept on this machine.
