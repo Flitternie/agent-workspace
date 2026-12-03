@@ -61,8 +61,13 @@ export function BtwPanel({ task, entries, onClear, onBring, frame }: { task: Tas
                   </div>
                 </div>
               ) : e.error ? (
-                <div className="error-text small" data-testid="btw-error">
-                  {e.error}
+                <div className="preview-notice preview-notice-error" role="alert" data-testid="btw-error">
+                  <span className="preview-notice-icon" aria-hidden>
+                    <Icon name="alert" size={14} />
+                  </span>
+                  <div className="preview-notice-body">
+                    <div className="preview-notice-title">{e.error}</div>
+                  </div>
                 </div>
               ) : (
                 <div className="muted small btw-pending" data-testid="btw-pending">
@@ -73,7 +78,15 @@ export function BtwPanel({ task, entries, onClear, onBring, frame }: { task: Tas
           ))}
           <div ref={end} />
         </div>
-      ) : null}
+      ) : (
+        <div className="side-empty">
+          <span className="side-empty-icon" aria-hidden>
+            <Icon name="btw" size={18} />
+          </span>
+          <div className="side-empty-title">{t('Side questions')}</div>
+          <p>{what}</p>
+        </div>
+      )}
     </SidePanel>
   );
 }
