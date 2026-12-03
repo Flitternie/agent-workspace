@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { highlightLines, shikiLang, type Token } from '../highlight';
-import { SENSITIVE_ERROR, codeLanguage, openableKind, dirnamePosix, resolvePosix } from '../../shared/preview';
+import { PRIVATE_ERROR, SENSITIVE_ERROR, codeLanguage, openableKind, dirnamePosix, resolvePosix } from '../../shared/preview';
 import type { FilePreview, Task, TranscriptItem } from '../../shared/types';
 import { call, errorText } from '../api';
 import { t } from '../i18n';
@@ -293,14 +293,40 @@ export function FilePreviewPanel({
         </label>
       ) : null}
       {error ? (
-        <div className="error-text">
-          <div>{error.includes(SENSITIVE_ERROR) ? t(SENSITIVE_ERROR) : error}</div>
-          {error.includes(SENSITIVE_ERROR) ? (
-            <button type="button" className="btn btn-sm" style={{ marginTop: 8 }} onClick={() => setSensitiveOk(true)} data-testid="preview-show-sensitive">
-              {t('Preview read-only anyway')}
-            </button>
-          ) : null}
-        </div>
+        error.includes(SENSITIVE_ERROR) ? (
+          <div className="preview-notice preview-notice-warn" role="status" data-testid="preview-sensitive-notice">
+            <span className="preview-notice-icon" aria-hidden>
+              <Icon name="shield" size={16} />
+            </span>
+            <div className="preview-notice-body">
+              <div className="preview-notice-title">{t(SENSITIVE_ERROR)}</div>
+              <div className="preview-notice-sub">{t('Read-only preview stays local and is not sent to the agent.')}</div>
+              <div className="preview-notice-actions">
+                <button type="button" className="btn btn-sm" onClick={() => setSensitiveOk(true)} data-testid="preview-show-sensitive">
+                  {t('Preview read-only anyway')}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : error.includes(PRIVATE_ERROR) ? (
+          <div className="preview-notice preview-notice-blocked" role="alert">
+            <span className="preview-notice-icon" aria-hidden>
+              <Icon name="shield" size={16} />
+            </span>
+            <div className="preview-notice-body">
+              <div className="preview-notice-title">{t(PRIVATE_ERROR)}</div>
+            </div>
+          </div>
+        ) : (
+          <div className="preview-notice preview-notice-error" role="alert">
+            <span className="preview-notice-icon" aria-hidden>
+              <Icon name="alert" size={16} />
+            </span>
+            <div className="preview-notice-body">
+              <div className="preview-notice-title">{error}</div>
+            </div>
+          </div>
+        )
       ) : null}
       {!file && loading ? <div className="muted small">{t('Loading…')}</div> : null}
       {file?.candidates ? (
