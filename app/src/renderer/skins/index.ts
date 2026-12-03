@@ -30,12 +30,13 @@ export interface ResolvedSkin {
 export function resolveActiveSkin(payload: ThemePayload, loadedPackModule?: SkinModule | null): ResolvedSkin {
   const customActive = !!payload.customCss?.enabled;
   if (customActive && payload.script && loadedPackModule) {
+    const mod: SkinModule = { ...loadedPackModule, scheme: loadedPackModule.scheme ?? payload.skin.scheme };
     const Shell =
-      loadedPackModule.Shell ??
-      (loadedPackModule.slots?.TopBar || loadedPackModule.slots?.Nav || loadedPackModule.slots?.StatusBar
-        ? createSlottedShell(loadedPackModule)
+      mod.Shell ??
+      (mod.slots?.TopBar || mod.slots?.Nav || mod.slots?.StatusBar
+        ? createSlottedShell(mod)
         : StandardShell);
-    return { module: loadedPackModule, Shell };
+    return { module: mod, Shell };
   }
   if (customActive && payload.css) {
     const mod = skinFromCssConfig(payload.skin);

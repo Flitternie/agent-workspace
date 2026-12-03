@@ -1282,10 +1282,10 @@ body.resizing .sidebar-resizer {
   background: none;
   padding: 0;
 }
-/* highlight.js, light (GitHub-like) */
+/* highlight.js, adaptive GitHub light/dark palette */
 .hljs-comment,
 .hljs-quote {
-  color: #6a737d;
+  color: var(--hljs-comment, #6a737d);
   font-style: italic;
 }
 .hljs-keyword,
@@ -1293,14 +1293,14 @@ body.resizing .sidebar-resizer {
 .hljs-literal,
 .hljs-type,
 .hljs-doctag {
-  color: #cf222e;
+  color: var(--hljs-keyword, #cf222e);
 }
 .hljs-string,
 .hljs-regexp,
 .hljs-addition,
 .hljs-attribute,
 .hljs-meta .hljs-string {
-  color: #0a3069;
+  color: var(--hljs-string, #0a3069);
 }
 .hljs-number,
 .hljs-symbol,
@@ -1308,7 +1308,7 @@ body.resizing .sidebar-resizer {
 .hljs-variable,
 .hljs-template-variable,
 .hljs-attr {
-  color: #0550ae;
+  color: var(--hljs-number, #0550ae);
 }
 .hljs-title,
 .hljs-title.function_,
@@ -1316,19 +1316,28 @@ body.resizing .sidebar-resizer {
 .hljs-name,
 .hljs-selector-id,
 .hljs-selector-class {
-  color: #8250df;
+  color: var(--hljs-title, #8250df);
 }
 .hljs-built_in,
 .hljs-class .hljs-title,
 .hljs-title.class_ {
-  color: #953800;
+  color: var(--hljs-built-in, #953800);
 }
 .hljs-deletion {
   color: var(--risk);
   background: color-mix(in srgb, var(--risk) 14%, var(--panel));
 }
 .hljs-meta {
-  color: #57606a;
+  color: var(--hljs-meta, #57606a);
+}
+:root[data-scheme="dark"] {
+  --hljs-comment: #8b949e;
+  --hljs-keyword: #ff7b72;
+  --hljs-string: #a5d6ff;
+  --hljs-number: #79c0ff;
+  --hljs-title: #d2a8ff;
+  --hljs-built-in: #ffa657;
+  --hljs-meta: #8b949e;
 }
 .hljs-emphasis {
   font-style: italic;

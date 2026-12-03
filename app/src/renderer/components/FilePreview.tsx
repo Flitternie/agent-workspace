@@ -10,6 +10,7 @@ import type { FileDiff } from '../../shared/content';
 import { Markdown } from './Markdown';
 import { OpenInApp } from './OpenInApp';
 import { SideTopRow } from './SidePanel';
+import { useActiveSkin } from '../skins';
 
 /**
  * A file the agent wrote, in the Focus view's side column. Reading goes through the
@@ -442,17 +443,19 @@ const HIGHLIGHT_MAX = 200_000;
 
 /** A source file as a highlighted code block (with its Copy button). */
 function CodeView({ text, lang }: { text: string; lang: string }) {
+  const { module: activeSkin } = useActiveSkin();
+  const scheme = activeSkin.scheme === 'dark' ? 'dark' : 'light';
   const lines = text.replace(/\n$/, '').split('\n');
   // Plain rows at once (the line jump can find them), coloured when the grammar has loaded.
   const [tokens, setTokens] = useState<Token[][] | null>(null);
   useEffect(() => {
     let live = true;
     setTokens(null);
-    void highlightLines(text.replace(/\n$/, ''), lang).then((t) => live && setTokens(t));
+    void highlightLines(text.replace(/\n$/, ''), lang, scheme).then((t) => live && setTokens(t));
     return () => {
       live = false;
     };
-  }, [text, lang]);
+  }, [text, lang, scheme]);
   const [copied, setCopied] = useState(false);
   return (
     <div className="preview-code" data-testid="preview-code" data-lang={lang} data-colored={tokens ? 'true' : undefined}>

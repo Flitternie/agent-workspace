@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { codeLanguage, openableKind, previewKind, resolvePosix } from '../../src/shared/preview';
+import { highlightLines, shikiLang } from '../../src/renderer/highlight';
 
 // The "remote" reader runs its shell commands here instead of over SSH, so the
 // realpath / size / base64 script itself is exercised without any host.
@@ -319,5 +320,20 @@ describe('preview kinds and renderer paths', () => {
   it('resolves like path.posix.resolve', () => {
     for (const [b, p] of [['/a/b', 'c.md'], ['/a/b', '../c/./d.md'], ['/a', '/x/y.md'], ['/a', '../../..'], ['/a/', 'b//c']])
       expect(resolvePosix(b, p)).toBe(path.posix.resolve(b, p));
+  });
+
+  it('highlights source with light and dark Shiki palettes and recognizes .env', async () => {
+    expect(shikiLang('.env')).toBe('ini');
+    expect(shikiLang('app/.env.local')).toBe('ini');
+    const light = await highlightLines('const x = "hi";', 'javascript', 'light');
+    const dark = await highlightLines('const x = "hi";', 'javascript', 'dark');
+    expect(light?.[0]?.length).toBeGreaterThan(0);
+    expect(dark?.[0]?.length).toBeGreaterThan(0);
+    const lightColors = light![0].map((tk) => tk.color);
+    const darkColors = dark![0].map((tk) => tk.color);
+    expect(darkColors).not.toEqual(lightColors);
+    // Dark palette must not emit github-light's near-black default text (#24292E) or navy strings (#032F62).
+    expect(darkColors).not.toContain('#24292E');
+    expect(darkColors).not.toContain('#032F62');
   });
 });
