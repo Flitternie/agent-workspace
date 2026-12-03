@@ -185,7 +185,7 @@ export function NewTaskDialog({ snapshot, onClose, onCreated, onContinue }: { sn
         </div>
       ) : null}
       <label className="check">
-        <input type="checkbox" checked={isolate && !project?.host} disabled={!project?.isGitRepo || !!project?.host} onChange={(e) => setIsolate(e.target.checked)} />
+        <input type="checkbox" role="switch" className="switch switch-sm" checked={isolate && !project?.host} disabled={!project?.isGitRepo || !!project?.host} onChange={(e) => setIsolate(e.target.checked)} />
         {t('Run in its own git worktree')}{' '}
         {project?.host
           ? t('(not on SSH hosts yet — will share the folder)')
@@ -328,6 +328,8 @@ export function ImportDialog({ snapshot, onClose, onImported, onImportedResearch
         <label className="check small muted" title={t('Started by an agent for itself: claude -p, codex exec, Codex sub-agents.')}>
           <input
             type="checkbox"
+            role="switch"
+            className="switch switch-sm"
             checked={showAutomated}
             onChange={(e) => {
               setShowAutomated(e.target.checked);
@@ -491,7 +493,7 @@ export function ForkDialog({ snapshot, task, onClose, onForked, fromPrompt }: { 
         <div className="muted small">{t('Only the conversation goes back; files stay as they are now.')}</div>
       </div>
       <label className="check">
-        <input type="checkbox" checked={isolate} onChange={(e) => setIsolate(e.target.checked)} data-testid="fork-isolate" />
+        <input type="checkbox" role="switch" className="switch switch-sm" checked={isolate} onChange={(e) => setIsolate(e.target.checked)} data-testid="fork-isolate" />
         {t('Run in its own git worktree')} {t('(with {name}’s files as they are now, uncommitted changes included)', { name: task.alias })}
       </label>
       {error ? <div className="error-text">{error}</div> : null}

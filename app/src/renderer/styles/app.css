@@ -5271,7 +5271,7 @@ button.subtask-row:hover {
 .skill-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   cursor: pointer;
 }
 .skill-desc {
@@ -9065,6 +9065,13 @@ button.subtask-row:hover {
 }
 .switch:checked::after {
   transform: translateX(14px);
+  background: var(--switch-thumb-on, #fff);
+}
+.switch-danger:checked {
+  background: var(--risk);
+}
+.switch-danger:checked::after {
+  background: #fff;
 }
 .switch:disabled {
   opacity: 0.5;
@@ -9083,6 +9090,43 @@ button.subtask-row:hover {
 }
 .switch-sm:checked::after {
   transform: translateX(10px);
+}
+/* Modern rounded checkbox for multi-select lists and Markdown task lists (replaces raw OS squares). */
+input[type="checkbox"]:not(.switch) {
+  appearance: none;
+  flex: none;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--panel);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background-color 120ms var(--ease), border-color 120ms var(--ease);
+}
+input[type="checkbox"]:not(.switch):hover:not(:disabled) {
+  border-color: var(--accent);
+}
+input[type="checkbox"]:not(.switch):checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+input[type="checkbox"]:not(.switch):checked::after {
+  content: '';
+  width: 4px;
+  height: 8px;
+  margin-bottom: 1.5px;
+  border-right: 1.8px solid var(--switch-thumb-on, #fff);
+  border-bottom: 1.8px solid var(--switch-thumb-on, #fff);
+  transform: rotate(45deg);
+}
+input[type="checkbox"]:not(.switch):disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 @media (prefers-reduced-motion: reduce) {
   .switch,

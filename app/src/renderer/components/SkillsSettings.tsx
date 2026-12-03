@@ -49,7 +49,7 @@ export function SkillsSettings() {
         <div key={s.name} className={`settings-row skill-row${s.enabled ? '' : ' off'}`} data-testid="library-skill" data-name={s.name}>
           <div className="settings-row-main">
             <label className="row skill-toggle" title={s.enabled ? t('Loaded into new agents') : t('Not loaded')}>
-              <input type="checkbox" checked={s.enabled} disabled={!!busy} onChange={(e) => void act(s.name, () => call('skills:setEnabled', { name: s.name, enabled: e.target.checked }))} />
+              <input type="checkbox" role="switch" className="switch switch-sm" checked={s.enabled} disabled={!!busy} onChange={(e) => void act(s.name, () => call('skills:setEnabled', { name: s.name, enabled: e.target.checked }))} />
               <strong className="mono">{s.name}</strong>
             </label>
             {s.origin ? (
