@@ -376,7 +376,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
     if (f) setPreview(f);
     else setActive(next);
   };
-  const TOOLS: Record<ToolTab, ToolChoice | null> = {
+  const TOOLS: Record<ToolTab, ToolChoice<ToolTab> | null> = {
     changes: null,
     files: main ? null : { id: 'files', label: t('Files'), icon: 'folder' },
     map: hasMap ? { id: 'map', label: main ? t('Agents') : t('Task index'), icon: 'list' } : null,
@@ -389,13 +389,13 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
     const tool = TOOLS[tabTool(k)!];
     return tool ? [{ key: k, label: tool.label, icon: tool.icon, ...(tool.id === 'files' && changes.which === 'current' && changes.files.length ? { count: changes.files.length } : {}) }] : [];
   });
-  const choices = Object.values(TOOLS).filter((c): c is ToolChoice => !!c && !tabs.includes(toolKey(c.id)));
+  const choices = Object.values(TOOLS).filter((c): c is ToolChoice<ToolTab> => !!c && !tabs.includes(toolKey(c.id)));
   const tabStrip = (
     <SideTabs
       tabs={shownTabs}
       active={active}
-      onSelect={(k) => (tabFile(k) ? setPreview(tabFile(k)!) : setActive(k))}
-      onClose={closeTab}
+      onSelect={(k) => (tabFile(k as TabKey) ? setPreview(tabFile(k as TabKey)!) : setActive(k as TabKey))}
+      onClose={(k) => closeTab(k as TabKey)}
       choices={choices}
       onAdd={openTool}
       onQuickOpen={main ? undefined : () => setQuickOpen(true)}

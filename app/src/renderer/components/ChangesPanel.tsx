@@ -28,6 +28,7 @@ export function ChangesPanel({
   onOpenFile,
   current,
   frame,
+  filters: offered = ['all', 'turn', 'session', 'git'],
 }: {
   task: Task;
   turn: { which: 'current' | 'previous'; files: FileChange[] };
@@ -41,6 +42,8 @@ export function ChangesPanel({
   /** The file the preview shows (highlighted). */
   current?: string;
   frame: SideFrame;
+  /** The filters offered (a research has no single conversation: all files and uncommitted). */
+  filters?: FilesFilter[];
 }) {
   const [git, setGit] = useState<{ top: string; files: GitChange[] } | { noRepo: true } | null>(null);
   const [error, setError] = useState('');
@@ -71,7 +74,7 @@ export function ChangesPanel({
           ['session', t('This conversation')],
           ['git', t('Uncommitted')],
         ] as const
-      ).map(([f, label]) => (
+      ).filter(([f]) => offered.includes(f)).map(([f, label]) => (
         <button key={f} role="tab" aria-selected={filter === f} className={filter === f ? 'on' : ''} onClick={() => onFilter(f)} data-testid={`files-filter-${f}`}>
           {label}
         </button>

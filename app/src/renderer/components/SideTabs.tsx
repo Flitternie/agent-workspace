@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import type { TabKey, ToolTab } from '../preview-store';
 import { t } from '../i18n';
 import { Icon, type IconName } from './bits';
 
@@ -7,16 +6,22 @@ import { Icon, type IconName } from './bits';
 const MENU_W = 240;
 
 export interface SideTabSpec {
-  key: TabKey;
+  key: string;
+  /** Always there (no close button): a page's own tabs, such as a research's View and Chat. */
+  fixed?: boolean;
+  /** Its own test id (default: side-tab). */
+  testId?: string;
   label: string;
   icon: IconName;
   title?: string;
   /** A small count beside the label (files changed this turn). */
   count?: number;
+  /** A mark beside the label: its agent at work, or a reply not read yet. */
+  mark?: 'running' | 'fresh';
 }
 
-export interface ToolChoice {
-  id: ToolTab;
+export interface ToolChoice<Id extends string = string> {
+  id: Id;
   label: string;
   icon: IconName;
 }
@@ -25,7 +30,7 @@ export interface ToolChoice {
  * The agent's side column as tabs, as a browser's: the ones the user opened (tools such as Changes or
  * Files, and files), all alike and each closable; "+" opens another. The same tab row whatever is shown.
  */
-export function SideTabs({
+export function SideTabs<Id extends string = string>({
   tabs,
   active,
   onSelect,
@@ -35,12 +40,12 @@ export function SideTabs({
   onQuickOpen,
 }: {
   tabs: SideTabSpec[];
-  active: TabKey | null;
-  onSelect: (k: TabKey) => void;
-  onClose: (k: TabKey) => void;
+  active: string | null;
+  onSelect: (k: string) => void;
+  onClose: (k: string) => void;
   /** Tools that can be opened (not open yet). */
-  choices: ToolChoice[];
-  onAdd: (id: ToolTab) => void;
+  choices: ToolChoice<Id>[];
+  onAdd: (id: Id) => void;
   onQuickOpen?: () => void;
 }) {
   const strip = useRef<HTMLDivElement>(null);
@@ -113,15 +118,18 @@ export function SideTabs({
     <div className="side-tabs-row">
       <div ref={strip} className={`side-tabs${edges.left ? ' more-left' : ''}${edges.right ? ' more-right' : ''}`} onScroll={measure} role="tablist" aria-label={t('Side column')} data-testid="side-tabs">
         {tabs.map((tab) => (
-          <div key={tab.key} role="tab" aria-selected={active === tab.key} className={`side-tab${active === tab.key ? ' on' : ''}`} title={tab.title ?? tab.label} data-testid="side-tab" data-key={tab.key}>
+          <div key={tab.key} role="tab" aria-selected={active === tab.key} className={`side-tab${active === tab.key ? ' on' : ''}`} title={tab.title ?? tab.label} data-testid={tab.testId ?? 'side-tab'} data-key={tab.key}>
             <button className="side-tab-name" onClick={() => onSelect(tab.key)}>
               <Icon name={tab.icon} size={12} />
               <span className="truncate">{tab.label}</span>
               {tab.count ? <span className="side-tab-count">{tab.count}</span> : null}
+              {tab.mark === 'running' ? <i className="rg-dot st-running" aria-label={t('running')} /> : tab.mark === 'fresh' ? <i className="rg-fresh-dot" aria-label={t('New reply')} /> : null}
             </button>
-            <button className="side-tab-x" aria-label={t('Close {name}', { name: tab.label })} onClick={() => onClose(tab.key)} data-testid="side-tab-close">
-              <Icon name="x" size={10} />
-            </button>
+            {tab.fixed ? <span className="side-tab-pad" aria-hidden /> : (
+              <button className="side-tab-x" aria-label={t('Close {name}', { name: tab.label })} onClick={() => onClose(tab.key)} data-testid="side-tab-close">
+                <Icon name="x" size={10} />
+              </button>
+            )}
           </div>
         ))}
       </div>

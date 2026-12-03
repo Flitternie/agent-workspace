@@ -46,6 +46,11 @@ import { timeAgo } from '../state';
 import { Modal } from './Dialogs';
 import { Composer, PanelResizer, WaitingOnYou, type ComposerTarget } from './FocusView';
 import { SidePanel } from './SidePanel';
+import { SideTabs, type SideTabSpec } from './SideTabs';
+import { ChangesPanel, type FilesFilter } from './ChangesPanel';
+import { FilePreviewPanel } from './FilePreview';
+import { QuickOpen } from './QuickOpen';
+import { PreviewContext } from './filePaths';
 import { defaultProject, ProjectChooser } from './ProjectChooser';
 import { menuAt, useContextMenu } from './ContextMenu';
 import { ResearchFolderField } from './ResearchFolderField';
@@ -107,6 +112,60 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
     localStorage.setItem('amw.research.tab', v);
     setTabState(v);
   };
+  // Its files: the research's folder as a tree, and files opened from it (or from what its agents wrote)
+  // as tabs beside View and Chat, kept per research. `rside` is the tab shown: View / Chat (`tab`), Files, or a file.
+  const { dir: researchDir } = parseResearchId(researchId);
+  const researchRoot = project ? (researchDir ? `${project.rootPath.replace(/\/+$/, '')}/${researchDir}` : project.rootPath) : '';
+  const scope = useMemo(() => ({ taskId: `research:${researchId}`, projectId: project?.projectId ?? '', cwd: researchRoot, ...(project?.host ? { host: project.host } : {}) }) as unknown as Task, [researchId, project?.projectId, project?.host, researchRoot]);
+  const filesKey = `amw.research.files.${researchId}`;
+  const [rfiles, setRfilesState] = useState<{ tree: boolean; files: string[] }>(() => {
+    try {
+      const v = JSON.parse(localStorage.getItem(filesKey) ?? 'null') as { tree?: boolean; files?: string[] } | null;
+      return { tree: !!v?.tree, files: Array.isArray(v?.files) ? v!.files!.filter((x) => typeof x === 'string').slice(-8) : [] };
+    } catch {
+      return { tree: false, files: [] };
+    }
+  });
+  const setRfiles = (v: { tree: boolean; files: string[] }) => {
+    localStorage.setItem(filesKey, JSON.stringify(v));
+    setRfilesState(v);
+  };
+  const [rside, setRside] = useState<'tab' | 'files' | 'file'>('tab');
+  const [rpreview, setRpreview] = useState<{ path: string; line?: number; diff?: boolean; git?: boolean; nonce: number } | null>(null);
+  const [rfilter, setRfilter] = useState<FilesFilter>('all');
+  const [quick, setQuick] = useState(false);
+  const openFile = (path: string, opts: { line?: number; diff?: boolean } = {}) => {
+    const cur = JSON.parse(localStorage.getItem(filesKey) ?? 'null')?.files ?? rfiles.files;
+    if (!cur.includes(path)) setRfiles({ ...rfiles, files: [...cur, path].slice(-8) });
+    setRpreview((p) => ({ path, line: opts.line, diff: opts.diff, git: opts.diff, nonce: (p?.nonce ?? 0) + 1 }));
+    setRside('file');
+    setPanel(true);
+  };
+  const openTree = () => {
+    setRfiles({ ...rfiles, tree: true });
+    setRside('files');
+    setPanel(true);
+  };
+  const closeRtab = (k: string) => {
+    if (k === 'files') {
+      setRfiles({ ...rfiles, tree: false });
+      if (rside === 'files') setRside('tab');
+      return;
+    }
+    const path = k.slice(5);
+    const at = rfiles.files.indexOf(path);
+    const rest = rfiles.files.filter((x) => x !== path);
+    setRfiles({ ...rfiles, files: rest });
+    if (rside === 'file' && rpreview?.path === path) {
+      const next = rest[Math.max(0, at - 1)];
+      if (next) openFile(next);
+      else setRside(rfiles.tree ? 'files' : 'tab');
+    }
+  };
+  useEffect(() => {
+    setRside('tab');
+    setRpreview(null);
+  }, [researchId]);
   const menu = useContextMenu();
   useEffect(() => {
     setLooked(new Set());
@@ -289,18 +348,69 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
   const chatRoute = routeFor(doc, selected);
   const chatTask = chatRoute.kind === 'experiment' ? taskOf(chatRoute.node.taskId) : chatRoute.kind === 'aspect' ? taskOf(chatRoute.aspect.taskId) : taskOf(doc.leadTaskId);
   const chatUnread = !!chatTask?.unread;
+  const rtabs: SideTabSpec[] = [
+    { key: 'view', label: t('Node view'), icon: 'grid', fixed: true, testId: 'research-tab-view' },
+    {
+      key: 'chat',
+      label: chatTask ? t('Chat · {alias}', { alias: chatTask.alias }) : t('Chat'),
+      icon: 'reply',
+      fixed: true,
+      testId: 'research-tab-chat',
+      ...(chatTask && ['running', 'starting'].includes(chatTask.status) ? { mark: 'running' as const } : chatUnread && tab !== 'chat' ? { mark: 'fresh' as const } : {}),
+    },
+    ...(rfiles.tree ? [{ key: 'files', label: t('Files'), icon: 'folder' as const }] : []),
+    ...rfiles.files.map((f) => ({ key: `file:${f}`, label: f.split('/').pop() ?? f, icon: 'file' as const, title: f })),
+  ];
   const tabs = (
-    <div className="research-tabs" role="tablist" data-testid="research-tabs">
-      <button role="tab" aria-selected={tab === 'view'} className={tab === 'view' ? 'on' : ''} onClick={() => setTab('view')} data-testid="research-tab-view">
-        {t('Node view')}
-      </button>
-      <button role="tab" aria-selected={tab === 'chat'} className={tab === 'chat' ? 'on' : ''} onClick={() => setTab('chat')} data-testid="research-tab-chat">
-        {chatTask ? t('Chat · {alias}', { alias: chatTask.alias }) : t('Chat')}
-        {chatTask && ['running', 'starting'].includes(chatTask.status) ? <i className="rg-dot st-running" aria-label={t('running')} /> : chatUnread && tab !== 'chat' ? <i className="rg-fresh-dot" aria-label={t('New reply')} /> : null}
-      </button>
-    </div>
+    <SideTabs
+      tabs={rtabs}
+      active={rside === 'tab' ? tab : rside === 'files' ? 'files' : rpreview ? `file:${rpreview.path}` : null}
+      onSelect={(k) => {
+        if (k === 'view' || k === 'chat') {
+          setTab(k);
+          setRside('tab');
+        } else if (k === 'files') setRside('files');
+        else openFile(k.slice(5));
+      }}
+      onClose={closeRtab}
+      choices={rfiles.tree ? [] : [{ id: 'files', label: t('Files'), icon: 'folder' }]}
+      onAdd={() => openTree()}
+      onQuickOpen={() => setQuick(true)}
+    />
   );
-  const sidePanel = panel ? (
+  const rframe = { width: shownW, maximized: panelMax, onToggleMax: () => setPanelMax(!panelMax), onClose: () => (setPanel(false), setPanelMax(false)) };
+  const sidePanel = !panel ? null : rside === 'files' ? (
+    <ChangesPanel
+      task={scope}
+      turn={{ which: 'current', files: [] }}
+      session={[]}
+      filter={rfilter}
+      onFilter={setRfilter}
+      filters={['all', 'git']}
+      onOpen={(p, line) => openFile(p, { line, diff: true })}
+      onOpenFile={(p) => openFile(p)}
+      current={rpreview?.path}
+      frame={{ ...rframe, tabs }}
+    />
+  ) : rside === 'file' && rpreview ? (
+    <FilePreviewPanel
+      key={rpreview.path}
+      task={scope}
+      path={rpreview.path}
+      line={rpreview.line}
+      nonce={rpreview.nonce}
+      transcript={[]}
+      width={shownW}
+      maximized={panelMax}
+      onToggleMax={rframe.onToggleMax}
+      onClose={rframe.onClose}
+      gitDiff={!!rpreview.git}
+      showDiff={!!rpreview.diff}
+      onToggleDiff={(on) => setRpreview((p) => (p ? { ...p, diff: on } : p))}
+      onPick={(p) => openFile(p)}
+      strip={tabs}
+    />
+  ) : (
     <SidePanel
       tabs={tabs}
       title={selected.length > 1 ? t('{n} selected', { n: selected.length }) : selected[0] ? selected[0].title : doc.title}
@@ -321,9 +431,13 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
         </ErrorBoundary>
       </div>
     </SidePanel>
-  ) : null;
+  );
 
+  // A file named in a node's view or a conversation opens in the side column, beside View and Chat.
+  const previewCtx = { preview: (p: string, opts?: { line?: number }) => openFile(p, opts) };
   return (
+    <PreviewContext.Provider value={previewCtx}>
+    {quick ? <QuickOpen task={scope} onClose={() => setQuick(false)} onPick={(p) => openFile(p)} /> : null}
     <div className="research" ref={rootRef} data-testid="research" style={{ ['--research-color' as string]: researchColor(summary ?? { id: researchId }) }}>
       <header className="stage-head drag research-head">
         <div className="research-title">
@@ -394,6 +508,7 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
           : sidePanel
         : null}
     </div>
+    </PreviewContext.Provider>
   );
 }
 
