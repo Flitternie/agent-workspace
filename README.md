@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <b>Stop juggling tabs and terminals. Run a meeting with your agents.</b><br>
-  A desktop app for managing parallel agents, side by side.
+  <b>Every agent in one window. One team across every CLI.</b><br>
+  A desktop app for running coding agents side by side, and as a team.
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
   <img src="docs/assets/en/demo.webp" alt="A run through the app: agents at work, one asks a question and moves to the top, you answer it on its page beside its Session Map, then the main agent passes an instruction to everyone" width="900">
 </p>
 
-If you run several coding agents at once, you know how it goes: a dozen terminals, an agent that has been waiting on you for twenty minutes, and no easy way to see what each one already tried. Agent Workspace puts them all in one window, whichever CLI they run on: Claude Code, Codex, Antigravity or OpenCode.
+If you run several coding agents at once, you know how it goes: a dozen terminals, an agent that has been waiting on you for twenty minutes, and no easy way to see what each one already tried. Agent Workspace puts them all in one window, whichever CLI they run on: Claude Code, Codex, Antigravity or OpenCode. And when one goal needs many of them, they work as a team: a lead hands out the work, and each agent runs on the CLI and model that suits its part.
 
 ## Overview
 
@@ -46,18 +46,16 @@ If you run several coding agents at once, you know how it goes: a dozen terminal
   <img src="docs/assets/en/overview.png" alt="The Overview in the app: four agents, one asking for permission">
 </p>
 
-## Main agent
+## Teams
 
-**Tell one agent. It tells the rest.**
+**One team, every CLI.**
 
-<p align="center">
-  <img src="docs/assets/en/team-map.png" alt="The main agent relaying instructions to three agents, with its Team Map">
-</p>
-
-- Tell the main agent what you need; it briefs the right agents, starts new ones, or forks one to try another approach.
-- Ask "how is everyone doing?" and get an answer from what each agent is doing now.
-- Keep the mic open like a call: "Alice, add a regression test" goes straight to Alice, everything else to the main agent. Speech recognition can run entirely on device.
-- It coordinates, and never edits code or approves a permission request on its own.
+- **Mix CLIs in one team:** a lead, an agent for each part of the work and one for each experiment, each on the CLI and model that suits it: Claude Code for one part, Codex for another, Gemini through Antigravity, OpenCode's free models for the rest. When a CLI ships a better model, move an agent onto it; its conversation and its place in the team go with it.
+- **Across machines:** agents on your Mac and on your servers work in the same team.
+- **Led for you:** the lead lays out the goal with you and hands out the work. Agents' questions and permission requests go to the lead first, and reach you only when it can't decide.
+- **Keeps going without you:** a team on a server carries on when you close your laptop. An agent that stops on an error, goes quiet or waits too long is caught and handed to the lead; when you're back, the app tells you what happened meanwhile.
+- **One chart of the work:** the goal, its parts, the methods tried and their experiments, as a tree with a one-line takeaway on each node. Select a node and say what you want; the message goes to the agent in charge. Results show as live tables the agents keep up to date.
+- **Kept in your repository:** the tree, notes and views are plain files next to your code. Start a team from **+**, or right-click conversations to bring them into one.
 
 ## Work Map
 
@@ -68,18 +66,8 @@ If you run several coding agents at once, you know how it goes: a dozen terminal
 </p>
 
 - **Session Map:** an agent's conversation as a tree of tasks, with outcomes, the decisions along the way and the forks that tried something else. Click a task to jump there.
-- **Team Map:** one lane per agent beside the main agent: what went to whom, and where each stands. Long conversations turn into chapters, and the map follows.
+- **Main agent map:** one lane per agent beside the main agent: what went to whom, and where each stands. Long conversations turn into chapters, and the map follows.
 
-## Research
-
-**Run a research with many agents, and keep it in view.**
-
-- **A tree, not a list:** the goal, its aspects, the methods tried in each and their experiments, with one-line takeaways on the nodes. A lead agent lays it out with you; each aspect has its own agent; each experiment is one agent, in parallel.
-- **Managed by talking:** select a node (or several) and say what you want; the message goes to the agent over what is selected. What is running, what waits on you and what is new since you last looked are counted at the top.
-- **Views you can ask for:** each node's panel is a view the agents write: live tables over the results (new methods add rows, new benchmarks add columns), notes, or their own HTML. The page's own labels and totals are settings the lead changes while the research runs.
-- **Kept in the repository:** the tree, notes and views are plain files in `.research/`, on this machine or on a server over SSH. Start one from **+**, or right-click conversations to turn them into one.
-
-## Memory
 ## Memory
 
 **Teach one agent. All of them know.**
@@ -88,10 +76,23 @@ If you run several coding agents at once, you know how it goes: a dozen terminal
 - The note reaches every agent on this machine and on your servers, whatever CLI it uses. Running agents get it with their next message.
 - Your own memory files stay yours. The app writes only its own marked section, after a backup.
 
+## Main agent
+
+**Tell one agent. It tells the rest.**
+
+<p align="center">
+  <img src="docs/assets/en/team-map.png" alt="The main agent relaying instructions to three agents, with its map">
+</p>
+
+- Tell the main agent what you need; it briefs the right agents, starts new ones, or forks one to try another approach.
+- Ask "how is everyone doing?" and get an answer from what each agent is doing now.
+- Keep the mic open like a call: "Alice, add a regression test" goes straight to Alice, everything else to the main agent. Speech recognition can run entirely on device.
+- It coordinates, and never edits code or approves a permission request on its own.
+
 ## Also built in
 
 - **Side column:** preview a file, ask a side question with `/btw`, or check what the agent remembers, all beside the conversation
-- **Fork:** branch an agent from before any earlier message, into a new worktree
+- **Fork:** branch an agent from before any earlier message into a new worktree, on the same CLI or onto another one when it ships a better model
 - **Remote machines:** run agents on your servers over SSH, with the CLIs and logins there
 - **Remote Control:** pick an agent up on your phone, in the Claude app or, for Codex, the ChatGPT app
 - **Images and files:** paste a screenshot, `@`-mention a file, or drop one in
@@ -104,8 +105,9 @@ What each CLI supports:
 | | Claude Code | Codex | Antigravity | OpenCode |
 |---|:---:|:---:|:---:|:---:|
 | Overview cards, permissions on the card | ✓ | ✓ | ✓ | ✓ |
+| Teams: lead, parts and experiments | ✓ | ✓ | ✓ | ✓ |
 | Runs the main agent | ✓ | ✓ | ✓ | ✓ |
-| Session Map and Team Map | ✓ | ✓ | ✓ | ✓ |
+| Session Map and main agent map | ✓ | ✓ | ✓ | ✓ |
 | Fork | ✓ | ✓ | ✓ | ✓ |
 | Side questions | ✓ | ✓ | ✓ | ✓ |
 | Images and `@` files | ✓ | ✓ | ✓ | ✓ |
@@ -120,7 +122,7 @@ Antigravity and OpenCode connect through the [Agent Client Protocol](https://age
 
 1. **Install a coding agent and sign in:** Claude Code, Codex, Antigravity or OpenCode, one or several. Agent Workspace uses your existing plan, with no extra account or API key; OpenCode's free models need no sign-in at all.
 2. **Download** the [latest release](https://github.com/Flitternie/agent-workspace/releases/latest): the `.dmg` for macOS (Apple Silicon), or the `.exe` for Windows (x64, experimental).
-3. **Open it**, add a project folder and start an agent, or just tell the main agent what you need.
+3. **Open it**, add a project folder and start an agent, or a team for a bigger goal.
 
 > [!NOTE]
 > The macOS app is not notarized yet. The first time, right-click it in Applications and choose **Open**. On Windows, if SmartScreen warns, choose **More info → Run anyway**.
@@ -136,7 +138,7 @@ No. The app drives the coding agents you already have, on your existing plan. An
 <details>
 <summary><b>How is this different from opening several terminals?</b></summary>
 
-You see every agent on one screen, and whichever one is waiting on you moves to the top. You can give one instruction to the main agent instead of repeating it in each terminal, and the Work Map shows what each agent did without scrolling back through its conversation.
+You see every agent on one screen, and whichever one is waiting on you moves to the top. Agents on different CLIs work as one team under a lead, which keeps going on your server while you are away, and the Work Map shows what each agent did without scrolling back through its conversation.
 </details>
 
 <details>
