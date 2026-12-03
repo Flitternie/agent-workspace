@@ -342,23 +342,19 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'route:decide': (i: { utterance: string; focusedTaskId: string | null; namedOnly?: boolean }) => workspace.decideRoute(i.utterance, i.focusedTaskId, i.namedOnly),
   'route:dispatch': (i: { utterance: string; focusedTaskId: string | null; target: Parameters<Workspace['dispatch']>[1]; interrupt?: boolean; typed?: boolean }) =>
     workspace.dispatch(i.utterance, i.target, i.focusedTaskId, { interrupt: i.interrupt, typed: i.typed }),
-  'file:preview': async (i: { taskId: string; path: string; allowOutside?: boolean }) => {
-    const p = await workspace.previewFile(i.taskId, i.path, i.allowOutside);
+  'file:preview': async (i: { taskId: string; path: string; allowOutside?: boolean; maxBytes?: number }) => {
+    const p = await workspace.previewFile(i.taskId, i.path, { allowOutside: i.allowOutside, maxBytes: i.maxBytes });
     if (p.kind === 'html') return { ...p, frameUrl: addPreviewDoc(p.text ?? '') };
     const { data, ...rest } = p;
     if (p.kind === 'pdf') return { ...rest, frameUrl: addPreviewDoc(data ?? new Uint8Array(), 'application/pdf', undefined) };
     if (p.kind === 'document') return { ...rest, frameUrl: addPreviewDoc(await documentToHtml(data ?? new Uint8Array(), p.path), 'text/html; charset=utf-8', DOCUMENT_CSP) };
     return rest;
   },
-  // A cheap look for the preview's live refresh: changed since it was read? (This computer only.)
-  'file:stat': (i: { taskId: string; path: string; allowOutside?: boolean }) => {
-    try {
-      const s = statSync(workspace.previewLocalPath(i.taskId, i.path, i.allowOutside));
-      return { mtimeMs: s.mtimeMs, size: s.size };
-    } catch {
-      return null;
-    }
-  },
+  // A cheap look for the preview's live refresh: changed since it was read? (A host's file: one already previewed.)
+  'file:stat': (i: { taskId: string; path: string; allowOutside?: boolean }) => workspace.statPreview(i.taskId, i.path, i.allowOutside),
+  'git:changes': (i: { taskId: string }) => workspace.gitChanges(i.taskId),
+  'files:list': (i: { taskId: string; dir?: string }) => workspace.listDir(i.taskId, i.dir),
+  'git:diff': (i: { taskId: string; path: string }) => workspace.gitDiff(i.taskId, i.path),
   // "Open with…": installed apps from a fixed catalog, with their icons (cached).
   'apps:installed': async () => {
     const apps = installedApps();

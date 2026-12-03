@@ -200,7 +200,10 @@ export const ipcSchemas = {
     typed: z.boolean().optional(),
   }),
   // A file the agent wrote, for the preview column (main checks it lies inside the task's folders).
-  'file:preview': z.object({ taskId: id, path: z.string().min(1).max(4096), allowOutside: z.boolean().optional() }),
+  'file:preview': z.object({ taskId: id, path: z.string().min(1).max(4096), allowOutside: z.boolean().optional(), maxBytes: z.number().int().positive().max(16_000_000).optional() }),
+  'git:changes': z.object({ taskId: id }),
+  'files:list': z.object({ taskId: id, dir: z.string().min(1).max(4096).optional() }),
+  'git:diff': z.object({ taskId: id, path: z.string().min(1).max(4096) }),
   'file:open': z.object({ taskId: id, path: z.string().min(1).max(4096), allowOutside: z.boolean().optional() }),
   'file:stat': z.object({ taskId: id, path: z.string().min(1).max(4096), allowOutside: z.boolean().optional() }),
   'task:setAside': z.object({ taskId: z.string(), on: z.boolean() }),

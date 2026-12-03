@@ -93,7 +93,7 @@ describe('session usage in the agent header', () => {
       const b = (await page.locator(sel).first().boundingBox())!;
       return b.y + b.height / 2;
     };
-    expect(Math.abs((await mid('.focus-meta [data-testid="usage-tokens"]')) - (await mid('.focus-meta > span:has(.icon)')))).toBeLessThanOrEqual(2);
+    expect(Math.abs((await mid('.focus-meta [data-testid="usage-tokens"]')) - (await mid('.focus-meta [data-testid="open-files"]')))).toBeLessThanOrEqual(2);
 
     // Neither the first message nor "resumed · <id>"; the session id is on the provider's tag.
     const meta = await page.locator('.focus-meta').innerText();

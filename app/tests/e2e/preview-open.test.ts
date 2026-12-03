@@ -125,7 +125,7 @@ describe('preview and open with…', () => {
     const box = (sel: string) => page.evaluate((q) => { const r = document.querySelector(q)!.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: r.height, left: r.left }; }, sel);
     expect((await box('[data-testid="file-preview"]')).top).toBe(0);
     expect((await box('[data-testid="file-preview"]')).bottom).toBe(900);
-    expect(Math.abs((await box('.preview-top')).height - (await box('.focus-head')).height)).toBeLessThanOrEqual(1);
+    expect(Math.abs((await box('.side-top-tabs')).height - (await box('.focus-head')).height)).toBeLessThanOrEqual(1);
     // In the narrow agent column the permission menu is its shield icon, and still a working menu.
     expect(Math.round((await box('.perm')).height)).toBe(30);
     await page.getByTestId('task-permission').selectOption('ask');
