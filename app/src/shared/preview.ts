@@ -3,6 +3,12 @@ import type { PreviewKind } from './types';
 // Which files the preview column can show, by extension. Shared so the transcript
 // offers "Preview" only where the main process will agree to read the file.
 
+/** Error when a file sits in a hard-private location (keys, keystores, OS private dirs): never previewed. */
+export const PRIVATE_ERROR = 'This file is in a private location (keys or credentials) and is not previewed.';
+
+/** Error when a config file (.env, auth.json, token.json…) may hold credentials and needs explicit user confirmation. */
+export const SENSITIVE_ERROR = 'This file may contain credentials (private location) and is not previewed automatically.';
+
 /** Source files, by extension → highlight.js language (those in its common set get colours). */
 const CODE: Record<string, string> = {
   ts: 'typescript', tsx: 'typescript', mts: 'typescript', cts: 'typescript',
@@ -38,6 +44,7 @@ export const PREVIEW_EXTENSIONS = Object.keys(KINDS);
 /** The highlight.js language for a file, if it gets colours. */
 export function codeLanguage(file: string): string | undefined {
   const name = baseName(file);
+  if (name === '.env' || name.startsWith('.env.')) return 'ini';
   const named = NAMED_LANG[name] ?? NAMED_LANG[name.split('.')[0]];
   if (named) return named;
   const m = /\.([A-Za-z0-9]+)$/.exec(file);
@@ -67,6 +74,7 @@ const baseName = (file: string) => (file.split(/[\\/]/).pop() ?? '').toLowerCase
 
 export function previewKind(file: string): PreviewKind | undefined {
   const name = baseName(file);
+  if (name === '.env' || name.startsWith('.env.')) return 'code';
   const ext = /\.([a-z0-9]+)$/.exec(name)?.[1];
   // Dockerfile.dev, Makefile.local: the name decides, unless the extension is one we know (README.md).
   const named = NAMED[name] ?? (ext && KINDS[ext] ? undefined : NAMED[name.split('.')[0]]);

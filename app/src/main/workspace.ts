@@ -52,7 +52,7 @@ import { cleanLabel, labelLang, labelPrompt, labelRequest, labelRetry, needsNewL
 import { MAIN_AGENT_PROMPT, pickMainProvider, workspaceTools } from './main-agent';
 import { gitRoot, repoOf, WorktreeService } from './worktree';
 import { GROUPING_PROMPT, GROUPING_UPDATE_NOTE, GROUPING_VERSION, mergeGrouping, parseGrouping, turnsDigest, turnsOf, type MapGrouping } from '../shared/session-map';
-import { checkContained, isPrivate, localPath, readLocal, readLocalAssets, readRemote, readRemoteAssets, remoteHome, statRemote, workDirs, type PreviewWhere } from './preview';
+import { checkContained, isHardPrivate, localPath, readLocal, readLocalAssets, readRemote, readRemoteAssets, remoteHome, statRemote, workDirs, type PreviewWhere } from './preview';
 import { listDirScript, listLocalDir, parseListDir, type DirEntry } from './file-tree';
 import { ASSET_LIMITS, inlineAssets } from './html-assets';
 import { gitChangesScript, gitDiffScript, parseGitChanges, parseGitDiff } from './git-changes';
@@ -5445,8 +5445,15 @@ export class Workspace {
   }
 
   /** Where to look for a file an agent named, and which files it may show without asking. */
-  private previewWhere(t: Task, allowOutside?: boolean): PreviewWhere {
-    return { cwd: t.cwd, bases: workDirs(this.store.transcript(t.taskId), t.cwd, t.host ? posix : undefined), roots: this.previewRoots(t), allowOutside };
+  private previewWhere(t: Task, allowOutside?: boolean, allowSensitive?: boolean): PreviewWhere {
+    return {
+      cwd: t.cwd,
+      bases: workDirs(this.store.transcript(t.taskId), t.cwd, t.host ? posix : undefined),
+      roots: this.previewRoots(t),
+      worktreesDir: t.host ? undefined : join(this.opts.dataDir, 'worktrees'),
+      allowOutside,
+      allowSensitive,
+    };
   }
 
   /**
@@ -5463,9 +5470,9 @@ export class Workspace {
   /** Files previewed from a host, per agent: the only ones its live refresh may look at again. */
   private previewedRemote = new Map<string, Set<string>>();
 
-  async previewFile(taskId: string, path: string, opts: { allowOutside?: boolean; maxBytes?: number } = {}): Promise<FilePreview> {
+  async previewFile(taskId: string, path: string, opts: { allowOutside?: boolean; allowSensitive?: boolean; maxBytes?: number } = {}): Promise<FilePreview> {
     const t = this.previewTarget(taskId);
-    const where = this.previewWhere(t, opts.allowOutside);
+    const where = this.previewWhere(t, opts.allowOutside, opts.allowSensitive);
     const host = t.host;
     if (!host) {
       const p = readLocal(path, where, { maxBytes: opts.maxBytes });
@@ -5492,7 +5499,8 @@ export class Workspace {
     const target = dir ?? t.cwd;
     const p = t.host ? posix : (await import('node:path')).default;
     const home = t.host ? remoteHome(t.host) : homedir();
-    checkContained(p.resolve(target), this.previewRoots(t), p, { home });
+    const roots = this.previewRoots(t);
+    checkContained(p.resolve(target), roots, p, { home });
     let entries: DirEntry[] | null;
     if (t.host) {
       const r = await sshRun(t.host, `sh -c ${shq(listDirScript(target))}`, 30_000);
@@ -5500,16 +5508,16 @@ export class Workspace {
       entries = parseListDir(r.stdout);
     } else entries = await listLocalDir(target);
     if (!entries) throw new Error(`Not a folder: ${target}`);
-    return { dir: target, entries: entries.filter((e) => !isPrivate(p.join(target, e.name), home, p)) };
+    return { dir: target, entries: entries.filter((e) => !isHardPrivate(p.join(target, e.name), home, p, roots)) };
   }
 
 
   /** Size and time of a previewed file, for its live refresh: on this computer, or a file already read from the agent's host. */
-  async statPreview(taskId: string, path: string, allowOutside?: boolean): Promise<{ mtimeMs: number; size: number } | null> {
+  async statPreview(taskId: string, path: string, allowOutside?: boolean, allowSensitive?: boolean): Promise<{ mtimeMs: number; size: number } | null> {
     const t = this.previewTarget(taskId);
     try {
       if (!t.host) {
-        const s = statSync(this.previewLocalPath(taskId, path, allowOutside));
+        const s = statSync(this.previewLocalPath(taskId, path, allowOutside, allowSensitive));
         return { mtimeMs: s.mtimeMs, size: s.size };
       }
       if (!this.previewedRemote.get(taskId)?.has(path)) return null;
@@ -5561,10 +5569,10 @@ export class Workspace {
     return t.cwd;
   }
 
-  previewLocalPath(taskId: string, path: string, allowOutside?: boolean): string {
+  previewLocalPath(taskId: string, path: string, allowOutside?: boolean, allowSensitive?: boolean): string {
     const t = this.previewTarget(taskId);
     if (t.host) throw new Error(`The file is on ${t.host}; it can only be previewed here.`);
-    return localPath(path, this.previewWhere(t, allowOutside));
+    return localPath(path, this.previewWhere(t, allowOutside, allowSensitive));
   }
 
   // ---------------------------------------------------------------- demo

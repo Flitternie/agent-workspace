@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { highlightLines, shikiLang, type Token } from '../highlight';
-import { codeLanguage, openableKind, dirnamePosix, resolvePosix } from '../../shared/preview';
+import { SENSITIVE_ERROR, codeLanguage, openableKind, dirnamePosix, resolvePosix } from '../../shared/preview';
 import type { FilePreview, Task, TranscriptItem } from '../../shared/types';
 import { call, errorText } from '../api';
 import { t } from '../i18n';
@@ -82,11 +82,16 @@ export function FilePreviewPanel({
   const [manual, setManual] = useState(0);
   // A long text file shows its start; "Load more" asks for more of it.
   const [maxBytes, setMaxBytes] = useState<number | undefined>(undefined);
-  useEffect(() => setMaxBytes(undefined), [path]);
+  // Explicit one-click confirmation for soft-sensitive config files (.env, auth.json…). Resets on every path change.
+  const [sensitiveOk, setSensitiveOk] = useState(false);
+  useEffect(() => {
+    setMaxBytes(undefined);
+    setSensitiveOk(false);
+  }, [path]);
   // Uncommitted changes, read from the repository when they are what this preview shows.
   const [repoDiff, setRepoDiff] = useState<FileDiff | null | undefined>(undefined);
   // A file outside the agent's folder and project is shown as well, without asking: it is shown only
-  // to the user, here. Keys and credentials stay refused in the main process whatever is passed.
+  // to the user, here. Hard-private keys/keystores stay refused in the main process whatever is passed.
   const outsideOk = true;
   // The file as found (an agent's relative path may resolve below a folder it cd-ed into).
   const target = file?.path ?? resolvePosix(task.cwd, path);
@@ -99,14 +104,14 @@ export function FilePreviewPanel({
   useEffect(() => {
     let live = true;
     setLoading(true);
-    call('file:preview', { taskId: task.taskId, path, allowOutside: outsideOk || undefined, ...(maxBytes ? { maxBytes } : {}) })
+    call('file:preview', { taskId: task.taskId, path, allowOutside: outsideOk || undefined, allowSensitive: sensitiveOk || undefined, ...(maxBytes ? { maxBytes } : {}) })
       .then((f) => live && (setFile(f), setLoadedFor(path), setError('')))
       .catch((e) => live && (setFile(null), setError(errorText(e))))
       .finally(() => live && setLoading(false));
     return () => {
       live = false;
     };
-  }, [task.taskId, path, stamp, manual, outsideOk, maxBytes]);
+  }, [task.taskId, path, stamp, manual, outsideOk, sensitiveOk, maxBytes]);
   useEffect(() => {
     if (!gitDiff) return setRepoDiff(undefined);
     let live = true;
@@ -128,7 +133,7 @@ export function FilePreviewPanel({
     let seen: string | null = null;
     let live = true;
     const look = () =>
-      call('file:stat', { taskId: task.taskId, path: statPath, allowOutside: outsideOk || undefined })
+      call('file:stat', { taskId: task.taskId, path: statPath, allowOutside: outsideOk || undefined, allowSensitive: sensitiveOk || undefined })
         .then((st) => {
           if (!live || !st) return;
           const sig = `${st.mtimeMs}:${st.size}`;
@@ -142,7 +147,7 @@ export function FilePreviewPanel({
       live = false;
       clearInterval(id);
     };
-  }, [task.host, task.taskId, statPath, outsideOk, !!file]);
+  }, [task.host, task.taskId, statPath, outsideOk, sensitiveOk, !!file]);
   // Asked for again while shown: the panel flashes, as DeepSeek Harness's does.
   const [pulse, setPulse] = useState(0);
   useEffect(() => {
@@ -287,7 +292,14 @@ export function FilePreviewPanel({
         </label>
       ) : null}
       {error ? (
-        <div className="error-text">{error}</div>
+        <div className="error-text">
+          <div>{error.includes(SENSITIVE_ERROR) ? t(SENSITIVE_ERROR) : error}</div>
+          {error.includes(SENSITIVE_ERROR) ? (
+            <button type="button" className="btn btn-sm" style={{ marginTop: 8 }} onClick={() => setSensitiveOk(true)} data-testid="preview-show-sensitive">
+              {t('Preview read-only anyway')}
+            </button>
+          ) : null}
+        </div>
       ) : null}
       {!file && loading ? <div className="muted small">{t('Loading…')}</div> : null}
       {file?.candidates ? (

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -59,6 +59,82 @@ describe('preview path containment', () => {
     for (const f of ['/h/.ssh/config.txt', '/h/.aws/x.json', '/h/.config/gh/hosts.yml', '/h/proj/auth.json', '/h/.codex/auth.json', '/h/Library/Keychains/x.txt'])
       expect(() => checkContained(f, ['/h'], path.posix, { allowOutside: true, home: '/h' }), f).toThrow(/private location/);
     expect(isPrivate('/h/proj/notes.md', '/h', path.posix)).toBe(false);
+  });
+
+  it('allows isolated worktrees under ~/Library or ~/AppData while keeping secrets and other app-data private', () => {
+    const macWt = '/h/Library/Application Support/Agent Workspace/Workspace/worktrees/p-1/agent-1';
+    const macSiblingWt = '/h/Library/Application Support/Agent Workspace/Workspace/worktrees/p-1/agent-2';
+    const macWorktrees = '/h/Library/Application Support/Agent Workspace/Workspace/worktrees';
+
+    // Files inside the agent's own isolated worktree open cleanly.
+    expect(() => checkContained(`${macWt}/src/app.ts`, [macWt], path.posix, { home: '/h' })).not.toThrow();
+    // Sibling worktree works when worktreesDir is passed + allowOutside, but stays outside without allowOutside.
+    expect(() => checkContained(`${macSiblingWt}/src/app.ts`, [macWt], path.posix, { home: '/h', allowedAppDataRoots: [macWt, macWorktrees] })).toThrow(/outside the agent/);
+    expect(() => checkContained(`${macSiblingWt}/src/app.ts`, [macWt], path.posix, { allowOutside: true, home: '/h', allowedAppDataRoots: [macWt, macWorktrees] })).not.toThrow();
+
+    // Windows AppData isolated worktree works too.
+    const winWt = 'C:\\Users\\me\\AppData\\Roaming\\Agent Workspace\\Workspace\\worktrees\\p-1\\agent-1';
+    expect(() => checkContained(`${winWt}\\src\\app.ts`, [winWt], path.win32, { home: 'C:\\Users\\me' })).not.toThrow();
+    expect(() => checkContained('C:\\Users\\me\\AppData\\Roaming\\OtherApp\\notes.txt', [winWt], path.win32, { allowOutside: true, home: 'C:\\Users\\me' })).toThrow(/private location/);
+    expect(() => checkContained('C:\\Users\\me\\AppData\\Roaming\\x.txt', ['C:\\Users\\me\\AppData\\Roaming'], path.win32, { home: 'C:\\Users\\me' })).toThrow(/private location/);
+
+    // Soft-sensitive config files inside a worktree require explicit allowSensitive confirmation, then open read-only.
+    for (const soft of [`${macWt}/.env`, `${macWt}/.env.local`, `${macWt}/auth.json`, `${macWt}/token.json`]) {
+      expect(() => checkContained(soft, [macWt], path.posix, { allowOutside: true, home: '/h' }), soft).toThrow(/private location/);
+      expect(() => checkContained(soft, [macWt], path.posix, { allowOutside: true, allowSensitive: true, home: '/h' }), soft).not.toThrow();
+    }
+    // Hard-private keys/auth rc files inside a worktree stay refused EVEN with allowSensitive: true.
+    for (const hard of [`${macWt}/id_rsa`, `${macWt}/cert.pem`, `${macWt}/.npmrc`, `${macWt}/.netrc`])
+      expect(() => checkContained(hard, [macWt], path.posix, { allowOutside: true, allowSensitive: true, home: '/h' }), hard).toThrow(/private location/);
+
+    // Non-worktree files in ~/Library (including workspace.json, Keychains, other apps) and system key dirs stay refused even with allowOutside + allowSensitive.
+    for (const priv of [
+      '/h/.ssh/config.txt',
+      '/h/.aws/credentials.json',
+      '/h/.config/gh/hosts.yml',
+      '/h/.codex/auth.json',
+      '/h/Library/Application Support/Agent Workspace/Workspace/workspace.json',
+      '/h/Library/Application Support/Google/Chrome/Default/Preferences',
+      '/h/Library/Keychains/login.keychain-db',
+    ])
+      expect(() => checkContained(priv, [macWt], path.posix, { allowOutside: true, allowSensitive: true, home: '/h', allowedAppDataRoots: [macWt, macWorktrees] }), priv).toThrow(/private location/);
+
+    // Broad or sensitive Library roots are never exempted.
+    expect(() => checkContained('/h/Library/Keychains/x.txt', ['/h/Library/Keychains'], path.posix, { allowSensitive: true, home: '/h' })).toThrow(/private location/);
+    expect(() => checkContained('/h/Library/Application Support/x.txt', ['/h/Library/Application Support'], path.posix, { allowSensitive: true, home: '/h' })).toThrow(/private location/);
+    expect(() => checkContained('/h/Library/x.txt', ['/h/Library'], path.posix, { allowSensitive: true, home: '/h' })).toThrow(/private location/);
+
+    // End-to-end localPath + readLocal + readLocalAssets with a real folder shaped like ~/Library/Application Support/.../worktrees/...
+    const fakeHome = realpathSync(mkdtempSync(join(tmpdir(), 'amw-home-')));
+    try {
+      const wt = join(fakeHome, 'Library', 'Application Support', 'Agent Workspace', 'Workspace', 'worktrees', 'p-1', 'agent-1');
+      const dataRoot = join(fakeHome, 'Library', 'Application Support', 'Agent Workspace', 'Workspace');
+      mkdirSync(join(wt, 'docs'), { recursive: true });
+      writeFileSync(join(wt, 'docs', 'report.html'), '<link href="a.css">');
+      writeFileSync(join(wt, 'docs', 'a.css'), 'body{}');
+      writeFileSync(join(wt, '.env'), 'SECRET=1');
+      writeFileSync(join(wt, 'cert.pem'), 'PRIVATE KEY');
+      writeFileSync(join(dataRoot, 'workspace.json'), '{}');
+
+      expect(readLocal('docs/report.html', { cwd: wt, bases: [], roots: [wt], worktreesDir: join(dataRoot, 'worktrees') }, {}, fakeHome)).toMatchObject({ kind: 'html' });
+      // Implicit HTML asset loading still strips .env even inside a worktree.
+      const assets = readLocalAssets([join(wt, 'docs', 'a.css'), join(wt, '.env')], join(wt, 'docs'), { each: 1024, total: 4096 }, fakeHome);
+      expect([...assets.keys()]).toEqual([join(wt, 'docs', 'a.css')]);
+      // .env refuses automatically, then opens read-only once allowSensitive is confirmed; cert.pem and workspace.json never open.
+      expect(() => readLocal('.env', { cwd: wt, bases: [], roots: [wt], allowOutside: true }, {}, fakeHome)).toThrow(/private location/);
+      expect(readLocal('.env', { cwd: wt, bases: [], roots: [wt], allowOutside: true, allowSensitive: true }, {}, fakeHome)).toMatchObject({ kind: 'code', text: 'SECRET=1' });
+      expect(() => readLocal('cert.pem', { cwd: wt, bases: [], roots: [wt], allowOutside: true, allowSensitive: true }, {}, fakeHome)).toThrow(/private location/);
+      expect(() => readLocal(join(dataRoot, 'workspace.json'), { cwd: wt, bases: [], roots: [wt], worktreesDir: join(dataRoot, 'worktrees'), allowOutside: true, allowSensitive: true }, {}, fakeHome)).toThrow(/private location/);
+      if (isPosix) {
+        // Symlink inside a normal project pointing into ~/Library stays blocked.
+        const normalRepo = join(fakeHome, 'projects', 'repo');
+        mkdirSync(normalRepo, { recursive: true });
+        symlinkSync(dataRoot, join(normalRepo, 'leak'));
+        expect(() => readLocal('leak/workspace.json', { cwd: normalRepo, bases: [], roots: [normalRepo], allowOutside: true, allowSensitive: true }, {}, fakeHome)).toThrow(/private location/);
+      }
+    } finally {
+      rmSync(fakeHome, { recursive: true, force: true });
+    }
   });
 
   it('resolves relative paths and .. against the cwd before checking', () => {
@@ -222,7 +298,11 @@ describe('preview kinds and renderer paths', () => {
     expect(previewKind('.bashrc')).toBe('code');
     expect(previewKind('LICENSE')).toBe('text');
     expect(previewKind('readme.md')).toBe('markdown');
-    expect(previewKind('.env')).toBeUndefined();
+    expect(previewKind('.env')).toBe('code');
+    expect(previewKind('.env.local')).toBe('code');
+    expect(codeLanguage('.env')).toBe('ini');
+    expect(openableKind('.env')).toBe(false);
+    expect(previewKind('id_rsa')).toBeUndefined();
     expect(previewKind('somefile')).toBeUndefined();
   });
 

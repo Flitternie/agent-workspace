@@ -823,6 +823,8 @@ export const zh: Record<string, string> = {
   'Close preview': '关闭预览',
   'Allow scripts': '允许脚本',
   'Runs the page’s own scripts, still isolated from the app and the network.': '运行页面自带的脚本，仍与应用和网络隔离。',
+  'This file may contain credentials (private location) and is not previewed automatically.': '此文件可能包含凭据或密钥，默认不自动预览。',
+  'Preview read-only anyway': '仍要只读预览',
   'Not an image': '不是图片',
   'Open in {app}': '用 {app} 打开',
   'Open with…': '打开方式…',
