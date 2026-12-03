@@ -53,12 +53,13 @@ describe('research page (demo)', () => {
     await expect.poll(() => panel.innerText()).toContain('Which aspects move the end result?');
     expect(await page.getByTestId('research-contrib').innerText()).toMatch(/Architecture[\s\S]*1 ablation\n[\s\S]*Data[\s\S]*2 ablations/);
     // What the panel shows is a view: its level's template until one is put in place or written for it.
-    expect(await page.getByTestId('research-view-pick').inputValue()).toBe('overview');
+    expect(await page.getByTestId('research-view-pick').getAttribute('data-value')).toBe('overview');
     // The summary the main agent keeps (markdown in .research/summary.md), with how fresh it is.
     expect(await page.getByTestId('research-summary').innerText()).toMatch(/Summary[\s\S]*updated[\s\S]*Where things stand[\s\S]*Which aspects matter/);
     expect(await panel.locator('input, textarea').count()).toBe(0);
     // Another template: a live table of every method's results, kept in .research/views/goal.md.
-    await page.getByTestId('research-view-pick').selectOption('tracker');
+    await page.getByTestId('research-view-pick').click();
+    await page.getByTestId('research-view-pick-menu').locator('[data-value="tracker"]').click();
     await expect.poll(() => page.getByTestId('research-live-table').count()).toBe(1);
     expect(await page.getByTestId('research-live-table').innerText()).toMatch(/Method[\s\S]*quality/);
     expect((await invoke<{ views?: Record<string, { text: string }> }>(page, 'research:notes', { researchId: projectId })).views?.goal.text).toMatch(/research:table/);
@@ -71,7 +72,8 @@ describe('research page (demo)', () => {
         return f ? f.evaluate(() => document.getElementById('out')?.textContent ?? '').catch(() => '') : '';
       })
       .toBe('drawn by script');
-    await page.getByTestId('research-view-pick').selectOption('overview');
+    await page.getByTestId('research-view-pick').click();
+    await page.getByTestId('research-view-pick-menu').locator('[data-value="overview"]').click();
     await expect.poll(() => page.getByTestId('research-live-table').count()).toBe(0);
     // Maximized, the panel takes the graph's place; Esc puts it back at the side (still on the research page).
     await panel.getByTestId('side-maximize').click();

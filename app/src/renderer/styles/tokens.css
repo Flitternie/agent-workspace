@@ -80,6 +80,19 @@
     0 8px 28px rgba(16, 24, 40, 0.12), 0 1px 3px rgba(16, 24, 40, 0.08);
   --ease: cubic-bezier(0.2, 0, 0, 1);
 
+  /* Menus and popovers: every dropdown list, right-click menu and pop-up panel draws from these, so a
+     skin restyles them all at once (components/Select.tsx, ContextMenu, the model picker, Open with…). */
+  --menu-bg: var(--panel);
+  --menu-border: var(--border);
+  --menu-radius: var(--radius-md);
+  --menu-shadow: var(--shadow-2);
+  --menu-padding: 4px;
+  --menu-item-radius: 6px;
+  --menu-item-padding: 6px 10px;
+  --menu-item-font-size: 13px;
+  --menu-item-hover: var(--hover);
+  --menu-item-selected: var(--accent);
+
   /* 3. Sidebar */
   --sidebar-px: 10px;
   --sidebar-font-size: 13px;

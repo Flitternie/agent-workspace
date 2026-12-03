@@ -1,4 +1,5 @@
 import { useCallback, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Select } from './Select';
 import { createPortal } from 'react-dom';
 import { SideSlot } from '../side-slot';
 import { accountKey } from '../../shared/types';
@@ -489,6 +490,8 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   const controlsInBar = !!activeSkin.options?.bottomStatusBar;
   const ComposerControlsSlot = activeSkin.slots?.ComposerControls;
   const ComposerFooterSlot = activeSkin.slots?.ComposerFooter;
+  // Shown once: a skin that puts the agent's place (folder, branch) under the composer leaves it out of the header.
+  const placeInFooter = !!ComposerFooterSlot;
   const EmptyStageSlot = activeSkin.slots?.EmptyStage;
   const centeredEmpty = !!activeSkin.options?.centeredEmpty && transcript.length === 0 && items.length === 0 && !task.retry;
   const modelControl = <ModelPicker task={task} placement={ComposerControlsSlot || controlsInBar ? 'up' : 'down'} />;
@@ -497,19 +500,14 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
       <span className="perm-icon btn btn-icon" aria-hidden>
         <Icon name="shield" />
       </span>
-      <select
-        className="input select perm-select"
+      <Select
+        className="perm-select"
         value={task.permissionMode ?? snapshot.settings.permissionMode ?? 'auto'}
-        aria-label={t('Permissions')}
-        data-testid="task-permission"
-        onChange={(e) => run(() => call('task:setPermissionMode', { taskId: task.taskId, mode: e.target.value as PermissionMode }))}
-      >
-        {PERMISSION_MODES.map((m) => (
-          <option key={m.id} value={m.id} title={t(m.detail)}>
-            {t(m.label)}
-          </option>
-        ))}
-      </select>
+        ariaLabel={t('Permissions')}
+        testId="task-permission"
+        onChange={(mode) => run(() => call('task:setPermissionMode', { taskId: task.taskId, mode: mode as PermissionMode }))}
+        options={PERMISSION_MODES.map((m) => ({ value: m.id, label: t(m.label), title: t(m.detail) }))}
+      />
     </span>
   );
 
@@ -546,8 +544,8 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                   {workTitle}
                 </span>
               ) : null}
-              {/* Its folder: a click opens it as a tree in the side column. */}
-              {main ? (
+              {/* Its folder: a click opens it as a tree in the side column (under the composer instead, in skins that put it there). */}
+              {placeInFooter ? null : main ? (
                 <span title={task.cwd}>
                   <Icon name="folder" size={12} /> {project?.name}
                 </span>
@@ -557,7 +555,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                   {project?.name}
                 </button>
               )}
-              {task.worktree ? (
+              {task.worktree && !placeInFooter ? (
                 <span title={task.worktree.path}>
                   <Icon name="branch" size={12} /> {task.worktree.branch}
                 </span>

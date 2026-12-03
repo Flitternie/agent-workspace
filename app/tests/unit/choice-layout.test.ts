@@ -57,8 +57,9 @@ describe('choice layout', () => {
     for (const n of [5, 6]) {
       const html = render(n);
       expect(html).toContain('data-control="dropdown"');
-      expect(html).toContain('class="input select"');
-      expect(html).toMatch(/<option[^>]*disabled=""[^>]*>Codex — not installed<\/option>/);
+      // The app's dropdown (its list, with Codex marked not installed, opens on a click).
+      expect(html).toContain('class="input select app-select"');
+      expect(html).toContain('aria-haspopup="listbox"');
     }
   });
 });

@@ -93,7 +93,7 @@ export interface SkinModuleSlots {
   StatusBar?: ComponentType<SkinShellProps>;
   /** Optional controls docked inside the Composer footer (e.g. Model + Permission pickers). */
   ComposerControls?: ComponentType<SkinFocusSlotProps>;
-  /** Optional micro-bar directly below the Composer (e.g. `Local · repo · branch`). */
+  /** Optional micro-bar directly below the Composer (e.g. `Local · repo · branch`): the agent's folder and branch then leave the header. */
   ComposerFooter?: ComponentType<SkinFocusSlotProps>;
   /** Optional centered welcome hero shown when a conversation has no messages yet. */
   EmptyStage?: ComponentType<SkinFocusSlotProps>;
