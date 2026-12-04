@@ -984,7 +984,7 @@ export const SETTINGS_TABS: Array<{ id: SettingsTabId; title: string; icon: impo
   { id: 'agents', title: 'Agents', icon: 'terminal' },
   { id: 'remote', title: 'Remote machines', icon: 'globe' },
   { id: 'memory', title: 'Memory', icon: 'bulb' },
-  { id: 'skills', title: 'Skills', icon: 'tool' },
+  { id: 'skills', title: 'Skills', icon: 'zap' },
   { id: 'voice', title: 'Voice', icon: 'mic' },
   { id: 'advanced', title: 'Advanced', icon: 'sliders' },
 ];

@@ -197,6 +197,7 @@ const ICONS = {
   chevron: 'M9 6l6 6-6 6',
   back: 'M15 18l-6-6 6-6',
   sliders: 'M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6',
+  zap: 'M13 2 4 14h7l-1 8 9-12h-7z',
   file: 'M6 3h8l4 4v14H6z M14 3v4h4',
   terminal: 'M4 17l6-5-6-5 M12 19h8',
   search: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z M21 21l-4.3-4.3',
