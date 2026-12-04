@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { agentMentionText, browsePath, mentionAt, mentionBefore, mentionText, splitMentions, type FileMatch } from '../../shared/file-match';
 import { call } from '../api';
+import { addChatUploadMentions } from '../../shared/chat-uploads';
 import { t } from '../i18n';
 import { Icon } from './bits';
 
@@ -246,4 +247,13 @@ export async function dropMentions(taskId: string, files: File[]): Promise<strin
 export async function agentMention(taskId: string, otherTaskId: string): Promise<string> {
   const m = await call('files:agent', { taskId, otherTaskId });
   return agentMentionText(m.name);
+}
+
+/** Keep uploaded paths in the draft for the SSH task that requested them. */
+export async function uploadMentions(taskId: string, files: File[], setDraft: (update: (text: string) => string) => void) {
+  await addChatUploadMentions(
+    files,
+    (name, bytes) => call('files:upload', { taskId, name, bytes }),
+    (mention) => setDraft((text) => (text && !/\s$/.test(text) ? `${text} ` : text) + mention),
+  );
 }

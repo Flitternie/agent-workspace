@@ -10,7 +10,7 @@ import { Alias, Icon, labelOf, liveSubtasks, ProviderTag, StatusDot, SubtaskDots
 import { RetryNotice } from './Retry';
 import { t } from '../i18n';
 import { AttachmentStrip, useAttachments } from './Attachments';
-import { agentMention, dropMentions } from './Mentions';
+import { agentMention, dropMentions, uploadMentions } from './Mentions';
 import { useDraft } from '../drafts';
 import { menuAt, useContextMenu } from './ContextMenu';
 import { agentMenuItems, EditableAgentName, type AgentField, RemoveAgentDialog } from './AgentMenu';
@@ -67,6 +67,7 @@ export function AgentCard({
 
   // Images pasted or dropped on the tile's box go with the message, as on the agent's page.
   const attach = useAttachments(async (files) => {
+    if (task.host) return uploadMentions(task.taskId, files, setDraft);
     const text = await dropMentions(task.taskId, files);
     if (text) setDraft((d) => (d && !/\s$/.test(d) ? `${d} ` : d) + text);
   }, task.taskId, async (other) => {

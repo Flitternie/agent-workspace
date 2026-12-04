@@ -427,6 +427,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'files:search': (i: { taskId: string; query: string }) => workspace.searchFiles(i.taskId, i.query),
   'files:agent': (i: { taskId: string; otherTaskId: string }) => workspace.agentReference(i.taskId, i.otherTaskId),
   'files:dropped': (i: { taskId: string; paths: string[] }) => workspace.droppedFiles(i.taskId, i.paths),
+  'files:upload': (i: { taskId: string; name: string; bytes: Uint8Array }) => workspace.uploadFile(i.taskId, i.name, i.bytes),
   'fs:listDirs': (i: { dir: string; host?: string }) => workspace.listDirs(i.dir, i.host),
   'sessions:discoverHost': (i: { host: string }) => workspace.discoverHostSessions(i.host),
   'task:importSession': (i: Parameters<Workspace['importSession']>[0]) => workspace.importSession(i),

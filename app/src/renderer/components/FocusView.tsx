@@ -42,7 +42,7 @@ import { t, language } from '../i18n';
 import { OpenInApp } from './OpenInApp';
 import { AttachButton, AttachmentStrip, MessageImages, useAttachments } from './Attachments';
 import { findAgentIn } from '../../shared/agent-ref';
-import { agentMention, dropMentions, MentionHighlight, MentionMenu, useMentions } from './Mentions';
+import { agentMention, dropMentions, MentionHighlight, MentionMenu, uploadMentions, useMentions } from './Mentions';
 import { CommandMenu, CommandOutputView, splitUserCommand, useCommandMenu } from './CommandMenu';
 import { activeSlashCommand, composerMenu } from '../../shared/commandMenu';
 import { fileKey, readActive, readTabs, saveActive, savedPreview, savePreview, saveTabs, tabFile, tabTool, toolKey, withTab, type PreviewState, type TabKey, type ToolTab } from '../preview-store';
@@ -1802,8 +1802,9 @@ export function Composer({
   );
   const command = useCommandMenu(menu.commands, box, draft, setDraft, menu.hint);
   const activeCommand = useMemo(() => activeSlashCommand(menu.commands, draft), [menu.commands, draft]);
-  // Other files dropped here are mentioned with @, as if picked from the list.
+  // Upload documents to SSH chats before adding their remote paths to the draft.
   const attach = useAttachments(async (files) => {
+    if (task?.host) return uploadMentions(task.taskId, files, setDraft);
     const text = task ? await dropMentions(task.taskId, files) : '';
     if (text) mention.insert(text);
     box.current?.focus();
@@ -1960,7 +1961,7 @@ export function Composer({
         <div className="composer-foot">
           {/* The mic, on an agent's page: here, like the buttons on the right (VoiceDock renders into it). */}
           <span id="composer-voice" className="composer-voice" />
-          {!shell ? <AttachButton onFiles={(files) => void attach.add(files)} /> : null}
+          {!shell ? <AttachButton remoteHost={task?.host} onFiles={(files) => void attach.add(files)} /> : null}
           {footerControls ? <span className="composer-controls" data-testid="composer-controls">{footerControls}</span> : null}
           {!shell && activeCommand ? (
             <span

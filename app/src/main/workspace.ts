@@ -56,6 +56,7 @@ import type { LocalStt } from './stt/local';
 import { STT_MODEL, ROUTER_MODEL } from './openai';
 import type { Delivery, HistoryImage, ProviderAdapter, ProviderEvent, ProviderSession } from './providers/types';
 import { AttachmentStore, MAX_IMAGES } from './attachments';
+import { uploadChatDocument } from './chat-uploads';
 import { planLimited, transientKind } from './retry';
 import { AWAY_PROMPT, CONTINUE_PROMPT, DEFAULT_RETRY, RECONNECT_PROMPT, RETRY_LABEL, RETRY_PROMPT, retryDelayMs, type RetryPolicy } from './retry';
 import { decideDeterministic, decideRoute, type RouteContext } from './router';
@@ -3212,6 +3213,13 @@ export class Workspace {
     const home = homedir();
     const path = !other.host && (file === home || file.startsWith(home + sep)) ? `~${file.slice(home.length)}`.split(sep).join('/') : file;
     return { path, dir: false, name: agentRefName(this.store.data.tasks, other) };
+  }
+
+  async uploadFile(taskId: string, name: string, bytes: Uint8Array): Promise<string> {
+    const { host } = this.task(taskId);
+    if (!host) throw new Error('Select an SSH chat to upload a file.');
+    this.requireHost(host);
+    return uploadChatDocument(host, name, bytes);
   }
 
   /**

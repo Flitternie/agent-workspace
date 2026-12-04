@@ -104,8 +104,19 @@ export function useAttachments(onOtherFiles?: (files: File[]) => Promise<void>, 
     const others = files.filter((f) => !isImage(f));
     setError('');
     if (others.length) {
-      if (onOtherFiles) await onOtherFiles(others).catch((e) => setError(errorText(e)));
-      else setError(t('Only images can be attached. To point the agent at a file, type @ and its name.'));
+      if (onOtherFiles) {
+        setBusy((count) => count + 1);
+        queue.current = queue.current.then(async () => {
+          try {
+            await onOtherFiles(others);
+          } catch (error) {
+            if (forTask === taskIdRef.current) setError(errorText(error));
+          } finally {
+            setBusy((count) => count - 1);
+          }
+        });
+        await queue.current;
+      } else setError(t('Only images can be attached. To point the agent at a file, type @ and its name.'));
     }
     if (!images.length) return;
     const room = Math.max(0, MAX_IMAGES - count.current - pending.current);
@@ -193,23 +204,23 @@ export function AttachmentStrip({ items, busy, onRemove }: { items: Attachment[]
           </button>
         </span>
       ))}
-      {busy ? <span className="attach-thumb attach-loading" aria-label={t('Adding image…')} /> : null}
+      {busy ? <span className="attach-thumb attach-loading" aria-label={t('Adding attachment…')} /> : null}
     </div>
   );
 }
 
-/** The button that picks image files. */
-export function AttachButton({ onFiles, disabled }: { onFiles: (files: File[]) => void; disabled?: boolean }) {
+/** Pick images locally, or images and documents in an SSH chat. */
+export function AttachButton({ onFiles, disabled, remoteHost }: { onFiles: (files: File[]) => void; disabled?: boolean; remoteHost?: string }) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <>
-      <button className="attach-btn" aria-label={t('Add image')} data-tip={t('Add image (or paste / drop one)')} disabled={disabled} onClick={() => input.current?.click()} data-testid="attach-image">
+      <button className="attach-btn" aria-label={t(remoteHost ? 'Add files' : 'Add image')} data-tip={remoteHost ? t('Upload documents to {host}, or add images', { host: remoteHost }) : t('Add image (or paste / drop one)')} disabled={disabled} onClick={() => input.current?.click()} data-testid="attach-image">
         <Icon name="image" />
       </button>
       <input
         ref={input}
         type="file"
-        accept="image/*"
+        accept={remoteHost ? undefined : 'image/*'}
         multiple
         hidden
         onChange={(e) => {
