@@ -497,7 +497,18 @@ export function App() {
             }}
           />
         ) : settingsOpen ? (
-          <SettingsPage snapshot={snapshot} theme={themePayload} section={settingsSection} onClose={() => (setSettingsOpen(false), setSettingsSection(undefined))} />
+          <SettingsPage
+            snapshot={snapshot}
+            theme={themePayload}
+            section={settingsSection}
+            onClose={() => (setSettingsOpen(false), setSettingsSection(undefined))}
+            onOpenTask={(id) => {
+              setSettingsOpen(false);
+              setSettingsSection(undefined);
+              if (snapshot.tasks.some((x) => x.taskId === id) || snapshot.main?.taskId === id) setFocusId(id);
+              else setPendingFocus(id);
+            }}
+          />
         ) : focusTask ? (
           <FocusView
             snapshot={snapshot}

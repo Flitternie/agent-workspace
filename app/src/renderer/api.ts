@@ -153,6 +153,7 @@ export interface Outputs {
   'theme:trustPack': ThemePayload;
   'theme:createStarter': ThemePayload;
   'theme:createStarterPack': ThemePayload;
+  'theme:vibeStart': { task: Task; theme: ThemePayload };
   'theme:setCustomEnabled': ThemePayload;
   'theme:removeCustom': ThemePayload;
   'theme:openFile': void;

@@ -2094,6 +2094,8 @@ export class Workspace {
     researchAgent?: boolean;
     /** Images that go with the first instruction (the main agent passing on the user's). */
     images?: ImageRef[];
+    /** Optional per-task permission mode applied before the first instruction runs. */
+    permissionMode?: PermissionMode;
   }): Promise<Task> {
     const project = this.project(args.projectId);
     if (!this.opts.adapters[args.provider]) throw new Error(`Provider ${args.provider} is not available.`);
@@ -2138,6 +2140,7 @@ export class Workspace {
     });
     if (args.researchManager) task.researchManager = true;
     if (args.researchAgent || args.researchManager) task.researchAgent = true;
+    if (args.permissionMode) task.permissionMode = args.permissionMode;
     this.changed();
     if (args.instruction?.trim()) {
       const r = await this.send(taskId, args.instruction, 'initial', { images: args.images });

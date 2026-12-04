@@ -9306,7 +9306,13 @@ code.nowrap {
 .appearance-tools {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.vibe-create-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 .theme-cards {
   display: grid;
@@ -9551,6 +9557,100 @@ code.nowrap {
 }
 .theme-card-act:hover {
   background: var(--hover);
+  color: var(--text);
+}
+.theme-card-act.vibe {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-right: auto;
+  color: var(--accent);
+  font-weight: 500;
+}
+.theme-card-act.vibe:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+/* Vibe Skin Studio modal */
+.vibe-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.vibe-lead {
+  margin: 0;
+  line-height: 1.5;
+}
+.vibe-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.vibe-name-field {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.vibe-kind-field {
+  flex: none;
+}
+.vibe-prompt-box {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  overflow: hidden;
+  transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
+}
+.vibe-prompt-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.vibe-prompt-box.dropping {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 35%, var(--panel));
+}
+.vibe-prompt-input {
+  width: 100%;
+  min-height: 88px;
+  padding: 10px 12px 6px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+}
+.vibe-prompt-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 6px;
+  border-top: 1px solid var(--border);
+  background: var(--panel-2);
+}
+.vibe-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.vibe-preset-chip {
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease), border-color 120ms var(--ease), color 120ms var(--ease);
+}
+.vibe-preset-chip:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
   color: var(--text);
 }
 .skin-empty {
