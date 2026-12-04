@@ -1795,7 +1795,8 @@ export class Workspace {
   private async answerRuntime(method: string, params: Record<string, unknown>): Promise<unknown> {
     const taskId = String(params.task ?? '');
     if (!this.findTask(taskId)) throw new Error('This agent is not known to the app.');
-    const tools = researchTools(this, { kind: 'agent', taskId });
+    // Its research tools, and its monitor tools (answered here: monitors run from the app).
+    const tools = [...researchTools(this, { kind: 'agent', taskId }), ...monitorTools(this, { kind: 'agent', taskId })];
     if (method === 'tools') return tools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) }));
     if (method !== 'call') throw new Error(`Unknown request ${method}.`);
     const name = String(params.name ?? '');
@@ -2812,9 +2813,8 @@ export class Workspace {
         permissionMode: isMain ? 'ask' : this.permissionModeOf(task),
         tools: isMain ? [...workspaceTools(this), ...researchTools(this, { kind: 'main' }), ...monitorTools(this, { kind: 'main', taskId: task.taskId })] : undefined,
         // In a project with a research, any agent may read the tree; what it may change is decided per call (its place in it).
-        // Every agent can keep an eye on a long job it started (monitors), except where tools would need a bridge on its
-        // host (an ACP CLI there, or research tools served there).
-        extraTools: [...(inResearch ? researchTools(this, { kind: 'agent', taskId: task.taskId }) : []), ...(researchMcp || (task.host && isAcpProvider(task.provider)) ? [] : monitorTools(this, { kind: 'agent', taskId: task.taskId }))],
+        // Every agent can keep an eye on a long job it started (monitors), here or on its host (served the same way).
+        extraTools: [...(inResearch ? researchTools(this, { kind: 'agent', taskId: task.taskId }) : []), ...monitorTools(this, { kind: 'agent', taskId: task.taskId })],
         ...(researchMcp ? { researchMcp } : {}),
         ...(manages ? { disallowedTools: ['Agent', 'Task'] } : {}),
         // A research's lead plans and hands work out; it edits files only when the user asked it to (research_hands_on).

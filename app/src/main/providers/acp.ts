@@ -14,7 +14,7 @@ import { childEnv, findExecutable, needsShell, run } from '../util/exec';
 import { realpathFrom, shq, sshError, sshRun, sshRunner } from '../util/ssh';
 import { SAFE_ID } from './session-file';
 import type { WorkspaceTool } from '../main-agent';
-import { hostToolServer, MCP_TOOLS_NOTE, RESEARCH_TOOLS_NOTE, startMcpBridge, startRemoteBridge, type McpBridge } from './acp-mcp';
+import { hostToolServer, MCP_TOOLS_NOTE, startMcpBridge, toolsNote, startRemoteBridge, type McpBridge } from './acp-mcp';
 import { AcpLimitsReader, planOf } from './acp-limits';
 import { authScript, parseAuth, readAuth, splitAuthScript } from './acp-auth';
 import { acpNative, mergeEnv } from './acp-native';
@@ -868,11 +868,17 @@ class AcpSession implements ProviderSession {
       // Main agent: the workspace tools, as an MCP server this app serves (acp-mcp.ts), and where to find them.
       if (this.args.tools?.length && !this.args.host) this.bridge = await startMcpBridge(this.args.tools);
       // A research's agent: its research tools, the same way (on its host, through a tunnel back here).
-      if (this.args.extraTools?.length && !this.bridge)
-        this.toolBridge = this.args.researchMcp
-          ? hostToolServer(this.args.extraTools, this.args.researchMcp)
-          : await this.adapter.researchBridge(this.args.extraTools, this.args.host, this.args.taskId);
-      const instructions = [this.args.developerInstructions?.trim(), this.bridge ? MCP_TOOLS_NOTE : '', this.toolBridge ? RESEARCH_TOOLS_NOTE : '', native.instructions].filter(Boolean).join('\n\n') || undefined;
+      // Any agent: its monitor tools too. Those alone are not worth failing to start over: without the bridge it goes on.
+      const own = this.args.extraTools ?? [];
+      if (own.length && !this.bridge) {
+        const essential = own.some((t) => t.name.startsWith('research_'));
+        try {
+          this.toolBridge = this.args.researchMcp ? hostToolServer(own, this.args.researchMcp) : await this.adapter.researchBridge(own, this.args.host, this.args.taskId);
+        } catch (error) {
+          if (essential) throw error;
+        }
+      }
+      const instructions = [this.args.developerInstructions?.trim(), this.bridge ? MCP_TOOLS_NOTE : '', this.toolBridge ? toolsNote(own.map((t) => t.name)) : '', native.instructions].filter(Boolean).join('\n\n') || undefined;
       // System prompts: ACP's own field, or Antigravity's `_meta.antigravity.systemPrompt.append`; else with the first prompt.
       const agyAppend = rec(rec(rec(this.agentCaps._meta).antigravity).systemPrompt).append === true;
       const systemPrompt = !instructions

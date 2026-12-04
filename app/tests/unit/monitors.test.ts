@@ -117,3 +117,12 @@ describe('monitor tools', () => {
     expect(monitors).toHaveLength(0);
   });
 });
+
+describe('where an ACP agent is told its tools are', () => {
+  it('names monitor tools alone, and keeps the research note when it has research tools', async () => {
+    const { toolsNote, RESEARCH_TOOLS_NOTE } = await import('../../src/main/providers/acp-mcp');
+    expect(toolsNote(['monitor_watch', 'monitor_list'])).toContain('monitor_watch, monitor_list');
+    expect(toolsNote(['monitor_watch'])).not.toContain('research_overview');
+    expect(toolsNote(['research_overview', 'monitor_watch'])).toBe(RESEARCH_TOOLS_NOTE);
+  });
+});
