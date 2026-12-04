@@ -494,8 +494,8 @@ export function Sidebar({
 
       <div className="sidebar-foot">
         {/* What each provider account has left (per machine): the account's, not any one agent's. */}
-        {/* What is kept an eye on for the whole workspace (a machine's GPU, a disk), by command. */}
-        <SidebarMonitors snapshot={snapshot} />
+        {/* Monitors pinned here from their agents. */}
+        <SidebarMonitors snapshot={snapshot} onOpenAgent={onSelect} />
         <AccountLimits limits={snapshot.limits ?? {}} now={Date.now()} />
         {signedOut.length ? (
           // Only a CLI that is installed but signed out is flagged: its agents cannot run. A missing CLI

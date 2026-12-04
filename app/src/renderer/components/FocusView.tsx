@@ -321,7 +321,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   useEffect(() => setPreviewState(restored(task.taskId)), [task.taskId]);
   // Too narrow for both (the conversation keeps 400px, a side panel 300px): the panel covers it.
   const narrow = bodyW > 0 && bodyW < PREVIEW_MIN + CONVERSATION_MIN;
-  const TOOLS_AVAILABLE = (id: ToolTab) => (id === 'map' ? hasMap : id === 'btw' ? btw.length > 0 : id === 'changes' || id === 'files' || id === 'monitors' ? !main : true);
+  const TOOLS_AVAILABLE = (id: ToolTab) => (id === 'map' ? hasMap : id === 'btw' ? btw.length > 0 : id === 'changes' || id === 'files' ? !main : true);
   // Which panel the side column shows: the shown tab's.
   const sideKind: 'preview' | ToolTab | null =
     sideTab === 'file' ? (preview ? 'preview' : null) : sideTab && TOOLS_AVAILABLE(sideTab) ? sideTab : null;
@@ -386,7 +386,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
     map: hasMap ? { id: 'map', label: main ? t('Agents') : t('Task index'), icon: 'list' } : null,
     btw: btw.length ? { id: 'btw', label: t('Side questions'), icon: 'btw' } : null,
     memory: { id: 'memory', label: t('Memory'), icon: 'remember' },
-    monitors: main ? null : { id: 'monitors', label: t('Monitors'), icon: 'pulse' },
+    monitors: { id: 'monitors', label: t('Monitors'), icon: 'pulse' },
   };
   const shownTabs: SideTabSpec[] = tabs.flatMap((k): SideTabSpec[] => {
     const f = tabFile(k);
@@ -689,7 +689,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 ))}
               </div>
             ) : null}
-            {main ? null : <AgentMonitorStrip task={task} snapshot={snapshot} onOpen={() => openTool('monitors')} />}
+            <AgentMonitorStrip task={task} snapshot={snapshot} onOpen={() => openTool('monitors')} />
             {task.plan ? (
               <div className="pinned-plan">
                 <PlanChecklist plan={task.plan} />

@@ -217,6 +217,8 @@ const ICONS = {
   agent: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z M4 20a8 8 0 0 1 16 0',
   image: 'M4 5h16v14H4z M4 16l5-5 4 4 3-3 4 4 M15 9h.01',
   sidebar: 'M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5z M9 3v18',
+  // Pinned (to the sidebar): a pushpin.
+  pin: 'M9 4h6l-1 6 3 3v2H7v-2l3-3z M12 15v6',
   // A monitor: a pulse line.
   pulse: 'M3 12h4l3-7 4 14 3-7h4',
   // A conversation: two speech bubbles, one answering the other.

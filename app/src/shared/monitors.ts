@@ -22,8 +22,10 @@ export interface Monitor {
   cwd?: string;
   /** How often it runs (seconds). */
   intervalSec: number;
-  /** The agent it belongs to (shown with it); unset: the workspace's own (in the sidebar). */
+  /** The agent it belongs to (shown with it, run where it works). */
   taskId?: string;
+  /** Also shown in the sidebar (with its agent's name), among the monitors pinned there. */
+  pinned?: boolean;
   createdBy: 'user' | 'agent';
   /** Made by an agent: runs only once the user allowed it. */
   approved: boolean;

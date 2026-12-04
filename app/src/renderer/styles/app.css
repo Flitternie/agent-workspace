@@ -11434,8 +11434,6 @@ code.nowrap {
 }
 /* The sidebar's monitors as small cards, dragged into order. */
 .mon-tiles {
-  display: flex;
-  flex-direction: column;
   gap: 4px;
   padding: 2px 0 4px;
 }
@@ -11564,4 +11562,64 @@ code.nowrap {
 }
 .mon-sent svg {
   color: var(--ok);
+}
+/* One component in the sidebar and the side column, laid out by the room it gets (both can be dragged wider):
+   as many cards across as fit at 200px or more (one in the sidebar), an opened one across the row; wider cards
+   show more (row labels, pace); a very narrow sidebar shows bars alone. */
+.mon-tiles {
+  container: mon-tiles / inline-size;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+}
+.mon-tile-wrap.opened,
+.mon-drop-end {
+  grid-column: 1 / -1;
+}
+.mon-tile-pace {
+  display: none;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.mon-tile-head > svg {
+  flex: none;
+  color: var(--text-3);
+}
+@container mon-tiles (max-width: 180px) {
+  .mon-tile-row .mon-label {
+    display: none;
+  }
+}
+@container mon-tiles (min-width: 280px) {
+  .mon-tile {
+    height: 100%;
+    padding: 10px 12px;
+    font-size: 12px;
+  }
+  .mon-tile-head .mon-title {
+    font-size: 12.5px;
+  }
+  .mon-tile-pace {
+    display: block;
+  }
+}
+/* Two or more across: the drop mark stands between cards. */
+@container mon-tiles (min-width: 408px) {
+  .mon-tiles > .mon-tile-wrap.drop-before::before {
+    top: 4px;
+    bottom: 4px;
+    left: -5px;
+    right: auto;
+    width: 2px;
+    height: auto;
+  }
+}
+.mon-panel .mon-tiles {
+  gap: 8px;
+  padding: 0;
+}
+.mon-panel .mon-pop {
+  margin: 0;
+}
+.mon-source-link {
+  align-self: flex-start;
 }

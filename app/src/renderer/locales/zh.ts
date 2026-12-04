@@ -1587,4 +1587,6 @@ export const zh: Record<string, string> = {
   'Ask {name}': '交给 {name}',
   'Nothing watched yet.': '还没有监控。',
   'Say what to watch': '说说想盯住什么',
+  'Pin to the sidebar': '固定到侧边栏',
+  'Unpin from the sidebar': '从侧边栏取消固定',
 };

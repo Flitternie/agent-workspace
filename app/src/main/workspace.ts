@@ -1651,17 +1651,16 @@ export class Workspace {
 
   /**
    * "Watch how many queries are done": said to the agent the monitor is for (it knows its job, its files and
-   * its machine), or to the main agent for the workspace's own. It sets the monitor up with its tools.
+   * its machine). It sets the monitor up with its tools.
    */
-  async monitorAsk(i: { taskId?: string; text: string }): Promise<{ to: string; queued: boolean }> {
-    const target = i.taskId ? this.findTask(i.taskId) : this.store.data.mainAgent;
-    if (!target) throw new Error(i.taskId ? 'No such agent.' : 'The main agent is off: fill the monitor in yourself.');
-    this.monitorAsks.set(i.taskId ?? 'main', Date.now());
+  async monitorAsk(i: { taskId: string; text: string }): Promise<{ to: string; queued: boolean }> {
+    const target = this.findTask(i.taskId);
+    if (!target) throw new Error('No such agent.');
+    const toMain = target === this.store.data.mainAgent;
+    this.monitorAsks.set(toMain ? 'main' : target.taskId, Date.now());
     const zh = this.language() === 'zh';
     const what = i.text.trim();
-    const text = i.taskId
-      ? zh ? `添加一个监控（monitor_watch）：${what}` : `Add a monitor (monitor_watch): ${what}`
-      : zh ? `为工作区添加一个监控（monitor_watch，不属于任何 agent）：${what}` : `Add a monitor for the workspace (monitor_watch, not for an agent): ${what}`;
+    const text = zh ? `添加一个监控（monitor_watch）：${what}` : `Add a monitor (monitor_watch): ${what}`;
     const queued = ['running', 'starting'].includes(target.status);
     await this.send(target.taskId, text, 'text');
     return { to: target.alias, queued };
@@ -1692,7 +1691,7 @@ export class Workspace {
     return m;
   }
 
-  monitorUpdate(id: string, patch: Partial<Pick<Monitor, 'title' | 'command' | 'host' | 'cwd' | 'intervalSec' | 'paused' | 'approved' | 'stallMin' | 'wake'>>, by: 'user' | 'agent' = 'user', caller?: string): Monitor {
+  monitorUpdate(id: string, patch: Partial<Pick<Monitor, 'title' | 'command' | 'host' | 'cwd' | 'intervalSec' | 'paused' | 'approved' | 'stallMin' | 'wake' | 'pinned'>>, by: 'user' | 'agent' = 'user', caller?: string): Monitor {
     const m = (this.store.data.monitors ?? []).find((x) => x.id === id);
     if (!m) throw new Error('No such monitor.');
     const commandChanged = (patch.command !== undefined && patch.command.trim() !== m.command) || ('host' in patch && patch.host !== m.host) || ('cwd' in patch && patch.cwd !== m.cwd);
@@ -2811,7 +2810,7 @@ export class Workspace {
         mockScript: task.mockScript,
         model: task.model,
         permissionMode: isMain ? 'ask' : this.permissionModeOf(task),
-        tools: isMain ? [...workspaceTools(this), ...researchTools(this, { kind: 'main' }), ...monitorTools(this, { kind: 'main' })] : undefined,
+        tools: isMain ? [...workspaceTools(this), ...researchTools(this, { kind: 'main' }), ...monitorTools(this, { kind: 'main', taskId: task.taskId })] : undefined,
         // In a project with a research, any agent may read the tree; what it may change is decided per call (its place in it).
         // Every agent can keep an eye on a long job it started (monitors), except where tools would need a bridge on its
         // host (an ACP CLI there, or research tools served there).

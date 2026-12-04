@@ -28,24 +28,23 @@ function describe(m: Monitor, r?: MonitorReading): string {
 
 /**
  * Monitors as tools. An agent's (`taskId`): its own monitors, shown with it, run in its folder on its machine.
- * The main agent's: any agent's, or the workspace's own (a machine's GPU, a disk), shown in the sidebar.
+ * The main agent's: its own (a machine's GPU, a disk) or any agent's. The user can pin any of them to the sidebar.
  */
-export function monitorTools(host: MonitorHost, scope: { kind: 'agent'; taskId: string } | { kind: 'main' }): WorkspaceTool[] {
+export function monitorTools(host: MonitorHost, scope: { kind: 'agent' | 'main'; taskId: string }): WorkspaceTool[] {
   const forMain = scope.kind === 'main';
   /** Who calls (the user may have asked it for a monitor: then it runs without asking back). */
   const caller = scope.kind === 'main' ? 'main' : scope.taskId;
-  const owner = (args: Record<string, unknown>): string | undefined => {
-    if (!forMain) return scope.taskId;
-    if (!args.agent) return undefined;
+  const owner = (args: Record<string, unknown>): string => {
+    if (!forMain || !args.agent) return scope.taskId;
     const t = host.findAgent?.(String(args.agent));
     if (!t) throw new Error(`No agent named "${String(args.agent)}".`);
     return t.taskId;
   };
-  const mine = (taskId: string | undefined) => (host.snapshot().monitors ?? []).filter((m) => (forMain ? (taskId ? m.taskId === taskId : true) : m.taskId === taskId));
+  const mine = (taskId: string) => (host.snapshot().monitors ?? []).filter((m) => m.taskId === taskId);
   const target = forMain
     ? {
-        agent: z.string().optional().describe('The agent it belongs to (shown with it, run in its folder on its machine). Leave out for the workspace’s own, shown in the sidebar.'),
-        host: z.string().optional().describe('Without an agent: the SSH host to run it on (leave out for this computer).'),
+        agent: z.string().optional().describe('The agent it belongs to (shown with it, run in its folder on its machine). Leave out for your own (run on this computer, or on `host`).'),
+        host: z.string().optional().describe('Your own: the SSH host to run it on (leave out for this computer).'),
       }
     : {};
   return [
@@ -80,14 +79,14 @@ export function monitorTools(host: MonitorHost, scope: { kind: 'agent'; taskId: 
           const m = host.monitorUpdate(existing.id, fields, 'agent', caller);
           return `Updated "${m.title}".${m.approved ? '' : ' The user is asked to allow the new command before it runs.'}`;
         }
-        const m = host.monitorCreate({ ...fields, ...(taskId ? { taskId } : {}), ...(forMain && !taskId && a.host ? { host: String(a.host) } : {}), by: 'agent', caller });
-        if (m.approved) return `Saved "${m.title}": it runs every ${m.intervalSec}s and shows live${taskId ? ' with the agent' : ' in the sidebar'}. Check it with monitor_list after a run; fix the command if it fails.`;
-        return `Saved "${m.title}". The user is asked to allow it; then it runs every ${m.intervalSec}s and shows live${taskId ? ' with the agent' : ' in the sidebar'}.`;
+        const m = host.monitorCreate({ ...fields, taskId, ...(forMain && taskId === scope.taskId && a.host ? { host: String(a.host) } : {}), by: 'agent', caller });
+        if (m.approved) return `Saved "${m.title}": it runs every ${m.intervalSec}s and shows live with the agent (the user can pin it to the sidebar). Check it with monitor_list after a run; fix the command if it fails.`;
+        return `Saved "${m.title}". The user is asked to allow it; then it runs every ${m.intervalSec}s and shows live with the agent (the user can pin it to the sidebar).`;
       },
     },
     {
       name: 'monitor_list',
-      description: forMain ? 'List the monitors (all, or one agent’s) with their latest values.' : 'List your monitors with their latest values.',
+      description: forMain ? 'List your monitors, or one agent’s, with their latest values.' : 'List your monitors with their latest values.',
       schema: z.object({ ...(forMain ? { agent: target.agent } : {}) }),
       run: async (a) => {
         const s = host.snapshot();

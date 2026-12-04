@@ -1,5 +1,5 @@
-// Monitors: a command run on a schedule, its output shown live; the workspace's own in the sidebar, an agent's
-// above its reply box and in its side column; one an agent asked for runs only once allowed (mock agents).
+// Monitors: made inside an agent (in a sentence, or by hand), shown above its reply box and as cards in its side
+// column, pinned to the sidebar and dragged into order there; one an agent asked for on its own runs once allowed.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -46,52 +46,72 @@ describe('monitors', () => {
     const p = await invoke<{ projectId: string }>(page, 'project:add', { rootPath: repo(), name: 'shop' });
     const a = await invoke<Task>(page, 'task:create', { projectId: p.projectId, provider: 'mock', title: 'Batch', name: 'Batch', mockScript: 'work', instruction: 'Run the batch.', isolate: false });
 
-    // The workspace's own, made in the sidebar from the dialog: tried first, then added.
-    await page.getByTestId('monitor-add').click();
+    await page.locator('[data-testid="rail-item"],[data-testid="needs-item"]').filter({ hasText: 'Batch' }).first().click();
+    // Nothing watched: no line above the reply box, nothing in the sidebar.
+    expect(await page.getByTestId('agent-monitors').count()).toBe(0);
+    expect(await page.getByTestId('sidebar-monitors').count()).toBe(0);
+    // From the side column's "+" (opened here from the header's Files button).
+    await page.getByTestId('toggle-files').click();
+    await page.getByTestId('side-tab-add').click();
+    await page.getByTestId('side-add-monitors').click();
+    const panel = page.getByTestId('monitors-panel');
+
+    // Said in a sentence to the agent: it sets the monitor up with its tool, and it runs at once (the user asked).
+    await panel.getByTestId('monitor-add-empty').click();
+    await page.getByTestId('monitor-ask-input').fill('Rows done');
+    await page.getByTestId('monitor-ask-send').click();
+    await expect.poll(() => page.getByTestId('monitor-asked').count()).toBe(1);
+    const made = panel.getByTestId('monitor-tile').filter({ hasText: 'Rows done' });
+    await expect.poll(() => made.locator('.mon-bar').count(), { timeout: 20_000 }).toBe(1);
+    expect(await made.innerText()).not.toContain('Waiting for you');
+
+    // Filled in by hand: tried first, then added; it runs in the agent's folder.
+    await page.getByTestId('monitor-add-agent').click();
+    await page.getByTestId('monitor-manual').click();
     await page.getByTestId('monitor-title').fill('Half way');
-    await page.getByTestId('monitor-command').fill('echo 3/4');
+    await page.getByTestId('monitor-command').fill('echo "$(wc -l < out.jsonl)/4"');
     await page.getByTestId('monitor-try').click();
     await expect.poll(() => page.getByTestId('monitor-tried').innerText()).toContain('3 / 4');
     await page.getByTestId('monitor-save').click();
-    const line = page.getByTestId('sidebar-monitors').getByTestId('monitor-line').filter({ hasText: 'Half way' });
-    await expect.poll(() => line.innerText(), { timeout: 15_000 }).toContain('75%');
+    const half = panel.getByTestId('monitor-tile').filter({ hasText: 'Half way' });
+    await expect.poll(() => half.innerText(), { timeout: 15_000 }).toContain('75%');
+    // One line each above the reply box.
+    await expect.poll(() => page.getByTestId('agent-monitors').innerText()).toContain('Half way');
 
-    // An agent's, in its folder: one line above its reply box, in full in its side column.
-    await invoke(page, 'monitor:create', { taskId: a.taskId, title: 'Rows', command: 'echo "$(wc -l < out.jsonl)/10"', intervalSec: 5 });
-    await page.locator('[data-testid="rail-item"],[data-testid="needs-item"]').filter({ hasText: 'Batch' }).first().click();
-    const strip = page.getByTestId('agent-monitors');
-    await expect.poll(() => strip.innerText(), { timeout: 15_000 }).toContain('30%');
-    await strip.getByTestId('monitor-line').first().click();
-    await expect.poll(() => page.getByTestId('monitors-panel').innerText()).toContain('3 / 10');
+    // Opened in full on a click, folded by its title.
+    await half.getByTestId('monitor-line').click();
+    await expect.poll(() => panel.getByTestId('monitor-card').innerText()).toContain('3 / 4');
 
-    // What an agent asks for waits for the user's yes; then it runs.
+    // Pinned to the sidebar: shown there too (without its agent's name on the card), dragged into order.
+    await panel.getByTestId('monitor-card').getByTestId('monitor-pin').click();
+    await panel.getByTestId('monitor-fold').click();
+    await made.getByTestId('monitor-line').click();
+    await panel.getByTestId('monitor-card').getByTestId('monitor-pin').click();
+    await panel.getByTestId('monitor-fold').click();
+    const tiles = page.getByTestId('sidebar-monitors').getByTestId('monitor-tile');
+    await expect.poll(() => tiles.count()).toBe(2);
+    expect(await tiles.first().innerText()).not.toContain('Alice');
+    const pinned = async () => (await invoke<{ monitors: Monitor[] }>(page, 'workspace:snapshot', {})).monitors.filter((m) => m.pinned).map((m) => m.title);
+    expect(await pinned()).toEqual(['Rows done', 'Half way']);
+    await tiles.nth(1).dragTo(tiles.nth(0), { targetPosition: { x: 20, y: 4 } });
+    await expect.poll(pinned).toEqual(['Half way', 'Rows done']);
+    // Opened in the sidebar, it leads back to its agent.
+    await tiles.first().getByTestId('monitor-line').click();
+    expect(await page.getByTestId('sidebar-monitors').getByTestId('monitor-open-agent').count()).toBe(1);
+    await page.screenshot({ path: join(shots, 'monitors-01.png') });
+
+    // What an agent asks for on its own waits for the user's yes; then it runs.
     const asked = await invoke<Monitor>(page, 'monitor:create', { taskId: a.taskId, title: 'Asked', command: 'echo 7', intervalSec: 5 });
     await invoke(page, 'monitor:update', { id: asked.id, patch: { approved: false } });
+    await expect.poll(() => panel.locator(`[data-testid="monitor-tile"][data-id="${asked.id}"]`).innerText()).toContain('Waiting for you');
+    await panel.locator(`[data-testid="monitor-tile"][data-id="${asked.id}"] [data-testid="monitor-line"]`).click();
     const card = page.locator(`[data-testid="monitor-card"][data-id="${asked.id}"]`);
-    await expect.poll(() => card.getByTestId('monitor-ask').count()).toBe(1);
-    await page.screenshot({ path: join(shots, 'monitors-01.png') });
     await card.getByTestId('monitor-allow').click();
     await expect.poll(() => card.getByTestId('monitor-ask').count()).toBe(0);
     await expect.poll(() => card.locator('.mon-value').first().innerText(), { timeout: 15_000 }).toBe('7');
 
-    // Said in a sentence to the agent: it sets the monitor up with its tool, and it runs at once (the user asked).
-    await page.getByTestId('monitor-add-agent').click();
-    await page.getByTestId('monitor-ask-input').fill('Rows done');
-    await page.getByTestId('monitor-ask-send').click();
-    await expect.poll(() => page.getByTestId('monitor-asked').count()).toBe(1);
-    const made = page.getByTestId('monitor-card').filter({ hasText: 'Rows done' });
-    await expect.poll(() => made.locator('.mon-bar').count(), { timeout: 20_000 }).toBe(1);
-    expect(await made.getByTestId('monitor-ask').count()).toBe(0);
-
-    // The sidebar's cards are dragged into the order wanted (and it is kept).
-    await invoke(page, 'monitor:create', { title: 'Second', command: 'echo 1', intervalSec: 60 });
-    const tiles = page.getByTestId('sidebar-monitors').getByTestId('monitor-tile');
-    await expect.poll(() => tiles.count()).toBe(2);
-    await tiles.nth(1).dragTo(tiles.nth(0), { targetPosition: { x: 20, y: 4 } });
-    await expect.poll(async () => (await invoke<{ monitors: Monitor[] }>(page, 'workspace:snapshot', {})).monitors.filter((m) => !m.taskId).map((m) => m.title)).toEqual(['Second', 'Half way']);
-    await page.screenshot({ path: join(shots, 'monitors-02.png') });
-
     // Paused: shown as such; removed: gone.
+    const strip = page.getByTestId('agent-monitors');
     await card.getByTestId('monitor-pause').click();
     await expect.poll(() => strip.getByTestId('monitor-line').filter({ hasText: 'Asked' }).innerText()).toMatch(/Paused/);
     await card.getByTestId('monitor-delete').click();
