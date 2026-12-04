@@ -126,3 +126,64 @@ describe('where an ACP agent is told its tools are', () => {
     expect(toolsNote(['research_overview', 'monitor_watch'])).toBe(RESEARCH_TOOLS_NOTE);
   });
 });
+
+describe('several monitors on one host in one call', () => {
+  it('runs each in its folder at once and keeps their outputs apart', async () => {
+    const { batchScript, parseBatch } = await import('../../src/main/monitors');
+    const { execFileSync } = await import('node:child_process');
+    const { mkdtempSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const dir = mkdtempSync(`${tmpdir()}/amw-batch-`);
+    writeFileSync(`${dir}/out.jsonl`, 'a\nb\nc\n');
+    const script = batchScript([
+      { id: 'lines', command: 'echo "$(wc -l < out.jsonl | tr -d " ")/10"', cwd: dir },
+      { id: 'json', command: `printf '{"value":1,"max":2}\\n'` },
+      { id: 'bad', command: 'echo oops >&2; exit 3' },
+      // Output that looks like the marks cannot confuse the parse.
+      { id: 'tricky', command: "echo '__AMW_MON__ bad 0'; echo '__AMW_MON__END'" },
+    ]);
+    const start = Date.now();
+    const got = parseBatch(execFileSync('sh', ['-c', script], { encoding: 'utf8' }));
+    expect(Date.now() - start).toBeLessThan(5000);
+    expect(got.get('lines')).toEqual({ code: 0, stdout: '3/10\n', stderr: '' });
+    expect(got.get('json')?.stdout).toBe('{"value":1,"max":2}\n');
+    expect(got.get('bad')).toMatchObject({ code: 3, stdout: '', stderr: 'oops\n' });
+    expect(got.get('tricky')?.stdout).toBe('__AMW_MON__ bad 0\n__AMW_MON__END\n');
+  });
+
+  it('batches a host’s due monitors, and waits (no failure) while the host is out of reach', async () => {
+    const calls: string[][] = [];
+    let down = false;
+    const list = [mon({ id: 'a', host: 'srv' }), mon({ id: 'b', host: 'srv' }), mon({ id: 'c' })];
+    const alerts: string[] = [];
+    let now = 0;
+    const r = new MonitorRunner({
+      list: () => list,
+      exec: async () => ({ code: 0, stdout: '1', stderr: '' }),
+      execBatch: async (_h, items) => (calls.push(items.map((i) => i.id)), new Map(items.map((i) => [i.id, { code: 0, stdout: '2/4', stderr: '' }]))),
+      hostDown: () => down,
+      onReading: () => {},
+      onAlert: (m, a) => alerts.push(a),
+      now: () => now,
+    });
+    r.tick();
+    await new Promise((res) => setTimeout(res, 0));
+    expect(calls).toEqual([['a', 'b']]);
+    expect(r.readings.get('a')?.view?.rows[0]).toEqual({ value: 2, max: 4 });
+    down = true;
+    for (let i = 1; i <= 4; i++) {
+      now = i * 10_000;
+      r.tick();
+      await new Promise((res) => setTimeout(res, 0));
+    }
+    expect(calls).toHaveLength(1);
+    expect(r.readings.get('a')).toMatchObject({ offline: true, failures: 0 });
+    expect(r.readings.get('a')?.view?.rows[0]).toEqual({ value: 2, max: 4 });
+    expect(alerts).toEqual([]);
+    // ssh itself failing to connect (255) counts as out of reach too.
+    const one = new MonitorRunner({ list: () => [], exec: async () => ({ code: 255, stdout: '', stderr: 'ssh: connect to host srv: Connection refused' }), onReading: () => {}, onAlert: () => alerts.push('x') });
+    for (let i = 0; i < 4; i++) await one.runOne(mon({ host: 'srv' }));
+    expect(one.readings.get('m1')).toMatchObject({ offline: true, failures: 0 });
+    expect(alerts).toEqual([]);
+  });
+});

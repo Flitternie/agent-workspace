@@ -1589,4 +1589,6 @@ export const zh: Record<string, string> = {
   'Describe what to keep an eye on; {name} writes the command and adds it.': '描述想跟踪的内容，{name} 会写好命令并添加。',
   'Examples': '示例',
   'Write the command myself': '手动填写命令',
+  'Disconnected': '连接断开',
+  '{host} disconnected · read {time}': '{host} 连接断开 · {time}读取',
 };

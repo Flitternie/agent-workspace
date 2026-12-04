@@ -11441,23 +11441,6 @@ code.nowrap {
   position: relative;
   border-radius: 8px;
 }
-.mon-tile-wrap.dragging {
-  opacity: 0.4;
-}
-.mon-tile-wrap.drop-before::before,
-.mon-drop-end {
-  content: '';
-  display: block;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--accent);
-}
-.mon-tile-wrap.drop-before::before {
-  position: absolute;
-  top: -3px;
-  left: 4px;
-  right: 4px;
-}
 .mon-tile {
   display: flex;
   flex-direction: column;
@@ -11571,8 +11554,7 @@ code.nowrap {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
 }
-.mon-tile-wrap.opened,
-.mon-drop-end {
+.mon-tile-wrap.opened {
   grid-column: 1 / -1;
 }
 .mon-tile-pace {
@@ -11602,17 +11584,6 @@ code.nowrap {
     display: block;
   }
 }
-/* Two or more across: the drop mark stands between cards. */
-@container mon-tiles (min-width: 408px) {
-  .mon-tiles > .mon-tile-wrap.drop-before::before {
-    top: 4px;
-    bottom: 4px;
-    left: -5px;
-    right: auto;
-    width: 2px;
-    height: auto;
-  }
-}
 .mon-panel .mon-tiles {
   gap: 8px;
   padding: 0;
@@ -11630,9 +11601,6 @@ code.nowrap {
 .mon-tiles.open .mon-pop,
 .mon-tiles.open .mon-card {
   height: 100%;
-}
-.mon-tiles.open .mon-tile-wrap {
-  cursor: grab;
 }
 .mon-card-actions .icon-btn.on {
   color: var(--accent);
@@ -11700,4 +11668,32 @@ code.nowrap {
 }
 .mon-manual:hover {
   color: var(--text);
+}
+/* Dragging: the dragged card's place, where it would land, is outlined; the others make way. */
+/* Faded, not hidden: what is being dragged (a card's head) must stay in the page for the drag to go on. */
+.mon-tile-wrap.dragging > * {
+  opacity: 0.25;
+}
+.mon-tile-wrap.dragging {
+  border: 1.5px dashed var(--border-strong, var(--border));
+  border-radius: 8px;
+  background: var(--hover);
+}
+.mon-tiles.open .mon-card-head {
+  cursor: grab;
+}
+.mon-tiles.open .mon-card-head button {
+  cursor: pointer;
+}
+/* While a card is dragged: no text selected along the way, the grabbing hand everywhere. */
+body.mon-sorting,
+body.mon-sorting * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+.mon-tile {
+  user-select: none;
+}
+.mon-tiles.open .mon-card-head {
+  user-select: none;
 }

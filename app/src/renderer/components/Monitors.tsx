@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Task, WorkspaceSnapshot } from '../../shared/types';
 import { etaMs, isDone, mainRow, MONITOR_TEMPLATES, ratePerMin, type Monitor, type MonitorAlert, type MonitorReading, type MonitorRow, type MonitorView } from '../../shared/monitors';
 import { call, errorText } from '../api';
@@ -96,7 +96,7 @@ export function MonitorLine({ monitor, reading, onClick, showPace = true }: { mo
   const main = mainRow(reading?.view);
   const first = reading?.view?.rows[0];
   const tone = !monitor.approved ? 'warn' : alertTone(reading?.alert);
-  const side = !monitor.approved ? t('Waiting for you') : monitor.paused ? t('Paused') : reading?.alert ? t(ALERT_LABEL[reading.alert]) : showPace && reading ? pace(reading.view, reading.history) : '';
+  const side = !monitor.approved ? t('Waiting for you') : monitor.paused ? t('Paused') : reading?.offline ? t('Disconnected') : reading?.alert ? t(ALERT_LABEL[reading.alert]) : showPace && reading ? pace(reading.view, reading.history) : '';
   const shown = main ?? first;
   return (
     <button className={`mon-line${tone ? ` tone-${tone}` : ''}${monitor.paused ? ' paused' : ''}`} onClick={onClick} title={`${monitor.title}\n$ ${monitor.command}`} data-testid="monitor-line" data-id={monitor.id}>
@@ -181,7 +181,7 @@ export function MonitorCard({ monitor, reading, onEdit, now, onCollapse, source,
             <span className="truncate" title={`$ ${monitor.command}`}>
               {where} · {t('every {n} s', { n: monitor.intervalSec })}
             </span>
-            {reading ? <span>{monitor.paused ? t('Paused') : t('read {time}', { time: timeAgo(reading.at, now) })}</span> : null}
+            {reading ? <span>{monitor.paused ? t('Paused') : reading.offline ? t('{host} disconnected · read {time}', { host: monitor.host ?? '', time: timeAgo(reading.at, now) }) : t('read {time}', { time: timeAgo(reading.at, now) })}</span> : null}
           </div>
         </>
       )}
@@ -335,7 +335,7 @@ function useNow(ms = 5000): number {
 function MonitorTile({ monitor, reading, source, onClick }: { monitor: Monitor; reading?: MonitorReading; source?: string; onClick: () => void }) {
   const view = reading?.view;
   const tone = !monitor.approved ? 'warn' : alertTone(reading?.alert);
-  const side = !monitor.approved ? t('Waiting for you') : monitor.paused ? t('Paused') : reading?.alert ? t(ALERT_LABEL[reading.alert]) : reading && !reading.ok ? t('Failing') : '';
+  const side = !monitor.approved ? t('Waiting for you') : monitor.paused ? t('Paused') : reading?.offline ? t('Disconnected') : reading?.alert ? t(ALERT_LABEL[reading.alert]) : reading && !reading.ok ? t('Failing') : '';
   const rows = view?.rows.slice(0, 3) ?? [];
   const p = reading ? pace(view, reading.history) : '';
   return (
@@ -359,60 +359,100 @@ function MonitorTile({ monitor, reading, source, onClick }: { monitor: Monitor; 
 }
 
 /**
- * Monitors as cards, dragged into the order wanted (kept). Small in the sidebar (a click opens one in full, its
- * title folds it); in full in the side column (`open`), where there is room. As many across as fit either way.
+ * Monitors as cards, dragged into the order wanted (kept): the others make way as one is dragged (its place shown
+ * outlined), it is kept where it is let go, and Esc puts it back. Pointer events, not the browser's drag and drop:
+ * a press only becomes a drag once it moves, so a click still opens a card. Small in the sidebar (dragged
+ * anywhere; a click opens one in full, its title folds it); in full in the side column (`open`), where there is
+ * room, dragged by its head so its text stays selectable. As many across as fit either way.
  */
 function MonitorTiles({ list: all, readings, onEdit, sourceOf, onOpenAgent, open }: { list: Monitor[]; readings: Record<string, MonitorReading>; onEdit: (m: Monitor) => void; sourceOf?: (m: Monitor) => string | undefined; onOpenAgent?: (m: Monitor) => void; open?: boolean }) {
   const [shown, setShown] = useState<string | null>(null);
-  // Dragging: which card, and where it would land (before the card with this id; null: at the end).
-  const [drag, setDrag] = useState<{ id: string; before: string | null } | null>(null);
+  const [drag, setDrag] = useState<string | null>(null);
+  // The order shown: as dragged (live), then as let go until the snapshot has it.
   const [order, setOrder] = useState<string[] | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  // A press that may become a drag; `moved` once it has (the click that follows is then not a click).
+  const press = useRef<{ id: string; x: number; y: number; moved: boolean } | null>(null);
+  const swallowClick = useRef(false);
   const now = useNow();
-  // Shown in the order just dropped until the snapshot has it.
+  const saved = all.map((m) => m.id);
   const list = order ? [...all].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)) : all;
-  useEffect(() => setOrder(null), [all.map((m) => m.id).join()]);
-  const drop = () => {
-    if (!drag) return;
-    const ids = list.map((m) => m.id).filter((id) => id !== drag.id);
-    const at = drag.before ? ids.indexOf(drag.before) : ids.length;
-    ids.splice(at < 0 ? ids.length : at, 0, drag.id);
-    setDrag(null);
-    if (ids.join() === list.map((m) => m.id).join()) return;
-    setOrder(ids);
-    void call('monitor:reorder', { ids });
-  };
+  useEffect(() => setOrder(null), [saved.join()]);
+
+  useEffect(() => {
+    const finish = (keep: boolean) => {
+      const p = press.current;
+      press.current = null;
+      if (!p?.moved) return;
+      swallowClick.current = true;
+      setTimeout(() => (swallowClick.current = false), 0);
+      setDrag(null);
+      document.body.classList.remove('mon-sorting');
+      setOrder((cur) => {
+        if (!keep || !cur || cur.join() === saved.join()) return null;
+        void call('monitor:reorder', { ids: cur });
+        return cur;
+      });
+    };
+    const move = (e: PointerEvent) => {
+      const p = press.current;
+      if (!p) return;
+      if (!p.moved) {
+        if (Math.hypot(e.clientX - p.x, e.clientY - p.y) < 4) return;
+        p.moved = true;
+        setDrag(p.id);
+        document.body.classList.add('mon-sorting');
+      }
+      // The card under the pointer: the dragged one goes before it, or after it past its middle (rightwards in a
+      // row of several, downwards in a column).
+      const over = (document.elementFromPoint(e.clientX, e.clientY) as Element | null)?.closest<HTMLElement>('.mon-tile-wrap');
+      const target = over && box.current?.contains(over) ? over.dataset.id : undefined;
+      if (!target || target === p.id) return;
+      const r = over!.getBoundingClientRect();
+      const across = r.width < (box.current?.clientWidth ?? 0) * 0.8;
+      const after = across ? e.clientX > r.left + r.width / 2 : e.clientY > r.top + r.height / 2;
+      setOrder((cur) => {
+        const shownNow = cur ? [...saved].sort((a, b) => cur.indexOf(a) - cur.indexOf(b)) : saved;
+        const ids = shownNow.filter((x) => x !== p.id);
+        ids.splice(ids.indexOf(target) + (after ? 1 : 0), 0, p.id);
+        return ids.join() === shownNow.join() ? cur : ids;
+      });
+    };
+    const up = () => finish(true);
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !press.current?.moved) return;
+      e.stopPropagation();
+      finish(false);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    window.addEventListener('keydown', key, true);
+    return () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      window.removeEventListener('keydown', key, true);
+    };
+  }, [saved.join()]);
+
   return (
-    <div
-      className={`mon-tiles${open ? ' open' : ''}`}
-      onDragOver={(e) => {
-        if (!drag) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'move';
-      }}
-      onDrop={(e) => {
-        e.preventDefault();
-        drop();
-      }}
-    >
+    <div ref={box} className={`mon-tiles${open ? ' open' : ''}${drag ? ' sorting' : ''}`}>
       {list.map((m) => (
         <div
           key={m.id}
-          className={`mon-tile-wrap${shown === m.id ? ' opened' : ''}${drag?.id === m.id ? ' dragging' : ''}${drag && drag.id !== m.id && drag.before === m.id ? ' drop-before' : ''}`}
-          draggable={open || shown !== m.id}
-          onDragStart={(e) => {
-            e.dataTransfer.setData('application/x-amw-monitor', m.id);
-            e.dataTransfer.effectAllowed = 'move';
-            setDrag({ id: m.id, before: null });
+          className={`mon-tile-wrap${shown === m.id ? ' opened' : ''}${drag === m.id ? ' dragging' : ''}`}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            const t = e.target as Element;
+            // A full card by its head (not its buttons); a small one anywhere; an opened small one not at all.
+            const grip = open ? !!t.closest('.mon-card-head') && !t.closest('button') : shown !== m.id;
+            if (grip) press.current = { id: m.id, x: e.clientX, y: e.clientY, moved: false };
           }}
-          onDragEnd={() => setDrag(null)}
-          onDragOver={(e) => {
-            if (!drag) return;
-            // The first half of a card (upper in a column, left in a row of several): before it; else before the next.
-            const r = e.currentTarget.getBoundingClientRect();
-            const across = !!e.currentTarget.parentElement && r.width < e.currentTarget.parentElement.clientWidth * 0.8;
-            const next = list[list.indexOf(m) + 1]?.id ?? null;
-            const before = (across ? e.clientX < r.left + r.width / 2 : e.clientY < r.top + r.height / 2) ? m.id : next;
-            if (before !== drag.before) setDrag({ ...drag, before });
+          onClickCapture={(e) => {
+            if (!swallowClick.current) return;
+            e.stopPropagation();
+            e.preventDefault();
           }}
           data-testid="monitor-tile"
           data-id={m.id}
@@ -426,7 +466,6 @@ function MonitorTiles({ list: all, readings, onEdit, sourceOf, onOpenAgent, open
           )}
         </div>
       ))}
-      {drag && drag.before === null ? <div className="mon-drop-end" /> : null}
     </div>
   );
 }

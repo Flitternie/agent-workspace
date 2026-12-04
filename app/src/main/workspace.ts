@@ -76,7 +76,7 @@ import { asksTo, aspectOf, childrenOf, formatValue, isResearchDir, nextResearchC
 import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, sshRunner, unlockKeys, type SshHostEntry } from './util/ssh';
 import { settleStops } from './util/detached';
 import { monitorTools } from './monitor-tools';
-import { MIN_INTERVAL_SEC, MonitorRunner, newMonitorId, runMonitorCommand } from './monitors';
+import { MIN_INTERVAL_SEC, MonitorRunner, newMonitorId, runMonitorBatch, runMonitorCommand } from './monitors';
 import { mainRow, parseMonitorOutput, type Monitor, type MonitorAlert, type MonitorReading, type MonitorView } from '../shared/monitors';
 
 /** Words that clearly approve (zh / en). */
@@ -1607,6 +1607,9 @@ export class Workspace {
   readonly monitors = new MonitorRunner({
     list: () => this.store.data.monitors ?? [],
     exec: (command, o) => runMonitorCommand(command, o),
+    execBatch: (host, items, timeoutMs) => runMonitorBatch(host, items, timeoutMs),
+    // Reconnecting, or found unreachable: its monitors wait instead of failing.
+    hostDown: (host) => this.reconnects.has(host) || ['unreachable', 'needs_key', 'needs_login', 'unknown_host_key'].includes(this.hostStatus.get(host)?.ssh ?? ''),
     onReading: () => this.shown(),
     onAlert: (m, alert, reading) => this.monitorAlert(m, alert, reading),
   });

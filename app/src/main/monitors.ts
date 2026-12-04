@@ -16,12 +16,21 @@ export interface MonitorDeps {
   list(): Monitor[];
   /** Runs `command` in `cwd` on `host` (unset: this computer) with the login shell. */
   exec(command: string, opts: { host?: string; cwd?: string; timeoutMs: number }): Promise<{ code: number; stdout: string; stderr: string }>;
+  /** Runs several on one host at once, in one connection (each its own result, by id). */
+  execBatch?(host: string, items: Array<{ id: string; command: string; cwd?: string }>, timeoutMs: number): Promise<Map<string, Result> | { offline: string }>;
+  /** The host is known to be unreachable now (reconnecting): its monitors wait. */
+  hostDown?(host: string): boolean;
   /** A reading changed (shown, not saved). */
   onReading(): void;
   /** An alert showed for the first time since it last cleared. */
   onAlert(m: Monitor, alert: MonitorAlert, reading: MonitorReading): void;
   now?: () => number;
 }
+
+type Result = { code: number; stdout: string; stderr: string };
+
+/** ssh's own failure (could not connect), as opposed to the command's: exit 255. */
+const unreachable = (host: string | undefined, r: Result) => !!host && r.code === 255;
 
 export class MonitorRunner {
   readonly readings = new Map<string, MonitorReading>();
@@ -46,17 +55,51 @@ export class MonitorRunner {
     return this.deps.now?.() ?? Date.now();
   }
 
-  /** Runs every monitor that is due. */
+  /** Runs every monitor that is due: here one by one, on a host together in one connection. */
   tick(): void {
     const now = this.now();
     const ids = new Set<string>();
+    const byHost = new Map<string, Monitor[]>();
     for (const m of this.deps.list()) {
       ids.add(m.id);
       if (!m.approved || m.paused || this.running.has(m.id)) continue;
       const last = this.lastRun.get(m.id);
-      if (last === undefined || now - last >= Math.max(MIN_INTERVAL_SEC, m.intervalSec) * 1000) void this.runOne(m);
+      if (last !== undefined && now - last < Math.max(MIN_INTERVAL_SEC, m.intervalSec) * 1000) continue;
+      if (!m.host) void this.runOne(m);
+      else byHost.set(m.host, [...(byHost.get(m.host) ?? []), m]);
+    }
+    for (const [host, list] of byHost) {
+      if (this.deps.hostDown?.(host)) {
+        for (const m of list) this.markOffline(m);
+        this.deps.onReading();
+      } else if (list.length > 1 && this.deps.execBatch) void this.runBatch(host, list);
+      else for (const m of list) void this.runOne(m);
     }
     for (const id of this.readings.keys()) if (!ids.has(id)) this.forget(id);
+  }
+
+  /** Its machine is out of reach: shown as such, tried again at its next turn, no failure counted. */
+  private markOffline(m: Monitor): void {
+    this.lastRun.set(m.id, this.now());
+    const prev = this.readings.get(m.id);
+    this.readings.set(m.id, { at: prev?.at ?? new Date(this.now()).toISOString(), ok: prev?.ok ?? true, ...(prev?.view ? { view: prev.view } : {}), history: prev?.history ?? [], ...(prev?.changedAt !== undefined ? { changedAt: prev.changedAt } : {}), failures: prev?.failures ?? 0, offline: true, ...(prev?.alert ? { alert: prev.alert } : {}) });
+  }
+
+  private async runBatch(host: string, list: Monitor[]): Promise<void> {
+    for (const m of list) {
+      this.running.add(m.id);
+      this.lastRun.set(m.id, this.now());
+    }
+    try {
+      const got = await this.deps.execBatch!(host, list.map((m) => ({ id: m.id, command: m.command, cwd: m.cwd })), TIMEOUT_MS + 10_000).catch((e: Error) => ({ offline: e.message }));
+      for (const m of list) {
+        if ('offline' in got) this.markOffline(m);
+        else this.record(m, got.get(m.id) ?? { code: -1, stdout: '', stderr: 'No result from the host.' });
+      }
+      this.deps.onReading();
+    } finally {
+      for (const m of list) this.running.delete(m.id);
+    }
   }
 
   forget(id: string): void {
@@ -70,6 +113,11 @@ export class MonitorRunner {
     this.lastRun.set(m.id, this.now());
     try {
       const r = await this.deps.exec(m.command, { host: m.host, cwd: m.cwd, timeoutMs: TIMEOUT_MS }).catch((e: Error) => ({ code: -1, stdout: '', stderr: e.message }));
+      if (unreachable(m.host, r)) {
+        this.markOffline(m);
+        this.deps.onReading();
+        return this.readings.get(m.id)!;
+      }
       const reading = this.record(m, r);
       this.deps.onReading();
       return reading;
@@ -114,4 +162,50 @@ export function runMonitorCommand(command: string, o: { host?: string; cwd?: str
   const line = o.cwd ? `cd ${shq(o.cwd)} 2>/dev/null || cd ~; ${command}` : command;
   if (o.host) return sshRun(o.host, line, o.timeoutMs);
   return run(process.env.SHELL || '/bin/sh', ['-lc', line], { timeoutMs: o.timeoutMs });
+}
+
+const MARK = '__AMW_MON__';
+
+/**
+ * One shell script running several monitors' commands at once (each in its folder, with its own time limit where
+ * `timeout` exists), printing each result between marks with its output base64-encoded, so nothing a command
+ * prints can be taken for another's.
+ */
+export function batchScript(items: Array<{ id: string; command: string; cwd?: string }>, timeoutSec = 20): string {
+  const lines = [
+    'd=$(mktemp -d 2>/dev/null || mktemp -d -t amwmon) || exit 1',
+    `if command -v timeout >/dev/null 2>&1; then T="timeout ${timeoutSec}"; else T=""; fi`,
+  ];
+  items.forEach((it, n) => {
+    const line = it.cwd ? `cd ${shq(it.cwd)} 2>/dev/null || cd ~; ${it.command}` : it.command;
+    lines.push(`( $T sh -c ${shq(line)} >"$d/${n}.o" 2>"$d/${n}.e"; echo $? >"$d/${n}.c" ) &`);
+  });
+  lines.push('wait');
+  items.forEach((it, n) => {
+    lines.push(`printf '%s %s %s\\n' ${MARK} ${shq(it.id)} "$(cat "$d/${n}.c" 2>/dev/null || echo 1)"`);
+    lines.push(`head -c 65536 "$d/${n}.o" | base64; echo ${MARK}ERR`);
+    lines.push(`tail -c 2000 "$d/${n}.e" | base64; echo ${MARK}END`);
+  });
+  lines.push('rm -rf "$d"');
+  return lines.join('\n');
+}
+
+/** The results of a batchScript run, by id. */
+export function parseBatch(stdout: string): Map<string, Result> {
+  const out = new Map<string, Result>();
+  const re = new RegExp(`${MARK} (\\S+) (\\d+)\\n([\\s\\S]*?)${MARK}ERR\\n([\\s\\S]*?)${MARK}END`, 'g');
+  for (const m of stdout.matchAll(re)) {
+    const dec = (b: string) => Buffer.from(b.replace(/\s+/g, ''), 'base64').toString('utf8');
+    // timeout(1) exits 124 when it stopped the command.
+    const code = Number(m[2]);
+    out.set(m[1], { code, stdout: dec(m[3]), stderr: code === 124 ? 'Timed out (20 s).' : dec(m[4]) });
+  }
+  return out;
+}
+
+/** Several monitors on one host in one ssh call; ssh failing to connect (255) means the host is out of reach. */
+export async function runMonitorBatch(host: string, items: Array<{ id: string; command: string; cwd?: string }>, timeoutMs: number): Promise<Map<string, Result> | { offline: string }> {
+  const r = await sshRun(host, `sh -c ${shq(batchScript(items))}`, timeoutMs);
+  if (r.code === 255 && !r.stdout.includes(MARK)) return { offline: r.stderr.trim().split('\n').pop() ?? 'unreachable' };
+  return parseBatch(r.stdout);
 }

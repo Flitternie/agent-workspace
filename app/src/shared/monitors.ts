@@ -65,6 +65,8 @@ export interface MonitorReading {
   changedAt?: number;
   /** Failed runs in a row. */
   failures: number;
+  /** Its machine could not be reached at the last try (not counted as a failure; tried again later). */
+  offline?: boolean;
   alert?: MonitorAlert;
 }
 

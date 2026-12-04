@@ -88,8 +88,44 @@ describe('monitors', () => {
     expect(await tiles.first().innerText()).not.toContain('Alice');
     const pinned = async () => (await invoke<{ monitors: Monitor[] }>(page, 'workspace:snapshot', {})).monitors.filter((m) => m.pinned).map((m) => m.title);
     expect(await pinned()).toEqual(['Rows done', 'Half way']);
-    await tiles.nth(1).dragTo(tiles.nth(0), { targetPosition: { x: 20, y: 4 } });
+    const t1 = (await tiles.nth(1).boundingBox())!;
+    const t0 = (await tiles.nth(0).boundingBox())!;
+    await page.mouse.move(t1.x + 20, t1.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(t0.x + 20, t0.y + 4, { steps: 8 });
+    await page.mouse.up();
     await expect.poll(pinned).toEqual(['Half way', 'Rows done']);
+    // In the side column, full cards are dragged by their head.
+    const own = async () => (await invoke<{ monitors: Monitor[] }>(page, 'workspace:snapshot', {})).monitors.filter((m) => m.taskId === a.taskId).map((m) => m.title);
+    const before = await own();
+    const cards = panel.getByTestId('monitor-card');
+    const grab = (await cards.nth(1).locator('.mon-card-title').boundingBox())!;
+    const onto = (await cards.nth(0).boundingBox())!;
+    await page.mouse.move(grab.x + 5, grab.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(onto.x + 20, onto.y + 6, { steps: 8 });
+    await page.mouse.up();
+    await expect.poll(own).toEqual([before[1], before[0]]);
+    // Dragging from its body does nothing (its text stays selectable).
+    const from = (await cards.nth(1).locator('.mon-foot').boundingBox())!;
+    const to = (await cards.nth(0).locator('.mon-foot').boundingBox())!;
+    await page.mouse.move(from.x + 10, from.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(to.x + 10, to.y + 5, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    expect(await own()).toEqual([before[1], before[0]]);
+    // Esc while dragging puts it back.
+    const now2 = await own();
+    const g2 = (await cards.nth(1).locator('.mon-card-title').boundingBox())!;
+    const o2 = (await cards.nth(0).boundingBox())!;
+    await page.mouse.move(g2.x + 5, g2.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(o2.x + 20, o2.y + 6, { steps: 8 });
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    expect(await own()).toEqual(now2);
     // Opened in the sidebar, it leads back to its agent.
     await tiles.first().getByTestId('monitor-line').click();
     expect(await page.getByTestId('sidebar-monitors').getByTestId('monitor-open-agent').count()).toBe(1);
