@@ -1694,7 +1694,7 @@ export class Workspace {
     return m;
   }
 
-  monitorUpdate(id: string, patch: Partial<Pick<Monitor, 'title' | 'command' | 'host' | 'cwd' | 'intervalSec' | 'paused' | 'approved' | 'stallMin' | 'wake' | 'pinned'>>, by: 'user' | 'agent' = 'user', caller?: string): Monitor {
+  monitorUpdate(id: string, patch: Partial<Pick<Monitor, 'title' | 'command' | 'host' | 'cwd' | 'intervalSec' | 'paused' | 'approved' | 'stallMin' | 'wake' | 'pinned' | 'onCard'>>, by: 'user' | 'agent' = 'user', caller?: string): Monitor {
     const m = (this.store.data.monitors ?? []).find((x) => x.id === id);
     if (!m) throw new Error('No such monitor.');
     const commandChanged = (patch.command !== undefined && patch.command.trim() !== m.command) || ('host' in patch && patch.host !== m.host) || ('cwd' in patch && patch.cwd !== m.cwd);

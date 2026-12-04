@@ -11706,3 +11706,15 @@ body.mon-sorting * {
   max-height: 128px;
   overflow-y: auto;
 }
+/* Monitors on an agent's card in the Overview: a compact block of lines, as its plan is shown there. */
+.card-monitors {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.card-monitors .mon-line {
+  padding: 2px 4px;
+}

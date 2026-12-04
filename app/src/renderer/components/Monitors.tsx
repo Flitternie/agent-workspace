@@ -7,6 +7,7 @@ import { timeAgo } from '../state';
 import { Icon } from './bits';
 import { Modal } from './Dialogs';
 import { Select } from './Select';
+import { useContextMenu } from './ContextMenu';
 import { SidePanel, type SideFrame } from './SidePanel';
 
 // Monitors in the UI: a reading drawn with the app's own few widgets (bars, numbers, a sparkline, text), so
@@ -113,6 +114,7 @@ export function MonitorLine({ monitor, reading, onClick, showPace = true }: { mo
 /** A monitor in full, with what can be done to it. */
 export function MonitorCard({ monitor, reading, onEdit, now, onCollapse, source, onOpenAgent }: { monitor: Monitor; reading?: MonitorReading; onEdit: () => void; now: number; onCollapse?: () => void; source?: string; onOpenAgent?: () => void }) {
   const [error, setError] = useState('');
+  const menu = useContextMenu();
   const act = (fn: () => Promise<unknown>) => {
     setError('');
     fn().catch((e) => setError(errorText(e)));
@@ -142,7 +144,26 @@ export function MonitorCard({ monitor, reading, onEdit, now, onCollapse, source,
             </>
           ) : null}
           {monitor.taskId ? (
-            <button className={`icon-btn${monitor.pinned ? ' on' : ''}`} title={monitor.pinned ? t('Unpin from the sidebar') : t('Pin to the sidebar')} aria-label={monitor.pinned ? t('Unpin from the sidebar') : t('Pin to the sidebar')} aria-pressed={!!monitor.pinned} onClick={() => act(() => call('monitor:update', { id: monitor.id, patch: { pinned: !monitor.pinned } }))} data-testid="monitor-pin">
+            // Where else it shows: the sidebar, its agent's card in the Overview (either, both or neither).
+            <button
+              className={`icon-btn${monitor.pinned || monitor.onCard ? ' on' : ''}`}
+              title={t('Also show in…')}
+              aria-label={t('Also show in…')}
+              aria-haspopup="menu"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                menu.open({
+                  x: r.left,
+                  y: r.bottom + 4,
+                  testId: 'monitor-pin-menu',
+                  items: [
+                    { id: 'pin-sidebar', label: t('Sidebar'), checked: !!monitor.pinned, onSelect: () => act(() => call('monitor:update', { id: monitor.id, patch: { pinned: !monitor.pinned } })) },
+                    { id: 'pin-card', label: t('Its agent’s card in the Overview'), checked: !!monitor.onCard, onSelect: () => act(() => call('monitor:update', { id: monitor.id, patch: { onCard: !monitor.onCard } })) },
+                  ],
+                });
+              }}
+              data-testid="monitor-pin"
+            >
               <Icon name="pin" size={12} />
             </button>
           ) : null}
@@ -187,6 +208,7 @@ export function MonitorCard({ monitor, reading, onEdit, now, onCollapse, source,
         </>
       )}
       {error ? <div className="error-text small">{error}</div> : null}
+      {menu.element}
     </div>
   );
 }
@@ -634,5 +656,18 @@ export function MonitorsPanel({ task, snapshot, frame }: { task: Task; snapshot:
       {editing === 'new' ? <MonitorAskDialog task={task} onClose={() => setEditing(null)} onManual={() => setEditing('manual')} /> : null}
       {editing === 'manual' || (editing && typeof editing === 'object') ? <MonitorDialog snapshot={snapshot} task={task} monitor={typeof editing === 'object' ? editing : undefined} onClose={() => setEditing(null)} /> : null}
     </SidePanel>
+  );
+}
+
+/** An agent's monitors chosen for its card in the Overview: one line each; a click opens the agent. */
+export function CardMonitors({ task, snapshot, onOpen }: { task: Task; snapshot: Pick<WorkspaceSnapshot, 'monitors' | 'monitorReadings'>; onOpen?: () => void }) {
+  const list = (snapshot.monitors ?? []).filter((m) => m.taskId === task.taskId && m.onCard);
+  if (!list.length) return null;
+  return (
+    <div className="card-monitors" data-testid="card-monitors">
+      {list.map((m) => (
+        <MonitorLine key={m.id} monitor={m} reading={snapshot.monitorReadings?.[m.id]} onClick={onOpen} />
+      ))}
+    </div>
   );
 }

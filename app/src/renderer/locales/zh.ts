@@ -1583,8 +1583,6 @@ export const zh: Record<string, string> = {
   'e.g. GPU memory on my server': '比如：服务器上的 GPU 显存',
   'Nothing watched yet.': '还没有监控。',
   'Say what to watch': '说说想盯住什么',
-  'Pin to the sidebar': '固定到侧边栏',
-  'Unpin from the sidebar': '从侧边栏取消固定',
   'Add a monitor': '添加监控',
   'Describe what to keep an eye on; {name} writes the command and adds it.': '描述想跟踪的内容，{name} 会写好命令并添加。',
   'Examples': '示例',
@@ -1593,4 +1591,7 @@ export const zh: Record<string, string> = {
   '{host} disconnected · read {time}': '{host} 连接断开 · {time}读取',
   'Cannot reach {host} yet; trying again.': '暂时连不上 {host}，稍后会重试。',
   'Timed out (20 s).': '超时（20 秒）。',
+  'Also show in…': '同时显示在…',
+  'Sidebar': '侧边栏',
+  'Its agent’s card in the Overview': '总览里的 agent 卡片',
 };

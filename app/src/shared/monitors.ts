@@ -26,6 +26,8 @@ export interface Monitor {
   taskId?: string;
   /** Also shown in the sidebar (with its agent's name), among the monitors pinned there. */
   pinned?: boolean;
+  /** Also shown on its agent's card in the Overview. */
+  onCard?: boolean;
   createdBy: 'user' | 'agent';
   /** Made by an agent: runs only once the user allowed it. */
   approved: boolean;

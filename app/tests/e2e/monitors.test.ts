@@ -80,9 +80,12 @@ describe('monitors', () => {
     await expect.poll(() => page.getByTestId('agent-monitors').innerText()).toContain('Half way');
 
     // Pinned to the sidebar: shown there too (without its agent's name on the card), dragged into order.
+    // (Where else it shows is chosen from the pin's menu: the sidebar, its agent's card.)
     await half.getByTestId('monitor-pin').click();
+    await page.getByTestId('monitor-pin-menu').getByTestId('menu-pin-sidebar').click();
     await made.getByTestId('monitor-pin').click();
-    await expect.poll(() => half.getByTestId('monitor-pin').getAttribute('aria-pressed')).toBe('true');
+    await page.getByTestId('monitor-pin-menu').getByTestId('menu-pin-sidebar').click();
+    await expect.poll(() => half.getByTestId('monitor-pin').getAttribute('class')).toContain(' on');
     const tiles = page.getByTestId('sidebar-monitors').getByTestId('monitor-tile');
     await expect.poll(() => tiles.count()).toBe(2);
     expect(await tiles.first().innerText()).not.toContain('Alice');
@@ -133,6 +136,18 @@ describe('monitors', () => {
     await tiles.first().getByTestId('monitor-line').click();
     expect(await page.getByTestId('sidebar-monitors').getByTestId('monitor-open-agent').count()).toBe(1);
     await page.screenshot({ path: join(shots, 'monitors-01.png') });
+
+    // On its agent's card in the Overview too, when chosen.
+    await half.getByTestId('monitor-pin').click();
+    await page.getByTestId('monitor-pin-menu').getByTestId('menu-pin-card').click();
+    // (Esc: back to the Overview.)
+    await page.keyboard.press('Escape');
+    await expect.poll(() => page.getByTestId('card-monitors').innerText(), { timeout: 10_000 }).toContain('Half way');
+    expect(await page.getByTestId('card-monitors').innerText()).not.toContain('Rows done');
+    await page.screenshot({ path: join(shots, 'monitors-02.png') });
+    await page.locator('[data-testid="rail-item"],[data-testid="needs-item"]').filter({ hasText: 'Batch' }).first().click();
+    await page.getByTestId('side-tab-add').click().catch(() => {});
+    if (await page.getByTestId('side-add-monitors').count()) await page.getByTestId('side-add-monitors').click();
 
     // What an agent asks for on its own waits for the user's yes; then it runs.
     const asked = await invoke<Monitor>(page, 'monitor:create', { taskId: a.taskId, title: 'Asked', command: 'echo 7', intervalSec: 5 });

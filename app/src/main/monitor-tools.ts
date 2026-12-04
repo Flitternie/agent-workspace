@@ -80,8 +80,8 @@ export function monitorTools(host: MonitorHost, scope: { kind: 'agent' | 'main';
           return `Updated "${m.title}".${m.approved ? '' : ' The user is asked to allow the new command before it runs.'}`;
         }
         const m = host.monitorCreate({ ...fields, taskId, ...(forMain && taskId === scope.taskId && a.host ? { host: String(a.host) } : {}), by: 'agent', caller });
-        if (m.approved) return `Saved "${m.title}": it runs every ${m.intervalSec}s and shows live with the agent (the user can pin it to the sidebar). Check it with monitor_list after a run; fix the command if it fails.`;
-        return `Saved "${m.title}". The user is asked to allow it; then it runs every ${m.intervalSec}s and shows live with the agent (the user can pin it to the sidebar).`;
+        if (m.approved) return `Saved "${m.title}": it runs every ${m.intervalSec}s and shows live with the agent (the user can also show it in the sidebar or on the agent’s card). Check it with monitor_list after a run; fix the command if it fails.`;
+        return `Saved "${m.title}". The user is asked to allow it; then it runs every ${m.intervalSec}s and shows live with the agent (the user can also show it in the sidebar or on the agent’s card).`;
       },
     },
     {

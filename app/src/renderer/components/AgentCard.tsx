@@ -5,6 +5,7 @@ import { timeAgo } from '../state';
 import { diffStat } from '../../shared/content';
 import { AttentionView } from './AttentionView';
 import { DiffStat, KIND_ICON, PlanChecklist, touchedPaths } from './Content';
+import { CardMonitors } from './Monitors';
 import { Alias, Icon, labelOf, liveSubtasks, ProviderTag, StatusDot, SubtaskDots, SubtaskThread, warningText } from './bits';
 import { RetryNotice } from './Retry';
 import { t } from '../i18n';
@@ -47,7 +48,7 @@ export function AgentCard({
   onOpenSubtask: (taskId: string, subtaskId: string) => void;
   now: number;
   /** For the remove confirmation (whether its CLI's conversations can be continued here). */
-  snapshot: Pick<WorkspaceSnapshot, 'capabilities'>;
+  snapshot: Pick<WorkspaceSnapshot, 'capabilities' | 'monitors' | 'monitorReadings'>;
 }) {
   // The same unsent message as on the agent's page: started here, finished there, or the other way round.
   const [draft, setDraft] = useDraft(task.taskId);
@@ -159,6 +160,7 @@ export function AgentCard({
         </section>
 
         {task.plan ? <PlanChecklist plan={task.plan} compact /> : null}
+        <CardMonitors task={task} snapshot={snapshot} onOpen={onOpen} />
 
         {activity.length ? (
           <section>
