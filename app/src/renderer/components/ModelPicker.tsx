@@ -57,7 +57,7 @@ function EffortSlider({
     const el = trackRef.current;
     if (!el || efforts.length <= 1) return 0;
     const rect = el.getBoundingClientRect();
-    const pad = Math.min(14, rect.width / 2);
+    const pad = Math.min(8, rect.width / 2);
     const usable = Math.max(1, rect.width - pad * 2);
     const frac = Math.max(0, Math.min(1, (clientX - rect.left - pad) / usable));
     return Math.round(frac * (efforts.length - 1));
@@ -93,23 +93,23 @@ function EffortSlider({
     <div className="effort-section" data-testid="effort-section">
       <div className="effort-head">
         <span className="effort-title">{t('Thinking effort')}</span>
-        <button
-          type="button"
-          className="effort-value-pill"
-          data-testid="effort-value"
-          title={t('Cycle thinking effort')}
-          onClick={() => commit((activeIdx + 1) % efforts.length)}
-        >
-          <span>{effortLabel(activeValue)}</span>
-          <Icon name="chevron" size={10} />
-        </button>
-        {customized ? (
-          <button type="button" className="effort-reset" onClick={onReset} data-testid="effort-reset">
-            {t('Default')}
+        <span className="effort-head-right">
+          {customized ? (
+            <button type="button" className="effort-reset" onClick={onReset} data-testid="effort-reset">
+              {t('Default')}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="effort-value-pill"
+            data-testid="effort-value"
+            title={t('Cycle thinking effort')}
+            onClick={() => commit((activeIdx + 1) % efforts.length)}
+          >
+            <span>{effortLabel(activeValue)}</span>
+            {!customized ? <span className="effort-default-dot">· {t('default')}</span> : null}
           </button>
-        ) : (
-          <span className="effort-default-tag">{t('default')}</span>
-        )}
+        </span>
       </div>
       <div
         ref={trackRef}
@@ -142,7 +142,7 @@ function EffortSlider({
           }
         }}
       >
-        <div className="effort-fill" style={{ width: `calc(28px + (100% - 28px) * ${ratio})` }} />
+        <div className="effort-fill" style={{ width: `calc(16px + (100% - 16px) * ${ratio})` }} />
         {efforts.map((lvl, i) => {
           const r = efforts.length > 1 ? i / (efforts.length - 1) : 0;
           const state = i < activeIdx ? 'filled' : i === activeIdx ? 'active' : 'empty';
@@ -150,7 +150,7 @@ function EffortSlider({
             <span
               key={lvl}
               className={`effort-dot ${state}`}
-              style={{ left: `calc(14px + (100% - 28px) * ${r})` }}
+              style={{ left: `calc(8px + (100% - 16px) * ${r})` }}
               data-testid="effort-step"
               data-effort={lvl}
             />
@@ -158,7 +158,7 @@ function EffortSlider({
         })}
         <span
           className="effort-thumb"
-          style={{ left: `calc(14px + (100% - 28px) * ${ratio})` }}
+          style={{ left: `calc(8px + (100% - 16px) * ${ratio})` }}
           aria-hidden
         />
       </div>
