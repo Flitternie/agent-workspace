@@ -2,6 +2,17 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.23.0](https://github.com/Flitternie/agent-workspace/compare/v0.22.1...v0.23.0) (2026-12-04)
+
+
+### Features
+
+* **composer:** unified "/" command & skill menu across CLIs with result feedback ([#152](https://github.com/Flitternie/agent-workspace/issues/152)) ([49772ab](https://github.com/Flitternie/agent-workspace/commit/49772ab8dd92605022b4ce1c50107d81117fa13e))
+* **context:** add per-task Pinned Context with automatic compaction re-anchor ([#154](https://github.com/Flitternie/agent-workspace/issues/154)) ([9f14d9b](https://github.com/Flitternie/agent-workspace/commit/9f14d9b6cf9d66d85e7a2120e70ae1cfd182eeba))
+* **monitors:** watch any command's output live, with each agent ([#156](https://github.com/Flitternie/agent-workspace/issues/156)) ([d5a66a3](https://github.com/Flitternie/agent-workspace/commit/d5a66a3b73bdb4634ad3fc2711ce9dfe095f24a7))
+* **themes:** add Vibe create and edit studio for live hot-reloaded skins ([#153](https://github.com/Flitternie/agent-workspace/issues/153)) ([ea3f269](https://github.com/Flitternie/agent-workspace/commit/ea3f26915e1124db6c5ddd59be784425a1ee3b7b))
+* **workspace:** project-level archiving & withdrawable mid-turn steers ([#155](https://github.com/Flitternie/agent-workspace/issues/155)) ([31c7dac](https://github.com/Flitternie/agent-workspace/commit/31c7dac62cfadb1077f3f5b962e011ecbeddfcb3))
+
 ## [0.22.1](https://github.com/Flitternie/agent-workspace/compare/v0.22.0...v0.22.1) (2026-12-03)
 
 
