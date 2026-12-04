@@ -6,8 +6,11 @@ import {
   type ThemePayload,
   type ThemeSwatch,
 } from '../../shared/themes';
+import type { WorkspaceSnapshot } from '../../shared/types';
 import { call, errorText } from '../api';
 import { t } from '../i18n';
+import { Icon } from './bits';
+import { VibeSkinModal, type VibeSkinTarget } from './VibeSkinModal';
 
 interface BuiltinCardSpec {
   id: BuiltinThemeId;
@@ -142,11 +145,20 @@ function ThemeMiniPreview({ swatch }: { swatch: ThemeSwatch }) {
  * Each built-in preset or user `.css` skin cohesively defines its outer window shell (`@shell:`),
  * inner layout harness (`@layout:`), palette, right side panel, workmap, and optional slots.
  */
-export function AppearanceSettings({ theme }: { theme: ThemePayload }) {
+export function AppearanceSettings({
+  theme,
+  snapshot,
+  onOpenTask,
+}: {
+  theme: ThemePayload;
+  snapshot?: WorkspaceSnapshot;
+  onOpenTask?: (taskId: string) => void;
+}) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [pendingTrust, setPendingTrust] = useState<{ id: string; label: string } | null>(null);
+  const [vibeTarget, setVibeTarget] = useState<VibeSkinTarget | null>(null);
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -171,6 +183,18 @@ export function AppearanceSettings({ theme }: { theme: ThemePayload }) {
     <div className="appearance-stack" data-testid="appearance-settings">
       <div className="appearance-bar">
         <div className="appearance-tools">
+          {snapshot && onOpenTask ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-primary vibe-create-btn"
+              disabled={busy}
+              data-testid="vibe-create-skin"
+              onClick={() => setVibeTarget({})}
+            >
+              <Icon name="spark" size={12} />
+              {t('Vibe create')}
+            </button>
+          ) : null}
           <button
             type="button"
             className="btn btn-sm btn-ghost"
@@ -317,6 +341,18 @@ export function AppearanceSettings({ theme }: { theme: ThemePayload }) {
                 </span>
               </button>
               <div className="theme-card-foot">
+                {snapshot && onOpenTask ? (
+                  <button
+                    type="button"
+                    className="theme-card-act vibe"
+                    disabled={busy}
+                    data-testid={`custom-skin-vibe-${f.file}`}
+                    onClick={() => setVibeTarget({ existingFile: f.file, label: f.label, kind: isPack ? 'pack' : 'css' })}
+                  >
+                    <Icon name="spark" size={10} />
+                    {t('Vibe')}
+                  </button>
+                ) : null}
                 {isPack && f.hasScript ? (
                   <button
                     type="button"
@@ -394,6 +430,18 @@ export function AppearanceSettings({ theme }: { theme: ThemePayload }) {
         <p className="error-text" role="alert" data-testid="custom-theme-error">
           {t(shownError)}
         </p>
+      ) : null}
+
+      {vibeTarget && snapshot && onOpenTask ? (
+        <VibeSkinModal
+          snapshot={snapshot}
+          target={vibeTarget}
+          onClose={() => setVibeTarget(null)}
+          onStarted={(taskId) => {
+            setVibeTarget(null);
+            onOpenTask(taskId);
+          }}
+        />
       ) : null}
     </div>
   );

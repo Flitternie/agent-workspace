@@ -176,6 +176,9 @@ export const ipcSchemas = {
   'btw:list': z.object({ taskId: z.string() }),
   'btw:ask': z.object({ taskId: z.string(), question: z.string().min(1).max(20_000) }),
   'btw:clear': z.object({ taskId: z.string() }),
+  'pin:add': z.object({ taskId: id, body: z.string().trim().min(1).max(12_000), title: z.string().max(120).optional(), sourceItemId: id.optional() }),
+  'pin:update': z.object({ taskId: id, pinId: id, title: z.string().max(120).optional(), body: z.string().trim().min(1).max(12_000).optional() }),
+  'pin:remove': z.object({ taskId: id, pinId: id }),
   /** Files in an agent's folder matching what is typed after @ in its message box. */
   'files:search': z.object({ taskId: id, query: z.string().max(500) }),
   /** Files dropped on an agent's message box (their paths on this computer): how to mention each. */
@@ -266,6 +269,14 @@ export const ipcSchemas = {
   'theme:trustPack': z.object({ packId: z.string().min(1).max(120), trusted: z.boolean(), activate: z.boolean().optional() }),
   'theme:createStarter': z.object({}),
   'theme:createStarterPack': z.object({ packId: z.string().min(1).max(120).optional() }),
+  'theme:vibeStart': z.object({
+    provider: agentProvider,
+    prompt: z.string().trim().min(1).max(4000),
+    name: z.string().trim().max(80).optional(),
+    kind: z.enum(['css', 'pack']).default('css'),
+    existingFile: z.string().min(1).max(200).optional(),
+    images: z.array(imageRef).max(4).optional(),
+  }),
   'theme:setCustomEnabled': z.object({ enabled: z.boolean() }),
   'theme:removeCustom': z.object({ file: z.string().min(1).max(200).optional() }),
   'theme:openFile': z.object({ file: z.string().min(1).max(200).optional(), target: z.enum(['auto', 'css', 'script']).optional() }),

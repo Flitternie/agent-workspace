@@ -151,6 +151,16 @@ class MockSession implements ProviderSession {
       this.save();
     }
     this.emit({ type: 'sessionStarted', nativeSessionId: this.history.id, resumed: !!resumeId });
+    // Like Claude Code, Codex and ACP agents: the slash commands & skills this session accepts.
+    this.emit({
+      type: 'commands',
+      commands: [
+        { name: 'compact', description: 'Summarize the conversation so far', kind: 'command' },
+        { name: 'review', description: 'Review the current changes', hint: '[focus]', kind: 'command' },
+        { name: 'usage', description: 'Show session token and cost summary', kind: 'command' },
+        { name: 'deploy-check', description: 'Run pre-release deployment checklist', hint: '[env]', kind: 'skill' },
+      ],
+    });
   }
 
   async send(text: string, opts?: { interrupt?: boolean; images?: ImageInput[]; steerId?: string }): Promise<Delivery> {
@@ -184,6 +194,45 @@ class MockSession implements ProviderSession {
     this.emit({ type: 'turnStarted' });
     const script = this.args.mockScript ?? 'work';
     const first = userTurns === 0;
+    const trimmed = text.trim();
+    if (/^\/compact(?:\s|$)/.test(trimmed)) {
+      this.later(() => this.emit({ type: 'progress', text: this.zh ? '正在压缩上下文…' : 'Compacting context…' }), 0.2);
+      this.later(() => {
+        this.busy = false;
+        this.emit({
+          type: 'transcriptItem',
+          itemId: `mock-compact-${randomUUID()}`,
+          role: 'system',
+          text: 'Compacted context',
+          commandOutput: { command: '/compact', kind: 'status', preTokens: 48200, postTokens: 11400 },
+        });
+        // Pinned context is anchored again after it (as a real CLI's compaction does).
+        this.emit({ type: 'compacted', preTokens: 48200, postTokens: 11400 });
+        this.emit({ type: 'usage', context: 11400 });
+        this.emit({ type: 'turnCompleted', status: 'completed', finalText: '' });
+      }, 0.6);
+      return;
+    }
+    if (/^\/usage(?:\s|$)/.test(trimmed)) {
+      this.later(() => {
+        this.busy = false;
+        this.emit({
+          type: 'transcriptItem',
+          itemId: `mock-usage-${randomUUID()}`,
+          role: 'system',
+          text: [
+            'Session usage summary',
+            '  Model:          mock-sonnet',
+            '  Context:        11.4k / 200k tokens (5.7%)',
+            '  Total tokens:   48,200 in · 9,640 out',
+            '  Estimated cost: $0.14',
+          ].join('\n'),
+          commandOutput: { command: '/usage', kind: 'output' },
+        });
+        this.emit({ type: 'turnCompleted', status: 'completed', finalText: '' });
+      }, 0.4);
+      return;
+    }
     // What the work is: the task's title, or (an agent started without one) this message.
     const topic = this.args.title || text.replace(/\s+/g, ' ').trim().slice(0, 80);
     this.later(() => this.emit({ type: 'progress', text: this.zh ? `正在了解“${topic}”的上下文…` : `Reading ${topic} context…` }), 0.3);
@@ -308,11 +357,24 @@ class MockSession implements ProviderSession {
       }, 1);
       return;
     }
-    // A memory update ahead of the message (saved notes changed since the session began): acknowledged
-    // with its notes, so tests can see what reached the agent; the message is what follows it.
+    // A memory update or pinned-context reminder ahead of the message: acknowledged so tests can see what reached the agent.
+    let noted = '';
     const update = /^## Workspace memory update[\s\S]*?\n\n(?=[^-\s])/.exec(text);
-    if (update) text = text.slice(update[0].length);
-    const noted = update ? `Memory update received: ${update[0].split('\n').filter((l) => l.startsWith('- ')).join(' ')}\n\n` : '';
+    if (update) {
+      text = text.slice(update[0].length);
+      noted += `Memory update received: ${update[0].split('\n').filter((l) => l.startsWith('- ')).join(' ')}\n\n`;
+    }
+    const pinBlock = /^<pinned-context>\n([\s\S]*?)\n<\/pinned-context>\n*/.exec(text);
+    if (pinBlock) {
+      const inner = pinBlock[1];
+      const headers = inner
+        .split('\n')
+        .filter((l) => l.startsWith('### ') || l.startsWith('- ['))
+        .join(' | ');
+      const kind = inner.includes('re-anchored') ? 'Pinned context re-anchored' : 'Pinned context synced';
+      noted += `${kind}: ${headers}\n\n`;
+      text = text.slice(pinBlock[0].length);
+    }
     // What it was told of its place in a research (roleInstructions), when asked: tests see what reached it.
     if (/what is your role/i.test(text)) {
       const role = /## Your place in a research[^\n]*\n\n([^\n]+)/.exec(this.args.developerInstructions ?? '');

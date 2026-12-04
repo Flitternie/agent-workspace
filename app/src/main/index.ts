@@ -18,6 +18,7 @@ import { MockAdapter } from './providers/mock';
 import { LocalStt } from './stt/local';
 import { Workspace } from './workspace';
 import { ThemeService } from './themes';
+import { buildVibeSkinPrompt } from './vibe-skin';
 import { Updater } from './updater';
 import type { ResearchDoc } from '../shared/research';
 import { documentToHtml } from './documents';
@@ -404,6 +405,9 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'btw:list': (i: { taskId: string }) => workspace.btwList(i.taskId),
   'btw:ask': (i: { taskId: string; question: string }) => workspace.askBtw(i.taskId, i.question),
   'btw:clear': (i: { taskId: string }) => workspace.clearBtw(i.taskId),
+  'pin:add': (i: { taskId: string; body: string; title?: string; sourceItemId?: string }) => workspace.addPin(i.taskId, i.body, i.title, i.sourceItemId),
+  'pin:update': (i: { taskId: string; pinId: string; title?: string; body?: string }) => workspace.updatePin(i.taskId, i.pinId, { title: i.title, body: i.body }),
+  'pin:remove': (i: { taskId: string; pinId: string }) => workspace.removePin(i.taskId, i.pinId),
   // Typing a folder path in the project chooser: its subfolders, here or on a machine.
   'files:search': (i: { taskId: string; query: string }) => workspace.searchFiles(i.taskId, i.query),
   'files:agent': (i: { taskId: string; otherTaskId: string }) => workspace.agentReference(i.taskId, i.otherTaskId),
@@ -486,6 +490,44 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'theme:trustPack': (i: { packId: string; trusted: boolean; activate?: boolean }) => themeService.trustPack(i.packId, i.trusted, i.activate),
   'theme:createStarter': () => themeService.createStarter(),
   'theme:createStarterPack': (i: { packId?: string }) => themeService.createStarterPack(i?.packId),
+  'theme:vibeStart': async (i: {
+    provider: AgentProvider;
+    prompt: string;
+    name?: string;
+    kind: 'css' | 'pack';
+    existingFile?: string;
+    images?: ImageRef[];
+  }) => {
+    const lang = workspace.snapshot().settings.language ?? 'en';
+    const scaffold = themeService.scaffoldVibeSkin({
+      name: i.name,
+      kind: i.kind,
+      existingFile: i.existingFile,
+    });
+    const project = await workspace.addProject(scaffold.dir, lang === 'zh' ? '皮肤工坊' : 'Skin Studio');
+    const instruction = buildVibeSkinPrompt({
+      kind: scaffold.kind,
+      label: scaffold.label,
+      file: scaffold.file,
+      targetPaths: scaffold.targetPaths,
+      themesDir: scaffold.dir,
+      userPrompt: i.prompt,
+      editing: scaffold.editing,
+      hasImages: !!i.images?.length,
+      language: lang,
+    });
+    const task = await workspace.createTask({
+      projectId: project.projectId,
+      provider: i.provider,
+      name: `✦ ${scaffold.label}`,
+      title: lang === 'zh' ? `Vibe 皮肤：${scaffold.label}` : `Vibe Skin: ${scaffold.label}`,
+      isolate: false,
+      permissionMode: 'edits',
+      instruction,
+      images: i.images,
+    });
+    return { task, theme: scaffold.payload };
+  },
   'theme:setCustomEnabled': (i: { enabled: boolean }) => themeService.setCustomEnabled(i.enabled),
   'theme:removeCustom': (i: { file?: string }) => themeService.removeCustom(i?.file),
   'theme:openFile': async (i: { file?: string; target?: 'auto' | 'css' | 'script' }) => {

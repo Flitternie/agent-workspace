@@ -12,6 +12,7 @@ const DROP = [
   /<ide_[a-z_]+>[\s\S]*?<\/ide_[a-z_]+>/g,
   /<task-notification>[\s\S]*?<\/task-notification>/g,
   /<agent-workspace-retry>[\s\S]*?<\/agent-workspace-retry>/g,
+  /<pinned-context>[\s\S]*?<\/pinned-context>/g,
 ];
 
 /** Returns the visible text of a user turn, or '' when it is only harness context. */

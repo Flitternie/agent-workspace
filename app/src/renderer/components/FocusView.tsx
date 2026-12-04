@@ -2,8 +2,8 @@ import { useCallback, Fragment, memo, useContext, useEffect, useLayoutEffect, us
 import { Select } from './Select';
 import { createPortal } from 'react-dom';
 import { SideSlot } from '../side-slot';
-import { accountKey } from '../../shared/types';
-import type { AttentionItem, MemoryRecord, PermissionMode, Task, TranscriptItem, WorkspaceSnapshot, BtwEntry, ImageRef } from '../../shared/types';
+import { accountKey, commandsFor } from '../../shared/types';
+import type { AttentionItem, MemoryRecord, PermissionMode, SlashCommand, Task, TranscriptItem, WorkspaceSnapshot, BtwEntry, ImageRef } from '../../shared/types';
 import { PERMISSION_MODES } from './Settings';
 import { call, errorText } from '../api';
 import { AttentionView } from './AttentionView';
@@ -16,6 +16,8 @@ import { ModelPicker } from './ModelPicker';
 import { useStatusBarSlot } from '../theme-host';
 import { useActiveSkin, type SkinFocusSlotProps } from '../skins';
 import { AgentMemoryPanel, MemoryChip, RememberButton, RememberDialog } from './SessionMemory';
+import { estimateTokens, PinChip, PinDialog, PinnedContextPanel } from './PinnedContext';
+import { extractTranscriptSelection, formatTranscriptItemsForPin } from '../pin-selection';
 import { menuAt, useContextMenu } from './ContextMenu';
 import { agentMenuItems, canFork, EditableAgentName, RemoveAgentDialog, type AgentField } from './AgentMenu';
 import { RetryNotice } from './Retry';
@@ -40,6 +42,8 @@ import { OpenInApp } from './OpenInApp';
 import { AttachButton, AttachmentStrip, MessageImages, useAttachments } from './Attachments';
 import { findAgentIn } from '../../shared/agent-ref';
 import { agentMention, dropMentions, MentionHighlight, MentionMenu, useMentions } from './Mentions';
+import { CommandMenu, CommandOutputView, splitUserCommand, useCommandMenu } from './CommandMenu';
+import { activeSlashCommand, composerMenu } from '../../shared/commandMenu';
 import { fileKey, readActive, readTabs, saveActive, savedPreview, savePreview, saveTabs, tabFile, tabTool, toolKey, withTab, type PreviewState, type TabKey, type ToolTab } from '../preview-store';
 import { draftText, setDraftText, useDraft } from '../drafts';
 
@@ -168,9 +172,6 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   }, [task.taskId, turnCount, settled]);
   const forks = useMemo(() => snapshot.tasks.filter((x) => x.forkedFrom?.taskId === task.taskId), [snapshot.tasks, task.taskId]);
   const mapTasks = useMemo(() => (turnCount >= 2 ? sessionMap(transcript, forks, grouping) : []), [transcript, forks, grouping, turnCount]);
-  // The header's line: what the agent is on, the last task of its map (as drawn here, else as cached for
-  // the sidebar). Never its latest message, and nothing until a map exists.
-  const workTitle = (grouping ? mapTasks.at(-1)?.title : undefined) ?? snapshot.workTitles?.[task.taskId];
   // The main agent's map: lanes, one per agent it handed work to (instead of one trunk of tasks).
   const main = isMainAgent(task);
   // By chapter: the map draws the current one; earlier chapters fold to a line each.
@@ -384,13 +385,20 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
     files: main ? null : { id: 'files', label: t('Files'), icon: 'folder' },
     map: hasMap ? { id: 'map', label: main ? t('Agents') : t('Task index'), icon: 'list' } : null,
     btw: btw.length ? { id: 'btw', label: t('Side questions'), icon: 'btw' } : null,
+    pins: main ? null : { id: 'pins', label: t('Pinned context'), icon: 'pin' },
     memory: { id: 'memory', label: t('Memory'), icon: 'remember' },
   };
   const shownTabs: SideTabSpec[] = tabs.flatMap((k): SideTabSpec[] => {
     const f = tabFile(k);
     if (f) return [{ key: k, label: f.split('/').pop() ?? f, icon: 'file', title: f }];
     const tool = TOOLS[tabTool(k)!];
-    return tool ? [{ key: k, label: tool.label, icon: tool.icon, ...(tool.id === 'files' && changes.which === 'current' && changes.files.length ? { count: changes.files.length } : {}) }] : [];
+    const count =
+      tool?.id === 'files' && changes.which === 'current' && changes.files.length
+        ? changes.files.length
+        : tool?.id === 'pins' && task.pins?.length
+          ? task.pins.length
+          : undefined;
+    return tool ? [{ key: k, label: tool.label, icon: tool.icon, ...(count ? { count } : {}) }] : [];
   });
   const choices = Object.values(TOOLS).filter((c): c is ToolChoice<ToolTab> => !!c && !tabs.includes(toolKey(c.id)));
   const tabStrip = (
@@ -475,6 +483,8 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
         }}
         onBring={(text) => thenConversation(() => setInject((cur) => ({ text, n: cur.n + 1 })))}
       />
+    ) : sideKind === 'pins' ? (
+      <PinnedContextPanel task={task} frame={frame(() => setSideTab(null))} />
     ) : sideKind === 'memory' ? (
       <AgentMemoryPanel snapshot={snapshot} task={task} frame={frame(() => setSideTab(null))} />
     ) : null;
@@ -538,12 +548,8 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 open={sideKind === 'memory'}
                 onToggle={() => toggleTool('memory')}
               />
+              <PinChip task={task} open={sideKind === 'pins'} onToggle={() => toggleTool('pins')} />
               <UsageChips task={task} limits={snapshot.limits?.[accountKey(task)]} now={now} only={['tokens']} />
-              {workTitle ? (
-                <span className="truncate" title={workTitle} data-testid="focus-work">
-                  {workTitle}
-                </span>
-              ) : null}
               {/* Its folder: a click opens it as a tree in the side column (under the composer instead, in skins that put it there). */}
               {placeInFooter ? null : main ? (
                 <span title={task.cwd}>
@@ -673,7 +679,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
             ) : null}
             <PreviewContext.Provider value={previewCtx}>
               <ErrorBoundary compact resetKey={task.taskId}>
-                <Transcript items={transcript} main={isMainAgent(task)} task={task} snapshot={snapshot} onForkFrom={forkable ? forkFrom : undefined} />
+                <Transcript items={transcript} main={isMainAgent(task)} task={task} snapshot={snapshot} onForkFrom={forkable ? forkFrom : undefined} onPinned={() => openTool('pins')} />
               </ErrorBoundary>
             </PreviewContext.Provider>
             {/* Requests wait at the end of the conversation, where the agent asked, above the reply box. */}
@@ -717,6 +723,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                     key={task.taskId}
                     task={task}
                     isAgent={isAgentRef}
+                    commands={commandsFor(snapshot.commands, task)}
                     onBtw={isMainAgent(task) || snapshot.capabilities.find((c) => c.provider === task.provider)?.sideQuestions === false ? undefined : askBtw}
                     btwCount={btw.length}
                     inject={inject}
@@ -1090,7 +1097,8 @@ function TaskName({ task, tasks, snapshot }: { task: Task; tasks: Task[]; snapsh
 
 // Memoized: resizing the window (or the side column) re-renders the view on every frame; the
 // conversation itself only when what it shows changes.
-const Transcript = memo(function Transcript({ items, main, task, snapshot, onForkFrom }: { items: TranscriptItem[]; main?: boolean; task: Task; snapshot: WorkspaceSnapshot; onForkFrom?: (prompt: string) => void }) {
+const Transcript = memo(function Transcript({ items, main, task, snapshot, onForkFrom, onPinned }: { items: TranscriptItem[]; main?: boolean; task: Task; snapshot: WorkspaceSnapshot; onForkFrom?: (prompt: string) => void; onPinned?: () => void }) {
+  const commands = useMemo(() => commandsFor(snapshot.commands, task), [snapshot.commands, task]);
   // A fork starts before one of the user's prompts after the first (the first is a new agent).
   const firstPrompt = items.find((x) => x.role === 'user')?.id;
   const ref = useRef<HTMLDivElement>(null);
@@ -1119,6 +1127,122 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
     } finally {
       setSteerBusy((cur) => (cur === itemId ? null : cur));
     }
+  };
+  // "Pin to context" on a message, cross-message selection, or multi-selected messages (stays anchored across compactions).
+  const existingPins = task.pins ?? [];
+  const latestPinId = existingPins[existingPins.length - 1]?.id;
+  const [pinDraft, setPinDraft] = useState<{ body: string; sourceItemId?: string; appendPinId?: string } | null>(null);
+  // Floating "Pin selection" bar when the user highlights text within or across conversation messages.
+  const [selPin, setSelPin] = useState<{ x: number; y: number; text: string; sourceItemId?: string; count: number } | null>(null);
+  // Lightweight multi-message pick mode (entered from message right-click menu).
+  const [pickPinIds, setPickPinIds] = useState<Set<string> | null>(null);
+  useEffect(() => {
+    setSelPin(null);
+    setPickPinIds(null);
+  }, [task.taskId]);
+  useEffect(() => {
+    if (!pickPinIds) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPickPinIds(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pickPinIds]);
+  useEffect(() => {
+    if (main) return;
+    const hide = () => setSelPin(null);
+    const onSelectionChange = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) setSelPin(null);
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    window.addEventListener('resize', hide);
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange);
+      window.removeEventListener('resize', hide);
+    };
+  }, [main]);
+  const checkSelectionPin = () => {
+    if (main || pickPinIds) return setSelPin(null);
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return setSelPin(null);
+    const host = ref.current;
+    if (!host) return setSelPin(null);
+    const range = sel.getRangeAt(0);
+    const extracted = extractTranscriptSelection(range, host);
+    if (!extracted || (extracted.count === 1 && extracted.text.length < 4)) return setSelPin(null);
+    const rect = range.getBoundingClientRect();
+    if (!rect.width && !rect.height) return setSelPin(null);
+    setSelPin({
+      x: Math.max(110, Math.min(window.innerWidth - 110, rect.left + rect.width / 2)),
+      y: Math.max(44, rect.top - 8),
+      text: extracted.text,
+      sourceItemId: extracted.sourceItemId,
+      count: extracted.count,
+    });
+  };
+  const togglePickPin = (id: string) => {
+    setPickPinIds((prev) => {
+      if (!prev) return null;
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const openMessageMenu = (e: React.MouseEvent, item: TranscriptItem) => {
+    const sel = window.getSelection();
+    const host = ref.current;
+    const extracted =
+      sel && !sel.isCollapsed && sel.rangeCount && host && sel.getRangeAt(0).intersectsNode(e.currentTarget)
+        ? extractTranscriptSelection(sel.getRangeAt(0), host)
+        : null;
+    const picked = extracted?.text ?? '';
+    const text = picked || item.text;
+    const multiCount = extracted?.count ?? 1;
+    menu.open(
+      menuAt(
+        e,
+        [
+          !main && !!text.trim() && {
+            id: 'pin',
+            label: picked
+              ? multiCount > 1
+                ? t('Pin {n} selected messages…', { n: multiCount })
+                : t('Pin selection to context…')
+              : t('Pin to context…'),
+            icon: 'pin' as const,
+            onSelect: () => {
+              setSelPin(null);
+              setPinDraft({ body: text, sourceItemId: extracted?.sourceItemId ?? item.id });
+            },
+          },
+          !main && !!text.trim() && !!latestPinId && {
+            id: 'pin-append',
+            label: picked ? t('Append selection to pin…') : t('Append to pinned context…'),
+            icon: 'plus' as const,
+            onSelect: () => {
+              setSelPin(null);
+              setPinDraft({ body: text, sourceItemId: extracted?.sourceItemId ?? item.id, appendPinId: latestPinId });
+            },
+          },
+          !main && !!item.text.trim() && {
+            id: 'pin-multi',
+            label: t('Select multiple messages to pin…'),
+            icon: 'list' as const,
+            onSelect: () => {
+              setSelPin(null);
+              window.getSelection()?.removeAllRanges();
+              setPickPinIds(new Set([item.id]));
+            },
+          },
+          item.role === 'user' && item.via !== 'main' && item.via !== 'agent' && { id: 'remember', label: t('Keep as memory…'), icon: 'remember' as const, onSelect: () => setRemember(item.id) },
+          !!text.trim() && { id: 'copy', label: picked ? t('Copy selection') : t('Copy'), icon: 'copy' as const, onSelect: () => void navigator.clipboard.writeText(text).catch(() => {}) },
+          item.role === 'user' && item.id !== firstPrompt && !!onForkFrom && !!item.text.trim() && { id: 'fork-from', label: t('Fork from here…'), icon: 'branch' as const, onSelect: () => onForkFrom(item.text) },
+        ],
+        'message-menu',
+      ),
+    );
   };
   // Right-click on a message: Copy, and on what the user said themselves, Keep as memory.
   const menu = useContextMenu();
@@ -1208,43 +1332,52 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
                 </span>
               </div>
             );
-          if (item.role === 'plan')
+          if (item.role === 'plan') {
+            const picked = !!pickPinIds?.has(item.id);
             return (
-              <div key={item.id} className="msg plan-proposal" data-testid="plan-proposal">
+              <div
+                key={item.id}
+                className={`msg plan-proposal${pickPinIds ? ' pickable' : ''}${picked ? ' pick-selected' : ''}`}
+                data-role="plan"
+                data-item-id={item.id}
+                data-testid="plan-proposal"
+                onClick={
+                  pickPinIds
+                    ? (e) => {
+                        e.preventDefault();
+                        togglePickPin(item.id);
+                      }
+                    : undefined
+                }
+                onContextMenu={(e) => openMessageMenu(e, item)}
+              >
+                {pickPinIds ? <span className={`msg-pick-check${picked ? ' checked' : ''}`} aria-hidden>{picked ? <Icon name="check" size={10} /> : null}</span> : null}
                 <div className="section-label">
                   <Icon name="list" size={12} /> {t('Proposed plan')}
                 </div>
                 <Markdown text={item.text} />
               </div>
             );
+          }
+          const pinnable = item.role === 'user' || item.role === 'assistant';
+          const picked = pinnable && !!pickPinIds?.has(item.id);
           return (
             <div
               key={item.id}
-              className={`msg ${item.role}${item.steerPending ? ' steer-pending' : ''}`}
+              className={`msg ${item.role}${item.steerPending ? ' steer-pending' : ''}${pinnable && pickPinIds ? ' pickable' : ''}${picked ? ' pick-selected' : ''}`}
               data-role={item.role}
               data-item-id={item.id}
-              onContextMenu={
-                item.role === 'user' || item.role === 'assistant'
+              onClick={
+                pinnable && pickPinIds
                   ? (e) => {
-                      // Copy takes the text selected in this message, else the whole message.
-                      const sel = window.getSelection();
-                      const picked = sel && !sel.isCollapsed && e.currentTarget.contains(sel.anchorNode) ? sel.toString() : '';
-                      const text = picked || item.text;
-                      menu.open(
-                        menuAt(
-                          e,
-                          [
-                            item.role === 'user' && item.via !== 'main' && item.via !== 'agent' && { id: 'remember', label: t('Keep as memory…'), icon: 'remember' as const, onSelect: () => setRemember(item.id) },
-                            !!text.trim() && { id: 'copy', label: picked ? t('Copy selection') : t('Copy'), icon: 'copy' as const, onSelect: () => void navigator.clipboard.writeText(text).catch(() => {}) },
-                            item.role === 'user' && item.id !== firstPrompt && !!onForkFrom && !!item.text.trim() && { id: 'fork-from', label: t('Fork from here…'), icon: 'branch' as const, onSelect: () => onForkFrom(item.text) },
-                          ],
-                          'message-menu',
-                        ),
-                      );
+                      e.preventDefault();
+                      togglePickPin(item.id);
                     }
                   : undefined
               }
+              onContextMenu={pinnable ? (e) => openMessageMenu(e, item) : undefined}
             >
+              {pinnable && pickPinIds ? <span className={`msg-pick-check${picked ? ' checked' : ''}`} aria-hidden>{picked ? <Icon name="check" size={10} /> : null}</span> : null}
               {item.role === 'user' ? <div className="msg-via">
                   {item.via === 'main' ? t('Main agent') : item.via === 'agent' ? t('Another agent') : t('You')}
                   {item.via === 'voice' ? ` · ${t('voice')}` : item.via === 'card' ? ` · ${t('from tile')}` : item.via === 'main' ? ` · ${t('on your behalf')}` : ''}
@@ -1293,11 +1426,40 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
                     ))}
                   </ul>
                 </details>
+              ) : item.role === 'system' && item.pinUpdate?.items.length ? (
+                <details className="msg-system memory-sent pin-sent" data-testid="pin-sent">
+                  <summary>
+                    <Icon name="pin" size={11} />{' '}
+                    {item.pinUpdate.reason === 'compaction'
+                      ? t('Pinned context re-anchored after compaction: {n}', { n: item.pinUpdate.items.length })
+                      : t('Pinned context synced with this message: {n}', { n: item.pinUpdate.items.length })}
+                  </summary>
+                  <ul>
+                    {item.pinUpdate.items.map((b, i) => (
+                      <li key={i} className={b.startsWith('✕ ') ? 'gone' : ''}>
+                        {b.startsWith('✕ ') ? `${t('Unpinned')}: ${b.slice(2)}` : b}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : item.role === 'system' && item.commandOutput ? (
+                <CommandOutputView text={item.text} output={item.commandOutput} />
               ) : item.role === 'system' ? (
                 <div className="msg-system">{systemText(item.text)}</div>
-              ) : (
-                <Markdown text={item.text} streaming={item.streaming} mentions={item.role === 'user'} />
-              )}
+              ) : (() => {
+                const cmd = splitUserCommand(item, commands);
+                if (!cmd) return <Markdown text={item.text} streaming={item.streaming} mentions={item.role === 'user'} />;
+                const multiline = cmd.rest.includes('\n');
+                return (
+                  <div className={`user-cmd-msg${multiline ? ' multiline' : ''}`} data-testid="user-command-msg">
+                    <span className={`command-chip${cmd.kind === 'skill' ? ' skill' : ''}`}>
+                      <Icon name={cmd.kind === 'builtin' ? 'btw' : cmd.kind === 'skill' ? 'spark' : 'terminal'} size={11} />
+                      <span className="mono">/{cmd.name}</span>
+                    </span>
+                    {cmd.rest ? <Markdown text={cmd.rest} streaming={item.streaming} mentions /> : null}
+                  </div>
+                );
+              })()}
               {item.streaming ? <span className="cursor" aria-hidden /> : null}
             </div>
           );
@@ -1306,13 +1468,14 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
     <>
     {finding ? <FindBar scope={inner} version={items} onClose={() => setFinding(false)} onJump={() => (stick.current = false)} /> : null}
     <div
-      className="transcript"
+      className={`transcript${pickPinIds ? ' pin-picking' : ''}`}
       ref={ref}
       data-testid="transcript"
       data-skin="chat"
       onWheel={byUser}
       onTouchMove={byUser}
       onPointerDown={byUser}
+      onMouseUp={checkSelectionPin}
       onKeyDown={byUser}
       onScroll={(e) => {
         const el = e.currentTarget;
@@ -1347,6 +1510,113 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
       </div>
       {menu.element}
       {remember ? <RememberDialog task={task} itemId={remember} snapshot={snapshot} onClose={() => setRemember(null)} /> : null}
+      {pinDraft ? (
+        <PinDialog
+          taskId={task.taskId}
+          initialBody={pinDraft.body}
+          sourceItemId={pinDraft.sourceItemId}
+          existingPins={existingPins}
+          initialAppendPinId={pinDraft.appendPinId}
+          onClose={() => setPinDraft(null)}
+          onSaved={onPinned}
+        />
+      ) : null}
+      {pickPinIds ? (
+        (() => {
+          const pickedBody = formatTranscriptItemsForPin(items, pickPinIds);
+          const pickedTok = estimateTokens(pickedBody);
+          const firstPickedId = items.find((i) => pickPinIds.has(i.id))?.id;
+          return (
+            <div className="pin-pick-bar" data-testid="pin-pick-bar">
+              <div className="pin-pick-info">
+                <Icon name="pin" size={12} />
+                <span>{t('{n} messages selected', { n: pickPinIds.size })}</span>
+                {pickedTok > 0 ? <span className="muted mono small">~{pickedTok} tok</span> : null}
+              </div>
+              <div className="pin-pick-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setPickPinIds(null)}
+                  data-testid="pin-pick-cancel"
+                >
+                  {t('Cancel')}
+                </button>
+                {latestPinId ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!pickedBody}
+                    onClick={() => {
+                      setPinDraft({ body: pickedBody, sourceItemId: firstPickedId, appendPinId: latestPinId });
+                      setPickPinIds(null);
+                    }}
+                    data-testid="pin-pick-append"
+                  >
+                    <Icon name="plus" size={11} />
+                    {t('Append to pin')}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={!pickedBody}
+                  onClick={() => {
+                    setPinDraft({ body: pickedBody, sourceItemId: firstPickedId });
+                    setPickPinIds(null);
+                  }}
+                  data-testid="pin-pick-confirm"
+                >
+                  <Icon name="pin" size={11} />
+                  {t('Pin together')}
+                </button>
+              </div>
+            </div>
+          );
+        })()
+      ) : null}
+      {selPin
+        ? createPortal(
+            <div
+              className="pin-sel-pop"
+              style={{ left: selPin.x, top: selPin.y }}
+              onMouseDown={(e) => e.preventDefault()}
+            >
+              <button
+                type="button"
+                className="pin-sel-btn"
+                data-testid="selection-pin-btn"
+                onClick={() => {
+                  setPinDraft({ body: selPin.text, sourceItemId: selPin.sourceItemId });
+                  setSelPin(null);
+                  window.getSelection()?.removeAllRanges();
+                }}
+              >
+                <Icon name="pin" size={11} />
+                {selPin.count > 1 ? t('Pin {n} messages', { n: selPin.count }) : t('Pin selection')}
+              </button>
+              {latestPinId ? (
+                <>
+                  <span className="pin-sel-sep" aria-hidden />
+                  <button
+                    type="button"
+                    className="pin-sel-btn"
+                    data-testid="selection-append-btn"
+                    onClick={() => {
+                      setPinDraft({ body: selPin.text, sourceItemId: selPin.sourceItemId, appendPinId: latestPinId });
+                      setSelPin(null);
+                      window.getSelection()?.removeAllRanges();
+                    }}
+                  >
+                    <Icon name="plus" size={11} />
+                    {t('Append')}
+                  </button>
+                </>
+              ) : null}
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
     </>
   );
@@ -1429,6 +1699,7 @@ export function Composer({
   footerControls,
   isAgent,
   voiceKey,
+  commands,
 }: {
   /** The agent the box is for (on the research page: the one a message would reach, if it exists yet). */
   /** Whose spoken drafts this box shows (default: its agent's; the research page names its own box). */
@@ -1449,6 +1720,8 @@ export function Composer({
   onClearAbout?: () => void;
   /** Whether an @name in the box is another agent (dropped from the sidebar): marked like a file. */
   isAgent?: (ref: string) => boolean;
+  /** The "/" commands the agent's CLI accepts (`commandsFor`). */
+  commands?: SlashCommand[];
 }) {
   // The unsent message is the agent's, not the box's: it is still there after the Overview or another
   // agent, and the agent's Overview tile shows the same text.
@@ -1516,6 +1789,14 @@ export function Composer({
   // Images pasted, dropped or picked go with the next message (the main agent passes them on when the work is about them).
   // @ lists the files in the agent's folder (the main agent has none: only @~/ and @/ browse there).
   const mention = useMentions(task?.taskId, box, draft, setDraft, { browseOnly: !task || isMainAgent(task), isAgent });
+  // The "/" menu: the CLI's own commands & skills, plus /btw where side questions work.
+  // Only in an agent's own box: the research page's box sends through the research.
+  const menu = useMemo(
+    () => composerMenu(task && !target && !isMainAgent(task) ? { provider: task.provider, commands } : undefined, { btw: !!onBtw }),
+    [task, commands, onBtw, target],
+  );
+  const command = useCommandMenu(menu.commands, box, draft, setDraft, menu.hint);
+  const activeCommand = useMemo(() => activeSlashCommand(menu.commands, draft), [menu.commands, draft]);
   // Other files dropped here are mentioned with @, as if picked from the list.
   const attach = useAttachments(async (files) => {
     const text = task ? await dropMentions(task.taskId, files) : '';
@@ -1624,18 +1905,20 @@ export function Composer({
         </div>
       ) : null}
       <MentionMenu m={mention} />
+      <CommandMenu m={command} />
       <div
-        className={`composer-box${shell ? ' shell-mode' : ''}${suggestion ? ' has-suggestion' : ''}${voice !== null ? ' voice-live' : ''}${attach.dragging ? ' dropping' : ''}`}
+        className={`composer-box${shell ? ' shell-mode' : ''}${activeCommand && !shell ? ' command-mode' : ''}${suggestion ? ' has-suggestion' : ''}${voice !== null ? ' voice-live' : ''}${attach.dragging ? ' dropping' : ''}`}
         data-voice={voice !== null || undefined}
         {...attach.dropProps}
       >
         <AttachmentStrip items={attach.items} busy={attach.busy} onRemove={attach.remove} />
         <div className="composer-field">
-        <MentionHighlight text={draft} box={box} isAgent={isAgent} />
+        <MentionHighlight text={draft} box={box} isAgent={isAgent} command={shell ? undefined : activeCommand?.name} />
         <textarea
           ref={box}
           className="composer-input"
           rows={3}
+          spellCheck={shell || activeCommand ? false : undefined}
           // A new agent with nothing asked yet: ready for its first message.
           autoFocus={!!task && !target && !task.title.trim()}
           value={draft}
@@ -1650,7 +1933,7 @@ export function Composer({
           onPaste={attach.onPaste}
           onSelect={mention.update}
           onKeyDown={(e) => {
-            if (mention.onKeyDown(e) || mention.onBackspace(e)) return;
+            if (command.onKeyDown(e) || mention.onKeyDown(e) || mention.onBackspace(e)) return;
             // → or Tab takes the suggested reply into the box (edit it, or Enter to send).
             if (suggestion && (e.key === 'ArrowRight' || e.key === 'Tab') && !e.shiftKey && !e.metaKey && !e.altKey && !e.ctrlKey) {
               e.preventDefault();
@@ -1674,21 +1957,40 @@ export function Composer({
           <span id="composer-voice" className="composer-voice" />
           {!shell ? <AttachButton onFiles={(files) => void attach.add(files)} /> : null}
           {footerControls ? <span className="composer-controls" data-testid="composer-controls">{footerControls}</span> : null}
-          <span className="to-label" data-testid="composer-target" data-skin-slot="composer-target">
-            {shell ? (
-              <>
-                {t('Command')} · {task.host ?? t('Local')}
-                <span className="muted">
-                  {' '}
-                  — {task.provider === 'codex' ? t('runs in {dir} through Codex, which sees the output', { dir: task.cwd }) : t('runs in {dir}; {alias} sees the output with your next message', { dir: task.cwd, alias: task.alias })}
-                </span>
-              </>
-            ) : (
-              <>
-                {target ? target.label : task ? `${t('To: {alias}', { alias: isMainAgent(task) ? t('Main agent') : task.alias })} · ${PROVIDER_LABEL[task.provider]}` : null}
-              </>
-            )}
-          </span>
+          {!shell && activeCommand ? (
+            <span
+              className="composer-cmd-indicator"
+              data-testid="composer-command-mode"
+              data-command={`/${activeCommand.name}`}
+              title={activeCommand.description ? `/${activeCommand.name} — ${t(activeCommand.description)}` : `/${activeCommand.name}`}
+            >
+              <span className="composer-cmd-pill">
+                <Icon name={activeCommand.kind === 'builtin' ? 'btw' : activeCommand.kind === 'skill' ? 'spark' : 'terminal'} size={11} />
+                {activeCommand.kind === 'builtin'
+                  ? t('Side question')
+                  : activeCommand.kind === 'skill'
+                    ? t('Skill')
+                    : t('Slash command')}
+              </span>
+              {activeCommand.description ? <span className="composer-cmd-desc">{t(activeCommand.description)}</span> : null}
+            </span>
+          ) : (
+            <span className="to-label" data-testid="composer-target" data-skin-slot="composer-target">
+              {shell ? (
+                <>
+                  {t('Command')} · {task.host ?? t('Local')}
+                  <span className="muted">
+                    {' '}
+                    — {task.provider === 'codex' ? t('runs in {dir} through Codex, which sees the output', { dir: task.cwd }) : t('runs in {dir}; {alias} sees the output with your next message', { dir: task.cwd, alias: task.alias })}
+                  </span>
+                </>
+              ) : (
+                <>
+                  {target ? target.label : task ? `${t('To: {alias}', { alias: isMainAgent(task) ? t('Main agent') : task.alias })} · ${PROVIDER_LABEL[task.provider]}` : null}
+                </>
+              )}
+            </span>
+          )}
           <span className="hint" data-testid="composer-hint" data-skin-slot="composer-hints">
             {suggestion ? (
               <>
