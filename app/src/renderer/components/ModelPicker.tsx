@@ -126,7 +126,8 @@ function EffortSlider({
       </div>
       <div
         ref={trackRef}
-        className={`effort-track${dragIdx !== null ? ' dragging' : ''}`}
+        className="effort-track"
+        data-dragging={dragIdx !== null ? 'true' : undefined}
         role="slider"
         tabIndex={0}
         aria-label={t('Thinking effort')}
@@ -155,14 +156,18 @@ function EffortSlider({
           }
         }}
       >
-        <div className="effort-fill" style={{ width: `calc(14px + (100% - 14px) * ${ratio})` }} />
+        <div
+          className="effort-fill"
+          style={{ width: activeIdx === 0 ? '0px' : `calc(7px + (100% - 14px) * ${ratio})` }}
+        />
         {efforts.map((lvl, i) => {
           const r = efforts.length > 1 ? i / (efforts.length - 1) : 0;
           const state = i < activeIdx ? 'filled' : i === activeIdx ? 'active' : 'empty';
           return (
             <span
               key={lvl}
-              className={`effort-dot ${state}`}
+              className="effort-dot"
+              data-state={state}
               style={{ left: `calc(7px + (100% - 14px) * ${r})` }}
               data-testid="effort-step"
               data-effort={lvl}
@@ -172,6 +177,7 @@ function EffortSlider({
         <span
           className="effort-thumb"
           style={{ left: `calc(7px + (100% - 14px) * ${ratio})` }}
+          data-testid="effort-thumb"
           aria-hidden
         />
       </div>
@@ -320,7 +326,7 @@ export function ModelPicker({ task, placement = 'down' }: { task: Task; placemen
           {error ? <div className="model-menu-status error-text small">{error}</div> : null}
           {!models && !error ? <div className="model-menu-status muted small">{t('Asking {name} for its models…', { name: PROVIDER_LABEL[task.provider] })}</div> : null}
           {models ? (
-            <div className="model-list" ref={listRef} data-testid="model-list">
+            <div className="model-menu-list" ref={listRef} data-testid="model-list">
               {models.map((o) => {
                 const on = o.id === onId;
                 return (

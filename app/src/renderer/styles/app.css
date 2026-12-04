@@ -4585,15 +4585,11 @@ button.subtask-row:hover {
   top: calc(100% + 6px);
   left: 0;
   z-index: 30;
-  width: 292px;
+  width: 300px;
   overflow: hidden;
-  padding: 6px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
   display: flex;
   flex-direction: column;
+  gap: 2px;
   font-weight: 400;
 }
 .model-menu.up {
@@ -4606,12 +4602,11 @@ button.subtask-row:hover {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 8px 5px;
+  padding: 4px 8px 4px;
 }
 .model-menu-title {
   font-size: 11px;
   color: var(--text-3);
-  font-weight: 500;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4620,63 +4615,44 @@ button.subtask-row:hover {
 .model-menu-status {
   padding: 4px 8px 6px;
 }
-.model-list {
+.model-menu-list {
   flex: 1 1 auto;
   min-height: 0;
-  max-height: 216px;
+  max-height: 224px;
   overflow-y: auto;
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--text) 16%, transparent) transparent;
 }
-.model-list::-webkit-scrollbar {
+.model-menu-list::-webkit-scrollbar {
   width: 5px;
 }
-.model-list::-webkit-scrollbar-track {
+.model-menu-list::-webkit-scrollbar-track {
   background: transparent;
 }
-.model-list::-webkit-scrollbar-thumb {
+.model-menu-list::-webkit-scrollbar-thumb {
   background: color-mix(in srgb, var(--text) 16%, transparent);
   border-radius: 999px;
 }
-.model-list::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--text) 28%, transparent);
-}
 .model-option {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   width: 100%;
   border: 0;
-  border-radius: 6px;
   background: none;
   font: inherit;
   color: var(--text);
   text-align: left;
   cursor: pointer;
 }
-.model-list .model-option {
-  padding: 5px 8px;
-  font-size: 12.5px;
-  line-height: 1.3;
-}
-.model-list .model-option.on {
-  background: color-mix(in srgb, var(--menu-item-selected, var(--accent)) 8%, transparent);
-}
-.model-list .model-option:hover,
-.model-list .model-option.on:hover {
-  background: var(--menu-item-hover, var(--hover));
-}
 .model-option-check {
   flex: none;
   width: 14px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--accent);
+  padding-top: 2px;
 }
 .model-option-text {
   display: flex;
@@ -4700,12 +4676,12 @@ button.subtask-row:hover {
 }
 .model-option-tag {
   flex: none;
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-3);
   white-space: nowrap;
 }
 .model-option-desc {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4729,7 +4705,7 @@ button.subtask-row:hover {
 .model-reset:hover,
 .effort-reset:hover {
   background: var(--menu-item-hover, var(--hover));
-  color: var(--accent);
+  color: var(--menu-item-selected, var(--accent));
 }
 .model-chip-effort {
   color: var(--text-2);
@@ -4737,12 +4713,12 @@ button.subtask-row:hover {
 }
 .effort-section {
   flex: none;
-  margin-top: 4px;
+  margin-top: 2px;
   padding: 7px 8px 6px;
   border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 .effort-head {
   display: flex;
@@ -4760,7 +4736,6 @@ button.subtask-row:hover {
   flex: none;
   font-size: 11px;
   color: var(--text-3);
-  font-weight: 500;
 }
 .effort-value-pill {
   display: inline-flex;
@@ -4773,7 +4748,7 @@ button.subtask-row:hover {
   background: color-mix(in srgb, var(--text) 6%, transparent);
   color: var(--text);
   font: inherit;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 500;
   line-height: 1.4;
   white-space: nowrap;
@@ -4793,7 +4768,7 @@ button.subtask-row:hover {
   position: relative;
   height: 14px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--text) 8%, transparent);
+  background: color-mix(in srgb, var(--text) 9%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent);
   cursor: pointer;
   user-select: none;
@@ -4801,20 +4776,20 @@ button.subtask-row:hover {
   outline: none;
 }
 .effort-track:focus-visible {
-  box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent);
+  box-shadow: inset 0 0 0 1px var(--menu-item-selected, var(--accent)), 0 0 0 2px color-mix(in srgb, var(--menu-item-selected, var(--accent)) 24%, transparent);
 }
 .effort-fill {
   position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
-  border-radius: 999px;
+  border-radius: 999px 0 0 999px;
   background: var(--menu-item-selected, var(--accent));
   transition: width 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
   pointer-events: none;
 }
-.effort-track.dragging .effort-fill,
-.effort-track.dragging .effort-thumb {
+.effort-track[data-dragging='true'] .effort-fill,
+.effort-track[data-dragging='true'] .effort-thumb {
   transition: none;
 }
 .effort-dot {
@@ -4822,35 +4797,41 @@ button.subtask-row:hover {
   top: 50%;
   width: 3px;
   height: 3px;
+  padding: 0;
+  margin: 0;
   border-radius: 999px;
   transform: translate(-50%, -50%);
   pointer-events: none;
+  z-index: 1;
   transition: background 120ms ease, opacity 120ms ease;
 }
-.effort-dot.filled {
-  background: rgba(255, 255, 255, 0.62);
+.effort-dot[data-state='filled'] {
+  background: rgba(255, 255, 255, 0.55);
 }
-.effort-dot.empty {
+.effort-dot[data-state='empty'] {
   background: color-mix(in srgb, var(--text-3) 65%, transparent);
 }
-.effort-dot.active {
+.effort-dot[data-state='active'] {
   opacity: 0;
 }
 .effort-thumb {
   position: absolute;
   top: 50%;
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  margin: 0;
   border-radius: 999px;
   background: #ffffff;
-  border: 0.5px solid rgba(0, 0, 0, 0.14);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
   transform: translate(-50%, -50%);
   pointer-events: none;
+  z-index: 2;
   transition: left 120ms cubic-bezier(0.2, 0.8, 0.2, 1), transform 110ms ease;
 }
 .effort-track:active .effort-thumb,
-.effort-track.dragging .effort-thumb {
+.effort-track[data-dragging='true'] .effort-thumb {
   transform: translate(-50%, -50%) scale(1.06);
 }
 

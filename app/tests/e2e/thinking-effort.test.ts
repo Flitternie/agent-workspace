@@ -51,6 +51,37 @@ it('shows stepped pill thinking-effort slider in ModelPicker, updates effort, an
     expect(await page.getByTestId('effort-step').count()).toBe(4);
     expect(await page.getByTestId('effort-value').innerText()).toMatch(/High/);
 
+    // Verify rendered geometry: dots must stay tiny (no global .empty collision), thumb flush with 14px track,
+    // and model options must keep the unified menu tokens from tokens.css.
+    const geometry = await page.evaluate(() => {
+      const dots = [...document.querySelectorAll('[data-testid="effort-step"]')].map((el) => {
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        return { w: r.width, h: r.height, pad: cs.padding, state: el.getAttribute('data-state') };
+      });
+      const track = document.querySelector('[data-testid="effort-slider"]')!.getBoundingClientRect();
+      const thumb = document.querySelector('[data-testid="effort-thumb"]')!.getBoundingClientRect();
+      const opt = getComputedStyle(document.querySelector('[data-testid="model-option"]')!);
+      return {
+        dots,
+        trackH: track.height,
+        thumbW: thumb.width,
+        thumbH: thumb.height,
+        optFont: opt.fontSize,
+        optPad: opt.padding,
+      };
+    });
+    for (const d of geometry.dots) {
+      expect(d.w).toBeLessThanOrEqual(4);
+      expect(d.h).toBeLessThanOrEqual(4);
+      expect(d.pad).toBe('0px');
+    }
+    expect(geometry.trackH).toBe(14);
+    expect(geometry.thumbW).toBe(14);
+    expect(geometry.thumbH).toBe(14);
+    expect(geometry.optFont).toBe('13px');
+    expect(geometry.optPad).toBe('6px 10px');
+
     // Click pill to cycle High -> Max; chip suffix reflects Max and task.effort persists.
     await page.getByTestId('effort-value').click();
     await expect.poll(() => page.getByTestId('effort-value').innerText(), { timeout: 5000 }).toMatch(/Max/);
@@ -63,14 +94,22 @@ it('shows stepped pill thinking-effort slider in ModelPicker, updates effort, an
     await expect.poll(() => page.getByTestId('effort-value').innerText(), { timeout: 5000 }).toMatch(/High/);
     await expect.poll(() => page.getByTestId('model-chip-effort').count(), { timeout: 5000 }).toBe(0);
 
-    // Scrollable model list caps height and scrolls independently of the pinned effort footer.
-    const listBox = await page.getByTestId('model-list').evaluate((el) => ({
-      scrollHeight: el.scrollHeight,
-      clientHeight: el.clientHeight,
-      overflowY: getComputedStyle(el).overflowY,
-    }));
+    // Scrollable model list caps height and scrolls independently of the pinned effort footer
+    // without inheriting the Settings .model-list card border/padding.
+    const listBox = await page.getByTestId('model-list').evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return {
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        overflowY: cs.overflowY,
+        borderWidth: cs.borderTopWidth,
+        padding: cs.padding,
+      };
+    });
     expect(listBox.overflowY).toBe('auto');
     expect(listBox.scrollHeight).toBeGreaterThan(listBox.clientHeight);
+    expect(listBox.borderWidth).toBe('0px');
+    expect(listBox.padding).toBe('0px');
 
     // Step down to Low, then switch to Mock Mini (no effort support) -> slider hides & effort clears.
     await page.keyboard.press('Home');
