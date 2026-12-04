@@ -114,4 +114,76 @@ describe('updater', () => {
     await fromDmg.u.check();
     expect(fromDmg.u.snapshot).toMatchObject({ status: 'available', manual: true, url: release().html_url });
   });
+
+  it('checks again while ready, skips an older downloaded version when a newer release appears, and keeps the ready fallback on failure', async () => {
+    const at = installed();
+    const bytes2 = new TextEncoder().encode('newer 0.17.1');
+    const sha2 = createHash('sha256').update(bytes2).digest('hex');
+    const rel1 = release();
+    const rel2 = release(
+      {
+        tag_name: 'v0.17.1',
+        html_url: 'https://github.com/Flitternie/agent-workspace/releases/tag/v0.17.1',
+        body: '## Fixes\n- skip 0.17.0',
+        assets: [
+          { name: 'Agent-Workspace-0.17.1-arm64.dmg', browser_download_url: 'https://dl/dmg-171', size: bytes2.length, digest: `sha256:${sha2}` },
+        ],
+      },
+      `sha256:${sha2}`,
+    );
+
+    let currentRel: Release = rel1;
+    let failLatest = false;
+    let failDownload = false;
+    let downloadCalls = 0;
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.includes('/releases/latest')) {
+        if (failLatest) return new Response('boom', { status: 503 });
+        return new Response(JSON.stringify(currentRel), { status: 200 });
+      }
+      downloadCalls++;
+      if (failDownload) return new Response('err', { status: 500 });
+      const body = s.includes('171') ? bytes2 : bytes;
+      return new Response(body, { status: 200, headers: { 'content-length': String(body.length) } });
+    }) as unknown as typeof fetch;
+
+    const quit = vi.fn();
+    const u = new Updater({ version: '0.16.1', platform: 'darwin', arch: 'arm64', exe: at.exe, pid: 4242, dir: at.dir, fetch: fetchMock, onChange: () => {}, quit, dryRun: true });
+
+    // 1. Download 0.17.0 -> ready.
+    await u.check();
+    expect(u.snapshot).toMatchObject({ status: 'ready', latest: '0.17.0' });
+    expect(downloadCalls).toBe(1);
+
+    // 2. Re-checking when GitHub still serves 0.17.0 does NOT re-download.
+    await u.check();
+    expect(u.snapshot).toMatchObject({ status: 'ready', latest: '0.17.0', error: undefined });
+    expect(downloadCalls).toBe(1);
+
+    // 3. Re-checking when GitHub fails keeps 0.17.0 ready (does not break existing downloaded update).
+    failLatest = true;
+    await u.check();
+    expect(u.snapshot.status).toBe('ready');
+    expect(u.snapshot.latest).toBe('0.17.0');
+    expect(u.snapshot.error).toMatch(/503/);
+    failLatest = false;
+
+    // 4. 0.17.1 published, download fails transiently -> still keeps 0.17.0 ready as fallback.
+    currentRel = rel2;
+    failDownload = true;
+    await u.check();
+    expect(u.snapshot.status).toBe('ready');
+    expect(u.snapshot.latest).toBe('0.17.0');
+    expect(u.snapshot.error).toMatch(/Could not download 0\.17\.1/);
+    failDownload = false;
+
+    // 5. Next check downloads 0.17.1, prunes 0.17.0, and installs 0.17.1 directly.
+    await u.check();
+    expect(u.snapshot).toMatchObject({ status: 'ready', latest: '0.17.1', error: undefined });
+    expect(readdirSync(at.dir)).toEqual(['Agent-Workspace-0.17.1-arm64.dmg']);
+    u.install();
+    expect(quit).toHaveBeenCalledTimes(1);
+    expect(readFileSync(join(at.dir, 'install-update.sh'), 'utf8')).toContain('Agent-Workspace-0.17.1-arm64.dmg');
+  });
 });

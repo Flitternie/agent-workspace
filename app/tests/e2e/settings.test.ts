@@ -94,10 +94,14 @@ describe('real entry: first run, settings, language', () => {
     await page.keyboard.press('Escape');
 
     await page.getByTestId('open-settings').click();
-    await expect.poll(() => page.getByTestId('provider-claude').count()).toBe(1);
+    // Keeps the workspace sidebar live on the left + slim 8-tab Settings nav beside it.
+    await expect.poll(() => page.getByTestId('settings-tabs').count()).toBe(1);
+    expect(await page.locator('.settings-nav [data-testid^="settings-tab-"]').count()).toBe(8);
     await page.getByTestId('lang-zh').click();
+    await page.getByTestId('settings-tab-agents').click();
+    await expect.poll(() => page.getByTestId('provider-claude').count()).toBe(1);
     await expect.poll(() => page.getByTestId('settings-page').innerText()).toContain('Agent 连接');
-    // Settings is a page with search, not a dialog.
+    // Settings is a page with cross-tab search, not a dialog.
     expect(await page.getByRole('dialog').count()).toBe(0);
     await page.getByTestId('settings-search').fill('权限');
     await expect.poll(() => page.locator('.settings-section').count()).toBe(1);
@@ -135,6 +139,19 @@ describe('real entry: first run, settings, language', () => {
     await app?.close();
     let page = await launch();
     await page.getByTestId('open-settings').click();
+    // Paged view with overscroll resistance: a gentle wheel nudge stays on General,
+    // while sustained overscroll past the bottom edge steps smoothly into Appearance.
+    await expect.poll(() => page.getByTestId('settings-tab-general').getAttribute('aria-selected')).toBe('true');
+    const contentBox = await page.getByTestId('settings-content').boundingBox();
+    expect(contentBox).toBeTruthy();
+    await page.mouse.move(contentBox!.x + contentBox!.width / 2, contentBox!.y + contentBox!.height / 2);
+    await page.mouse.wheel(0, 60);
+    await page.waitForTimeout(80);
+    expect(await page.getByTestId('settings-tab-general').getAttribute('aria-selected')).toBe('true');
+    await page.mouse.wheel(0, 90);
+    await page.mouse.wheel(0, 90);
+    await expect.poll(() => page.getByTestId('settings-tab-appearance').getAttribute('aria-selected'), { timeout: 3000 }).toBe('true');
+    await page.getByTestId('settings-tab-advanced').click();
     const value = (key: string) => page.getByTestId(`adv-${key}`).getAttribute('data-value');
     expect(await value('openTurns')).toBe('1');
     expect(await value('toolsOpen')).toBe('folded');
@@ -151,9 +168,6 @@ describe('real entry: first run, settings, language', () => {
     await app!.close();
     page = await launch();
     await page.getByTestId('open-settings').click();
-    expect(await value('openTurns')).toBe('3');
-    expect(await value('toolsOpen')).toBe('failed');
-    expect(await value('idleAfterDays')).toBe('0');
     // Sleep, in General: on unless turned off, and kept.
     expect(await page.getByTestId('keep-awake').isChecked()).toBe(true);
     // Controlled by the saved setting: it flips once saved.
@@ -161,6 +175,10 @@ describe('real entry: first run, settings, language', () => {
     await expect.poll(() => invoke<{ settings: { keepAwake?: boolean } }>(page, 'workspace:snapshot', {}).then((x) => x.settings.keepAwake)).toBe(false);
     await page.getByTestId('keep-awake').click();
     await expect.poll(() => page.getByTestId('keep-awake').isChecked()).toBe(true);
+    await page.getByTestId('settings-tab-advanced').click();
+    expect(await value('openTurns')).toBe('3');
+    expect(await value('toolsOpen')).toBe('failed');
+    expect(await value('idleAfterDays')).toBe('0');
     await page.getByTestId('advanced-reset').click();
     await expect.poll(() => value('openTurns')).toBe('1');
     expect(await value('idleAfterDays')).toBe('3');

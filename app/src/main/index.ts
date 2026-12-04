@@ -381,6 +381,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'task:flushSteer': (i: { taskId: string; itemId: string }) => workspace.flushSteer(i.taskId, i.itemId),
   'task:models': (i: { taskId: string; fresh?: boolean }) => workspace.listModels(i.taskId, i.fresh),
   'task:setModel': (i: { taskId: string; model: string | null }) => workspace.setModel(i.taskId, i.model ?? undefined),
+  'task:setEffort': (i: { taskId: string; effort: string | null }) => workspace.setEffort(i.taskId, i.effort ?? undefined),
   'task:shell': (i: { taskId: string; command: string }) => workspace.runShell(i.taskId, i.command),
   'memory:linkPreview': (i: { host: string }) => workspace.linkPreview(i.host),
   'memory:link': (i: { host: string }) => workspace.linkMachine(i.host),
