@@ -1407,6 +1407,8 @@ export const zh: Record<string, string> = {
   'Rename agent…': '重命名 Agent…',
   'Rename title…': '修改标题…',
   'Rename project…': '重命名项目…',
+  'Archive project': '归档项目',
+  'Unarchive project': '取消归档项目',
   'Agent name': 'Agent 名字',
   'Project name': '项目名称',
   'Copy selection': '复制所选内容',

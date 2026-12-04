@@ -317,6 +317,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
     return r.canceled ? null : (r.filePaths[0] ?? null);
   },
   'project:rename': (i: { projectId: string; name: string }) => workspace.renameProject(i.projectId, i.name),
+  'project:archive': (i: { projectId: string; on: boolean }) => workspace.archiveProject(i.projectId, i.on),
   'project:add': (i: { rootPath: string; name?: string; host?: string }) => workspace.addProject(i.rootPath, i.name, i.host),
   'research:get': (i: { researchId: string }) => workspace.researchLoad(i.researchId),
   'research:save': (i: { researchId: string; doc: ResearchDoc }) => workspace.researchSave(i.researchId, i.doc),

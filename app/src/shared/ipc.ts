@@ -106,6 +106,7 @@ export const ipcSchemas = {
   'project:pickDirectory': z.object({}),
   'project:add': z.object({ rootPath: z.string().min(1).max(4096), name: z.string().max(200).optional(), host: host.optional() }),
   'project:rename': z.object({ projectId: id, name: z.string().min(1).max(200) }),
+  'project:archive': z.object({ projectId: id, on: z.boolean() }),
   'ssh:hosts': z.object({}),
   'ssh:setEnabled': z.object({ host, enabled: z.boolean() }),
   'ssh:check': z.object({ host, quiet: z.boolean().optional() }),

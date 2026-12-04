@@ -733,7 +733,8 @@ export default {
   Shell({ state, actions, blocks }: any) {
     const { snapshot, focusId, researchOpen, settingsOpen, sidebarCollapsed, sidebarWidth, needYou, working } = state;
     const onOverview = !focusId && !researchOpen && !settingsOpen;
-    const tasks = snapshot.tasks.filter((task: any) => !task.setAside || task.taskId === focusId);
+    const archivedProjects = new Set((snapshot.projects ?? []).filter((p: any) => p.archived).map((p: any) => p.projectId));
+    const tasks = snapshot.tasks.filter((task: any) => (!task.setAside && !archivedProjects.has(task.projectId)) || task.taskId === focusId);
 
     return (
       <div

@@ -30,6 +30,8 @@ export interface Project {
   /** SSH alias (from ~/.ssh/config) when the folder is on another machine; unset = this computer. */
   host?: string;
   isGitRepo: boolean;
+  /** Archived by the user: folds the entire project (agents and teams) into the sidebar's Archived section. */
+  archived?: boolean;
   createdAt: string;
 }
 

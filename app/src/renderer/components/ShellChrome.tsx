@@ -45,7 +45,8 @@ export function IconRail({
 }: ShellNavProps & { onExpand: () => void; onPeekEnter?: () => void; onPeekLeave?: () => void }) {
   const onOverviewPage = !focusId && !settingsOpen && !researchOpen;
   const researchTaskIds = new Set(snapshot.research.flatMap((r) => r.taskIds));
-  const railTasks = snapshot.tasks.filter((task) => !researchTaskIds.has(task.taskId) && (!task.setAside || task.taskId === focusId));
+  const archivedProjects = new Set(snapshot.projects.filter((p) => p.archived).map((p) => p.projectId));
+  const railTasks = snapshot.tasks.filter((task) => !researchTaskIds.has(task.taskId) && ((!task.setAside && !archivedProjects.has(task.projectId)) || task.taskId === focusId));
   return (
     <div className="shell-rail-col" data-testid="shell-rail">
       <div className="shell-rail-traffic drag" aria-hidden />
@@ -187,7 +188,8 @@ export function TopTabBar({
   onSettings,
 }: ShellNavProps & { explorerOpen: boolean; onToggleExplorer: () => void; onResume: () => void }) {
   const onOverviewPage = !focusId && !settingsOpen && !researchOpen;
-  const activeTasks = snapshot.tasks.filter((task) => !task.setAside || task.taskId === focusId);
+  const archivedProjects = new Set(snapshot.projects.filter((p) => p.archived).map((p) => p.projectId));
+  const activeTasks = snapshot.tasks.filter((task) => (!task.setAside && !archivedProjects.has(task.projectId)) || task.taskId === focusId);
   return (
     <header className="shell-tabbar drag" data-testid="shell-tabs">
       <button

@@ -33,7 +33,7 @@ import { accountKey, CODING_PROVIDERS, type CodingProvider, type UpdateState } f
 import { acpAgent, isAcpProvider } from '../shared/acp-agents';
 import { clipOutput, type FileDiff } from '../shared/content';
 import { CARRY_NOTE, conversationCopy, parseCopy, type SaidLine } from '../shared/conversation-copy';
-import { statusGroup, type Group } from '../shared/agent-order';
+import { IDLE_AFTER_MS, statusGroup, type Group } from '../shared/agent-order';
 import { asksUser, clip, headlineFor, summaryFor, userDecides } from './attention';
 import { detectSignIn, signInHost } from './signin';
 import { deltaSize, instructionsFor, memoryDelta, memoryForTask, memoryUpdateText, seenOf } from './memory';
@@ -2098,6 +2098,7 @@ export class Workspace {
     const project = this.project(args.projectId);
     if (!this.opts.adapters[args.provider]) throw new Error(`Provider ${args.provider} is not available.`);
     if (project.host) this.requireOnHost(args.provider, project.host);
+    if (project.archived) project.archived = undefined;
     const ids = this.newTaskIds();
     const { taskId } = ids;
     if (args.subdir && !isResearchDir(args.subdir)) throw new Error(`Not a folder of the project: ${args.subdir}`);
@@ -2399,9 +2400,17 @@ export class Workspace {
    */
   private touched(t: Task, unarchive = true): void {
     t.lastUserActivityAt = now();
-    if (unarchive) t.setAside = undefined;
+    if (unarchive) {
+      t.setAside = undefined;
+      const p = this.store.data.projects.find((x) => x.projectId === t.projectId);
+      if (p?.archived) p.archived = undefined;
+    }
     // An old role name: label the work now that it is in use again.
     if (t.labelStale) this.relabelFromHistory(t);
+  }
+
+  private isProjectArchived(projectId: string): boolean {
+    return !!this.store.data.projects.find((p) => p.projectId === projectId)?.archived;
   }
 
   /**
@@ -2417,6 +2426,10 @@ export class Workspace {
     const t = this.task(taskId);
     if (this.store.data.mainAgent?.taskId === taskId) throw new Error('The main agent cannot be archived.');
     t.setAside = on || undefined;
+    if (!on) {
+      const p = this.store.data.projects.find((x) => x.projectId === t.projectId);
+      if (p?.archived) p.archived = undefined;
+    }
     this.changed();
   }
 
@@ -2469,6 +2482,32 @@ export class Workspace {
     if (!next) throw new Error('A project name cannot be empty.');
     if (next === p.name) return p;
     p.name = next.slice(0, 200);
+    this.changed();
+    return p;
+  }
+
+  /**
+   * Archive (or unarchive) an entire project: folds all its agents and teams into the sidebar's
+   * Archived section without stopping running sessions or wiping per-agent `setAside` flags.
+   * Unarchiving an auto-archived project (all agents set aside or idle) wakes it back up.
+   */
+  archiveProject(projectId: string, on: boolean): Project {
+    const p = this.project(projectId);
+    p.archived = on || undefined;
+    if (!on) {
+      const mine = this.store.data.tasks.filter((t) => t.projectId === projectId);
+      if (mine.length && mine.every((t) => t.setAside)) {
+        for (const t of mine) t.setAside = undefined;
+      }
+      const activeMine = mine.filter((t) => !t.setAside);
+      const idleDays = this.store.data.settings.idleAfterDays;
+      const idleMs = idleDays === undefined ? IDLE_AFTER_MS : idleDays === 0 ? Infinity : idleDays * 86_400_000;
+      const nowMs = Date.now();
+      if (activeMine.length && activeMine.every((t) => nowMs - Math.max(Date.parse(t.lastUserActivityAt ?? t.createdAt) || 0, Date.parse(t.updatedAt) || 0) >= idleMs)) {
+        const latest = [...activeMine].sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))[0];
+        if (latest) latest.lastUserActivityAt = now();
+      }
+    }
     this.changed();
     return p;
   }
@@ -3357,7 +3396,7 @@ export class Workspace {
     if (!m) return [];
     const covered = new Map<string, Set<string>>();
     return [...this.store.data.tasks, ...(this.store.data.mainAgent ? [this.store.data.mainAgent] : [])]
-      .filter((t) => !t.setAside && t.memorySeen && this.memoryGiven(t, covered).some((x) => x.id === id) && (!t.memorySeen[id] || t.memorySeen[id].at !== m.updatedAt))
+      .filter((t) => !t.setAside && !this.isProjectArchived(t.projectId) && t.memorySeen && this.memoryGiven(t, covered).some((x) => x.id === id) && (!t.memorySeen[id] || t.memorySeen[id].at !== m.updatedAt))
       .map((t) => ({ taskId: t.taskId, alias: t.alias, idle: t.status !== 'running' && t.status !== 'starting' && !this.hasOpenNative(t.taskId) }));
   }
 
@@ -4499,9 +4538,13 @@ export class Workspace {
     const item: AttentionItem = { ...a, id: `a-${randomUUID().slice(0, 8)}`, state: 'open', createdAt: now() };
     this.store.data.attention.push(item);
     if ((item.kind === 'approval' || item.kind === 'question') && this.passUp(item)) return item;
-    // Anything but a finished report needs the user: an agent they archived comes back.
+    // Anything but a finished report needs the user: an agent (or project) they archived comes back.
     const target = this.findTask(a.taskId);
-    if (target && a.kind !== 'completion') target.setAside = undefined;
+    if (target && a.kind !== 'completion') {
+      target.setAside = undefined;
+      const p = this.store.data.projects.find((x) => x.projectId === target.projectId);
+      if (p?.archived) p.archived = undefined;
+    }
     // The main agent's conversation lists what workers need from the user (a note, not a model turn).
     const main = this.store.data.mainAgent;
     const worker = this.store.data.tasks.find((t) => t.taskId === a.taskId);
@@ -5196,7 +5239,7 @@ export class Workspace {
     const d = this.store.data;
     const open = d.attention.filter((a) => a.state === 'open' && a.kind !== 'completion');
     const now = Date.now();
-    const going = d.tasks.filter((t) => !t.setAside && (t.status === 'running' || t.status === 'starting' || open.some((a) => a.taskId === t.taskId) || now - Date.parse(t.updatedAt) < IDLE_NEW));
+    const going = d.tasks.filter((t) => !t.setAside && !this.isProjectArchived(t.projectId) && (t.status === 'running' || t.status === 'starting' || open.some((a) => a.taskId === t.taskId) || now - Date.parse(t.updatedAt) < IDLE_NEW));
     const project = (id: string) => d.projects.find((p) => p.projectId === id)?.name ?? '';
     const lines = going.map((t) => `- ${t.alias} (${project(t.projectId)}, ${t.name || t.title}): ${t.status}${open.some((a) => a.taskId === t.taskId) ? ', waiting on the user' : ''}${t.summary ? ` — ${clip(t.summary, 140)}` : ''}`);
     return [

@@ -1,6 +1,6 @@
 import { useEffect, useState, type MouseEvent } from 'react';
 import { AGENT_DRAG } from './Attachments';
-import { needsYou, visibleOrder, type Team } from '../../shared/agent-order';
+import { archivedProjectIds, needsYou, visibleOrder, type Team } from '../../shared/agent-order';
 import type { Task, WorkspaceSnapshot } from '../../shared/types';
 import { Alias, displayName, Icon, Kbd, liveSubtasks, PROVIDER_LABEL, STATUS_LABEL, SubtaskDots, SubtaskThread } from './bits';
 import { AccountLimits } from './SessionUsage';
@@ -24,8 +24,8 @@ import { ResearchFolderField } from './ResearchFolderField';
  * The row's dot: green only for a result you have not looked at (grey once seen; it stays listed),
  * hollow for an agent you archived, as for one that is stopped.
  */
-function dotStatus(t: Task): string {
-  if (t.setAside && (t.status === 'done' || t.status === 'idle')) return 'idle';
+function dotStatus(t: Task, archivedProject = false): string {
+  if ((t.setAside || archivedProject) && (t.status === 'done' || t.status === 'idle')) return 'idle';
   if (t.status === 'done' && !t.unread) return 'seen';
   return t.status;
 }
@@ -79,8 +79,9 @@ export function Sidebar({
   const signedOut = snapshot.capabilities.filter((c) => c.provider !== 'mock' && c.available && c.auth?.loggedIn === false);
   const openAll = snapshot.attention.filter((a) => a.state === 'open');
   const open = openAll.filter((a) => a.kind !== 'completion');
-  // Archived agents are not counted: whatever they were waiting on is hidden with them.
-  const asideIds = new Set(snapshot.tasks.filter((t) => t.setAside).map((t) => t.taskId));
+  // Archived agents and archived projects are not counted: whatever they were waiting on is hidden with them.
+  const archivedProjects = archivedProjectIds(snapshot.projects);
+  const asideIds = new Set(snapshot.tasks.filter((t) => t.setAside || archivedProjects.has(t.projectId)).map((t) => t.taskId));
   const needYou = new Set(open.filter((a) => !asideIds.has(a.taskId)).map((a) => a.taskId)).size;
   const [showIdle, setShowIdle] = useState<Record<string, boolean>>({});
   // Right-click: one menu at a time; a rename edits the name where it stands.
@@ -99,8 +100,21 @@ export function Sidebar({
   const [editing, setEditing] = useState<{ taskId: string; field: AgentField; needs: boolean } | { projectId: string } | null>(null);
   const editingField = (t: Task, needs: boolean) => (editing && 'taskId' in editing && editing.taskId === t.taskId && editing.needs === needs ? editing.field : null);
   const editingProject = (id: string) => !!editing && 'projectId' in editing && editing.projectId === id;
-  const projectItems = (projectId: string): MenuItem[] => [{ id: 'rename-project', label: tr('Rename project…'), icon: 'pencil', onSelect: () => setEditing({ projectId }) }];
-  const projectMenu = (e: MouseEvent, projectId: string) => menu.open(menuAt(e, projectItems(projectId)));
+  const projectItems = (projectId: string, archivedView = false): Array<MenuItem | '-'> => {
+    const project = snapshot.projects.find((p) => p.projectId === projectId);
+    const isArchived = !!project?.archived || archivedView;
+    return [
+      { id: 'rename-project', label: tr('Rename project…'), icon: 'pencil', onSelect: () => setEditing({ projectId }) },
+      '-',
+      {
+        id: 'archive-project',
+        label: isArchived ? tr('Unarchive project') : tr('Archive project'),
+        icon: 'archive',
+        onSelect: () => void call('project:archive', { projectId, on: !isArchived }).catch(() => {}),
+      },
+    ];
+  };
+  const projectMenu = (e: MouseEvent, projectId: string, archivedView = false) => menu.open(menuAt(e, projectItems(projectId, archivedView)));
   const projectNameEdit = (team: Team) => (
     <InlineEdit
       value={team.project.name}
@@ -157,7 +171,7 @@ export function Sidebar({
   // Running sub-agents show their elapsed time.
   // Every 30 s (what is idle, what the Overview shows); running times tick by themselves (Elapsed).
   const now = useTick(30_000);
-  const waiting = needsYou(snapshot.tasks, openAll);
+  const waiting = needsYou(snapshot.tasks, openAll, archivedProjects);
   const inResearch = new Set(snapshot.research.flatMap((r) => r.taskIds));
   const waitingAgents = waiting.filter((t) => !inResearch.has(t.taskId));
   const waitingResearch = snapshot.research.filter((r) => waiting.some((t) => r.taskIds.includes(t.taskId)));
@@ -201,19 +215,27 @@ export function Sidebar({
   };
   // A project whose agents are all in its research has no team of its own: its research still shows.
   const teamless = [...new Set(snapshot.research.map((r) => r.projectId))].filter((id) => !teamList.some((team) => team.project.projectId === id) && snapshot.projects.some((p) => p.projectId === id));
+  const teamlessLive = teamless.filter((id) => !archivedProjects.has(id));
+  const teamlessArchived = teamless.filter((id) => archivedProjects.has(id));
   const live = teamList.filter((team) => team.active);
-  // The Archived section, by project: projects with nothing going on (all their agents), and the agents
-  // archived one by one from projects still in use.
+  // The Archived section, by project: projects archived by the user, projects with nothing going on
+  // (all their agents), and agents archived one by one from projects still in use.
   const archived = teamList.filter((team) => !team.active || team.archived.length);
   const archivedAgents = (team: Team) => (team.active ? team.archived : [...team.members, ...team.idle, ...team.archived]);
-  const archivedCount = archived.reduce((n, team) => n + archivedAgents(team).length, 0);
+  const archivedCount =
+    archived.reduce((n, team) => n + archivedAgents(team).length, 0) +
+    teamlessArchived.reduce((n, id) => n + researchesOf(id).reduce((s, r) => s + r.taskIds.length, 0), 0);
   const [archiveOpen, setArchiveOpenState] = useState(() => localStorage.getItem('amw.archiveOpen') === '1');
   const setArchiveOpen = (on: boolean) => {
     localStorage.setItem('amw.archiveOpen', on ? '1' : '0');
     setArchiveOpenState(on);
   };
-  // The agent on screen is always visible in the list.
-  const archiveShown = archiveOpen || archived.some((team) => archivedAgents(team).some((t) => t.taskId === focusId));
+  // The agent or research team on screen is always visible in the list.
+  const openResearchProject = researchOpen ? snapshot.research.find((r) => r.id === researchOpen)?.projectId : undefined;
+  const archiveShown =
+    archiveOpen ||
+    archived.some((team) => archivedAgents(team).some((t) => t.taskId === focusId)) ||
+    (!!openResearchProject && archivedProjects.has(openResearchProject));
   const renderTeam = (team: Team) => {
           const open_ = expanded(team);
           const idleShown = showIdle[team.project.projectId];
@@ -270,14 +292,20 @@ export function Sidebar({
   // archived agents, so opening the archive shows them.
   const renderArchived = (team: Team) => {
     const agents = archivedAgents(team);
+    const wholeProjectArchived = !team.active;
     return (
       <div key={team.project.projectId} className="team archived open" data-testid="team" data-project={team.project.name}>
-        <div className="team-head archived-head" data-testid="team-head" onContextMenu={(e) => projectMenu(e, team.project.projectId)}>
+        <div
+          className="team-head archived-head"
+          data-testid="team-head"
+          onContextMenu={(e) => projectMenu(e, team.project.projectId, wholeProjectArchived)}
+        >
           {editingProject(team.project.projectId) ? projectNameEdit(team) : <span className="team-name truncate">{team.project.name}</span>}
           <span className="team-counts">
             <span className="team-count idle">{agents.length === 1 ? tr('1 agent') : tr('{n} agents', { n: agents.length })}</span>
           </span>
         </div>
+        {wholeProjectArchived ? researchRows(team.project.projectId) : null}
         {agents.map((t) => row(t))}
       </div>
     );
@@ -300,7 +328,7 @@ export function Sidebar({
           <span className="agent-row-name">
             <EditableAgentName task={t} tasks={snapshot.tasks} editing={field} onDone={() => setEditing(null)} />
             {n && !field ? <span className="kbd-hint" data-skin-slot="kbd-hints">⌘{n}</span> : null}
-            <span className={`status status-${dotStatus(t)}`} data-testid="row-dot" data-dot={dotStatus(t)}>
+            <span className={`status status-${dotStatus(t, archivedProjects.has(t.projectId))}`} data-testid="row-dot" data-dot={dotStatus(t, archivedProjects.has(t.projectId))}>
               <span className="dot" aria-label={tr(STATUS_LABEL[t.status])} />
             </span>
           </span>
@@ -469,15 +497,15 @@ export function Sidebar({
       <nav className="agent-list" aria-label="Agents" onScroll={showScrollbarAWhile} data-testid="agent-list">
         {snapshot.tasks.length === 0 ? <div className="muted small pad-x">{tr('No agents yet.')}</div> : null}
         {live.map(renderTeam)}
-        {teamless.map((projectId) => (
+        {teamlessLive.map((projectId) => (
           <div key={projectId} className="team open" data-testid="team" data-project={snapshot.projects.find((p) => p.projectId === projectId)?.name}>
-            <div className="team-head archived-head">
+            <div className="team-head archived-head" data-testid="team-head" onContextMenu={(e) => projectMenu(e, projectId)}>
               <span className="team-name truncate">{snapshot.projects.find((p) => p.projectId === projectId)?.name}</span>
             </div>
             {researchRows(projectId)}
           </div>
         ))}
-        {archived.length ? (
+        {archived.length || teamlessArchived.length ? (
           <div className="team-archive" data-testid="team-archive">
             <button className="team-head team-archive-head" onClick={() => setArchiveOpen(!archiveShown)} aria-expanded={archiveShown} data-testid="team-archive-head" title={tr('Agents you archived, and projects with nothing going on for 3 days. They come back when they need you or you message them.')}>
               <span className="team-chevron" aria-hidden>
@@ -486,7 +514,19 @@ export function Sidebar({
               <span className="team-name truncate">{tr('Archived')}</span>
               <span className="team-count idle">{archivedCount === 1 ? tr('1 agent') : tr('{n} agents', { n: archivedCount })}</span>
             </button>
-            {archiveShown ? archived.map(renderArchived) : null}
+            {archiveShown ? (
+              <>
+                {archived.map(renderArchived)}
+                {teamlessArchived.map((projectId) => (
+                  <div key={projectId} className="team archived open" data-testid="team" data-project={snapshot.projects.find((p) => p.projectId === projectId)?.name}>
+                    <div className="team-head archived-head" data-testid="team-head" onContextMenu={(e) => projectMenu(e, projectId, true)}>
+                      <span className="team-name truncate">{snapshot.projects.find((p) => p.projectId === projectId)?.name}</span>
+                    </div>
+                    {researchRows(projectId)}
+                  </div>
+                ))}
+              </>
+            ) : null}
           </div>
         ) : null}
       </nav>
