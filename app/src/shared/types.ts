@@ -813,6 +813,8 @@ export interface WorkspaceSnapshot {
   commands?: Record<string, SlashCommand[]>;
   /** Updating the app (packaged builds only). */
   update?: UpdateState;
+  /** The CLI a new agent starts on unless one is chosen (Workspace.preferredProvider). */
+  preferredProvider?: CodingProvider;
   /** What is kept an eye on (shared/monitors.ts), and each one's latest reading by id. */
   monitors?: import('./monitors').Monitor[];
   monitorReadings?: Record<string, import('./monitors').MonitorReading>;

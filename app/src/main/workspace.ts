@@ -1259,6 +1259,11 @@ export class Workspace {
     const wanted = aspect?.provider ?? doc?.policy?.provider;
     if (wanted && this.opts.adapters[wanted]) return wanted;
     const onlyMock = Object.keys(this.opts.adapters).every((k) => k === 'mock');
+    // Else the user's preferred CLI (as for any new agent), not always Claude Code first.
+    if (!this.opts.demo && !onlyMock) {
+      const preferred = this.preferredProvider();
+      if (preferred && this.opts.adapters[preferred]) return preferred;
+    }
     const order: AgentProvider[] = this.opts.demo || onlyMock ? ['mock', 'claude', 'codex'] : ['claude', 'codex'];
     const p = order.find((x) => this.opts.adapters[x] && (x === 'mock' || this.capabilities.find((c) => c.provider === x)?.available));
     if (!p) throw new Error('No signed-in Claude Code or Codex to start an agent.');
@@ -1625,6 +1630,7 @@ export class Workspace {
       update: this.updateState,
       workTitles: Object.fromEntries(Object.entries(d.sessionMaps ?? {}).flatMap(([id, g]) => (g.version === GROUPING_VERSION && g.tasks.length ? [[id, g.tasks.at(-1)!.title]] : []))),
       ...(this.health.size ? { researchHealth: Object.fromEntries(this.health) } : {}),
+      preferredProvider: this.preferredProvider(),
       monitors: d.monitors ?? [],
       monitorReadings: Object.fromEntries(this.monitors.readings),
     };
@@ -6079,8 +6085,27 @@ export class Workspace {
     return `${opt.label} — sent to ${task.alias}.`;
   }
 
+  /** Ready CLIs, the preferred one first (what the main agent's create_agent starts on unless told otherwise). */
   availableProviders(): AgentProvider[] {
-    return CODING_PROVIDERS.filter((p) => this.providerReady(p));
+    const ready = CODING_PROVIDERS.filter((p) => this.providerReady(p));
+    const first = this.preferredProvider();
+    return first ? [first, ...ready.filter((p) => p !== first)] : ready;
+  }
+
+  /**
+   * The CLI a new agent starts on when none is chosen for it (a team's agents, the main agent's, the New agent
+   * dialog's first pick): the one chosen for the main agent in Settings, else the one the user last started an
+   * agent on, else Claude Code or Codex. Only a ready one (installed, not signed out).
+   */
+  preferredProvider(): CodingProvider | undefined {
+    const ready = (p: AgentProvider) => this.providerReady(p);
+    const setting = this.store.data.settings.mainAgent;
+    if (setting && setting !== 'off' && ready(setting)) return setting;
+    const last = [...this.store.data.tasks]
+      .filter((t) => !t.researchAgent && !t.researchManager && (CODING_PROVIDERS as AgentProvider[]).includes(t.provider))
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0]?.provider as CodingProvider | undefined;
+    if (last && ready(last)) return last;
+    return (['claude', 'codex'] as const).find(ready);
   }
 
   // ---------------------------------------------------------------- file preview

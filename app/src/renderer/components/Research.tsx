@@ -303,7 +303,11 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
         label: n ? t('New agents here start on') : t('New agents in this team start on'),
         items: [
           ...(n ? [{ id: 'cli-inherit', label: t('As the team'), checked: !now, onSelect: () => set(null) }] : []),
-          ...clis.map((p) => ({ id: `cli-${p}`, label: PROVIDER_LABEL[p], checked: now === p, onSelect: () => set(p) })),
+          // Unset for the team: the user's preferred CLI (as for any new agent), shown as such.
+          ...clis.map((p) => {
+            const byDefault = !n && !now && p === snapshot.preferredProvider;
+            return { id: `cli-${p}`, label: byDefault ? t('{cli} (default)', { cli: PROVIDER_LABEL[p] }) : PROVIDER_LABEL[p], checked: now === p || byDefault, onSelect: () => set(p) };
+          }),
         ],
       });
     }

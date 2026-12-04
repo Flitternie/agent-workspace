@@ -1692,4 +1692,5 @@ export const zh: Record<string, string> = {
   'Command output': '命令输出',
   'Command failed': '命令执行失败',
   'Show output ({n} lines)': '展开输出（共 {n} 行）',
+  '{cli} (default)': '{cli}（默认）',
 };

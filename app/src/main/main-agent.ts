@@ -136,7 +136,7 @@ export function workspaceTools(host: MainAgentHost): WorkspaceTool[] {
         project: z.string().describe('Project id or name from list_projects.'),
         title: z.string().min(1).describe('Short task title.'),
         instruction: z.string().min(1).describe('The first instruction for the new agent.'),
-        provider: z.enum(CODING_PROVIDERS as [CodingProvider, ...CodingProvider[]]).optional().describe('Defaults to the first available.'),
+        provider: z.enum(CODING_PROVIDERS as [CodingProvider, ...CodingProvider[]]).optional().describe('Defaults to the user\'s preferred CLI (listed first).'),
         label: z.string().optional().describe('Optional short label for the work, e.g. "Order API migration"; otherwise one is written from the instruction.'),
         images: imagesArg,
       }),

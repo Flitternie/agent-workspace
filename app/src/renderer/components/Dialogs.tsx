@@ -101,7 +101,8 @@ export function ConfirmDialog({
 export function NewTaskDialog({ snapshot, onClose, onCreated, onContinue }: { snapshot: WorkspaceSnapshot; onClose: () => void; onCreated: (taskId: string) => void; onContinue?: () => void }) {
   // The project used most recently (most of the time the right one); the chooser lists the rest.
   const [projectId, setProjectId] = useState(() => defaultProject(snapshot));
-  const [provider, setProvider] = useState<AgentProvider>(() => (['claude', 'codex', ...ACP_IDS] as AgentProvider[]).find((p) => snapshot.capabilities.find((c) => c.provider === p)?.available) ?? 'claude');
+  // The user's preferred CLI (the main agent's, else the one last used), else the first installed.
+  const [provider, setProvider] = useState<AgentProvider>(() => snapshot.preferredProvider ?? (['claude', 'codex', ...ACP_IDS] as AgentProvider[]).find((p) => snapshot.capabilities.find((c) => c.provider === p)?.available) ?? 'claude');
   // No title, name or instruction here: the agent opens with its reply box focused, and its first message says what it is for.
   const [isolate, setIsolate] = useState(true);
   const [mockScript, setMockScript] = useState('ask:Should I keep backwards compatibility?');

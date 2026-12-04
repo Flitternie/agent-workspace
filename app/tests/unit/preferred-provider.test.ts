@@ -1,0 +1,51 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { MockAdapter } from '../../src/main/providers/mock';
+import { Workspace } from '../../src/main/workspace';
+import type { ProviderAdapter } from '../../src/main/providers/types';
+import type { ProviderCapabilities, Task } from '../../src/shared/types';
+
+// The CLI new agents start on when none is chosen: the main agent's (Settings), else the one last used, else
+// Claude Code or Codex; a team's agents follow it unless the team or its node chose one.
+
+const spaces: Workspace[] = [];
+afterEach(async () => {
+  for (const ws of spaces.splice(0)) await ws.shutdown();
+});
+
+const cap = (provider: 'claude' | 'codex', loggedIn = true): ProviderCapabilities => ({ provider, available: true, auth: { loggedIn } }) as ProviderCapabilities;
+
+function workspace(caps: ProviderCapabilities[]) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'amw-pref-'));
+  const stub = { provider: 'claude' } as unknown as ProviderAdapter;
+  const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(dataDir), claude: stub, codex: { ...stub, provider: 'codex' } as ProviderAdapter }, noMonitors: true });
+  spaces.push(ws);
+  const internals = ws as unknown as { capabilities: ProviderCapabilities[]; store: { data: { tasks: Task[]; settings: { mainAgent?: string } } }; researchProvider(): Promise<string> };
+  internals.capabilities = caps;
+  return { ws, internals };
+}
+
+describe('the preferred CLI', () => {
+  it('is the main agent’s, else the last one used, else Claude Code', async () => {
+    const { ws, internals } = workspace([cap('claude'), cap('codex')]);
+    expect(ws.preferredProvider()).toBe('claude');
+    internals.store.data.tasks.push({ taskId: 'a', provider: 'codex', createdAt: new Date().toISOString() } as Task);
+    expect(ws.preferredProvider()).toBe('codex');
+    internals.store.data.settings.mainAgent = 'claude';
+    expect(ws.preferredProvider()).toBe('claude');
+    internals.store.data.settings.mainAgent = 'codex';
+    expect(ws.preferredProvider()).toBe('codex');
+    // First among the ready ones (the main agent's create_agent default).
+    expect(ws.availableProviders()[0]).toBe('codex');
+  });
+
+  it('is only a ready one, and a team’s agents start on it', async () => {
+    const { ws, internals } = workspace([cap('claude'), cap('codex', false)]);
+    internals.store.data.settings.mainAgent = 'codex';
+    expect(ws.preferredProvider()).toBe('claude'); // Codex is signed out
+    internals.capabilities = [cap('claude'), cap('codex')];
+    expect(await internals.researchProvider()).toBe('codex');
+  });
+});
