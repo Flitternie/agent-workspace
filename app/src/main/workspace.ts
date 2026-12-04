@@ -3506,8 +3506,10 @@ export class Workspace {
       // An agent mentioned by name (@结账页方案, dropped from the sidebar) reaches the CLI as the file its
       // conversation is in, to read; the conversation here keeps the short name.
       const message = [handover, update, ...ran, openNote, await this.expandAgentMentions(task, text)].filter(Boolean).join('\n\n');
+      const steerId = busy && !opts.interrupt ? randomUUID() : undefined;
       const delivery = await live.session.send(carried ? conversationCopy(carried, `${CARRY_NOTE}\n\n${message}`) : message, {
         interrupt: opts.interrupt,
+        ...(steerId ? { steerId } : {}),
         ...(images ? { images: images.map((r) => ({ path: this.attachments.path(r.id), mediaType: r.mediaType })) } : {}),
       });
       this.shellOutput.delete(taskId);
@@ -3517,6 +3519,15 @@ export class Workspace {
         task.injectedMemoryIds = given.map((m) => m.id);
       }
       if (delivery === 'turn' && item.delivery) this.upsertTranscript(taskId, { ...item, delivery: undefined });
+      else if (delivery === 'steer' && steerId && live.session.cancelSteer) {
+        this.upsertTranscript(taskId, {
+          ...item,
+          delivery: 'steer',
+          steerId,
+          steerPending: true,
+          ...(live.session.flushSteer ? { steerCanFlush: true } : {}),
+        });
+      }
       // A delivered reply answers this task's heuristic asks (not native approvals, which need their own decision),
       // and takes the place of retrying a failed turn.
       for (const a of this.store.data.attention)
@@ -3915,6 +3926,10 @@ export class Workspace {
         live.turnActive = true;
         if (!this.hasOpenNative(taskId)) task.status = 'running';
         break;
+      case 'steerConsumed': {
+        this.settleSteer(taskId, event.steerId);
+        return;
+      }
       case 'planUpdated':
         task.plan = event.entries.length ? { entries: event.entries, explanation: event.explanation, updatedAt: now() } : undefined;
         return this.changedThrottled();
@@ -4037,6 +4052,7 @@ export class Workspace {
       }
       case 'sessionFailed':
       case 'sessionDisconnected': {
+        this.settleSteer(taskId);
         const reason = event.type === 'sessionFailed' ? event.error : event.reason;
         // Waiting on the user's answer to its question is not working: the question stays, answered in a message
         // the resumed session reads (as after a restart).
@@ -4699,6 +4715,59 @@ export class Workspace {
   }
 
   // ---------------------------------------------------------------- transcript
+
+  private settleSteer(taskId: string, steerId?: string): void {
+    const items = this.store.transcript(taskId);
+    let touched = false;
+    for (const item of items) {
+      if (!item.steerPending) continue;
+      if (steerId && item.steerId !== steerId && item.id !== steerId) continue;
+      item.steerPending = undefined;
+      item.steerCanFlush = undefined;
+      touched = true;
+      this.emitTranscript(taskId, item);
+    }
+    if (touched) this.store.touchTranscript(taskId);
+  }
+
+  /**
+   * Withdraws a pending steered/queued user message before the model consumes it.
+   * Returns `{ cancelled: true, text }` only when the provider genuinely dropped it;
+   * otherwise clears `steerPending` so the UI honestly reflects it was already consumed.
+   */
+  async cancelSteer(taskId: string, itemId: string): Promise<{ cancelled: boolean; text?: string }> {
+    const items = this.store.transcript(taskId);
+    const idx = items.findIndex((x) => x.id === itemId);
+    const item = idx >= 0 ? items[idx] : undefined;
+    if (!item || !item.steerPending) return { cancelled: false };
+    const live = this.live.get(taskId);
+    if (!live?.session.cancelSteer) {
+      this.settleSteer(taskId, item.steerId ?? item.id);
+      return { cancelled: false };
+    }
+    const ok = await live.session.cancelSteer(item.steerId ?? item.id).catch(() => false);
+    if (!ok) {
+      this.settleSteer(taskId, item.steerId ?? item.id);
+      return { cancelled: false };
+    }
+    const cur = this.store.transcript(taskId);
+    const curIdx = cur.findIndex((x) => x.id === itemId);
+    if (curIdx >= 0) {
+      cur.splice(curIdx, 1);
+      this.store.touchTranscript(taskId);
+      for (const cb of this.transcriptListeners) cb(taskId, null);
+    }
+    return { cancelled: true, text: item.text };
+  }
+
+  /** Flushes a buffered pending steer immediately (e.g. Codex grace window "Send now"). */
+  async flushSteer(taskId: string, itemId: string): Promise<boolean> {
+    const item = this.store.transcript(taskId).find((x) => x.id === itemId);
+    if (!item || !item.steerPending) return false;
+    const live = this.live.get(taskId);
+    if (!live?.session.flushSteer) return false;
+    return live.session.flushSteer(item.steerId ?? item.id).catch(() => false);
+  }
 
   private upsertTranscript(taskId: string, item: TranscriptItem, tool?: Partial<ToolCallInfo>): void {
     const items = this.store.transcript(taskId);

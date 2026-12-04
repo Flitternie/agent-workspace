@@ -81,6 +81,8 @@ export interface Outputs {
   'research:addTasks': void;
   'attachment:save': ImageRef;
   'task:interrupt': void;
+  'task:cancelSteer': { cancelled: boolean; text?: string };
+  'task:flushSteer': boolean;
   'task:models': ModelOption[];
   'task:setModel': void;
   'task:shell': { ok: boolean; error?: string };

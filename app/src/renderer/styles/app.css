@@ -3060,6 +3060,39 @@ details[open] > summary .tool-more {
   background: var(--needs-bg);
   color: var(--needs);
 }
+.msg.user.steer-pending {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.steer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+}
+.steer-action {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 10.5px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.steer-action:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.steer-action.withdraw:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--danger, #dc2626) 55%, var(--border));
+  color: var(--danger, #dc2626);
+}
+.steer-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 
 /* Settings page (VS Code-like: fixed header, section index, scrolling content) */
 .settings-page {

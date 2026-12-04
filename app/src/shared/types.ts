@@ -361,6 +361,12 @@ export interface TranscriptItem {
   via?: 'text' | 'voice' | 'card' | 'initial' | 'main' | 'agent';
   /** User messages sent while the agent was working. */
   delivery?: 'steer' | 'interrupt';
+  /** Provider-side correlation ID for a steered/queued user message so it can be withdrawn while pending. */
+  steerId?: string;
+  /** True while a steered/queued user message has not yet been consumed by the model and can be withdrawn. */
+  steerPending?: boolean;
+  /** True when the pending steer sits in a short grace buffer and can be flushed immediately ("Send now"). */
+  steerCanFlush?: boolean;
   toolLabel?: string;
   toolStatus?: ToolStatus;
   /** Structured tool call (role 'tool'). */

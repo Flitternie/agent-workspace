@@ -770,7 +770,7 @@ class AcpSession implements ProviderSession {
   private working = false;
   private interruptRequested = false;
   private replaying = false;
-  private queue: Rec[][] = [];
+  private queue: Array<{ id: string; blocks: Rec[] }> = [];
   private idleWaiters: Array<() => void> = [];
   private lastAgentText = '';
   /** The app's instructions, still to go with the next prompt (an agent without ACP system prompts). */
@@ -1033,23 +1033,32 @@ class AcpSession implements ProviderSession {
     return blocks;
   }
 
-  async send(text: string, opts?: { interrupt?: boolean; images?: ImageInput[] }): Promise<Delivery> {
+  async send(text: string, opts?: { interrupt?: boolean; images?: ImageInput[]; steerId?: string }): Promise<Delivery> {
     if (!this.conn || this.conn.closed || !this.sessionId) throw new Error(`${this.label} session is not connected.`);
     const blocks = await this.promptBlocks(text, opts?.images ?? []);
     // A round the agent started by itself has no prompt to wait for: it ends here, and this one goes.
     if (this.working && this.background) this.finishTurn({ stopReason: 'end_turn' });
     if (this.working && opts?.interrupt) {
       await this.waitForIdle(() => this.cancel());
-      this.startTurn([...this.queue.splice(0).flat(), ...blocks]);
+      const drained = this.queue.splice(0);
+      for (const q of drained) this.emit({ type: 'steerConsumed', steerId: q.id });
+      this.startTurn([...drained.flatMap((q) => q.blocks), ...blocks]);
       return 'interrupt';
     }
     if (this.working) {
       // ACP has no steering: kept, and sent as the next prompt the moment this turn ends.
-      this.queue.push(blocks);
+      this.queue.push({ id: opts?.steerId ?? randomUUID(), blocks });
       return 'steer';
     }
     this.startTurn(blocks);
     return 'turn';
+  }
+
+  async cancelSteer(steerId: string): Promise<boolean> {
+    const idx = this.queue.findIndex((q) => q.id === steerId);
+    if (idx < 0) return false;
+    this.queue.splice(idx, 1);
+    return true;
   }
 
   private startTurn(blocks: Rec[]): void {
@@ -1176,7 +1185,11 @@ class AcpSession implements ProviderSession {
     this.refreshLimits();
     for (const resolve of this.idleWaiters.splice(0)) resolve();
     // Messages sent while it worked go next.
-    if (this.queue.length && !this.closed) this.startTurn(this.queue.splice(0).flat());
+    if (this.queue.length && !this.closed) {
+      const drained = this.queue.splice(0);
+      for (const q of drained) this.emit({ type: 'steerConsumed', steerId: q.id });
+      this.startTurn(drained.flatMap((q) => q.blocks));
+    }
   }
 
   /** The account's limits, for a CLI that prints them: after the start and after turns (at most once a minute per machine). */

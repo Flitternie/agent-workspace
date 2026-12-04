@@ -41,7 +41,7 @@ import { AttachButton, AttachmentStrip, MessageImages, useAttachments } from './
 import { findAgentIn } from '../../shared/agent-ref';
 import { agentMention, dropMentions, MentionHighlight, MentionMenu, useMentions } from './Mentions';
 import { fileKey, readActive, readTabs, saveActive, savedPreview, savePreview, saveTabs, tabFile, tabTool, toolKey, withTab, type PreviewState, type TabKey, type ToolTab } from '../preview-store';
-import { useDraft } from '../drafts';
+import { draftText, setDraftText, useDraft } from '../drafts';
 
 export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapshot: WorkspaceSnapshot; task: Task; transcript: TranscriptItem[]; now: number; onOpen?: (taskId: string) => void }) {
   /** An @name that is another agent (dropped from the sidebar), and that agent's name as shown. */
@@ -1096,6 +1096,30 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
   const ref = useRef<HTMLDivElement>(null);
   // "Keep as memory" on one of the user's messages: the dialog, and the right-click menu that opens it.
   const [remember, setRemember] = useState<string | null>(null);
+  // Pending steer actions in flight (avoid double clicks while cancelling/flushing).
+  const [steerBusy, setSteerBusy] = useState<string | null>(null);
+  const withdrawSteer = async (itemId: string) => {
+    if (steerBusy === itemId) return;
+    setSteerBusy(itemId);
+    try {
+      const res = await call('task:cancelSteer', { taskId: task.taskId, itemId });
+      if (res.cancelled && res.text) {
+        const cur = draftText(task.taskId).trim();
+        setDraftText(task.taskId, cur ? `${res.text}\n${cur}` : res.text);
+      }
+    } finally {
+      setSteerBusy((cur) => (cur === itemId ? null : cur));
+    }
+  };
+  const flushSteer = async (itemId: string) => {
+    if (steerBusy === itemId) return;
+    setSteerBusy(itemId);
+    try {
+      await call('task:flushSteer', { taskId: task.taskId, itemId });
+    } finally {
+      setSteerBusy((cur) => (cur === itemId ? null : cur));
+    }
+  };
   // Right-click on a message: Copy, and on what the user said themselves, Keep as memory.
   const menu = useContextMenu();
   const stick = useRef(true);
@@ -1196,7 +1220,7 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
           return (
             <div
               key={item.id}
-              className={`msg ${item.role}`}
+              className={`msg ${item.role}${item.steerPending ? ' steer-pending' : ''}`}
               data-role={item.role}
               data-item-id={item.id}
               onContextMenu={
@@ -1226,6 +1250,32 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
                   {item.via === 'voice' ? ` · ${t('voice')}` : item.via === 'card' ? ` · ${t('from tile')}` : item.via === 'main' ? ` · ${t('on your behalf')}` : ''}
                   {item.delivery === 'steer' ? <span className="delivery-tag">{t('added mid-turn')}</span> : null}
                   {item.delivery === 'interrupt' ? <span className="delivery-tag interrupt">{t('stopped the turn')}</span> : null}
+                  {item.steerPending ? (
+                    <span className="steer-actions">
+                      {item.steerCanFlush ? (
+                        <button
+                          type="button"
+                          className="steer-action"
+                          disabled={steerBusy === item.id}
+                          onClick={() => void flushSteer(item.id)}
+                          title={t('Send immediately without waiting')}
+                          data-testid="steer-flush"
+                        >
+                          {t('Send now')}
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="steer-action withdraw"
+                        disabled={steerBusy === item.id}
+                        onClick={() => void withdrawSteer(item.id)}
+                        title={t('Withdraw this message before the agent reads it')}
+                        data-testid="steer-withdraw"
+                      >
+                        {t('Withdraw')}
+                      </button>
+                    </span>
+                  ) : null}
                   {/* What the user said themselves can become memory (not what the main agent relayed). */}
                   {item.via !== 'main' && item.via !== 'agent' ? <RememberButton onClick={() => setRemember(item.id)} /> : null}
                 </div> : null}
