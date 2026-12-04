@@ -4585,14 +4585,8 @@ button.subtask-row:hover {
   top: calc(100% + 6px);
   left: 0;
   z-index: 30;
-  width: 320px;
-  max-height: 380px;
-  overflow: auto;
-  padding: 6px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  width: 300px;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -4603,48 +4597,239 @@ button.subtask-row:hover {
   bottom: calc(100% + 6px);
 }
 .model-menu-head {
-  padding: 4px 8px 6px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 4px;
+}
+.model-menu-title {
   font-size: 11px;
   color: var(--text-3);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-menu-status {
+  padding: 4px 8px 6px;
+}
+.model-menu-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 224px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text) 16%, transparent) transparent;
+}
+.model-menu-list::-webkit-scrollbar {
+  width: 5px;
+}
+.model-menu-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+.model-menu-list::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text) 16%, transparent);
+  border-radius: 999px;
 }
 .model-option {
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  padding: 7px 8px;
+  width: 100%;
   border: 0;
-  border-radius: 6px;
   background: none;
   font: inherit;
-  font-size: 12.5px;
   color: var(--text);
   text-align: left;
   cursor: pointer;
-}
-.model-option:hover {
-  background: var(--hover);
 }
 .model-option-check {
   flex: none;
   width: 14px;
   padding-top: 2px;
-  color: var(--accent);
 }
 .model-option-text {
   display: flex;
   flex-direction: column;
   gap: 1px;
   min-width: 0;
+  flex: 1;
+}
+.model-option-name {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+.model-option-label {
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-option-tag {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
 }
 .model-option-desc {
   font-size: 11.5px;
   color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.model-reset {
-  border-top: 1px solid var(--border);
-  border-radius: 0 0 6px 6px;
-  margin-top: 2px;
+.model-reset,
+.effort-reset {
+  flex: none;
+  border: 0;
+  background: transparent;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-3);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.model-reset:hover,
+.effort-reset:hover {
+  background: var(--menu-item-hover, var(--hover));
+  color: var(--menu-item-selected, var(--accent));
+}
+.model-chip-effort {
   color: var(--text-2);
+  font-weight: 500;
+}
+.effort-section {
+  flex: none;
+  margin-top: 2px;
+  padding: 8px 8px 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.effort-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.effort-head-left {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+.effort-title {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.effort-value {
+  border: 0;
+  background: transparent;
+  padding: 0 4px;
+  margin: 0 -4px;
+  border-radius: 4px;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+.effort-value:hover {
+  background: var(--menu-item-hover, var(--hover));
+}
+.effort-track {
+  position: relative;
+  height: 20px;
+  margin: 2px 0;
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+  outline: none;
+}
+.effort-track-bar {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 6px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 7%, transparent);
+}
+.effort-track:focus-visible .effort-track-bar {
+  box-shadow: inset 0 0 0 1px var(--menu-item-selected, var(--accent)), 0 0 0 2px color-mix(in srgb, var(--menu-item-selected, var(--accent)) 24%, transparent);
+}
+.effort-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--menu-item-selected, var(--accent)) 68%, #ffffff), var(--menu-item-selected, var(--accent)));
+  transition: width 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+.effort-track[data-dragging='true'] .effort-fill,
+.effort-track[data-dragging='true'] .effort-thumb {
+  transition: none;
+}
+.effort-dot {
+  position: absolute;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  padding: 0;
+  margin: 0;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 1;
+}
+.effort-dot[data-state='filled'] {
+  background: rgba(255, 255, 255, 0.62);
+}
+.effort-dot[data-state='empty'] {
+  background: color-mix(in srgb, var(--text-3) 55%, transparent);
+}
+.effort-dot[data-state='active'] {
+  opacity: 0;
+}
+.effort-thumb {
+  position: absolute;
+  top: 50%;
+  width: 16px;
+  height: 24px;
+  padding: 0;
+  margin: 0;
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 2;
+  transition: left 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms ease;
+}
+.effort-track[data-dragging='true'] .effort-thumb {
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
 }
 
 /* Preview: the line asked for, highlighted briefly (the panel's flash when asked again is a Web Animation). */

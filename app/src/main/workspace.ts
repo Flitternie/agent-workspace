@@ -2957,6 +2957,7 @@ export class Workspace {
           : [roleText, instructionsFor(task, injected)].filter(Boolean).join('\n\n') || undefined,
         mockScript: task.mockScript,
         model: task.model,
+        effort: task.effort,
         permissionMode: isMain ? 'ask' : this.permissionModeOf(task),
         tools: isMain ? [...workspaceTools(this), ...researchTools(this, { kind: 'main' }), ...monitorTools(this, { kind: 'main', taskId: task.taskId })] : undefined,
         // In a project with a research, any agent may read the tree; what it may change is decided per call (its place in it).
@@ -4046,6 +4047,15 @@ export class Workspace {
     task.updatedAt = now();
     const live = this.live.get(taskId);
     if (live?.session.setModel) await live.session.setModel(model);
+    this.changed();
+  }
+
+  async setEffort(taskId: string, effort: string | undefined): Promise<void> {
+    const task = this.task(taskId);
+    task.effort = effort || undefined;
+    task.updatedAt = now();
+    const live = this.live.get(taskId);
+    if (live?.session.setEffort) await live.session.setEffort(task.effort);
     this.changed();
   }
 

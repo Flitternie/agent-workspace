@@ -128,6 +128,8 @@ export interface StartArgs {
   mockScript?: string;
   /** The model to run on; unset = the CLI's default. */
   model?: string;
+  /** Thinking/reasoning effort level; unset = the CLI/model default. */
+  effort?: string;
   /** Claude Code: drive the user's Chrome through the Claude in Chrome extension (--chrome). */
   chrome?: boolean;
   /** Claude Code: the Artifact tool (publish a page to claude.ai), off by default in the SDK. */
@@ -199,6 +201,8 @@ export interface ProviderSession {
   shell?(command: string, timeoutMs?: number): Promise<void>;
   /** Runs the following turns on `model` (unset: the CLI's default). */
   setModel?(model: string | undefined): Promise<void>;
+  /** Sets the thinking/reasoning effort for subsequent turns (unset: CLI/model default). */
+  setEffort?(effort: string | undefined): Promise<void>;
   /** The skill library changed (same paths, new contents): pick it up without a restart. */
   reloadSkills?(): Promise<void>;
   /** Changes what the agent may do without asking; applies from the next action (Claude) or turn (Codex). */

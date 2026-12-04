@@ -118,6 +118,8 @@ export interface Task {
   model?: string;
   /** The model the agent reports it is running on. */
   activeModel?: string;
+  /** Thinking/reasoning effort picked for this agent (unset: the CLI/model default). */
+  effort?: string;
   /** The agent's guess at what the user will say next; cleared when the user sends. */
   suggestion?: string;
   /** Tokens this agent has used, summed over its sessions (survives restarts and resumes), and its context now. */
@@ -837,6 +839,12 @@ export interface ModelOption {
   isDefault?: boolean;
   /** The full model id an alias stands for (Claude Code's `opus` → `claude-opus-…`), to recognise the running model. */
   resolves?: string;
+  /** Thinking/reasoning effort levels this model supports, ordered lowest → highest. */
+  efforts?: string[];
+  /** Optional provider-supplied display names for effort ids (e.g. ACP option labels). */
+  effortLabels?: Record<string, string>;
+  /** Default effort level for this model when none is explicitly chosen. */
+  defaultEffort?: string;
 }
 
 /**
