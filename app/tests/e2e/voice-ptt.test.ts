@@ -123,6 +123,7 @@ describe.runIf(enabled)('push to talk', () => {
 
     // The shortcut and mode can be changed in Settings.
     await page.getByRole('button', { name: /Settings/ }).first().click();
+    await page.getByTestId('settings-tab-voice').click();
     await page.getByTestId('mic-mode-toggle').click();
     await page.getByTestId('mic-shortcut').click();
     await page.keyboard.press('Meta+Shift+KeyK');
