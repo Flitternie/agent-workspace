@@ -6106,7 +6106,7 @@ export class Workspace {
 
   /**
    * The CLI a new agent starts on when none is chosen for it (a team's agents, the coordinator's, the New agent
-   * dialog's first pick): the one set for new agents in Settings, else (Automatic) the one the user last started
+   * dialog's first pick): the one set for new agents in Settings, else (Last used) the one the user last started
    * an agent on, else Claude Code or Codex. Only a ready one (installed, not signed out). Apart from the
    * coordinator's own CLI, which is a setting of its own.
    */

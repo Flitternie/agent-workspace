@@ -987,7 +987,7 @@ const SECTIONS: Array<{ id: string; group: string; title: string; keywords: stri
   { id: 'agents', group: 'Connect', title: 'Coding agents', keywords: ['Claude Code', 'Codex', 'Signed in', 'login', 'Recheck', 'CLI'] },
   { id: 'remote', group: 'Connect', title: 'Remote machines (SSH)', keywords: ['SSH', 'server', 'remote', 'host', '~/.ssh/config', 'password', 'key', 'Claude Code', 'Codex'] },
   { id: 'main', group: 'How agents work', title: 'Coordinator', keywords: ['Claude Code', 'Codex', 'Off', 'coordinator', 'dispatch', 'routing'] },
-  { id: 'newcli', group: 'How agents work', title: 'New agents start on', keywords: ['Claude Code', 'Codex', 'CLI', 'default', 'Automatic', 'team'] },
+  { id: 'newcli', group: 'How agents work', title: 'New agents start on', keywords: ['Claude Code', 'Codex', 'CLI', 'default', 'Last used', 'team'] },
   { id: 'permissions', group: 'How agents work', title: 'Permissions', keywords: ['Decide automatically', 'Allow file edits', 'Ask every time', 'auto', 'approval'] },
   { id: 'memory', group: 'Memory and skills', title: 'Memory', keywords: ['User memory', 'Project memory', 'Keep user memory in sync', 'Import…', 'CLAUDE.md', 'AGENTS.md', 'notes'] },
   { id: 'skills', group: 'Memory and skills', title: 'Skills', keywords: ['skill', 'SKILL.md', 'library', 'import', 'Claude Code', 'Codex', '~/.claude/skills', '~/.codex/skills'] },
@@ -1231,7 +1231,6 @@ export function SettingsPage({
           const clis = CODING_PROVIDERS.filter((p) => p === 'claude' || p === 'codex' || snapshot.capabilities.find((x) => x.provider === p)?.available);
           const ready = (p: (typeof clis)[number]) => readiness(snapshot.capabilities.find((x) => x.provider === p)) === 'ready';
           const value = s.defaultProvider ?? 'auto';
-          const now = snapshot.preferredProvider;
           return (
             <Select
               className="main-agent-select new-cli-select"
@@ -1240,7 +1239,7 @@ export function SettingsPage({
               onChange={(v) => update({ defaultProvider: v as typeof value })}
               testId="new-cli-select"
               options={[
-                { value: 'auto', label: t('Automatic'), hint: now ? t('now {cli}: the one you used last', { cli: PROVIDER_LABEL[now] }) : t('the one you used last') },
+                { value: 'auto', label: t('Last used') },
                 ...clis.map((p) => ({ value: p, label: PROVIDER_LABEL[p], disabled: !ready(p), ...(ready(p) ? {} : { hint: t('Not installed or not signed in') }) })),
               ]}
             />
