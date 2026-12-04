@@ -29,7 +29,7 @@ import type { ModelOption,
   TranscriptItem,
   TransientKind,
   WorkspaceSnapshot, BtwEntry, ImageRef, AgentStatus, TaskUsage, ProviderLimits, LimitWindow } from '../shared/types';
-import { accountKey, CODING_PROVIDERS, type CodingProvider, type UpdateState } from '../shared/types';
+import { accountKey, CODING_PROVIDERS, commandsFor, commandsKey, findSlashCommand, type CodingProvider, type UpdateState } from '../shared/types';
 import { acpAgent, isAcpProvider } from '../shared/acp-agents';
 import { clipOutput, type FileDiff } from '../shared/content';
 import { CARRY_NOTE, conversationCopy, parseCopy, type SaidLine } from '../shared/conversation-copy';
@@ -109,6 +109,14 @@ interface LiveSession {
   researchTools?: boolean;
   /** When it was last connected to or sent to (ms): a research agent idle for long is disconnected. */
   lastUsed?: number;
+  /** Active non-skill slash command for the current turn (e.g. "/compact", "/usage"). */
+  slashCommand?: string;
+  /** Previous task summary saved before a control slash command so transient progress restores cleanly. */
+  slashPrevSummary?: string;
+  /** Whether the current turn emitted an assistant reply or tool call (e.g. "/review"). */
+  slashTurnSawReply?: boolean;
+  /** Whether the current turn emitted explicit command feedback (stdout or status divider). */
+  slashTurnSawFeedback?: boolean;
 }
 
 /** How long an agent starting on an SSH host waits for its project's research tree before starting without its tools. */
@@ -1584,6 +1592,7 @@ export class Workspace {
       codexRemote: Object.fromEntries(this.liveRemote().flatMap(([id, r]) => (r.codex ? [[id, r.codex]] : []))),
       // Read from the cached groupings only: nothing is asked of a model to fill it.
       limits: d.limits ?? {},
+      commands: d.commandsByAccount,
       update: this.updateState,
       workTitles: Object.fromEntries(Object.entries(d.sessionMaps ?? {}).flatMap(([id, g]) => (g.version === GROUPING_VERSION && g.tasks.length ? [[id, g.tasks.at(-1)!.title]] : []))),
       ...(this.health.size ? { researchHealth: Object.fromEntries(this.health) } : {}),
@@ -3444,34 +3453,59 @@ export class Workspace {
       const live = await this.connect(taskId);
       live.lastUsed = Date.now();
       const busy = live.turnActive;
+      // A known slash command ("/compact", "/review", "/skill-name") must reach the CLI cleanly at position 0,
+      // or the CLI reads it as ordinary text: memory updates, `!` output, open-request notes and carried history
+      // wait for the next ordinary message. Paths like "/tmp is full" match nothing and stay ordinary messages.
+      const matchedCommand =
+        !images && task !== this.store.data.mainAgent
+          ? findSlashCommand(text, commandsFor(this.store.data.commandsByAccount, task))
+          : undefined;
+      const slash = !!matchedCommand;
+      const controlCommand = !!matchedCommand && matchedCommand.kind !== 'skill';
       // Memory saved, changed or removed since the session was given its notes reaches it with this message.
       const given = this.memoryGiven(task);
       const delta = memoryDelta(given, task.memorySeen ?? seenOf(given.filter((m) => task.injectedMemoryIds?.includes(m.id))));
-      const update = deltaSize(delta) ? memoryUpdateText(delta) : '';
+      const update = !slash && deltaSize(delta) ? memoryUpdateText(delta) : '';
       if (update) this.appendSystem(taskId, `Memory sent with this message: ${deltaSize(delta)}`, { memoryUpdate: [...delta.added.map((m) => m.body), ...delta.changed.map((m) => m.body), ...delta.removed.map((b) => `✕ ${b}`)] });
-      const item: TranscriptItem = { id: `u-${randomUUID()}`, taskId, role: 'user', text, ...(images ? { images } : {}), via, createdAt: now(), ...(busy ? { delivery: opts.interrupt ? 'interrupt' : 'steer' } : {}) };
+      const item: TranscriptItem = {
+        id: `u-${randomUUID()}`,
+        taskId,
+        role: 'user',
+        text,
+        ...(images ? { images } : {}),
+        ...(matchedCommand ? { slashCommand: { name: matchedCommand.name, ...(matchedCommand.kind ? { kind: matchedCommand.kind } : {}) } } : {}),
+        via,
+        createdAt: now(),
+        ...(busy ? { delivery: opts.interrupt ? 'interrupt' : 'steer' } : {}),
+      };
       this.upsertTranscript(taskId, item);
       task.suggestion = undefined;
       // A new request starts a new set of sub-agents; ones still working (in the background) stay.
       // Not on every turn start: Claude Code starts turns of its own to report background sub-agents.
       if (!busy && task.subtasks) task.subtasks = task.subtasks.filter((s) => s.status === 'running').length ? task.subtasks.filter((s) => s.status === 'running') : undefined;
       // Commands the user ran with `!` since the last message reach the agent with this one.
-      const ran = this.shellOutput.get(taskId) ?? [];
+      const ran = slash ? [] : this.shellOutput.get(taskId) ?? [];
       // The first message of a new chapter carries the hand-over (what is going on now) to the fresh session;
       // then any memory update, the commands run with `!`, and the message itself.
       const handover = task === this.store.data.mainAgent ? this.pendingHandover : undefined;
       this.pendingHandover = task === this.store.data.mainAgent ? undefined : this.pendingHandover;
-      const openNote = this.openRequestNote(task, opts.openRequest);
+      const openNote = slash ? undefined : this.openRequestNote(task, opts.openRequest);
       // An agent continuing a conversation from another CLI gets it with its first message.
-      const carried = this.store.data.carried?.[taskId];
+      const carried = slash ? undefined : this.store.data.carried?.[taskId];
       // An agent mentioned by name (@结账页方案, dropped from the sidebar) reaches the CLI as the file its
       // conversation is in, to read; the conversation here keeps the short name.
-      const message = [handover, update, ...ran, openNote, await this.expandAgentMentions(task, text)].filter(Boolean).join('\n\n');
+      const message = slash
+        ? await this.expandAgentMentions(task, text.trim())
+        : [handover, update, ...ran, openNote, await this.expandAgentMentions(task, text)].filter(Boolean).join('\n\n');
+      live.slashCommand = controlCommand ? `/${matchedCommand.name}` : undefined;
+      live.slashPrevSummary = controlCommand ? task.summary : undefined;
+      live.slashTurnSawReply = false;
+      live.slashTurnSawFeedback = false;
       const delivery = await live.session.send(carried ? conversationCopy(carried, `${CARRY_NOTE}\n\n${message}`) : message, {
         interrupt: opts.interrupt,
         ...(images ? { images: images.map((r) => ({ path: this.attachments.path(r.id), mediaType: r.mediaType })) } : {}),
       });
-      this.shellOutput.delete(taskId);
+      if (!slash) this.shellOutput.delete(taskId);
       if (carried) delete this.store.data.carried![taskId];
       if (update) {
         task.memorySeen = seenOf(given);
@@ -3487,13 +3521,13 @@ export class Workspace {
       this.untrouble(taskId);
       live.turnActive = true;
       if (!this.hasOpenNative(taskId)) task.status = 'running';
-      // Steering adds to the work in progress; the summary keeps describing it.
-      if (delivery !== 'steer') task.summary = `Working on: ${clip(about, 120)}`;
+      // Steering adds to the work in progress; the summary keeps describing it (as does a control slash command).
+      if (delivery !== 'steer' && !controlCommand) task.summary = `Working on: ${clip(about, 120)}`;
       task.updatedAt = now();
       // Everything sent here comes from the user (typed, spoken, the main agent on their behalf).
       this.touched(task);
       // Started without saying what for: this first message is what the task is, and what its label describes.
-      if (!task.title.trim() && delivery !== 'steer') {
+      if (!task.title.trim() && delivery !== 'steer' && !controlCommand) {
         task.title = clip(about.replace(/\s+/g, ' ').trim(), 80);
         if (task.nameSource !== 'user' && text.trim()) this.autoLabel(task, task.title, text);
       }
@@ -3809,8 +3843,8 @@ export class Workspace {
         if (task.status === 'idle') task.status = live.warm.status;
         return this.changed();
       }
-      // Its start-up (the model, its id, history) is not activity; anything else (a turn of its own) is.
-      quiet = event.type === 'sessionStarted' || event.type === 'model' || (event.type === 'transcriptItem' && !!event.history);
+      // Its start-up (the model, its id, its slash commands, history) is not activity; anything else (a turn of its own) is.
+      quiet = event.type === 'sessionStarted' || event.type === 'model' || event.type === 'commands' || (event.type === 'transcriptItem' && !!event.history);
       if (!quiet) this.claim(taskId, live);
     }
     if (!quiet) task.updatedAt = now();
@@ -3831,14 +3865,30 @@ export class Workspace {
         const images = this.historyImages(event.images, task.host);
         this.upsertTranscript(
           taskId,
-          { id: event.itemId, taskId, role: event.role, text: event.text, ...(images ? { images } : {}), toolLabel: event.toolLabel, toolStatus: event.toolStatus, streaming: false, createdAt: now() },
+          {
+            id: event.itemId,
+            taskId,
+            role: event.role,
+            text: event.text,
+            ...(images ? { images } : {}),
+            ...(event.commandOutput ? { commandOutput: event.commandOutput } : {}),
+            toolLabel: event.toolLabel,
+            toolStatus: event.toolStatus,
+            streaming: false,
+            createdAt: now(),
+          },
           event.tool,
         );
+        if (!event.history) {
+          if (event.role === 'assistant' || event.role === 'tool') live.slashTurnSawReply = true;
+          if (event.commandOutput) live.slashTurnSawFeedback = true;
+        }
         if (event.role === 'assistant' && !event.history) task.summary = summaryFor(event.text);
         if (event.role === 'tool' && !event.history && this.watchSignIn(taskId, event.itemId)) break;
         return this.changedThrottled();
       }
       case 'outputDelta': {
+        if (event.role === 'assistant' || event.role === 'tool') live.slashTurnSawReply = true;
         const items = this.store.transcript(taskId);
         let item = items.find((i) => i.id === event.itemId);
         if (!item) {
@@ -3857,6 +3907,14 @@ export class Workspace {
       case 'model':
         task.activeModel = event.model;
         break;
+      case 'commands': {
+        // Kept once per account and project (not on each agent): every agent there lists them, even before its session starts.
+        if (!event.commands.length || task === this.store.data.mainAgent) return;
+        const known = (this.store.data.commandsByAccount ??= {});
+        if (JSON.stringify(known[commandsKey(task)]) === JSON.stringify(event.commands) && known[accountKey(task)]) return;
+        known[commandsKey(task)] = known[accountKey(task)] = event.commands;
+        return this.changedThrottled();
+      }
       case 'suggestion':
         task.suggestion = clip(event.text, 500);
         break;
@@ -3948,6 +4006,14 @@ export class Workspace {
       }
       case 'turnCompleted': {
         live.turnActive = false;
+        const slashCmd = live.slashCommand;
+        const prevSummary = live.slashPrevSummary;
+        const sawReply = !!live.slashTurnSawReply;
+        const sawFeedback = !!live.slashTurnSawFeedback;
+        live.slashCommand = undefined;
+        live.slashPrevSummary = undefined;
+        live.slashTurnSawReply = false;
+        live.slashTurnSawFeedback = false;
         this.endSignIns(taskId, true, 'The command ended with the turn.');
         // Stopped or failed turns take their sub-agents with them (background ones that outlive a finished turn report their own end).
         if (event.status !== 'completed') this.endSubtasks(task, event.status === 'interrupted' ? 'Stopped with the turn.' : 'Ended with the failed turn.');
@@ -3972,6 +4038,24 @@ export class Workspace {
           break;
         }
         const text = event.finalText?.trim() ?? '';
+        // Quick local/status slash commands (e.g. /usage, /compact) that emit no assistant reply finish
+        // cleanly without creating a noisy sidebar completion badge; if the CLI gave no explicit output,
+        // still append a quiet status line so the command never feels silently swallowed.
+        if (slashCmd && !sawReply && !text && task !== this.store.data.mainAgent) {
+          if (!sawFeedback) {
+            this.upsertTranscript(taskId, {
+              id: `cmd-${randomUUID()}`,
+              taskId,
+              role: 'system',
+              text: 'Command completed',
+              commandOutput: { command: slashCmd, kind: 'status' },
+              createdAt: now(),
+            });
+          }
+          if (prevSummary !== undefined) task.summary = prevSummary;
+          task.status = this.hasOpenNative(taskId) ? 'waiting_for_user' : 'idle';
+          break;
+        }
         if (task === this.store.data.mainAgent) {
           task.status = 'done';
           task.unread = true;
