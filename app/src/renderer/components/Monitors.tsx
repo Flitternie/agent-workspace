@@ -490,51 +490,54 @@ export function MonitorAskDialog({ task, onClose, onManual }: { task: Task; onCl
     }
   };
   return (
-    <Modal title={t('What should be watched?')} onClose={onClose}>
-      {sent ? (
-        <div className="mon-sent" data-testid="monitor-asked">
-          <Icon name="check" size={14} /> {sent.queued ? t('Sent to {name}; it sets it up once its current turn ends.', { name: sent.to }) : t('Sent to {name}; it shows here once set up.', { name: sent.to })}
-        </div>
-      ) : (
-        <>
-          <textarea
-            className="input mon-ask-input"
-            rows={2}
-            autoFocus
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void ask();
-              }
-            }}
-            placeholder={t('e.g. how many of the 50,000 queries are done')}
-            data-testid="monitor-ask-input"
-          />
-          <div className="mon-templates">
-            {EXAMPLES_AGENT.map((x) => (
-              <button key={x} className="chip" onClick={() => setText(t(x))} data-testid="monitor-example">
-                {t(x)}
+    <Modal title={t('Add a monitor')} onClose={onClose}>
+      <div className="mon-ask-dialog">
+        {sent ? (
+          <div className="mon-sent" data-testid="monitor-asked">
+            <Icon name="check" size={14} /> {sent.queued ? t('Sent to {name}; it sets it up once its current turn ends.', { name: sent.to }) : t('Sent to {name}; it shows here once set up.', { name: sent.to })}
+          </div>
+        ) : (
+          <>
+            <p className="mon-ask-lead">{t('Describe what to keep an eye on; {name} writes the command and adds it.', { name: who })}</p>
+            <textarea
+              className="input mon-ask-input"
+              rows={3}
+              autoFocus
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void ask();
+                }
+              }}
+              placeholder={t('e.g. how many of the 50,000 queries are done')}
+              data-testid="monitor-ask-input"
+            />
+            <div className="mon-examples">
+              <span className="mon-examples-label">{t('Examples')}</span>
+              {EXAMPLES_AGENT.map((x) => (
+                <button key={x} className="mon-example" onClick={() => setText(t(x))} data-testid="monitor-example">
+                  {t(x)}
+                </button>
+              ))}
+            </div>
+            {error ? <div className="error-text small">{error}</div> : null}
+            <div className="modal-foot mon-ask-foot">
+              <button className="btn btn-ghost mon-manual" onClick={onManual} data-testid="monitor-manual">
+                <Icon name="terminal" size={13} /> {t('Write the command myself')}
               </button>
-            ))}
-          </div>
-          <div className="muted small">{t('{name} writes the command and adds it; you can see and change it on its card.', { name: who })}</div>
-          {error ? <div className="error-text">{error}</div> : null}
-          <div className="modal-foot">
-            <button className="link" onClick={onManual} data-testid="monitor-manual">
-              {t('Fill it in myself')}
-            </button>
-            <span className="grow" />
-            <button className="btn" onClick={onClose}>
-              {t('Cancel')}
-            </button>
-            <button className="btn btn-primary" disabled={busy || !text.trim()} onClick={() => void ask()} data-testid="monitor-ask-send">
-              {t('Ask {name}', { name: who })}
-            </button>
-          </div>
-        </>
-      )}
+              <span className="grow" />
+              <button className="btn" onClick={onClose}>
+                {t('Cancel')}
+              </button>
+              <button className="btn btn-primary" disabled={busy || !text.trim()} onClick={() => void ask()} data-testid="monitor-ask-send">
+                {t('Add')}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
     </Modal>
   );
 }
