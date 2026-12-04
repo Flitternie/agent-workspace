@@ -8,7 +8,7 @@ import { savePreview } from './preview-store';
 import { SideSlot } from './side-slot';
 import { Icon } from './components/bits';
 import { ImportDialog, NewTaskDialog } from './components/Dialogs';
-import { readiness, ReadinessBadge, resolveSettingsTab, SettingsPage, SettingsSidebar, type SettingsTabId } from './components/Settings';
+import { readiness, ReadinessBadge, resolveSettingsTab, SettingsPage, type SettingsTabId } from './components/Settings';
 import { PROVIDER_LABEL } from './components/bits';
 import { FocusView } from './components/FocusView';
 import { NewResearchDialog, ResearchView, researchVoiceKey } from './components/Research';
@@ -204,23 +204,15 @@ export function App() {
   const [researchOf, setResearchOf] = useState<string | null>(null);
   /** The new-research dialog: open with a project suggested ('' for the most recent). */
   const [newResearchIn, setNewResearchIn] = useState<string | null>(null);
-  // Settings is a single-tab page in the main area; the workspace sidebar switches to its section nav.
+  // Settings is a tabbed page in the main area; the workspace sidebar stays live on the left.
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('general');
-  const [settingsSidebarMounted, setSettingsSidebarMounted] = useState(true);
   const { payload: themePayload, resolved: resolvedSkin, skinKey, recoveryNotice, onSkinCrash, dismissRecovery } = useThemeHost(settingsOpen, !!snapshot);
   const canCollapseSidebar = !!(resolvedSkin.module.options?.collapsibleSidebar ?? themePayload.skin.collapsible);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   useEffect(() => {
     if (!canCollapseSidebar) setSidebarCollapsed(false);
   }, [canCollapseSidebar]);
-  useLayoutEffect(() => {
-    if (!settingsOpen) {
-      setSettingsSidebarMounted(true);
-      return;
-    }
-    setSettingsSidebarMounted(!!document.querySelector('[data-testid="settings-sidebar"]'));
-  }, [settingsOpen, sidebarCollapsed, canCollapseSidebar, skinKey]);
   // Opened from elsewhere (e.g. an agent's memory chip) at a given section.
   const [settingsSection, setSettingsSection] = useState<string | undefined>();
   const openSettingsAt = useCallback((section?: string) => {
@@ -453,44 +445,31 @@ export function App() {
     openSettingsAt(section);
   };
 
-  const renderSidebar = (opts?: { hideHeader?: boolean; hideSettings?: boolean; onCollapse?: () => void }) =>
-    settingsOpen ? (
-      <SettingsSidebar
-        snapshot={snapshot}
-        activeTab={settingsTab}
-        onSelectTab={(tab) => {
-          setSettingsTab(tab);
-          setSettingsSection(undefined);
-        }}
-        onBack={() => (setSettingsOpen(false), setSettingsSection(undefined))}
-        hideHeader={opts?.hideHeader}
-        onCollapse={opts?.onCollapse}
-      />
-    ) : (
-      <Sidebar
-        snapshot={snapshot}
-        focusId={focusTask ? focusId : null}
-        onSelect={onSelectTask}
-        onOverview={onOverviewNav}
-        researchOpen={!focusTask && !settingsOpen ? researchOf : null}
-        onOpenResearch={onOpenResearchNav}
-        onNewResearch={setNewResearchIn}
-        onOpenSubtask={(taskId, subtaskId) => {
-          setSettingsOpen(false);
-          setSubView({ taskId, subtaskId });
-        }}
-        onNewTask={() => setDialog('new')}
-        onResume={() => setDialog('import')}
-        onSettings={() => onOpenSettingsNav()}
-        settingsOpen={settingsOpen}
-        teamList={teamList}
-        expanded={expanded}
-        toggle={toggle}
-        hideHeader={opts?.hideHeader}
-        hideSettings={opts?.hideSettings}
-        onCollapse={opts?.onCollapse}
-      />
-    );
+  const renderSidebar = (opts?: { hideHeader?: boolean; hideSettings?: boolean; onCollapse?: () => void }) => (
+    <Sidebar
+      snapshot={snapshot}
+      focusId={focusTask ? focusId : null}
+      onSelect={onSelectTask}
+      onOverview={onOverviewNav}
+      researchOpen={!focusTask && !settingsOpen ? researchOf : null}
+      onOpenResearch={onOpenResearchNav}
+      onNewResearch={setNewResearchIn}
+      onOpenSubtask={(taskId, subtaskId) => {
+        setSettingsOpen(false);
+        setSubView({ taskId, subtaskId });
+      }}
+      onNewTask={() => setDialog('new')}
+      onResume={() => setDialog('import')}
+      onSettings={() => onOpenSettingsNav()}
+      settingsOpen={settingsOpen}
+      teamList={teamList}
+      expanded={expanded}
+      toggle={toggle}
+      hideHeader={opts?.hideHeader}
+      hideSettings={opts?.hideSettings}
+      onCollapse={opts?.onCollapse}
+    />
+  );
 
   const renderResizer = (side: 'left' | 'right' = 'left') => (
     <SidebarResizer width={sidebarW} min={sidebarMin} onChange={setSidebarW} side={side} />
@@ -533,7 +512,6 @@ export function App() {
               setSettingsSection(undefined);
             }}
             section={settingsSection}
-            showInlineTabs={!settingsSidebarMounted}
             onClose={() => (setSettingsOpen(false), setSettingsSection(undefined))}
             onOpenTask={(id) => {
               setSettingsOpen(false);

@@ -3129,7 +3129,7 @@ details[open] > summary .tool-more {
   cursor: default;
 }
 
-/* Settings page (single-tab main stage; workspace sidebar swaps to SettingsSidebar) */
+/* Settings page: keeps the workspace sidebar live on the left + single-row top tabs */
 .settings-page {
   display: flex;
   flex-direction: column;
@@ -3141,131 +3141,75 @@ details[open] > summary .tool-more {
   width: min(320px, 40%);
   height: 30px;
 }
-.settings-sidebar .sidebar-top {
-  gap: 6px;
-}
-.settings-back-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  padding: 4px 8px 4px 4px;
-  margin-left: -4px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  font: inherit;
-  font-size: 13px;
-  font-weight: 550;
-  color: var(--text-2);
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease;
-}
-.settings-back-btn:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.settings-back-row {
-  margin-bottom: 6px;
-}
-.settings-sidebar-nav {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding-top: 2px;
-}
-.settings-sidebar-nav .nav-item .icon {
+.settings-tabs {
   flex: none;
-  color: var(--text-3);
-}
-.settings-sidebar-nav .nav-item.active .icon {
-  color: var(--text);
-}
-.settings-tab-dot {
-  margin-left: auto;
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--accent);
-  flex: none;
-}
-.settings-sidebar-foot {
-  padding-top: 8px;
-}
-.settings-version-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 6px var(--sidebar-nav-px);
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.settings-version-row:hover {
-  background: var(--hover);
-}
-.settings-update-pill {
-  flex: none;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 10.5px;
-  font-weight: 600;
-}
-/* Fallback horizontal tab bar when the sidebar is collapsed or omitted by a custom shell. */
-.settings-inline-tabs {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 8px 20px;
   border-bottom: 1px solid var(--border);
+  padding: 0 36px;
   overflow-x: auto;
   scrollbar-width: none;
 }
-.settings-inline-tabs::-webkit-scrollbar {
+.settings-tabs::-webkit-scrollbar {
   display: none;
 }
-.settings-inline-tab {
+.settings-tabs-inner {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  max-width: var(--settings-max-w);
+  margin: 0 auto;
+}
+.settings-tab {
+  position: relative;
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
+  gap: 6px;
+  padding: 10px 11px;
   border: 0;
-  border-radius: var(--radius-sm);
   background: transparent;
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--text-2);
   white-space: nowrap;
   cursor: pointer;
+  transition: color 120ms ease;
 }
-.settings-inline-tab:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.settings-inline-tab.active {
-  background: var(--sidebar-active-bg, var(--selected));
-  color: var(--text);
-  box-shadow: var(--sidebar-active-shadow, none);
-}
-.settings-inline-sep {
+.settings-tab .icon {
   flex: none;
-  width: 1px;
-  height: 16px;
-  background: var(--border);
-  margin: 0 4px;
+  color: var(--text-3);
+  transition: color 120ms ease;
+}
+.settings-tab:hover {
+  color: var(--text);
+}
+.settings-tab:hover .icon {
+  color: var(--text-2);
+}
+.settings-tab.active {
+  color: var(--text);
+  font-weight: 550;
+}
+.settings-tab.active .icon {
+  color: var(--text);
+}
+.settings-tab.active::after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+}
+.settings-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  flex: none;
 }
 .settings-content {
   flex: 1;

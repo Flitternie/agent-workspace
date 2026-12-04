@@ -55,8 +55,8 @@ describe('real entry: first run, settings, language', () => {
     await page.keyboard.press('Escape');
 
     await page.getByTestId('open-settings').click();
-    // Single-sidebar Settings: workspace sidebar switches to SettingsSidebar with 8 tabs.
-    await expect.poll(() => page.getByTestId('settings-sidebar').count()).toBe(1);
+    // Keeps the workspace sidebar live on the left + single-row top tabs (no second sidebar).
+    await expect.poll(() => page.getByTestId('settings-tabs').count()).toBe(1);
     expect(await page.locator('.settings-nav').count()).toBe(0);
     await page.getByTestId('lang-zh').click();
     await page.getByTestId('settings-tab-agents').click();

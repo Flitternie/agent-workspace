@@ -1037,84 +1037,6 @@ const ADVANCED: Array<{ key: 'openTurns' | 'toolsOpen' | 'idleAfterDays' | 'main
   { key: 'commandTimeoutMin', label: 'Timeout for commands run with !', def: 10, options: [5, 10, 30, 60].map((n) => ({ v: n, label: () => t('{n} min', { n }) })) },
 ];
 
-/**
- * Replaces the workspace sidebar while Settings is open (Claude Desktop / Linear pattern):
- * reuses the app's `.sidebar` container and resizer so there is never a double sidebar.
- */
-export function SettingsSidebar({
-  snapshot,
-  activeTab,
-  onSelectTab,
-  onBack,
-  hideHeader,
-  onCollapse,
-}: {
-  snapshot: WorkspaceSnapshot;
-  activeTab: SettingsTabId;
-  onSelectTab: (tab: SettingsTabId) => void;
-  onBack: () => void;
-  hideHeader?: boolean;
-  onCollapse?: () => void;
-}) {
-  const u = snapshot.update;
-  const hasUpdate = !!u && (u.status === 'ready' || u.status === 'downloading' || (u.status === 'available' && u.manual));
-  return (
-    <aside className="sidebar settings-sidebar" data-skin="sidebar" data-testid="settings-sidebar">
-      {!hideHeader ? (
-        <div className="sidebar-top drag">
-          <button type="button" className="settings-back-btn" onClick={onBack} title={t('Back to workspace (Esc)')} data-testid="settings-back">
-            <Icon name="back" size={14} />
-            <span className="truncate">{t('Back to workspace')}</span>
-          </button>
-          {onCollapse ? (
-            <button
-              type="button"
-              className="btn btn-icon sidebar-top-toggle"
-              onClick={onCollapse}
-              title={t('Toggle sidebar')}
-              aria-label={t('Toggle sidebar')}
-              data-testid="toggle-sidebar"
-            >
-              <Icon name="sidebar" size={14} />
-            </button>
-          ) : null}
-        </div>
-      ) : (
-        <button type="button" className="nav-item settings-back-row" onClick={onBack} title={t('Back to workspace (Esc)')} data-testid="settings-back">
-          <Icon name="back" size={14} />
-          <span className="truncate">{t('Back to workspace')}</span>
-        </button>
-      )}
-
-      <nav className="settings-sidebar-nav" aria-label={t('Settings')}>
-        {SETTINGS_TABS.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            className={`nav-item${activeTab === tab.id ? ' active' : ''}`}
-            onClick={() => onSelectTab(tab.id)}
-            data-testid={`settings-tab-${tab.id}`}
-            aria-current={activeTab === tab.id ? 'page' : undefined}
-          >
-            <Icon name={tab.icon} size={14} />
-            <span className="truncate">{t(tab.title)}</span>
-            {tab.id === 'general' && hasUpdate ? <span className="settings-tab-dot" aria-label={t('Update available')} /> : null}
-          </button>
-        ))}
-      </nav>
-
-      {u ? (
-        <div className="sidebar-foot settings-sidebar-foot">
-          <button type="button" className="settings-version-row" onClick={() => onSelectTab('general')} title={t('Updates')}>
-            <span className="muted small truncate">{t('Version {version}', { version: u.current })}</span>
-            {u.status === 'ready' && u.latest ? <span className="settings-update-pill">{u.latest}</span> : null}
-          </button>
-        </div>
-      ) : null}
-    </aside>
-  );
-}
-
 /** A settings card; shown when its tab is active or when the cross-tab search matches it. */
 function Section({
   id,
@@ -1158,9 +1080,9 @@ function Section({
 }
 
 /**
- * Settings as a single-tab page in the main stage (Claude Desktop / Linear style):
- * left sidebar switches to `SettingsSidebar`, right stage shows one clean category at a time
- * (or cross-tab results while searching).
+ * Settings as a single-tab page in the main stage: keeps the workspace sidebar intact on the left
+ * (so users can see agents live and click straight back to work) and organizes all settings into
+ * 8 clean horizontal tabs with cross-tab search.
  */
 export function SettingsPage({
   snapshot,
@@ -1168,7 +1090,6 @@ export function SettingsPage({
   activeTab,
   onSelectTab,
   section,
-  showInlineTabs,
   onClose,
   onOpenTask,
 }: {
@@ -1177,8 +1098,6 @@ export function SettingsPage({
   activeTab: SettingsTabId;
   onSelectTab: (tab: SettingsTabId) => void;
   section?: string;
-  /** Shown only when no sidebar is mounted (collapsed rail / custom shell without `blocks.Sidebar`). */
-  showInlineTabs?: boolean;
   onClose: () => void;
   onOpenTask?: (taskId: string) => void;
 }) {
@@ -1205,19 +1124,20 @@ export function SettingsPage({
 
   const { showHeaderExpandBtn: canToggleSidebar, toggleSidebar } = useActiveSkin();
   const searching = !!query.trim();
-  const activeTabMeta = SETTINGS_TABS.find((x) => x.id === activeTab) ?? SETTINGS_TABS[0];
+  const u = snapshot.update;
+  const hasUpdate = !!u && (u.status === 'ready' || u.status === 'downloading' || (u.status === 'available' && u.manual));
   const visibleSectionIds = SECTIONS.filter(
     (sec) => !(snapshot.demo && sec.id === 'guide') && !(sec.id === 'update' && !snapshot.update),
   )
     .filter((sec) => (searching ? sectionMatches(sec.id, query) : sec.tab === activeTab))
     .map((sec) => sec.id);
 
-  const openTabFromSearch = (tab: SettingsTabId) => {
-    setQuery('');
+  const openTab = (tab: SettingsTabId) => {
+    if (query) setQuery('');
     onSelectTab(tab);
   };
 
-  const secProps = { activeTab, query, onOpenTab: openTabFromSearch };
+  const secProps = { activeTab, query, onOpenTab: openTab };
 
   return (
     <div className="settings-page" data-testid="settings-page" data-skin="settings">
@@ -1227,7 +1147,7 @@ export function SettingsPage({
             <Icon name="sidebar" size={14} />
           </button>
         ) : null}
-        <h1>{searching ? t('Search results') : t(activeTabMeta.title)}</h1>
+        <h1>{t('Settings')}</h1>
         <input
           className="input settings-search"
           placeholder={t('Search settings')}
@@ -1247,27 +1167,28 @@ export function SettingsPage({
           </button>
         </div>
       </header>
-      {showInlineTabs ? (
-        <nav className="settings-inline-tabs" aria-label={t('Settings')} data-testid="settings-inline-tabs">
-          <button type="button" className="settings-inline-tab back" onClick={onClose} data-testid="settings-back">
-            <Icon name="back" size={13} />
-            <span>{t('Back to workspace')}</span>
-          </button>
-          <span className="settings-inline-sep" aria-hidden />
-          {SETTINGS_TABS.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              className={`settings-inline-tab${!searching && activeTab === tab.id ? ' active' : ''}`}
-              onClick={() => openTabFromSearch(tab.id)}
-              data-testid={`settings-tab-${tab.id}`}
-            >
-              <Icon name={tab.icon} size={13} />
-              <span>{t(tab.title)}</span>
-            </button>
-          ))}
-        </nav>
-      ) : null}
+      <nav className="settings-tabs" role="tablist" aria-label={t('Settings')} data-testid="settings-tabs">
+        <div className="settings-tabs-inner">
+          {SETTINGS_TABS.map((tab) => {
+            const on = !searching && activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={on}
+                className={`settings-tab${on ? ' active' : ''}`}
+                onClick={() => openTab(tab.id)}
+                data-testid={`settings-tab-${tab.id}`}
+              >
+                <Icon name={tab.icon} size={13} />
+                <span>{t(tab.title)}</span>
+                {tab.id === 'general' && hasUpdate ? <span className="settings-tab-dot" aria-label={t('Update available')} /> : null}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
       <div className="settings-content" ref={contentRef}>
         <Section id="language" {...secProps}>
           <div className="segmented" role="radiogroup" aria-label={t('Language')}>
