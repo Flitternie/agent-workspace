@@ -12,7 +12,7 @@ import {
   type ToolCallInfo,
   type ToolContent,
 } from '../../shared/content';
-import type { ToolStatus, TranscriptRole } from '../../shared/types';
+import type { CommandOutput, SlashCommand, ToolStatus, TranscriptRole } from '../../shared/types';
 import { displayPath, firstLine } from './claude-content';
 import { cleanUserText } from './user-text';
 
@@ -20,6 +20,23 @@ type Rec = Record<string, unknown>;
 const rec = (v: unknown): Rec => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : {});
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+
+/** Built-in slash commands supported directly through Codex app-server JSON-RPC methods. */
+export const CODEX_BUILTIN_COMMANDS: readonly SlashCommand[] = [
+  { name: 'compact', description: 'Compact conversation history to free up context', kind: 'command' },
+  { name: 'review', description: 'Review current changes', hint: '[instructions or --base <branch>]', kind: 'command' },
+];
+
+/** Translates `/review <args>` into a Codex `review/start` target object. */
+export function parseCodexReviewTarget(args: string): Record<string, unknown> {
+  const trimmed = args.trim();
+  if (!trimmed) return { type: 'uncommittedChanges' };
+  const base = /^(?:--base\s+|base:)(\S+)$/i.exec(trimmed);
+  if (base) return { type: 'baseBranch', branch: base[1] };
+  const commit = /^(?:--commit\s+|commit:)([0-9a-f]{7,40})$/i.exec(trimmed);
+  if (commit) return { type: 'commit', commit: commit[1] };
+  return { type: 'custom', instructions: trimmed };
+}
 
 export interface CodexItemView {
   id: string;
@@ -29,6 +46,8 @@ export interface CodexItemView {
   tool?: ToolCallInfo;
   /** Images in a user message from history: inline (data URL) or a file on the agent's machine. */
   images?: Array<{ data: string; mediaType?: string } | { path: string }>;
+  /** Structured feedback for slash-command lifecycle items (compaction, review boundaries). */
+  commandOutput?: CommandOutput;
 }
 
 /** One FileUpdateChange → FileDiff. `add` carries the whole file without @@ headers. */
@@ -236,7 +255,15 @@ export function codexItem(value: unknown, opts: { history: boolean; completed: b
         tool: { name: 'imageView', kind: 'read', title: `View image ${displayPath(str(item.path), opts.cwd)}`, locations: [{ path: str(item.path) }], content: [] },
       };
     case 'contextCompaction':
-      return opts.history ? undefined : { id, role: 'system', text: 'Codex compacted its context.' };
+      return opts.history ? undefined : { id, role: 'system', text: 'Compacted context', commandOutput: { command: '/compact', kind: 'status' } };
+    case 'enteredReviewMode':
+      return opts.history ? undefined : { id, role: 'system', text: str(item.review).trim() || 'Started code review', commandOutput: { command: '/review', kind: 'status' } };
+    case 'exitedReviewMode': {
+      if (opts.history || !opts.completed) return undefined;
+      const summary = str(item.review).trim();
+      if (summary) return { id, role: 'assistant', text: summary };
+      return { id, role: 'system', text: 'Finished code review', commandOutput: { command: '/review', kind: 'status' } };
+    }
     default:
       return undefined;
   }

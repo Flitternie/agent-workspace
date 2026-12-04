@@ -45,6 +45,7 @@ import {
   type ThemeShellId,
 } from '../shared/themes';
 import { compileSkinScript } from './skin-compiler';
+import { slugifySkinId } from './vibe-skin';
 
 const DEFAULT_CUSTOM_FILE = 'custom.css';
 const WATCH_DEBOUNCE_MS = 150;
@@ -536,6 +537,91 @@ export class ThemeService {
     this.writeAtomic(join(packDir, 'style.css'), STARTER_SKIN_PACK.style);
     this.writeAtomic(join(packDir, 'index.tsx'), STARTER_SKIN_PACK.entry);
     return this.trustPack(packId, true, true);
+  }
+
+  /**
+   * Scaffolds a fresh `.css` skin or `.tsx` Skin Pack (or activates an existing one) so a Vibe Skin
+   * agent can immediately edit it with live 150ms hot reload.
+   */
+  scaffoldVibeSkin(opts: {
+    name?: string;
+    kind: 'css' | 'pack';
+    existingFile?: string;
+  }): { file: string; kind: 'css' | 'pack'; label: string; targetPaths: string[]; dir: string; payload: ThemePayload; editing: boolean } {
+    const dir = this.ensureThemesDir();
+    if (opts.existingFile) {
+      if (isSafeSkinPackId(opts.existingFile)) {
+        const pack = this.inspectPack(opts.existingFile);
+        if (!pack) throw new Error('Skin pack not found.');
+        const payload = pack.entryPath ? this.trustPack(pack.id, true, true) : this.selectCustom(pack.id);
+        const targetPaths = [join(pack.dir, 'skin.json'), pack.stylePath, pack.entryPath].filter((p): p is string => !!p);
+        return { file: pack.id, kind: 'pack', label: pack.label, targetPaths, dir, payload, editing: true };
+      }
+      if (isSafeThemeFilename(opts.existingFile)) {
+        const filePath = join(dir, opts.existingFile);
+        if (!existsSync(filePath)) throw new Error('Custom CSS file not found.');
+        const payload = this.selectCustom(opts.existingFile);
+        const label = payload.customCss?.name ?? opts.existingFile;
+        return { file: opts.existingFile, kind: 'css', label, targetPaths: [filePath], dir, payload, editing: true };
+      }
+      throw new Error('Invalid skin target.');
+    }
+
+    const displayName = opts.name?.trim().slice(0, 60) || 'Vibe Skin';
+    const baseSlug = slugifySkinId(opts.name, 'vibe-skin');
+    const uniqueSlug = (ext: '' | '.css'): string => {
+      for (let i = 1; i <= 99; i++) {
+        const candidate = i === 1 ? baseSlug : `${baseSlug}-${i}`;
+        if (!existsSync(join(dir, `${candidate}${ext}`))) return candidate;
+      }
+      return `${baseSlug}-${Date.now().toString(36).slice(-4)}`;
+    };
+
+    if (opts.kind === 'pack') {
+      const packId = uniqueSlug('');
+      const packDir = join(dir, packId);
+      mkdirSync(packDir, { recursive: true });
+      const manifest = JSON.stringify(
+        {
+          name: displayName,
+          description: 'Created with Vibe Skin Studio',
+          scheme: 'light',
+          vibrancy: 'none',
+          style: 'style.css',
+          entry: 'index.tsx',
+        },
+        null,
+        2,
+      ) + '\n';
+      const style = STARTER_SKIN_PACK.style.replace(/@name:[^\n]*/, `@name: ${displayName}`);
+      this.writeAtomic(join(packDir, 'skin.json'), manifest);
+      this.writeAtomic(join(packDir, 'style.css'), style);
+      this.writeAtomic(join(packDir, 'index.tsx'), STARTER_SKIN_PACK.entry);
+      const payload = this.trustPack(packId, true, true);
+      return {
+        file: packId,
+        kind: 'pack',
+        label: displayName,
+        targetPaths: [join(packDir, 'skin.json'), join(packDir, 'style.css'), join(packDir, 'index.tsx')],
+        dir,
+        payload,
+        editing: false,
+      };
+    }
+
+    const slug = uniqueSlug('.css');
+    const file = `${slug}.css`;
+    const css = STARTER_THEME_CSS.replace(/@name:[^\n]*/, `@name: ${displayName}`);
+    const payload = this.importCustom(file, css);
+    return {
+      file,
+      kind: 'css',
+      label: displayName,
+      targetPaths: [join(dir, file)],
+      dir,
+      payload,
+      editing: false,
+    };
   }
 
   setCustomEnabled(enabled: boolean): ThemePayload {

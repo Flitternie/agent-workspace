@@ -126,13 +126,14 @@ describe('pinned context workspace lifecycle', () => {
     expect(replies()[2]).not.toContain('Pinned context');
 
     // 2. Context compaction happens -> marks pinsNeedReinject -> next message re-anchors full pinned context once.
+    // (/compact shows a compaction divider, no reply.)
     await ws.send(t.taskId, '/compact', 'text');
-    await until(() => replies().length === 4 && idle());
+    await until(() => ws.transcript(t.taskId).some((i) => i.commandOutput?.command === '/compact') && idle());
     expect(task().pinsNeedReinject).toBe(true);
 
     await ws.send(t.taskId, 'back to step 2 now', 'text');
-    await until(() => replies().length === 5 && idle());
-    expect(replies()[4]).toContain('Pinned context re-anchored: ### Rollout Plan');
+    await until(() => replies().length === 4 && idle());
+    expect(replies()[3]).toContain('Pinned context re-anchored: ### Rollout Plan');
     expect(task().pinsNeedReinject).toBe(false);
     expect(ws.transcript(t.taskId).some((i) => i.pinUpdate?.reason === 'compaction')).toBe(true);
 
@@ -147,8 +148,8 @@ describe('pinned context workspace lifecycle', () => {
     ws.removePin(t.taskId, pin.id);
     expect(task().pins).toBeUndefined();
     await ws.send(t.taskId, 'wrap up', 'text');
-    await until(() => replies().length === 6 && idle());
-    expect(replies()[5]).toContain('Unpinned — no longer active');
+    await until(() => replies().length === 5 && idle());
+    expect(replies()[4]).toContain('Unpinned — no longer active');
   });
 
   it('preserves KV cache prefix across pin edits, resumes, and native forks, and steers mid-turn compaction', async () => {

@@ -18,6 +18,7 @@ import { MockAdapter } from './providers/mock';
 import { LocalStt } from './stt/local';
 import { Workspace } from './workspace';
 import { ThemeService } from './themes';
+import { buildVibeSkinPrompt } from './vibe-skin';
 import { Updater } from './updater';
 import type { ResearchDoc } from '../shared/research';
 import { documentToHtml } from './documents';
@@ -486,6 +487,44 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'theme:trustPack': (i: { packId: string; trusted: boolean; activate?: boolean }) => themeService.trustPack(i.packId, i.trusted, i.activate),
   'theme:createStarter': () => themeService.createStarter(),
   'theme:createStarterPack': (i: { packId?: string }) => themeService.createStarterPack(i?.packId),
+  'theme:vibeStart': async (i: {
+    provider: AgentProvider;
+    prompt: string;
+    name?: string;
+    kind: 'css' | 'pack';
+    existingFile?: string;
+    images?: ImageRef[];
+  }) => {
+    const lang = workspace.snapshot().settings.language ?? 'en';
+    const scaffold = themeService.scaffoldVibeSkin({
+      name: i.name,
+      kind: i.kind,
+      existingFile: i.existingFile,
+    });
+    const project = await workspace.addProject(scaffold.dir, lang === 'zh' ? '皮肤工坊' : 'Skin Studio');
+    const instruction = buildVibeSkinPrompt({
+      kind: scaffold.kind,
+      label: scaffold.label,
+      file: scaffold.file,
+      targetPaths: scaffold.targetPaths,
+      themesDir: scaffold.dir,
+      userPrompt: i.prompt,
+      editing: scaffold.editing,
+      hasImages: !!i.images?.length,
+      language: lang,
+    });
+    const task = await workspace.createTask({
+      projectId: project.projectId,
+      provider: i.provider,
+      name: `✦ ${scaffold.label}`,
+      title: lang === 'zh' ? `Vibe 皮肤：${scaffold.label}` : `Vibe Skin: ${scaffold.label}`,
+      isolate: false,
+      permissionMode: 'edits',
+      instruction,
+      images: i.images,
+    });
+    return { task, theme: scaffold.payload };
+  },
   'theme:setCustomEnabled': (i: { enabled: boolean }) => themeService.setCustomEnabled(i.enabled),
   'theme:removeCustom': (i: { file?: string }) => themeService.removeCustom(i?.file),
   'theme:openFile': async (i: { file?: string; target?: 'auto' | 'css' | 'script' }) => {

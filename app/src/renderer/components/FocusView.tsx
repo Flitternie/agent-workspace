@@ -2,8 +2,8 @@ import { useCallback, Fragment, memo, useContext, useEffect, useLayoutEffect, us
 import { Select } from './Select';
 import { createPortal } from 'react-dom';
 import { SideSlot } from '../side-slot';
-import { accountKey } from '../../shared/types';
-import type { AttentionItem, MemoryRecord, PermissionMode, Task, TranscriptItem, WorkspaceSnapshot, BtwEntry, ImageRef } from '../../shared/types';
+import { accountKey, commandsFor } from '../../shared/types';
+import type { AttentionItem, MemoryRecord, PermissionMode, SlashCommand, Task, TranscriptItem, WorkspaceSnapshot, BtwEntry, ImageRef } from '../../shared/types';
 import { PERMISSION_MODES } from './Settings';
 import { call, errorText } from '../api';
 import { AttentionView } from './AttentionView';
@@ -42,6 +42,8 @@ import { OpenInApp } from './OpenInApp';
 import { AttachButton, AttachmentStrip, MessageImages, useAttachments } from './Attachments';
 import { findAgentIn } from '../../shared/agent-ref';
 import { agentMention, dropMentions, MentionHighlight, MentionMenu, useMentions } from './Mentions';
+import { CommandMenu, CommandOutputView, splitUserCommand, useCommandMenu } from './CommandMenu';
+import { activeSlashCommand, composerMenu } from '../../shared/commandMenu';
 import { fileKey, readActive, readTabs, saveActive, savedPreview, savePreview, saveTabs, tabFile, tabTool, toolKey, withTab, type PreviewState, type TabKey, type ToolTab } from '../preview-store';
 import { useDraft } from '../drafts';
 
@@ -170,9 +172,6 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   }, [task.taskId, turnCount, settled]);
   const forks = useMemo(() => snapshot.tasks.filter((x) => x.forkedFrom?.taskId === task.taskId), [snapshot.tasks, task.taskId]);
   const mapTasks = useMemo(() => (turnCount >= 2 ? sessionMap(transcript, forks, grouping) : []), [transcript, forks, grouping, turnCount]);
-  // The header's line: what the agent is on, the last task of its map (as drawn here, else as cached for
-  // the sidebar). Never its latest message, and nothing until a map exists.
-  const workTitle = (grouping ? mapTasks.at(-1)?.title : undefined) ?? snapshot.workTitles?.[task.taskId];
   // The main agent's map: lanes, one per agent it handed work to (instead of one trunk of tasks).
   const main = isMainAgent(task);
   // By chapter: the map draws the current one; earlier chapters fold to a line each.
@@ -551,11 +550,6 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
               />
               <PinChip task={task} open={sideKind === 'pins'} onToggle={() => toggleTool('pins')} />
               <UsageChips task={task} limits={snapshot.limits?.[accountKey(task)]} now={now} only={['tokens']} />
-              {workTitle ? (
-                <span className="truncate" title={workTitle} data-testid="focus-work">
-                  {workTitle}
-                </span>
-              ) : null}
               {/* Its folder: a click opens it as a tree in the side column (under the composer instead, in skins that put it there). */}
               {placeInFooter ? null : main ? (
                 <span title={task.cwd}>
@@ -729,6 +723,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                     key={task.taskId}
                     task={task}
                     isAgent={isAgentRef}
+                    commands={commandsFor(snapshot.commands, task)}
                     onBtw={isMainAgent(task) || snapshot.capabilities.find((c) => c.provider === task.provider)?.sideQuestions === false ? undefined : askBtw}
                     btwCount={btw.length}
                     inject={inject}
@@ -1103,6 +1098,7 @@ function TaskName({ task, tasks, snapshot }: { task: Task; tasks: Task[]; snapsh
 // Memoized: resizing the window (or the side column) re-renders the view on every frame; the
 // conversation itself only when what it shows changes.
 const Transcript = memo(function Transcript({ items, main, task, snapshot, onForkFrom, onPinned }: { items: TranscriptItem[]; main?: boolean; task: Task; snapshot: WorkspaceSnapshot; onForkFrom?: (prompt: string) => void; onPinned?: () => void }) {
+  const commands = useMemo(() => commandsFor(snapshot.commands, task), [snapshot.commands, task]);
   // A fork starts before one of the user's prompts after the first (the first is a new agent).
   const firstPrompt = items.find((x) => x.role === 'user')?.id;
   const ref = useRef<HTMLDivElement>(null);
@@ -1396,11 +1392,24 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
                     ))}
                   </ul>
                 </details>
+              ) : item.role === 'system' && item.commandOutput ? (
+                <CommandOutputView text={item.text} output={item.commandOutput} />
               ) : item.role === 'system' ? (
                 <div className="msg-system">{systemText(item.text)}</div>
-              ) : (
-                <Markdown text={item.text} streaming={item.streaming} mentions={item.role === 'user'} />
-              )}
+              ) : (() => {
+                const cmd = splitUserCommand(item, commands);
+                if (!cmd) return <Markdown text={item.text} streaming={item.streaming} mentions={item.role === 'user'} />;
+                const multiline = cmd.rest.includes('\n');
+                return (
+                  <div className={`user-cmd-msg${multiline ? ' multiline' : ''}`} data-testid="user-command-msg">
+                    <span className={`command-chip${cmd.kind === 'skill' ? ' skill' : ''}`}>
+                      <Icon name={cmd.kind === 'builtin' ? 'btw' : cmd.kind === 'skill' ? 'spark' : 'terminal'} size={11} />
+                      <span className="mono">/{cmd.name}</span>
+                    </span>
+                    {cmd.rest ? <Markdown text={cmd.rest} streaming={item.streaming} mentions /> : null}
+                  </div>
+                );
+              })()}
               {item.streaming ? <span className="cursor" aria-hidden /> : null}
             </div>
           );
@@ -1640,6 +1649,7 @@ export function Composer({
   footerControls,
   isAgent,
   voiceKey,
+  commands,
 }: {
   /** The agent the box is for (on the research page: the one a message would reach, if it exists yet). */
   /** Whose spoken drafts this box shows (default: its agent's; the research page names its own box). */
@@ -1660,6 +1670,8 @@ export function Composer({
   onClearAbout?: () => void;
   /** Whether an @name in the box is another agent (dropped from the sidebar): marked like a file. */
   isAgent?: (ref: string) => boolean;
+  /** The "/" commands the agent's CLI accepts (`commandsFor`). */
+  commands?: SlashCommand[];
 }) {
   // The unsent message is the agent's, not the box's: it is still there after the Overview or another
   // agent, and the agent's Overview tile shows the same text.
@@ -1727,6 +1739,14 @@ export function Composer({
   // Images pasted, dropped or picked go with the next message (the main agent passes them on when the work is about them).
   // @ lists the files in the agent's folder (the main agent has none: only @~/ and @/ browse there).
   const mention = useMentions(task?.taskId, box, draft, setDraft, { browseOnly: !task || isMainAgent(task), isAgent });
+  // The "/" menu: the CLI's own commands & skills, plus /btw where side questions work.
+  // Only in an agent's own box: the research page's box sends through the research.
+  const menu = useMemo(
+    () => composerMenu(task && !target && !isMainAgent(task) ? { provider: task.provider, commands } : undefined, { btw: !!onBtw }),
+    [task, commands, onBtw, target],
+  );
+  const command = useCommandMenu(menu.commands, box, draft, setDraft, menu.hint);
+  const activeCommand = useMemo(() => activeSlashCommand(menu.commands, draft), [menu.commands, draft]);
   // Other files dropped here are mentioned with @, as if picked from the list.
   const attach = useAttachments(async (files) => {
     const text = task ? await dropMentions(task.taskId, files) : '';
@@ -1835,18 +1855,20 @@ export function Composer({
         </div>
       ) : null}
       <MentionMenu m={mention} />
+      <CommandMenu m={command} />
       <div
-        className={`composer-box${shell ? ' shell-mode' : ''}${suggestion ? ' has-suggestion' : ''}${voice !== null ? ' voice-live' : ''}${attach.dragging ? ' dropping' : ''}`}
+        className={`composer-box${shell ? ' shell-mode' : ''}${activeCommand && !shell ? ' command-mode' : ''}${suggestion ? ' has-suggestion' : ''}${voice !== null ? ' voice-live' : ''}${attach.dragging ? ' dropping' : ''}`}
         data-voice={voice !== null || undefined}
         {...attach.dropProps}
       >
         <AttachmentStrip items={attach.items} busy={attach.busy} onRemove={attach.remove} />
         <div className="composer-field">
-        <MentionHighlight text={draft} box={box} isAgent={isAgent} />
+        <MentionHighlight text={draft} box={box} isAgent={isAgent} command={shell ? undefined : activeCommand?.name} />
         <textarea
           ref={box}
           className="composer-input"
           rows={3}
+          spellCheck={shell || activeCommand ? false : undefined}
           // A new agent with nothing asked yet: ready for its first message.
           autoFocus={!!task && !target && !task.title.trim()}
           value={draft}
@@ -1861,7 +1883,7 @@ export function Composer({
           onPaste={attach.onPaste}
           onSelect={mention.update}
           onKeyDown={(e) => {
-            if (mention.onKeyDown(e) || mention.onBackspace(e)) return;
+            if (command.onKeyDown(e) || mention.onKeyDown(e) || mention.onBackspace(e)) return;
             // → or Tab takes the suggested reply into the box (edit it, or Enter to send).
             if (suggestion && (e.key === 'ArrowRight' || e.key === 'Tab') && !e.shiftKey && !e.metaKey && !e.altKey && !e.ctrlKey) {
               e.preventDefault();
@@ -1885,21 +1907,40 @@ export function Composer({
           <span id="composer-voice" className="composer-voice" />
           {!shell ? <AttachButton onFiles={(files) => void attach.add(files)} /> : null}
           {footerControls ? <span className="composer-controls" data-testid="composer-controls">{footerControls}</span> : null}
-          <span className="to-label" data-testid="composer-target" data-skin-slot="composer-target">
-            {shell ? (
-              <>
-                {t('Command')} · {task.host ?? t('Local')}
-                <span className="muted">
-                  {' '}
-                  — {task.provider === 'codex' ? t('runs in {dir} through Codex, which sees the output', { dir: task.cwd }) : t('runs in {dir}; {alias} sees the output with your next message', { dir: task.cwd, alias: task.alias })}
-                </span>
-              </>
-            ) : (
-              <>
-                {target ? target.label : task ? `${t('To: {alias}', { alias: isMainAgent(task) ? t('Main agent') : task.alias })} · ${PROVIDER_LABEL[task.provider]}` : null}
-              </>
-            )}
-          </span>
+          {!shell && activeCommand ? (
+            <span
+              className="composer-cmd-indicator"
+              data-testid="composer-command-mode"
+              data-command={`/${activeCommand.name}`}
+              title={activeCommand.description ? `/${activeCommand.name} — ${t(activeCommand.description)}` : `/${activeCommand.name}`}
+            >
+              <span className="composer-cmd-pill">
+                <Icon name={activeCommand.kind === 'builtin' ? 'btw' : activeCommand.kind === 'skill' ? 'spark' : 'terminal'} size={11} />
+                {activeCommand.kind === 'builtin'
+                  ? t('Side question')
+                  : activeCommand.kind === 'skill'
+                    ? t('Skill')
+                    : t('Slash command')}
+              </span>
+              {activeCommand.description ? <span className="composer-cmd-desc">{t(activeCommand.description)}</span> : null}
+            </span>
+          ) : (
+            <span className="to-label" data-testid="composer-target" data-skin-slot="composer-target">
+              {shell ? (
+                <>
+                  {t('Command')} · {task.host ?? t('Local')}
+                  <span className="muted">
+                    {' '}
+                    — {task.provider === 'codex' ? t('runs in {dir} through Codex, which sees the output', { dir: task.cwd }) : t('runs in {dir}; {alias} sees the output with your next message', { dir: task.cwd, alias: task.alias })}
+                  </span>
+                </>
+              ) : (
+                <>
+                  {target ? target.label : task ? `${t('To: {alias}', { alias: isMainAgent(task) ? t('Main agent') : task.alias })} · ${PROVIDER_LABEL[task.provider]}` : null}
+                </>
+              )}
+            </span>
+          )}
           <span className="hint" data-testid="composer-hint" data-skin-slot="composer-hints">
             {suggestion ? (
               <>
