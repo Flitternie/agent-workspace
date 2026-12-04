@@ -104,6 +104,8 @@ export type ProviderEvent =
   | { type: 'commands'; commands: SlashCommand[] }
   /** Tokens used since the last usage event (to add), and/or the context now; history replay never sends it. */
   | { type: 'usage'; add?: Partial<UsageTokens> & { costUsd?: number }; context?: number; contextWindow?: number }
+  /** Context compaction occurred in the CLI session (triggers pinned-context re-anchor on next message). */
+  | { type: 'compacted'; preTokens?: number; postTokens?: number }
   /** The account's usage limits (rate-limit windows), as just reported. */
   | { type: 'limits'; windows: LimitWindow[]; plan?: string }
   /** Codex Remote Control changed (paired, connection status, devices); undefined: off. */
@@ -173,6 +175,11 @@ export interface ProviderSession {
    * and starts a new one with this message. Resolves with what actually happened.
    */
   send(text: string, opts?: { interrupt?: boolean; images?: ImageInput[] }): Promise<Delivery>;
+  /**
+   * Steers an already-running turn at the next safe tool boundary without starting a new turn if idle.
+   * Returns true if delivered into the active turn, false if idle or unsupported.
+   */
+  steer?(text: string): Promise<boolean>;
   /** Answers a native approval / question by its provider request id. */
   respond(requestId: string, response: ApprovalResponse): Promise<void>;
   interrupt(): Promise<void>;

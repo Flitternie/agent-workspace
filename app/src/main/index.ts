@@ -402,6 +402,9 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'btw:list': (i: { taskId: string }) => workspace.btwList(i.taskId),
   'btw:ask': (i: { taskId: string; question: string }) => workspace.askBtw(i.taskId, i.question),
   'btw:clear': (i: { taskId: string }) => workspace.clearBtw(i.taskId),
+  'pin:add': (i: { taskId: string; body: string; title?: string; sourceItemId?: string }) => workspace.addPin(i.taskId, i.body, i.title, i.sourceItemId),
+  'pin:update': (i: { taskId: string; pinId: string; title?: string; body?: string }) => workspace.updatePin(i.taskId, i.pinId, { title: i.title, body: i.body }),
+  'pin:remove': (i: { taskId: string; pinId: string }) => workspace.removePin(i.taskId, i.pinId),
   // Typing a folder path in the project chooser: its subfolders, here or on a machine.
   'files:search': (i: { taskId: string; query: string }) => workspace.searchFiles(i.taskId, i.query),
   'files:agent': (i: { taskId: string; otherTaskId: string }) => workspace.agentReference(i.taskId, i.otherTaskId),

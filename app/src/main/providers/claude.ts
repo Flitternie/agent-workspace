@@ -555,6 +555,17 @@ class ClaudeSession implements ProviderSession {
     return delivery;
   }
 
+  async steer(text: string): Promise<boolean> {
+    if (this.closed || !this.query || !this.active) return false;
+    this.queue.push({
+      type: 'user',
+      message: { role: 'user', content: text },
+      parent_tool_use_id: null,
+    } as SDKUserMessage);
+    this.wake?.();
+    return true;
+  }
+
   private beginTurn(): void {
     if (this.active) return;
     this.active = true;
@@ -873,6 +884,8 @@ class ClaudeSession implements ProviderSession {
         text: 'Compacted context',
         commandOutput: { command: '/compact', kind: 'status', ...(preTokens ? { preTokens } : {}), ...(postTokens ? { postTokens } : {}) },
       });
+      // Pinned context is anchored again after it (workspace: 'compacted').
+      this.emit({ type: 'compacted', ...(preTokens ? { preTokens } : {}), ...(postTokens ? { postTokens } : {}) });
       if (postTokens) this.emit({ type: 'usage', context: postTokens });
       return;
     }

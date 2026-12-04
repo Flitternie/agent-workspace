@@ -18,6 +18,7 @@ import type {
   MemoryRecord,
   MemorySyncStatus,
   NativeSessionInfo,
+  PinnedContext,
   Project,
   RemoteHostStatus,
   RouteDecision,
@@ -117,6 +118,9 @@ export interface Outputs {
   'btw:list': BtwEntry[];
   'btw:ask': BtwEntry;
   'btw:clear': void;
+  'pin:add': PinnedContext;
+  'pin:update': PinnedContext;
+  'pin:remove': void;
   'files:search': FileMatch[];
   'files:dropped': FileMatch[];
   'files:agent': FileMatch & { name: string };

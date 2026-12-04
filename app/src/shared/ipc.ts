@@ -173,6 +173,9 @@ export const ipcSchemas = {
   'btw:list': z.object({ taskId: z.string() }),
   'btw:ask': z.object({ taskId: z.string(), question: z.string().min(1).max(20_000) }),
   'btw:clear': z.object({ taskId: z.string() }),
+  'pin:add': z.object({ taskId: id, body: z.string().trim().min(1).max(12_000), title: z.string().max(120).optional(), sourceItemId: id.optional() }),
+  'pin:update': z.object({ taskId: id, pinId: id, title: z.string().max(120).optional(), body: z.string().trim().min(1).max(12_000).optional() }),
+  'pin:remove': z.object({ taskId: id, pinId: id }),
   /** Files in an agent's folder matching what is typed after @ in its message box. */
   'files:search': z.object({ taskId: id, query: z.string().max(500) }),
   /** Files dropped on an agent's message box (their paths on this computer): how to mention each. */

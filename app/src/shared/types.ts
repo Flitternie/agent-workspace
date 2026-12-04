@@ -118,6 +118,23 @@ export interface Task {
   suggestion?: string;
   /** Tokens this agent has used, summed over its sessions (survives restarts and resumes), and its context now. */
   usage?: TaskUsage;
+  /** Per-task pinned context snippets kept across context compactions (plans, constraints, decisions). */
+  pins?: PinnedContext[];
+  /** Snapshot of pinned context last synced into the running session (for incremental updates). */
+  pinsSeen?: Record<string, { at: string; title: string; body: string }>;
+  /** Set when context compaction happens while pins exist; triggers a full re-anchor on the next message. */
+  pinsNeedReinject?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** A per-task context snippet pinned by the user to survive context compaction. */
+export interface PinnedContext {
+  id: string;
+  title: string;
+  body: string;
+  /** Optional transcript item id this pin originated from. */
+  sourceItemId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -371,6 +388,8 @@ export interface TranscriptItem {
   createdAt: string;
   /** A system note that memory went with the next message: what was sent (a removed note marked ✕). */
   memoryUpdate?: string[];
+  /** A system note that pinned context was synced or re-anchored after compaction. */
+  pinUpdate?: { reason: 'sync' | 'compaction'; items: string[] };
   /** Output or status emitted by a CLI slash command (e.g. /usage, /compact, /review). */
   commandOutput?: CommandOutput;
   /** Leading slash command / skill invoked by a user message (rendered as a chip in the bubble). */

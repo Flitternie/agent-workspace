@@ -801,6 +801,17 @@ class CodexSession implements ProviderSession {
     return 'turn';
   }
 
+  async steer(text: string): Promise<boolean> {
+    if (!this.server || this.server.closed || !this.threadId || !this.working || !this.turnId) return false;
+    try {
+      const input = await codexInput(text, [], !!this.args.host);
+      await this.server.rpc('turn/steer', { threadId: this.threadId, expectedTurnId: this.turnId, input });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private async startCompact(): Promise<void> {
     if (!this.server || !this.threadId) throw new Error('Codex session is not connected.');
     this.working = true;
@@ -1245,6 +1256,7 @@ class CodexSession implements ProviderSession {
         const item = rec(p.item);
         if (item.type === 'agentMessage' && str(item.text)) this.lastAgentText = str(item.text);
         if (item.type === 'fileChange') this.fileChanges.set(str(item.id), item.changes);
+        if (method === 'item/completed' && item.type === 'contextCompaction') this.emit({ type: 'compacted' });
         for (const e of this.subtasks.item(item)) this.emit(e);
         for (const e of itemEvents(item, false, method === 'item/completed', this.args.cwd)) {
           this.emit(e);
