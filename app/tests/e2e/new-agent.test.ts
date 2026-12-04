@@ -150,7 +150,8 @@ describe('new agent', () => {
     await expect.poll(async () => (await kinds())[0]).toMatch(/^use:Use this folderdevbox:/);
     await expect.poll(() => page.locator('[data-testid="project-item"][aria-selected="true"]').getAttribute('data-kind')).toBe('use');
     await page.keyboard.press('Enter');
-    await expect.poll(() => page.getByTestId('project-current').innerText()).toContain('train');
+    // (Adding a project on a machine checks the host first: slower on a busy machine.)
+    await expect.poll(() => page.getByTestId('project-current').innerText(), { timeout: 20_000 }).toContain('train');
     expect(await page.getByTestId('project-current').innerText()).toContain('devbox');
     expect((await invoke<WorkspaceSnapshot>(page, 'workspace:snapshot', {})).projects.some((p) => p.host === 'devbox' && p.rootPath === train)).toBe(true);
 
