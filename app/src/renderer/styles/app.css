@@ -5543,22 +5543,125 @@ button.subtask-row:hover {
   z-index: 60;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
+  padding: 2px;
   border: 1px solid var(--menu-border);
   border-radius: 999px;
   background: var(--menu-bg);
   color: var(--text);
   box-shadow: var(--menu-shadow);
+  white-space: nowrap;
+}
+.pin-sel-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   font-size: 11.5px;
   font-weight: 500;
-  white-space: nowrap;
   cursor: pointer;
 }
-.pin-sel-pop:hover {
+.pin-sel-btn:hover {
   background: var(--menu-item-hover);
-  border-color: var(--accent);
   color: var(--accent);
+}
+.pin-sel-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--border);
+  flex: none;
+}
+.pin-mode-tabs {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+}
+.pin-mode-tab {
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: calc(var(--radius-sm) - 2px);
+  cursor: pointer;
+}
+.pin-mode-tab.active {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: var(--shadow-1);
+}
+.transcript.pin-picking .msg.pickable {
+  position: relative;
+  padding-left: 28px;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  user-select: none;
+  transition: background 120ms ease, box-shadow 120ms ease;
+}
+.transcript.pin-picking .msg.pickable:hover {
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+.transcript.pin-picking .msg.pickable.pick-selected {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+.msg-pick-check {
+  position: absolute;
+  left: 8px;
+  top: 12px;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border-strong, var(--border));
+  background: var(--panel);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--bg);
+}
+.msg-pick-check.checked {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+.pin-pick-bar {
+  position: sticky;
+  bottom: 10px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: 680px;
+  margin: 10px auto 0;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-radius: var(--radius-md);
+  background: var(--menu-bg);
+  box-shadow: var(--menu-shadow);
+}
+.pin-pick-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+.pin-pick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .pin-dialog {
   display: flex;

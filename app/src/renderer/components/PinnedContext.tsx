@@ -1,14 +1,16 @@
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { PinnedContext, Task } from '../../shared/types';
 import { call, errorText } from '../api';
 import { t } from '../i18n';
+import { appendPinBody } from '../pin-selection';
 import { Icon, isMainAgent } from './bits';
 import { Modal } from './Dialogs';
 import { Markdown } from './Markdown';
 import { SidePanel, type SideFrame } from './SidePanel';
 
 /** Lightweight CJK + Latin token estimate matching main/pins.ts. */
-function estimateTokens(text: string): number {
+export function estimateTokens(text: string): number {
   const s = text.trim();
   if (!s) return 0;
   let cjk = 0;
@@ -51,37 +53,58 @@ export function PinChip({ task, open, onToggle }: { task: Task; open: boolean; o
   );
 }
 
-/** Modal to review/trim a selected snippet (or full message) before pinning it to the agent's context. */
+/** Modal to review/trim a selected snippet (or multiple messages) before pinning or appending to an existing pin. */
 export function PinDialog({
   taskId,
   initialBody,
   sourceItemId,
+  existingPins = [],
+  initialAppendPinId,
   onClose,
   onSaved,
 }: {
   taskId: string;
   initialBody: string;
   sourceItemId?: string;
+  existingPins?: PinnedContext[];
+  initialAppendPinId?: string;
   onClose: () => void;
   onSaved?: () => void;
 }) {
+  const canAppend = existingPins.length > 0;
+  const defaultTarget =
+    (initialAppendPinId && existingPins.some((p) => p.id === initialAppendPinId) ? initialAppendPinId : undefined) ??
+    existingPins[existingPins.length - 1]?.id ??
+    '';
+  const [mode, setMode] = useState<'new' | 'append'>(canAppend && initialAppendPinId ? 'append' : 'new');
+  const [targetPinId, setTargetPinId] = useState(defaultTarget);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState(initialBody.trim());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const targetPin = mode === 'append' ? existingPins.find((p) => p.id === targetPinId) ?? existingPins[existingPins.length - 1] : undefined;
   const tokens = estimateTokens(body);
+  const combinedTokens = targetPin ? estimateTokens(appendPinBody(targetPin.body, body)) : tokens;
 
   const save = async () => {
     if (!body.trim() || busy) return;
     setBusy(true);
     setError('');
     try {
-      await call('pin:add', {
-        taskId,
-        body: body.trim(),
-        ...(title.trim() ? { title: title.trim() } : {}),
-        ...(sourceItemId ? { sourceItemId } : {}),
-      });
+      if (mode === 'append' && targetPin) {
+        await call('pin:update', {
+          taskId,
+          pinId: targetPin.id,
+          body: appendPinBody(targetPin.body, body),
+        });
+      } else {
+        await call('pin:add', {
+          taskId,
+          body: body.trim(),
+          ...(title.trim() ? { title: title.trim() } : {}),
+          ...(sourceItemId ? { sourceItemId } : {}),
+        });
+      }
       onSaved?.();
       onClose();
     } catch (e) {
@@ -91,26 +114,72 @@ export function PinDialog({
     }
   };
 
-  return (
-    <Modal title={t('Pin to context')} onClose={onClose}>
+  return createPortal(
+    <Modal title={mode === 'append' ? t('Append to pinned context') : t('Pin to context')} onClose={onClose}>
       <div className="pin-dialog" data-testid="pin-dialog">
         <p className="muted small pin-dialog-lead">
           {t('Stays anchored for this agent across long debugging detours and automatically re-injects after context compaction.')}
         </p>
-        <label className="field">
-          <span>{t('Label')}</span>
-          <input
-            className="input"
-            placeholder={t('Optional — defaults to the first line')}
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            data-testid="pin-title-input"
-          />
-        </label>
+        {canAppend ? (
+          <div className="pin-mode-tabs" role="tablist" aria-label={t('Pin destination')}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'new'}
+              className={`pin-mode-tab${mode === 'new' ? ' active' : ''}`}
+              onClick={() => setMode('new')}
+              data-testid="pin-mode-new"
+            >
+              {t('New pin')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'append'}
+              className={`pin-mode-tab${mode === 'append' ? ' active' : ''}`}
+              onClick={() => setMode('append')}
+              data-testid="pin-mode-append"
+            >
+              {t('Append to existing')}
+            </button>
+          </div>
+        ) : null}
+        {mode === 'append' && targetPin ? (
+          <label className="field">
+            <span>{t('Target pin')}</span>
+            <select
+              className="input"
+              value={targetPin.id}
+              onChange={(e) => setTargetPinId(e.target.value)}
+              data-testid="pin-append-target"
+            >
+              {existingPins.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.title} (~{estimateTokens(p.body)} tok)
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <label className="field">
+            <span>{t('Label')}</span>
+            <input
+              className="input"
+              placeholder={t('Optional — defaults to the first line')}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              data-testid="pin-title-input"
+            />
+          </label>
+        )}
         <label className="field">
           <span className="pin-field-head">
-            <span>{t('Pinned content')}</span>
-            <span className="muted mono small">~{tokens} tok</span>
+            <span>{mode === 'append' ? t('Content to append') : t('Pinned content')}</span>
+            <span className="muted mono small">
+              {mode === 'append' && targetPin
+                ? t('+{add} tok · ~{total} tok total', { add: tokens, total: combinedTokens })
+                : `~${tokens} tok`}
+            </span>
           </span>
           <textarea
             className="input pin-textarea"
@@ -138,11 +207,12 @@ export function PinDialog({
           </button>
           <button type="button" className="btn btn-primary" disabled={!body.trim() || busy} onClick={() => void save()} data-testid="pin-save">
             <Icon name="pin" size={12} />
-            {busy ? t('Pinning…') : t('Pin to context')}
+            {busy ? t('Pinning…') : mode === 'append' ? t('Append to pin') : t('Pin to context')}
           </button>
         </div>
       </div>
-    </Modal>
+    </Modal>,
+    document.body,
   );
 }
 

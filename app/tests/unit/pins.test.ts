@@ -15,6 +15,7 @@ import {
 } from '../../src/main/pins';
 import { MockAdapter } from '../../src/main/providers/mock';
 import { Workspace } from '../../src/main/workspace';
+import { appendPinBody, formatPinnedMessages, formatTranscriptItemsForPin } from '../../src/renderer/pin-selection';
 
 const dirs: string[] = [];
 const tmp = (prefix: string) => {
@@ -68,6 +69,27 @@ describe('pins pure helpers', () => {
     expect(pinsUpdateText(d)).toContain('### [Pinned] Constraints');
     expect(pinsUpdateText(d)).toContain('### [Updated] Migration Plan');
     expect(pinsReanchorText([p1, p2])).toContain('re-anchored after context compaction');
+  });
+
+  it('formats single/multi-message excerpts and appends cleanly to existing pins', () => {
+    expect(formatPinnedMessages([{ role: 'assistant', text: 'Keep v1 API' }])).toBe('Keep v1 API');
+    expect(
+      formatPinnedMessages([
+        { role: 'user', text: 'Do not touch v1 schema' },
+        { role: 'assistant', text: '1. Keep v1\n2. Add migration test' },
+      ]),
+    ).toBe('**User:** Do not touch v1 schema\n\n**Assistant:**\n1. Keep v1\n2. Add migration test');
+
+    const items = [
+      { id: 'u1', taskId: 't1', role: 'user' as const, text: 'Constraint A', createdAt: '1' },
+      { id: 's1', taskId: 't1', role: 'system' as const, text: 'noise', createdAt: '2' },
+      { id: 'a1', taskId: 't1', role: 'assistant' as const, text: 'Plan step 1', createdAt: '3' },
+      { id: 'p1', taskId: 't1', role: 'plan' as const, text: 'Full rollout checklist', createdAt: '4' },
+    ];
+    expect(formatTranscriptItemsForPin(items, new Set(['p1', 'u1']))).toBe(
+      '**User:** Constraint A\n\n**Plan:** Full rollout checklist',
+    );
+    expect(appendPinBody('Step 1', 'Extra constraint')).toBe('Step 1\n\n---\n\nExtra constraint');
   });
 });
 

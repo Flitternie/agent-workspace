@@ -16,7 +16,8 @@ import { ModelPicker } from './ModelPicker';
 import { useStatusBarSlot } from '../theme-host';
 import { useActiveSkin, type SkinFocusSlotProps } from '../skins';
 import { AgentMemoryPanel, MemoryChip, RememberButton, RememberDialog } from './SessionMemory';
-import { PinChip, PinDialog, PinnedContextPanel } from './PinnedContext';
+import { estimateTokens, PinChip, PinDialog, PinnedContextPanel } from './PinnedContext';
+import { extractTranscriptSelection, formatTranscriptItemsForPin } from '../pin-selection';
 import { menuAt, useContextMenu } from './ContextMenu';
 import { agentMenuItems, canFork, EditableAgentName, RemoveAgentDialog, type AgentField } from './AgentMenu';
 import { RetryNotice } from './Retry';
@@ -1107,10 +1108,26 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
   const ref = useRef<HTMLDivElement>(null);
   // "Keep as memory" on one of the user's messages: the dialog, and the right-click menu that opens it.
   const [remember, setRemember] = useState<string | null>(null);
-  // "Pin to context" on a message or selected passage (stays anchored for this task across compactions).
-  const [pinDraft, setPinDraft] = useState<{ body: string; sourceItemId?: string } | null>(null);
-  // Floating "Pin selection" chip when the user highlights text in a conversation message.
-  const [selPin, setSelPin] = useState<{ x: number; y: number; text: string; sourceItemId?: string } | null>(null);
+  // "Pin to context" on a message, cross-message selection, or multi-selected messages (stays anchored across compactions).
+  const existingPins = task.pins ?? [];
+  const latestPinId = existingPins[existingPins.length - 1]?.id;
+  const [pinDraft, setPinDraft] = useState<{ body: string; sourceItemId?: string; appendPinId?: string } | null>(null);
+  // Floating "Pin selection" bar when the user highlights text within or across conversation messages.
+  const [selPin, setSelPin] = useState<{ x: number; y: number; text: string; sourceItemId?: string; count: number } | null>(null);
+  // Lightweight multi-message pick mode (entered from message right-click menu).
+  const [pickPinIds, setPickPinIds] = useState<Set<string> | null>(null);
+  useEffect(() => {
+    setSelPin(null);
+    setPickPinIds(null);
+  }, [task.taskId]);
+  useEffect(() => {
+    if (!pickPinIds) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPickPinIds(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pickPinIds]);
   useEffect(() => {
     if (main) return;
     const hide = () => setSelPin(null);
@@ -1126,24 +1143,86 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
     };
   }, [main]);
   const checkSelectionPin = () => {
-    if (main) return;
+    if (main || pickPinIds) return setSelPin(null);
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || !sel.rangeCount) return setSelPin(null);
-    const text = sel.toString().trim();
-    if (text.length < 4) return setSelPin(null);
-    const range = sel.getRangeAt(0);
     const host = ref.current;
-    if (!host || !host.contains(range.commonAncestorContainer)) return setSelPin(null);
-    const msgEl = (range.commonAncestorContainer instanceof Element ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement)?.closest('.msg.user, .msg.assistant');
-    if (!msgEl) return setSelPin(null);
+    if (!host) return setSelPin(null);
+    const range = sel.getRangeAt(0);
+    const extracted = extractTranscriptSelection(range, host);
+    if (!extracted || (extracted.count === 1 && extracted.text.length < 4)) return setSelPin(null);
     const rect = range.getBoundingClientRect();
     if (!rect.width && !rect.height) return setSelPin(null);
     setSelPin({
-      x: Math.max(80, Math.min(window.innerWidth - 80, rect.left + rect.width / 2)),
+      x: Math.max(110, Math.min(window.innerWidth - 110, rect.left + rect.width / 2)),
       y: Math.max(44, rect.top - 8),
-      text,
-      sourceItemId: msgEl.getAttribute('data-item-id') ?? undefined,
+      text: extracted.text,
+      sourceItemId: extracted.sourceItemId,
+      count: extracted.count,
     });
+  };
+  const togglePickPin = (id: string) => {
+    setPickPinIds((prev) => {
+      if (!prev) return null;
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const openMessageMenu = (e: React.MouseEvent, item: TranscriptItem) => {
+    const sel = window.getSelection();
+    const host = ref.current;
+    const extracted =
+      sel && !sel.isCollapsed && sel.rangeCount && host && sel.getRangeAt(0).intersectsNode(e.currentTarget)
+        ? extractTranscriptSelection(sel.getRangeAt(0), host)
+        : null;
+    const picked = extracted?.text ?? '';
+    const text = picked || item.text;
+    const multiCount = extracted?.count ?? 1;
+    menu.open(
+      menuAt(
+        e,
+        [
+          !main && !!text.trim() && {
+            id: 'pin',
+            label: picked
+              ? multiCount > 1
+                ? t('Pin {n} selected messages…', { n: multiCount })
+                : t('Pin selection to context…')
+              : t('Pin to context…'),
+            icon: 'pin' as const,
+            onSelect: () => {
+              setSelPin(null);
+              setPinDraft({ body: text, sourceItemId: extracted?.sourceItemId ?? item.id });
+            },
+          },
+          !main && !!text.trim() && !!latestPinId && {
+            id: 'pin-append',
+            label: picked ? t('Append selection to pin…') : t('Append to pinned context…'),
+            icon: 'plus' as const,
+            onSelect: () => {
+              setSelPin(null);
+              setPinDraft({ body: text, sourceItemId: extracted?.sourceItemId ?? item.id, appendPinId: latestPinId });
+            },
+          },
+          !main && !!item.text.trim() && {
+            id: 'pin-multi',
+            label: t('Select multiple messages to pin…'),
+            icon: 'list' as const,
+            onSelect: () => {
+              setSelPin(null);
+              window.getSelection()?.removeAllRanges();
+              setPickPinIds(new Set([item.id]));
+            },
+          },
+          item.role === 'user' && item.via !== 'main' && item.via !== 'agent' && { id: 'remember', label: t('Keep as memory…'), icon: 'remember' as const, onSelect: () => setRemember(item.id) },
+          !!text.trim() && { id: 'copy', label: picked ? t('Copy selection') : t('Copy'), icon: 'copy' as const, onSelect: () => void navigator.clipboard.writeText(text).catch(() => {}) },
+          item.role === 'user' && item.id !== firstPrompt && !!onForkFrom && !!item.text.trim() && { id: 'fork-from', label: t('Fork from here…'), icon: 'branch' as const, onSelect: () => onForkFrom(item.text) },
+        ],
+        'message-menu',
+      ),
+    );
   };
   // Right-click on a message: Copy, and on what the user said themselves, Keep as memory.
   const menu = useContextMenu();
@@ -1233,49 +1312,52 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
                 </span>
               </div>
             );
-          if (item.role === 'plan')
+          if (item.role === 'plan') {
+            const picked = !!pickPinIds?.has(item.id);
             return (
-              <div key={item.id} className="msg plan-proposal" data-testid="plan-proposal">
+              <div
+                key={item.id}
+                className={`msg plan-proposal${pickPinIds ? ' pickable' : ''}${picked ? ' pick-selected' : ''}`}
+                data-role="plan"
+                data-item-id={item.id}
+                data-testid="plan-proposal"
+                onClick={
+                  pickPinIds
+                    ? (e) => {
+                        e.preventDefault();
+                        togglePickPin(item.id);
+                      }
+                    : undefined
+                }
+                onContextMenu={(e) => openMessageMenu(e, item)}
+              >
+                {pickPinIds ? <span className={`msg-pick-check${picked ? ' checked' : ''}`} aria-hidden>{picked ? <Icon name="check" size={10} /> : null}</span> : null}
                 <div className="section-label">
                   <Icon name="list" size={12} /> {t('Proposed plan')}
                 </div>
                 <Markdown text={item.text} />
               </div>
             );
+          }
+          const pinnable = item.role === 'user' || item.role === 'assistant';
+          const picked = pinnable && !!pickPinIds?.has(item.id);
           return (
             <div
               key={item.id}
-              className={`msg ${item.role}`}
+              className={`msg ${item.role}${pinnable && pickPinIds ? ' pickable' : ''}${picked ? ' pick-selected' : ''}`}
               data-role={item.role}
               data-item-id={item.id}
-              onContextMenu={
-                item.role === 'user' || item.role === 'assistant'
+              onClick={
+                pinnable && pickPinIds
                   ? (e) => {
-                      // Copy takes the text selected in this message, else the whole message.
-                      const sel = window.getSelection();
-                      const picked = sel && !sel.isCollapsed && e.currentTarget.contains(sel.anchorNode) ? sel.toString() : '';
-                      const text = picked || item.text;
-                      menu.open(
-                        menuAt(
-                          e,
-                          [
-                            !main && !!text.trim() && {
-                              id: 'pin',
-                              label: picked ? t('Pin selection to context…') : t('Pin to context…'),
-                              icon: 'pin' as const,
-                              onSelect: () => setPinDraft({ body: text, sourceItemId: item.id }),
-                            },
-                            item.role === 'user' && item.via !== 'main' && item.via !== 'agent' && { id: 'remember', label: t('Keep as memory…'), icon: 'remember' as const, onSelect: () => setRemember(item.id) },
-                            !!text.trim() && { id: 'copy', label: picked ? t('Copy selection') : t('Copy'), icon: 'copy' as const, onSelect: () => void navigator.clipboard.writeText(text).catch(() => {}) },
-                            item.role === 'user' && item.id !== firstPrompt && !!onForkFrom && !!item.text.trim() && { id: 'fork-from', label: t('Fork from here…'), icon: 'branch' as const, onSelect: () => onForkFrom(item.text) },
-                          ],
-                          'message-menu',
-                        ),
-                      );
+                      e.preventDefault();
+                      togglePickPin(item.id);
                     }
                   : undefined
               }
+              onContextMenu={pinnable ? (e) => openMessageMenu(e, item) : undefined}
             >
+              {pinnable && pickPinIds ? <span className={`msg-pick-check${picked ? ' checked' : ''}`} aria-hidden>{picked ? <Icon name="check" size={10} /> : null}</span> : null}
               {item.role === 'user' ? <div className="msg-via">
                   {item.via === 'main' ? t('Main agent') : item.via === 'agent' ? t('Another agent') : t('You')}
                   {item.via === 'voice' ? ` · ${t('voice')}` : item.via === 'card' ? ` · ${t('from tile')}` : item.via === 'main' ? ` · ${t('on your behalf')}` : ''}
@@ -1327,7 +1409,7 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
     <>
     {finding ? <FindBar scope={inner} version={items} onClose={() => setFinding(false)} onJump={() => (stick.current = false)} /> : null}
     <div
-      className="transcript"
+      className={`transcript${pickPinIds ? ' pin-picking' : ''}`}
       ref={ref}
       data-testid="transcript"
       data-skin="chat"
@@ -1374,27 +1456,105 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
           taskId={task.taskId}
           initialBody={pinDraft.body}
           sourceItemId={pinDraft.sourceItemId}
+          existingPins={existingPins}
+          initialAppendPinId={pinDraft.appendPinId}
           onClose={() => setPinDraft(null)}
           onSaved={onPinned}
         />
       ) : null}
+      {pickPinIds ? (
+        (() => {
+          const pickedBody = formatTranscriptItemsForPin(items, pickPinIds);
+          const pickedTok = estimateTokens(pickedBody);
+          const firstPickedId = items.find((i) => pickPinIds.has(i.id))?.id;
+          return (
+            <div className="pin-pick-bar" data-testid="pin-pick-bar">
+              <div className="pin-pick-info">
+                <Icon name="pin" size={12} />
+                <span>{t('{n} messages selected', { n: pickPinIds.size })}</span>
+                {pickedTok > 0 ? <span className="muted mono small">~{pickedTok} tok</span> : null}
+              </div>
+              <div className="pin-pick-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setPickPinIds(null)}
+                  data-testid="pin-pick-cancel"
+                >
+                  {t('Cancel')}
+                </button>
+                {latestPinId ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!pickedBody}
+                    onClick={() => {
+                      setPinDraft({ body: pickedBody, sourceItemId: firstPickedId, appendPinId: latestPinId });
+                      setPickPinIds(null);
+                    }}
+                    data-testid="pin-pick-append"
+                  >
+                    <Icon name="plus" size={11} />
+                    {t('Append to pin')}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={!pickedBody}
+                  onClick={() => {
+                    setPinDraft({ body: pickedBody, sourceItemId: firstPickedId });
+                    setPickPinIds(null);
+                  }}
+                  data-testid="pin-pick-confirm"
+                >
+                  <Icon name="pin" size={11} />
+                  {t('Pin together')}
+                </button>
+              </div>
+            </div>
+          );
+        })()
+      ) : null}
       {selPin
         ? createPortal(
-            <button
-              type="button"
+            <div
               className="pin-sel-pop"
               style={{ left: selPin.x, top: selPin.y }}
-              data-testid="selection-pin-btn"
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                setPinDraft({ body: selPin.text, sourceItemId: selPin.sourceItemId });
-                setSelPin(null);
-                window.getSelection()?.removeAllRanges();
-              }}
             >
-              <Icon name="pin" size={11} />
-              {t('Pin selection')}
-            </button>,
+              <button
+                type="button"
+                className="pin-sel-btn"
+                data-testid="selection-pin-btn"
+                onClick={() => {
+                  setPinDraft({ body: selPin.text, sourceItemId: selPin.sourceItemId });
+                  setSelPin(null);
+                  window.getSelection()?.removeAllRanges();
+                }}
+              >
+                <Icon name="pin" size={11} />
+                {selPin.count > 1 ? t('Pin {n} messages', { n: selPin.count }) : t('Pin selection')}
+              </button>
+              {latestPinId ? (
+                <>
+                  <span className="pin-sel-sep" aria-hidden />
+                  <button
+                    type="button"
+                    className="pin-sel-btn"
+                    data-testid="selection-append-btn"
+                    onClick={() => {
+                      setPinDraft({ body: selPin.text, sourceItemId: selPin.sourceItemId, appendPinId: latestPinId });
+                      setSelPin(null);
+                      window.getSelection()?.removeAllRanges();
+                    }}
+                  >
+                    <Icon name="plus" size={11} />
+                    {t('Append')}
+                  </button>
+                </>
+              ) : null}
+            </div>,
             document.body,
           )
         : null}

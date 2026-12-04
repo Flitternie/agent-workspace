@@ -57,7 +57,43 @@ it('pins a message to per-task context, opens the side panel, syncs edits, and r
     await expect.poll(() => page.getByTestId('pinned-context-panel').count(), { timeout: 5000 }).toBe(1);
     await expect.poll(() => page.getByTestId('pin-card').first().innerText()).toMatch(/Migration Plan/);
 
-    // Sending a message syncs the new pin once.
+    // Append another message's constraint into the existing "Migration Plan" pin.
+    await page.locator('.msg.user').first().click({ button: 'right' });
+    await page.getByRole('menuitem', { name: /Append to pinned context/ }).click();
+    await page.getByTestId('pin-body-input').fill('3. Zero downtime deploy');
+    await page.getByTestId('pin-save').click();
+    await expect.poll(() => page.getByTestId('pin-card').count(), { timeout: 5000 }).toBe(1);
+
+    // Multi-message pick mode: select both user & assistant messages and pin them together.
+    await page.locator('.msg.user').first().click({ button: 'right' });
+    await page.getByRole('menuitem', { name: /Select multiple messages to pin/ }).click();
+    await expect.poll(() => page.getByTestId('pin-pick-bar').count(), { timeout: 5000 }).toBe(1);
+    await page.locator('.msg.assistant').first().click();
+    await expect.poll(() => page.getByTestId('pin-pick-bar').innerText()).toMatch(/2 messages selected/);
+    await page.getByTestId('pin-pick-confirm').click();
+    await expect.poll(() => page.getByTestId('pin-body-input').inputValue()).toMatch(/\*\*User:\*\*[\s\S]*\*\*Assistant:\*\*/);
+    await page.getByTestId('pin-title-input').fill('Turn 1 Q&A');
+    await page.getByTestId('pin-save').click();
+    await expect.poll(() => page.getByTestId('pin-card').count(), { timeout: 5000 }).toBe(2);
+
+    // Cross-message text drag selection shows floating bar with "Pin 2 messages" and "+ Append".
+    await page.evaluate(() => {
+      const u = document.querySelector('.msg.user .md');
+      const a = document.querySelector('.msg.assistant .md');
+      if (!u || !a) throw new Error('missing messages');
+      const range = document.createRange();
+      range.setStart(u, 0);
+      range.setEnd(a, a.childNodes.length);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+      document.querySelector('.transcript')?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    await expect.poll(() => page.getByTestId('selection-pin-btn').innerText(), { timeout: 5000 }).toMatch(/Pin 2 messages/);
+    await expect.poll(() => page.getByTestId('selection-append-btn').count(), { timeout: 5000 }).toBe(1);
+    await page.evaluate(() => window.getSelection()?.removeAllRanges());
+
+    // Sending a message syncs the pins once.
     const box = page.getByTestId('composer-input');
     await box.fill('Fix quick lint error');
     await box.press('Enter');
@@ -75,9 +111,17 @@ it('pins a message to per-task context, opens the side panel, syncs edits, and r
     const allPinNotices = await page.getByTestId('pin-sent').evaluateAll((els) => els.map((e) => e.textContent ?? '').join('\n'));
     expect(allPinNotices).toMatch(/re-anchored after compaction/);
 
-    // Unpin from the side panel removes the header chip cleanly.
-    await page.getByTestId('pin-card').first().locator('.am-note-head').click();
-    await page.getByTestId('pin-remove-btn').first().click();
+    // Unpin both cards from the side panel removes the header chip cleanly.
+    while (true) {
+      const before = await page.getByTestId('pin-card').count();
+      if (before === 0) break;
+      const card = page.getByTestId('pin-card').first();
+      if ((await card.locator('[data-testid="pin-remove-btn"]').count()) === 0) {
+        await card.locator('.am-note-head').click();
+      }
+      await card.getByTestId('pin-remove-btn').click();
+      await expect.poll(() => page.getByTestId('pin-card').count(), { timeout: 5000 }).toBe(before - 1);
+    }
     await expect.poll(() => page.getByTestId('pin-chip').count(), { timeout: 5000 }).toBe(0);
   } finally {
     await app.close();
