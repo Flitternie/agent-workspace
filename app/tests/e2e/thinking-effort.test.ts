@@ -77,7 +77,7 @@ it('shows stepped pill thinking-effort slider in ModelPicker, updates effort, an
       expect(d.pad).toBe('0px');
     }
     expect(geometry.trackH).toBe(20);
-    expect(geometry.thumbW).toBe(14);
+    expect(geometry.thumbW).toBe(16);
     expect(geometry.thumbH).toBe(24);
     expect(geometry.optFont).toBe('13px');
     expect(geometry.optPad).toBe('6px 10px');
@@ -88,16 +88,35 @@ it('shows stepped pill thinking-effort slider in ModelPicker, updates effort, an
     await expect.poll(() => page.getByTestId('model-chip-effort').innerText(), { timeout: 5000 }).toMatch(/Max/);
     expect((await inv<WorkspaceSnapshot>('workspace:snapshot', {})).tasks.find((x) => x.taskId === t.taskId)?.effort).toBe('max');
 
-    // Clicking directly on the track left end moves cleanly to Low, and dragging across moves smoothly to Max.
+    // Clicking directly on the track left end moves cleanly to Low (flush with left edge),
+    // and dragging across moves smoothly to Max (flush with right edge).
     const box = await page.getByTestId('effort-slider').boundingBox();
     expect(box).toBeTruthy();
     await page.mouse.click(box!.x + 8, box!.y + box!.height / 2);
     await expect.poll(() => page.getByTestId('effort-value').innerText(), { timeout: 5000 }).toMatch(/Low/);
+    await expect.poll(
+      async () =>
+        page.evaluate(() => {
+          const t = document.querySelector('[data-testid="effort-slider"]')!.getBoundingClientRect();
+          const h = document.querySelector('[data-testid="effort-thumb"]')!.getBoundingClientRect();
+          return Math.abs(h.left - t.left);
+        }),
+      { timeout: 2000 },
+    ).toBeLessThanOrEqual(0.5);
     await page.mouse.move(box!.x + 8, box!.y + box!.height / 2);
     await page.mouse.down();
     await page.mouse.move(box!.x + box!.width - 8, box!.y + box!.height / 2, { steps: 6 });
     await page.mouse.up();
     await expect.poll(() => page.getByTestId('effort-value').innerText(), { timeout: 5000 }).toMatch(/Max/);
+    await expect.poll(
+      async () =>
+        page.evaluate(() => {
+          const t = document.querySelector('[data-testid="effort-slider"]')!.getBoundingClientRect();
+          const h = document.querySelector('[data-testid="effort-thumb"]')!.getBoundingClientRect();
+          return Math.abs(h.right - t.right);
+        }),
+      { timeout: 2000 },
+    ).toBeLessThanOrEqual(0.5);
 
     // Keyboard ArrowLeft steps Max -> High (which matches default and resets cleanly).
     await page.getByTestId('effort-slider').focus();

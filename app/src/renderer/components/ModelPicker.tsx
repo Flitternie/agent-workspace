@@ -72,7 +72,7 @@ function EffortSlider({
     const el = trackRef.current;
     if (!el || efforts.length <= 1) return 0;
     const rect = el.getBoundingClientRect();
-    const pad = Math.min(7, rect.width / 2);
+    const pad = Math.min(8, rect.width / 2);
     const usable = Math.max(1, rect.width - pad * 2);
     return Math.max(0, Math.min(1, (clientX - rect.left - pad) / usable));
   };
@@ -116,7 +116,7 @@ function EffortSlider({
     setDragFrac(null);
   };
 
-  const posExpr = `calc(7px + (100% - 14px) * ${pos})`;
+  const posExpr = `calc(8px + (100% - 16px) * ${pos})`;
 
   return (
     <div className="effort-section" data-testid="effort-section">
@@ -181,7 +181,7 @@ function EffortSlider({
                 key={lvl}
                 className="effort-dot"
                 data-state={state}
-                style={{ left: `calc(7px + (100% - 14px) * ${r})` }}
+                style={{ left: `calc(8px + (100% - 16px) * ${r})` }}
                 data-testid="effort-step"
                 data-effort={lvl}
               />
