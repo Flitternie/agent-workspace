@@ -1553,7 +1553,7 @@ export const zh: Record<string, string> = {
   'Unpin': '取消固定',
   'Unpinned': '已取消固定',
   'Label': '标题',
-  'Optional — defaults to the first line': '选填——默认取首行文字',
+  'Optional — auto-generated if left blank': '选填——留空则自动生成标题',
   'Pinned content': '固定内容',
   'Stays anchored for this agent across long debugging detours and automatically re-injects after context compaction.': '仅对当前 Agent 生效，在长对话排查或上下文压缩后自动保留并重新注入，不会污染长期记忆。',
   'Survives context compaction': '跨上下文压缩常驻',

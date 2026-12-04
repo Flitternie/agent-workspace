@@ -4905,10 +4905,11 @@ export class Workspace {
     if (list.length >= MAX_PINS_PER_TASK) throw new Error(`At most ${MAX_PINS_PER_TASK} pinned items per agent.`);
     const total = list.reduce((sum, p) => sum + p.body.length, 0);
     if (total + cleaned.length > MAX_TOTAL_PIN_CHARS) throw new Error(`Total pinned context exceeds ${MAX_TOTAL_PIN_CHARS} characters.`);
+    const explicitTitle = title?.trim().slice(0, 80);
     const ts = now();
     const pin: PinnedContext = {
       id: `pin-${randomUUID().slice(0, 8)}`,
-      title: title?.trim().slice(0, 80) || pinTitleFromBody(cleaned),
+      title: explicitTitle || pinTitleFromBody(cleaned),
       body: cleaned,
       ...(sourceItemId ? { sourceItemId } : {}),
       createdAt: ts,
@@ -4916,7 +4917,29 @@ export class Workspace {
     };
     list.push(pin);
     this.changed();
+    if (!explicitTitle) void this.refinePinTitle(taskId, pin.id, pin.title, cleaned);
     return pin;
+  }
+
+  /**
+   * Generates a concise title for an untitled pinned snippet in the background using the same
+   * lightweight model path as agent labels. If the pin was already synced before the title arrives,
+   * updates `pinsSeen` in lockstep so cosmetic title refinement never triggers a duplicate injection.
+   */
+  private async refinePinTitle(taskId: string, pinId: string, stopgap: string, body: string): Promise<void> {
+    if (!this.canLabel()) return;
+    const hasCjk = /[\u4e00-\u9fff\u3400-\u4dbf]/.test(body);
+    const lang: 'en' | 'zh' = hasCjk || this.store.data.settings.language === 'zh' ? 'zh' : 'en';
+    const label = await this.suggestLabel(body.slice(0, 1500), lang).catch(() => undefined);
+    if (!label) return;
+    const task = this.store.data.tasks.find((t) => t.taskId === taskId);
+    const pin = task?.pins?.find((p) => p.id === pinId);
+    if (!task || !pin || pin.title !== stopgap) return;
+    pin.title = label;
+    if (task.pinsSeen?.[pinId] && task.pinsSeen[pinId].title === stopgap && task.pinsSeen[pinId].body === pin.body) {
+      task.pinsSeen[pinId].title = label;
+    }
+    this.changed();
   }
 
   updatePin(taskId: string, pinId: string, patch: { title?: string; body?: string }): PinnedContext {

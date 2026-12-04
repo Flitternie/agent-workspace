@@ -50,6 +50,8 @@ afterEach(async () => {
 describe('pins pure helpers', () => {
   it('derives clean titles, estimates tokens, and detects sudden context drops', () => {
     expect(pinTitleFromBody('## Step 1: Migrate auth table\n- Keep backwards compat')).toBe('Step 1: Migrate auth table');
+    expect(pinTitleFromBody('**User:** 保留 v1 `/charge` 兼容：\n\n**Assistant:** 好的')).toBe('保留 v1 /charge 兼容');
+    expect(pinTitleFromBody('收到，下面是方案：\n### Checkout v2 迁移计划\n1. 先加字段')).toBe('Checkout v2 迁移计划');
     expect(estimatePinTokens('hello world')).toBeGreaterThan(0);
     expect(estimatePinTokens('保留原计划的接口兼容性')).toBeGreaterThan(8);
     expect(detectContextDrop(80_000, 18_000)).toBe(true);
@@ -289,5 +291,65 @@ describe('pinned context workspace lifecycle', () => {
     await until(() => sentPayloads.length === 5 && idle());
     const injectedCount = sentPayloads.slice(3).filter((s) => s.includes('<pinned-context>')).length;
     expect(injectedCount).toBe(1);
+  });
+
+  it('auto-generates a concise pin title in the background without triggering duplicate re-injection', async () => {
+    const dataDir = tmp('amw-pin-title-');
+    const sentPayloads: string[] = [];
+    let resolveTitle!: (v: string) => void;
+    const titlePromise = new Promise<string>((r) => {
+      resolveTitle = r;
+    });
+    const baseMock = new MockAdapter(dataDir, 10);
+    const spyAdapter: import('../../src/main/providers/types').ProviderAdapter = {
+      provider: 'mock',
+      capabilities: () => baseMock.capabilities(),
+      listModels: () => baseMock.listModels(),
+      discoverSessions: () => baseMock.discoverSessions(),
+      createSession(args, emit) {
+        const inner = baseMock.createSession(args, emit);
+        return {
+          provider: 'mock',
+          nativeSessionId: () => inner.nativeSessionId(),
+          start: () => inner.start(),
+          send: async (text, opts) => {
+            sentPayloads.push(text);
+            return inner.send(text, opts);
+          },
+          respond: (id, r) => inner.respond(id, r),
+          interrupt: () => inner.interrupt(),
+          close: () => inner.close(),
+        };
+      },
+    };
+
+    const ws = new Workspace({
+      dataDir,
+      demo: false,
+      adapters: { mock: spyAdapter },
+      backgroundModel: () => titlePromise,
+    });
+    workspaces.push(ws);
+
+    const p = await ws.addProject(repo(), 'shop');
+    const t = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'migration', name: 'migration', isolate: false, instruction: 'hi' });
+    const idle = () => ws.snapshot().tasks.find((x) => x.taskId === t.taskId)!.status !== 'running';
+    await until(() => sentPayloads.length === 1 && idle());
+
+    // Add pin without explicit title -> instant clean fallback, then send BEFORE background model resolves.
+    const pin = ws.addPin(t.taskId, '**User:** 保留 v1 支付接口向后兼容，禁止锁表 DDL');
+    expect(pin.title).toBe('保留 v1 支付接口向后兼容，禁止锁表 DDL');
+    await ws.send(t.taskId, 'proceed with step 1', 'text');
+    await until(() => sentPayloads.length === 2 && idle());
+    expect(sentPayloads[1]).toContain('<pinned-context>');
+
+    // Background model finishes with a concise title after the pin was already synced.
+    resolveTitle('支付接口兼容约束');
+    await until(() => ws.snapshot().tasks.find((x) => x.taskId === t.taskId)?.pins?.[0]?.title === '支付接口兼容约束');
+
+    // Next message must NOT re-inject the pin just because its UI title refined in the background.
+    await ws.send(t.taskId, 'next step', 'text');
+    await until(() => sentPayloads.length === 3 && idle());
+    expect(sentPayloads[2]).not.toContain('<pinned-context>');
   });
 });

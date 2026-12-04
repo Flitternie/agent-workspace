@@ -165,7 +165,7 @@ export function PinDialog({
             <span>{t('Label')}</span>
             <input
               className="input"
-              placeholder={t('Optional — defaults to the first line')}
+              placeholder={t('Optional — auto-generated if left blank')}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               data-testid="pin-title-input"

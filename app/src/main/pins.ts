@@ -8,14 +8,25 @@ export const MAX_PINS_PER_TASK = 20;
 export const MAX_PIN_CHARS = 12_000;
 export const MAX_TOTAL_PIN_CHARS = 32_000;
 
-/** Extracts a scannable one-line title from pinned Markdown/text when no title is provided. */
+/** Extracts a clean scannable one-line title from pinned Markdown/text as an instant default/fallback. */
 export function pinTitleFromBody(body: string): string {
-  const first =
-    body
-      .split('\n')
-      .map((l) => l.replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s+)+/, '').trim())
-      .find(Boolean) ?? 'Pinned context';
-  return first.length > 72 ? `${first.slice(0, 71)}…` : first;
+  const cleanLine = (raw: string): string =>
+    raw
+      .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+|>\s+)+/, '')
+      .replace(/^\s*(?:\*\*)?(?:User|Assistant|Plan)(?:\*\*)?\s*[:：]\s*(?:\*\*)?/i, '')
+      .replace(/[*_`~]/g, '')
+      .replace(/\s+/g, ' ')
+      .replace(/[:：]\s*$/, '')
+      .trim();
+
+  const lines = body.split('\n').filter((l) => l.trim().length > 0);
+  // Prefer an explicit Markdown heading near the top if present.
+  const heading = lines.slice(0, 4).find((l) => /^\s*#{1,6}\s+/.test(l));
+  const candidate =
+    (heading ? cleanLine(heading) : '') ||
+    lines.map(cleanLine).find((l) => l.length > 0) ||
+    'Pinned context';
+  return candidate.length > 48 ? `${candidate.slice(0, 47)}…` : candidate;
 }
 
 /** Lightweight token estimate for both CJK and Latin text (for UI budget display). */
