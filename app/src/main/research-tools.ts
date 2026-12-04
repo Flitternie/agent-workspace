@@ -48,6 +48,8 @@ export interface ResearchHost {
   researchCreate(projectId: string, title: string, goal: string, sample: boolean, dir?: string): Promise<ResearchDoc>;
   /** Starts an agent for a node (an aspect's, or an experiment's in its own worktree), briefed, and links it. */
   researchStartAgent(projectId: string, nodeId: string, opts: { isolate: boolean; message?: string; provider?: CodingProvider }): Promise<Task>;
+  /** Starts a research's lead with a first message (the coordinator briefing a team that has none yet). */
+  researchStartLead?(projectId: string, message: string): Promise<Task>;
   findTaskById(taskId: string): Task | undefined;
   /** The code an agent's folder holds now (its commit, branch, uncommitted changes), for where a result came from. */
   codeAt(taskId: string): Promise<{ commit?: string; branch?: string; dirty?: boolean; cwd: string; host?: string } | undefined>;
@@ -828,7 +830,7 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
     tools.push(
       {
         name: 'research_create',
-        description: 'Starts a research in a project: its title and goal (what should improve, measured how end to end). It is kept in the project’s repository (or, with folder, in that folder of it: a project holding several repositories has one research per repository) and shown on its research page. Then add its aspects with research_add.',
+        description: 'Starts a research in a project: its title and goal (what should improve, measured how end to end). It is kept in the project’s repository (or, with folder, in that folder of it: a project holding several repositories has one research per repository) and shown on its research page. Then brief its lead with research_tell (to "lead"): that starts the lead, which lays the team out and starts its agents.',
         schema: z.object({ project: z.string().describe('Project name or id.'), folder: z.string().max(200).optional().describe('A folder of the project to keep it in (relative), e.g. the repository it is about.'), title: z.string().min(1).max(200), goal: z.string().max(2000), end_metric: z.string().max(200).optional(), higher_is_better: z.boolean().optional(), baseline: z.number().optional() }),
         run: async (a) => {
           const want = String(a.project).toLowerCase();
@@ -910,3 +912,42 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
 }
 
 export { routeFor };
+
+/**
+ * The team tools the coordinator (the workspace's own agent) gets. It reaches a team through its lead: it reads
+ * the team, creates one, brings conversations in and sets how it runs, and talks to the lead with research_tell
+ * (whatever it names goes to the lead, marked for whom; a team without a lead gets one, started with it). Laying
+ * the team out, starting and steering its agents and recording results are the lead's. (researchTools with the
+ * 'main' caller stays the app's own full access.)
+ */
+export function coordinatorTools(host: ResearchHost): WorkspaceTool[] {
+  const keep = new Set(['research_overview', 'research_read', 'research_usage', 'research_settings', 'research_create', 'research_attach']);
+  const all = researchTools(host, { kind: 'main' });
+  const overview = all.find((t) => t.name === 'research_overview')!;
+  const projectArg = (overview.schema.shape as Record<string, z.ZodTypeAny>).project;
+  const tell: WorkspaceTool = {
+    name: 'research_tell',
+    description:
+      'Tells a team’s lead something, as a message it reads at its next step: what the user wants done, a question, a change of plan. The lead passes it on to the team’s agents (name a node id as `for` to say whom it is for; it still goes to the lead). A team without a lead gets one, started with this message. You never talk to a team’s other agents directly.',
+    schema: z.object({ ...(projectArg ? { project: projectArg } : {}), message: z.string().min(1).max(8000), for: z.string().optional().describe('A node id the message is for (the lead passes it on).') }),
+    run: async (a) => {
+      const research = host.researchList();
+      const want = a.project ? String(a.project).toLowerCase() : '';
+      const r = want ? research.find((x) => x.id.toLowerCase() === want || x.project.toLowerCase() === want || `${x.project}/${x.dir ?? ''}`.toLowerCase() === want) : research.length === 1 ? research[0] : undefined;
+      if (!r) throw new Error(research.length ? `Which team? ${research.map((x) => (x.dir ? `${x.project}/${x.dir}` : x.project)).join(', ')}.` : 'There is no team yet: research_create starts one.');
+      const doc = host.researchGet(r.id);
+      if (!doc) throw new Error('That team could not be read.');
+      const node = a.for ? doc.nodes.find((n) => n.id === String(a.for)) : undefined;
+      const zh = host.language() === 'zh';
+      const text = node ? `${zh ? `（给「${node.title}」）` : `(For "${node.title}") `}${String(a.message)}` : String(a.message);
+      if (!doc.leadTaskId || !host.findTaskById(doc.leadTaskId)) {
+        if (!host.researchStartLead) throw new Error('This team has no lead yet: the user starts one on its page.');
+        const t = await host.researchStartLead(r.id, text);
+        return `The team had no lead: started ${t.alias} as its lead, with your message. It lays the team out and hands the work on.`;
+      }
+      const alias = await host.researchTell(undefined, doc.leadTaskId, text);
+      return node ? `Told the lead (${alias}), for "${node.title}": the lead passes it on.` : `Told the lead (${alias}).`;
+    },
+  };
+  return [...all.filter((t) => keep.has(t.name)), tell];
+}

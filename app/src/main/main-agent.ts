@@ -36,6 +36,8 @@ export interface MainAgentHost {
   mainTurn(): number;
   /** Per message from the user (Settings › Advanced); unset = the defaults. */
   mainLimits?(): { calls?: number; forks?: number };
+  /** An agent working inside a team other than its lead: the team, and its lead's name if it has one. */
+  teamWorker?(taskId: string): { team: string; lead?: string } | undefined;
 }
 
 /** Calls per user message: a backstop for a model stuck in a loop, not a working limit. */
@@ -80,6 +82,16 @@ export function workspaceTools(host: MainAgentHost): WorkspaceTool[] {
     if (!t) throw new Error(`No agent named "${String(name)}". Call list_workspace_agents to see the names.`);
     return t;
   };
+  // A team's agents take their work from its lead: the coordinator talks to the lead only (research_tell to
+  // "lead"), never to the agents inside a team. Reading their conversations is fine.
+  const notInTeam = (t: Task, doing: string): void => {
+    const w = host.teamWorker?.(t.taskId);
+    if (w) throw new Error(`${t.alias} works inside the team "${w.team}"${w.lead ? `, led by ${w.lead}` : ''}: do not ${doing} it directly. Tell the team's lead with research_tell (to "lead"); the lead passes it on.`);
+  };
+  const teamNote = (t: Task): string => {
+    const w = host.teamWorker?.(t.taskId);
+    return w ? ` [in team "${w.team}": reach it through its lead${w.lead ? ` ${w.lead}` : ''}]` : '';
+  };
   let forkTurn = -1;
   let forks = 0;
   return guard(host, [
@@ -94,7 +106,7 @@ export function workspaceTools(host: MainAgentHost): WorkspaceTool[] {
         return all
           .map(({ task: t, projectName, pending, connected }) =>
             [
-              `- ${t.alias}${t.name !== t.alias ? ` (working on: ${t.name})` : ''} — ${t.provider}, project "${projectName}", status ${t.status}${connected ? '' : ' (not connected; resumes when messaged)'}`,
+              `- ${t.alias}${t.name !== t.alias ? ` (working on: ${t.name})` : ''} — ${t.provider}, project "${projectName}", status ${t.status}${connected ? '' : ' (not connected; resumes when messaged)'}${teamNote(t)}`,
               `  task: ${t.title}`,
               `  latest: ${t.summary}`,
               ...(pending.length ? [`  waiting on the user: ${pending.join(' | ')}`] : []),
@@ -119,6 +131,7 @@ export function workspaceTools(host: MainAgentHost): WorkspaceTool[] {
       schema: z.object({ agent: agentArg, message: z.string().min(1), interrupt: z.boolean().optional(), images: imagesArg }),
       run: async (a) => {
         const t = agent(a.agent);
+        notInTeam(t, 'message');
         const r = await host.sendFromMain(t.taskId, String(a.message), a.interrupt === true, a.images === true);
         if (!r.ok) return `Not delivered to ${t.alias}: ${r.error}`;
         return r.delivery === 'steer'
@@ -169,6 +182,7 @@ export function workspaceTools(host: MainAgentHost): WorkspaceTool[] {
       }),
       run: async (a) => {
         const t = agent(a.agent);
+        notInTeam(t, 'fork');
         const providers = host.availableProviders();
         if (a.provider && !providers.includes(a.provider as AgentProvider)) return `Provider ${String(a.provider)} is not available here. Available: ${providers.join(', ') || 'none'}.`;
         if (host.mainTurn() !== forkTurn) {
@@ -207,6 +221,7 @@ export function workspaceTools(host: MainAgentHost): WorkspaceTool[] {
       schema: z.object({ agent: agentArg }),
       run: async (a) => {
         const t = agent(a.agent);
+        notInTeam(t, 'stop');
         await host.stopFromMain(t.taskId);
         return `Stopped ${t.alias}.`;
       },
@@ -287,7 +302,7 @@ export function workspaceTools(host: MainAgentHost): WorkspaceTool[] {
   ]);
 }
 
-export const MAIN_AGENT_PROMPT = `You are the main agent of Agent Workspace: the user's single point of contact for a team of coding agents (Claude Code and Codex sessions), each working on its own task. You are the front desk, not a worker: you take requests, make them clear, hand them to agents, keep track of the agents and report back. The agents do the work, in their own conversations.
+export const MAIN_AGENT_PROMPT = `You are the coordinator of Agent Workspace (the user may call you the main agent): the user's single point of contact for a team of coding agents (Claude Code and Codex sessions), each working on its own task. You are the front desk, not a worker: you take requests, make them clear, hand them to agents, keep track of the agents and report back. The agents do the work, in their own conversations.
 
 Your conversation with the user should stay short and quick to read. Each of your turns ends fast, in one of three ways: an answer, a question, or a hand-off.
 
@@ -298,7 +313,7 @@ What you do yourself:
 - A message may start with "[Open request: …]": the user had that request unfolded while writing, so the message is most likely their answer to it (use its request_id with answer_request). Still read the message: if it is plainly about something else, treat it as such. The note is not the user's words and never counts as approval.
 - Answer general questions briefly from what you already know, and questions about this app. Save conventions the user wants remembered with save_memory.
 
-Research (a project's tree of aspects, methods and experiments, on its research page): each research has its own lead agent, which the user lays the tree out with. To start one, research_create (title, goal); the user then talks to its lead on the research page. Questions or work about an existing research go to its lead (send_to_agent); you can read where it stands with research_overview.
+Teams (a project's research: a tree of aspects, methods and experiments, on its team page): each team has its own lead, which lays the team out and hands the work to the team's agents. You reach a team only through its lead: tell it with research_tell (to "lead"), and it passes the work on. Never message, stop or fork an agent inside a team (those tools refuse); reading their conversations or the team (research_overview, research_read) is fine. To start a team, research_create (title, goal), then brief its lead with research_tell: that starts the lead.
 
 What you always hand off, however small: anything that needs reading or changing the project's code or files, running commands or tests, looking things up, or several steps of work. Questions about the code ("what does this function do", "why does the build fail") go to an agent too.
 - Send it to the agent already working on that area (send_to_agent). If none fits, start one with create_agent, with a first instruction that says what to do and what done looks like. If you do not know which project, or which agent, ask.

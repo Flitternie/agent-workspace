@@ -83,7 +83,7 @@ import { MemoryWriteback, notesFor, ownerOf, plan as planWriteback, renderNotes,
 import { parseRemoteScan, remoteScanScript, scanLocal, SkillLibrary, type FoundSkill } from './skills';
 import { readResearch, sampleResearch, writeResearch, writeSampleNotes } from './research';
 import { ResearchFiles } from './research-files';
-import { aboutPrefix, leadBrief, researchBrief, researchTools, roleInstructions } from './research-tools';
+import { aboutPrefix, coordinatorTools, leadBrief, researchBrief, researchTools, roleInstructions } from './research-tools';
 import { moveClaudeSession } from './research-move';
 import { asksTo, aspectOf, childrenOf, formatValue, isResearchDir, nextResearchColor, parseResearchId, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, updateNode, type ResearchDoc, type ResearchNotes, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
 import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, sshRunner, unlockKeys, type SshHostEntry } from './util/ssh';
@@ -1310,6 +1310,18 @@ export class Workspace {
   }
 
   /** The agent's place in its project's research, if it has one: which research, and as what. */
+  /** An agent working inside a team other than its lead (the coordinator reaches it through the lead). */
+  teamWorker(taskId: string): { team: string; lead?: string } | undefined {
+    const task = this.findTask(taskId);
+    if (!task || task === this.store.data.mainAgent) return undefined;
+    const place = this.researchPlace(task);
+    if (!place || place.role === 'lead') return undefined;
+    const doc = this.researchGet(place.id);
+    if (!doc) return undefined;
+    const lead = doc.leadTaskId ? this.findTask(doc.leadTaskId) : undefined;
+    return { team: doc.title, ...(lead ? { lead: lead.alias } : {}) };
+  }
+
   private researchPlace(task: Task): { id: string; role: 'lead' | 'aspect' | 'experiment' } | undefined {
     for (const r of this.researchSummaries()) {
       if (r.projectId !== task.projectId) continue;
@@ -2964,7 +2976,7 @@ export class Workspace {
         mockScript: task.mockScript,
         model: task.model,
         permissionMode: isMain ? 'ask' : this.permissionModeOf(task),
-        tools: isMain ? [...workspaceTools(this), ...researchTools(this, { kind: 'main' }), ...monitorTools(this, { kind: 'main', taskId: task.taskId })] : undefined,
+        tools: isMain ? [...workspaceTools(this), ...coordinatorTools(this), ...monitorTools(this, { kind: 'main', taskId: task.taskId })] : undefined,
         // In a project with a research, any agent may read the tree; what it may change is decided per call (its place in it).
         // Every agent can keep an eye on a long job it started (monitors), here or on its host (served the same way).
         extraTools: [...(inResearch ? researchTools(this, { kind: 'agent', taskId: task.taskId }) : []), ...monitorTools(this, { kind: 'agent', taskId: task.taskId })],
