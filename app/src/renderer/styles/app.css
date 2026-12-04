@@ -3129,7 +3129,7 @@ details[open] > summary .tool-more {
   cursor: default;
 }
 
-/* Settings page (VS Code-like: fixed header, section index, scrolling content) */
+/* Settings page (single-tab main stage; workspace sidebar swaps to SettingsSidebar) */
 .settings-page {
   display: flex;
   flex-direction: column;
@@ -3138,48 +3138,175 @@ details[open] > summary .tool-more {
   background: var(--settings-bg);
 }
 .settings-search {
-  width: min(360px, 40%);
+  width: min(320px, 40%);
   height: 30px;
 }
-.settings-layout {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: var(--settings-nav-w) minmax(0, 1fr);
+.settings-sidebar .sidebar-top {
+  gap: 6px;
 }
-.settings-nav {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 16px 10px;
-  border-right: 1px solid var(--border);
-  background: var(--settings-nav-bg);
-}
-.settings-nav-item {
-  text-align: left;
+.settings-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px 8px 4px 4px;
+  margin-left: -4px;
   border: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
   font: inherit;
   font-size: 13px;
-  padding: 6px 10px;
-  border-radius: var(--radius-sm);
+  font-weight: 550;
   color: var(--text-2);
   cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
 }
-.settings-nav-item:hover {
+.settings-back-btn:hover {
   background: var(--hover);
   color: var(--text);
 }
-.settings-content {
+.settings-back-row {
+  margin-bottom: 6px;
+}
+.settings-sidebar-nav {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 20px 32px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 2px;
+}
+.settings-sidebar-nav .nav-item .icon {
+  flex: none;
+  color: var(--text-3);
+}
+.settings-sidebar-nav .nav-item.active .icon {
+  color: var(--text);
+}
+.settings-tab-dot {
+  margin-left: auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  flex: none;
+}
+.settings-sidebar-foot {
+  padding-top: 8px;
+}
+.settings-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px var(--sidebar-nav-px);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.settings-version-row:hover {
+  background: var(--hover);
+}
+.settings-update-pill {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+/* Fallback horizontal tab bar when the sidebar is collapsed or omitted by a custom shell. */
+.settings-inline-tabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.settings-inline-tabs::-webkit-scrollbar {
+  display: none;
+}
+.settings-inline-tab {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.settings-inline-tab:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.settings-inline-tab.active {
+  background: var(--sidebar-active-bg, var(--selected));
+  color: var(--text);
+  box-shadow: var(--sidebar-active-shadow, none);
+}
+.settings-inline-sep {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  margin: 0 4px;
+}
+.settings-content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px 36px 56px;
   display: flex;
   flex-direction: column;
   gap: var(--settings-gap);
 }
-.settings-content > .settings-section {
+.settings-content > .settings-section,
+.settings-content > .settings-empty,
+.settings-content > .error-text {
+  width: 100%;
   max-width: var(--settings-max-w);
+  margin: 0 auto;
   scroll-margin-top: 16px;
+}
+.settings-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.settings-section-tab {
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text-3);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.settings-section-tab:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.settings-empty {
+  padding: 36px 0;
+  text-align: center;
 }
 .settings-section h2 {
   margin: 0;

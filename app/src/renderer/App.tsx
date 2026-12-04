@@ -8,7 +8,7 @@ import { savePreview } from './preview-store';
 import { SideSlot } from './side-slot';
 import { Icon } from './components/bits';
 import { ImportDialog, NewTaskDialog } from './components/Dialogs';
-import { readiness, ReadinessBadge, SettingsPage } from './components/Settings';
+import { readiness, ReadinessBadge, resolveSettingsTab, SettingsPage, SettingsSidebar, type SettingsTabId } from './components/Settings';
 import { PROVIDER_LABEL } from './components/bits';
 import { FocusView } from './components/FocusView';
 import { NewResearchDialog, ResearchView, researchVoiceKey } from './components/Research';
@@ -204,20 +204,33 @@ export function App() {
   const [researchOf, setResearchOf] = useState<string | null>(null);
   /** The new-research dialog: open with a project suggested ('' for the most recent). */
   const [newResearchIn, setNewResearchIn] = useState<string | null>(null);
-  // Settings is a page in the main area, like VS Code, not a dialog.
+  // Settings is a single-tab page in the main area; the workspace sidebar switches to its section nav.
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('general');
+  const [settingsSidebarMounted, setSettingsSidebarMounted] = useState(true);
   const { payload: themePayload, resolved: resolvedSkin, skinKey, recoveryNotice, onSkinCrash, dismissRecovery } = useThemeHost(settingsOpen, !!snapshot);
   const canCollapseSidebar = !!(resolvedSkin.module.options?.collapsibleSidebar ?? themePayload.skin.collapsible);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   useEffect(() => {
     if (!canCollapseSidebar) setSidebarCollapsed(false);
   }, [canCollapseSidebar]);
+  useLayoutEffect(() => {
+    if (!settingsOpen) {
+      setSettingsSidebarMounted(true);
+      return;
+    }
+    setSettingsSidebarMounted(!!document.querySelector('[data-testid="settings-sidebar"]'));
+  }, [settingsOpen, sidebarCollapsed, canCollapseSidebar, skinKey]);
   // Opened from elsewhere (e.g. an agent's memory chip) at a given section.
   const [settingsSection, setSettingsSection] = useState<string | undefined>();
+  const openSettingsAt = useCallback((section?: string) => {
+    setSettingsTab(resolveSettingsTab(section));
+    setSettingsSection(section);
+    setSettingsOpen(true);
+  }, []);
   useEffect(() => {
     const open = (e: Event) => {
-      setSettingsSection((e as CustomEvent<{ section?: string }>).detail?.section);
-      setSettingsOpen(true);
+      openSettingsAt((e as CustomEvent<{ section?: string }>).detail?.section);
     };
     // The setup guide, reopened from Settings: it shows where the Overview is.
     const guide = () => {
@@ -227,8 +240,7 @@ export function App() {
     };
     const offAppAction = window.amw.onAppAction?.((evt) => {
       if (evt.action === 'open-settings') {
-        setSettingsSection(evt.section);
-        setSettingsOpen(true);
+        openSettingsAt(evt.section);
       } else if (evt.action === 'reset-theme') {
         dismissRecovery();
       }
@@ -240,7 +252,7 @@ export function App() {
       window.removeEventListener('amw:open-settings', open);
       window.removeEventListener('amw:open-guide', guide);
     };
-  }, []);
+  }, [openSettingsAt]);
   // Overview: a clicked card is who you are talking to (voice/typed default target) without opening it.
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // A sub-agent's read-only view, opened from its row.
@@ -370,15 +382,17 @@ export function App() {
         // Esc steps back one level: settings / focus first, then the Overview selection.
         // From an agent opened on a research page, back to that page.
         if (subView) setSubView(null);
-        else if (settingsOpen || focusId) {
+        else if (settingsOpen) {
           setSettingsOpen(false);
+          setSettingsSection(undefined);
+        } else if (focusId) {
           setFocusId(null);
         } else if (researchOf) setResearchOf(null);
         else setSelectedId(null);
       }
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === ',') {
         e.preventDefault();
-        setSettingsOpen(true);
+        openSettingsAt();
         return;
       }
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b' && canCollapseSidebar) {
@@ -436,35 +450,47 @@ export function App() {
     setResearchOf(id);
   };
   const onOpenSettingsNav = (section?: string) => {
-    setSettingsSection(section);
-    setSettingsOpen(true);
+    openSettingsAt(section);
   };
 
-  const renderSidebar = (opts?: { hideHeader?: boolean; hideSettings?: boolean; onCollapse?: () => void }) => (
-    <Sidebar
-      snapshot={snapshot}
-      focusId={focusTask ? focusId : null}
-      onSelect={onSelectTask}
-      onOverview={onOverviewNav}
-      researchOpen={!focusTask && !settingsOpen ? researchOf : null}
-      onOpenResearch={onOpenResearchNav}
-      onNewResearch={setNewResearchIn}
-      onOpenSubtask={(taskId, subtaskId) => {
-        setSettingsOpen(false);
-        setSubView({ taskId, subtaskId });
-      }}
-      onNewTask={() => setDialog('new')}
-      onResume={() => setDialog('import')}
-      onSettings={() => onOpenSettingsNav()}
-      settingsOpen={settingsOpen}
-      teamList={teamList}
-      expanded={expanded}
-      toggle={toggle}
-      hideHeader={opts?.hideHeader}
-      hideSettings={opts?.hideSettings}
-      onCollapse={opts?.onCollapse}
-    />
-  );
+  const renderSidebar = (opts?: { hideHeader?: boolean; hideSettings?: boolean; onCollapse?: () => void }) =>
+    settingsOpen ? (
+      <SettingsSidebar
+        snapshot={snapshot}
+        activeTab={settingsTab}
+        onSelectTab={(tab) => {
+          setSettingsTab(tab);
+          setSettingsSection(undefined);
+        }}
+        onBack={() => (setSettingsOpen(false), setSettingsSection(undefined))}
+        hideHeader={opts?.hideHeader}
+        onCollapse={opts?.onCollapse}
+      />
+    ) : (
+      <Sidebar
+        snapshot={snapshot}
+        focusId={focusTask ? focusId : null}
+        onSelect={onSelectTask}
+        onOverview={onOverviewNav}
+        researchOpen={!focusTask && !settingsOpen ? researchOf : null}
+        onOpenResearch={onOpenResearchNav}
+        onNewResearch={setNewResearchIn}
+        onOpenSubtask={(taskId, subtaskId) => {
+          setSettingsOpen(false);
+          setSubView({ taskId, subtaskId });
+        }}
+        onNewTask={() => setDialog('new')}
+        onResume={() => setDialog('import')}
+        onSettings={() => onOpenSettingsNav()}
+        settingsOpen={settingsOpen}
+        teamList={teamList}
+        expanded={expanded}
+        toggle={toggle}
+        hideHeader={opts?.hideHeader}
+        hideSettings={opts?.hideSettings}
+        onCollapse={opts?.onCollapse}
+      />
+    );
 
   const renderResizer = (side: 'left' | 'right' = 'left') => (
     <SidebarResizer width={sidebarW} min={sidebarMin} onChange={setSidebarW} side={side} />
@@ -478,7 +504,7 @@ export function App() {
           <div className="theme-recovery-banner" role="alert" data-testid="theme-recovery-banner" data-amw-protected="">
             <span>{t('Custom CSS hid core workspace controls and was paused automatically.')}</span>
             <div className="row">
-              <button type="button" className="btn btn-sm" onClick={() => (setSettingsSection('appearance'), setSettingsOpen(true), dismissRecovery())}>
+              <button type="button" className="btn btn-sm" onClick={() => (openSettingsAt('appearance'), dismissRecovery())}>
                 {t('Open Appearance')}
               </button>
               <button type="button" className="btn btn-sm btn-ghost" onClick={dismissRecovery}>
@@ -501,7 +527,13 @@ export function App() {
           <SettingsPage
             snapshot={snapshot}
             theme={themePayload}
+            activeTab={settingsTab}
+            onSelectTab={(tab) => {
+              setSettingsTab(tab);
+              setSettingsSection(undefined);
+            }}
             section={settingsSection}
+            showInlineTabs={!settingsSidebarMounted}
             onClose={() => (setSettingsOpen(false), setSettingsSection(undefined))}
             onOpenTask={(id) => {
               setSettingsOpen(false);
@@ -648,7 +680,7 @@ export function App() {
           </>
         )}
 
-        <VoiceDock snapshot={snapshot} focusedTaskId={settingsOpen ? null : focusTask ? focusId : selectedId} composeTo={!settingsOpen && !subView && focusTask ? focusTask.taskId : !settingsOpen && !subView && researchOf ? researchVoiceKey(researchOf) : null} onDispatched={flashTile} onView={setFocusId} mainTranscript={snapshot.main ? (transcripts[snapshot.main.taskId] ?? []) : []} onSettings={() => setSettingsOpen(true)} />
+        <VoiceDock snapshot={snapshot} focusedTaskId={settingsOpen ? null : focusTask ? focusId : selectedId} composeTo={!settingsOpen && !subView && focusTask ? focusTask.taskId : !settingsOpen && !subView && researchOf ? researchVoiceKey(researchOf) : null} onDispatched={flashTile} onView={setFocusId} mainTranscript={snapshot.main ? (transcripts[snapshot.main.taskId] ?? []) : []} onSettings={() => openSettingsAt('voice')} />
         </div>
         </SideSlot.Provider>
         {/* The agent view's preview and memory panels, full height on the right. */}

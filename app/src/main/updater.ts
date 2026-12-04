@@ -192,35 +192,56 @@ export class Updater {
 
   /** Looks for a newer release and, when there is one this machine can install, downloads it. */
   check(): Promise<void> {
-    if (this.state.status === 'downloading' || this.state.status === 'ready') return this.busy ?? Promise.resolve();
+    if (this.busy || this.state.status === 'downloading' || this.state.status === 'installing') return this.busy ?? Promise.resolve();
     return (this.busy = this.doCheck().finally(() => (this.busy = undefined)));
   }
 
   private async doCheck(): Promise<void> {
-    this.set({ status: 'checking', error: undefined, checkedAt: new Date().toISOString() });
+    // If an older update is already downloaded and ready, keep it as a fallback while looking for a newer one.
+    const readyBackup =
+      this.state.status === 'ready' && this.file && existsSync(this.file) && this.state.latest
+        ? { state: { ...this.state }, file: this.file }
+        : undefined;
+    const checkedAt = new Date().toISOString();
+    this.set({ status: 'checking', error: undefined, checkedAt });
     let release: Release;
     try {
       const r = await this.deps.fetch(this.deps.api ?? `https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'agent-workspace' } });
       if (!r.ok) throw new Error(`GitHub answered ${r.status}`);
       release = (await r.json()) as Release;
     } catch (error) {
-      return this.set({ status: 'error', error: `Could not check for updates: ${(error as Error).message}` });
+      const message = `Could not check for updates: ${(error as Error).message}`;
+      if (readyBackup && existsSync(readyBackup.file)) {
+        this.file = readyBackup.file;
+        return this.set({ ...readyBackup.state, checkedAt, error: message });
+      }
+      return this.set({ status: 'error', error: message });
     }
     const latest = release.tag_name.replace(/^v/, '');
     if (release.draft || release.prerelease || !isNewer(latest, this.deps.version)) {
       // Up to date (an update just installed, say): no installer is needed any more.
+      this.file = undefined;
       this.prune();
-      return this.set({ status: 'current', latest });
+      return this.set({ status: 'current', latest, error: undefined });
+    }
+    // Already downloaded this exact version (or newer): stay ready without re-downloading.
+    if (readyBackup && !isNewer(latest, readyBackup.state.latest!) && existsSync(readyBackup.file)) {
+      this.file = readyBackup.file;
+      return this.set({ ...readyBackup.state, checkedAt, error: undefined });
     }
     const asset = assetFor(release, this.deps.platform, this.deps.arch);
     const target = installTarget(this.deps.platform, this.deps.exe, this.deps.mounts?.());
     const base = { latest, notes: release.body?.trim() || undefined, url: release.html_url };
     // Nothing to install here by itself (no build for this machine, or an app it cannot replace): the release page.
-    if (!asset || !target) return this.set({ ...base, status: 'available', manual: true });
-    await this.download(asset, base);
+    if (!asset || !target) return this.set({ ...base, status: 'available', manual: true, error: undefined });
+    await this.download(asset, base, readyBackup);
   }
 
-  private async download(asset: ReleaseAsset, base: Pick<UpdateState, 'latest' | 'notes' | 'url'>): Promise<void> {
+  private async download(
+    asset: ReleaseAsset,
+    base: Pick<UpdateState, 'latest' | 'notes' | 'url'>,
+    fallback?: { state: UpdateState; file: string },
+  ): Promise<void> {
     const expected = /^sha256:([0-9a-f]{64})$/i.exec(asset.digest ?? '')?.[1]?.toLowerCase();
     if (!expected || !isSafeAssetName(asset.name)) return this.set({ ...base, status: 'available', manual: true });
     // Production downloads against the default GitHub feed must stay on official GitHub download hosts.
@@ -243,9 +264,9 @@ export class Updater {
     if (existsSync(file) && (await sha256File(file)) === expected) {
       this.file = file;
       this.prune(file);
-      return this.set({ ...base, status: 'ready', progress: 1, manual: false });
+      return this.set({ ...base, status: 'ready', progress: 1, manual: false, error: undefined });
     }
-    this.set({ ...base, status: 'downloading', progress: 0, manual: false });
+    this.set({ ...base, status: 'downloading', progress: 0, manual: false, error: undefined });
     const part = `${file}.part`;
     let out: ReturnType<typeof createWriteStream> | undefined;
     try {
@@ -292,11 +313,17 @@ export class Updater {
       renameSync(part, file);
       this.file = file;
       this.prune(file);
-      this.set({ status: 'ready', progress: 1 });
+      this.set({ status: 'ready', progress: 1, error: undefined });
     } catch (error) {
       out?.destroy();
       rmSync(part, { force: true });
-      this.set({ status: 'error', error: `Could not download ${base.latest}: ${(error as Error).message}` });
+      const message = `Could not download ${base.latest}: ${(error as Error).message}`;
+      if (fallback && existsSync(fallback.file)) {
+        this.file = fallback.file;
+        this.set({ ...fallback.state, error: message });
+        return;
+      }
+      this.set({ status: 'error', error: message });
     }
   }
 

@@ -83,18 +83,28 @@ export function UpdateSettings({ snapshot }: { snapshot: WorkspaceSnapshot }) {
           {t('Version {version}', { version: u.current })}
           {status ? <span className={u.status === 'error' ? ' error-text' : ' muted'}> · {status}</span> : null}
         </span>
-        {u.status === 'ready' || u.status === 'installing' ? (
-          <RestartButton snapshot={snapshot} update={u} className="btn btn-sm btn-primary" testId="update-restart-settings" />
-        ) : u.status === 'available' && u.url ? (
-          <a className="btn btn-sm" href={u.url} target="_blank" rel="noreferrer">
-            {t('Download')}
-          </a>
-        ) : (
-          <button className="btn btn-sm" disabled={u.status === 'checking' || u.status === 'downloading'} onClick={() => void call('update:check', {}).catch(() => {})} data-testid="update-check">
-            {t('Check for updates')}
-          </button>
-        )}
+        <div className="row">
+          {u.status === 'ready' || u.status === 'installing' ? (
+            <>
+              {u.status === 'ready' ? (
+                <button className="btn btn-sm" onClick={() => void call('update:check', {}).catch(() => {})} data-testid="update-check">
+                  {t('Check for updates')}
+                </button>
+              ) : null}
+              <RestartButton snapshot={snapshot} update={u} className="btn btn-sm btn-primary" testId="update-restart-settings" />
+            </>
+          ) : u.status === 'available' && u.url ? (
+            <a className="btn btn-sm" href={u.url} target="_blank" rel="noreferrer">
+              {t('Download')}
+            </a>
+          ) : (
+            <button className="btn btn-sm" disabled={u.status === 'checking' || u.status === 'downloading'} onClick={() => void call('update:check', {}).catch(() => {})} data-testid="update-check">
+              {t('Check for updates')}
+            </button>
+          )}
+        </div>
       </div>
+      {u.status === 'ready' && u.error ? <div className="error-text small">{u.error}</div> : null}
       {u.url && u.latest && u.status !== 'current' ? (
         <a className="link small" href={u.url} target="_blank" rel="noreferrer">
           {t('What’s new in {version}', { version: u.latest })}

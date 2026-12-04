@@ -88,6 +88,7 @@ describe('hot-pluggable themes & optional slots (Electron E2E)', () => {
 
     // Open Settings › Appearance.
     await page.getByTestId('open-settings').click();
+    await page.getByTestId('settings-tab-appearance').click();
     await page.waitForSelector('[data-testid="appearance-settings"]');
 
     // 1. Built-in Studio preset applies inset rounded stage frame, sets data-layout=studio, and docks controls into composer.
@@ -96,13 +97,13 @@ describe('hot-pluggable themes & optional slots (Electron E2E)', () => {
     const studioMetrics = await page.evaluate(() => ({
       bg: getComputedStyle(document.querySelector('.settings-page')!).backgroundColor,
       stageRadius: getComputedStyle(document.querySelector('.stage')!).borderRadius,
-      tips: getComputedStyle(document.querySelector('[data-skin-slot="sidebar-tips"]')!).display,
     }));
     expect(studioMetrics.bg).toBe('rgb(255, 255, 255)');
     expect(studioMetrics.stageRadius).toBe('12px');
-    expect(studioMetrics.tips).toBe('none');
 
-    // Open an agent view to verify Studio composer controls, composer-meta footer, and clean sidebar collapse!
+    // Return to workspace to verify sidebar tips slot hidden and Studio composer controls!
+    await page.getByTestId('settings-back').click();
+    expect(await page.evaluate(() => getComputedStyle(document.querySelector('[data-skin-slot="sidebar-tips"]')!).display)).toBe('none');
     await page.locator('[data-testid="rail-item"]').first().click();
     await page.waitForSelector('[data-testid="composer-controls"]');
     await page.waitForSelector('[data-testid="composer-meta"]');
@@ -122,9 +123,11 @@ describe('hot-pluggable themes & optional slots (Electron E2E)', () => {
     // Switch to Editorial preset: unified editorial sidebar (no duplicate slim rail when expanded, floating right panel),
     // collapsing cleanly into flush left Icon Rail with all active Agents, hover-peek drawer beside rail, and zero duplicate toggles!
     await page.getByTestId('open-settings').click();
+    await page.getByTestId('settings-tab-appearance').click();
     await page.getByTestId('theme-editorial').click();
     await page.waitForFunction(() => document.documentElement.dataset.shell === 'rail' && document.documentElement.dataset.sidePanel === 'floating');
     expect(await page.locator('[data-testid="shell-rail"]').count()).toBe(0);
+    await page.getByTestId('settings-back').click();
     await page.locator('.sidebar-top [data-testid="toggle-sidebar"]').click();
     await page.waitForSelector('[data-testid="shell-rail"]');
     expect(await page.locator('[data-testid^="rail-agent-"]').count()).toBeGreaterThan(0);
@@ -135,6 +138,7 @@ describe('hot-pluggable themes & optional slots (Electron E2E)', () => {
     await page.getByTestId('rail-toggle-drawer').click();
     await page.waitForFunction(() => !document.querySelector('.app')?.classList.contains('sidebar-collapsed'));
     await page.getByTestId('open-settings').click();
+    await page.getByTestId('settings-tab-appearance').click();
     await page.waitForSelector('[data-testid="appearance-settings"]');
 
     // 2. Switching to custom Slate Dark skin is mutually exclusive with built-ins (clears data-theme) and applies across sidebar AND Settings live.
@@ -152,20 +156,19 @@ describe('hot-pluggable themes & optional slots (Electron E2E)', () => {
 
     // 3. Switching to custom Minimal Focus (`@shell: right`) applies right sidebar + hides optional slots while keeping protected controls visible.
     await page.getByTestId('custom-skin-minimal-focus.css').click();
-    await page.waitForFunction(() => {
-      const tips = document.querySelector('[data-skin-slot="sidebar-tips"]');
-      return document.documentElement.dataset.shell === 'right' && tips && getComputedStyle(tips).display === 'none';
-    });
+    await page.waitForFunction(() => document.documentElement.dataset.shell === 'right');
+    expect(await page.evaluate(() => getComputedStyle(document.querySelector('[data-testid="appearance-escape"]')!).display)).not.toBe('none');
+    await page.getByTestId('settings-back').click();
     const slotState = await page.evaluate(() => ({
       avatar: getComputedStyle(document.querySelector('[data-skin-slot="sidebar-avatar"]')!).display,
       tips: getComputedStyle(document.querySelector('[data-skin-slot="sidebar-tips"]')!).display,
       settingsBtn: getComputedStyle(document.querySelector('[data-testid="open-settings"]')!).display,
-      escapeBar: getComputedStyle(document.querySelector('[data-testid="appearance-escape"]')!).display,
     }));
     expect(slotState.avatar).toBe('none');
     expect(slotState.tips).toBe('none');
     expect(slotState.settingsBtn).not.toBe('none');
-    expect(slotState.escapeBar).not.toBe('none');
+    await page.getByTestId('open-settings').click();
+    await page.getByTestId('settings-tab-appearance').click();
 
     // 4. Programmable TSX Skin Pack requires explicit trust confirmation, then mounts its custom React Shell live!
     await page.getByTestId('custom-skin-custom-tsx-pack').click();
@@ -176,16 +179,21 @@ describe('hot-pluggable themes & optional slots (Electron E2E)', () => {
     expect(await page.evaluate(() => getComputedStyle(document.querySelector('.settings-page')!).backgroundColor)).toBe('rgb(18, 21, 30)');
     // Protected Settings button inside a draggable Skin Pack header must stay `no-drag` and clickable!
     expect(await page.evaluate(() => getComputedStyle(document.querySelector('[data-testid="open-settings"]')!).getPropertyValue('-webkit-app-region'))).toBe('no-drag');
+    // Custom shell mounting blocks.Sidebar automatically renders SettingsSidebar inside the skin!
+    await page.waitForSelector('[data-testid="settings-sidebar"]');
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.querySelector('[data-testid="settings-page"]'));
     await page.getByTestId('open-settings').click();
+    await page.getByTestId('settings-tab-appearance').click();
     await page.waitForSelector('[data-testid="appearance-settings"]');
 
     // 5. Reset to Standard restores default palette, left sidebar shell, and brings optional slots back.
     await page.getByTestId('theme-reset').click();
+    await page.waitForFunction(() => !document.documentElement.dataset.theme && !document.documentElement.dataset.shell && !document.querySelector('[data-testid="custom-pack-bar"]'));
+    await page.getByTestId('settings-back').click();
     await page.waitForFunction(() => {
       const tips = document.querySelector('[data-skin-slot="sidebar-tips"]');
-      return !document.documentElement.dataset.theme && !document.documentElement.dataset.shell && !document.querySelector('[data-testid="custom-pack-bar"]') && tips && getComputedStyle(tips).display !== 'none';
+      return !!tips && getComputedStyle(tips).display !== 'none';
     });
     const restoredAvatar = await page.evaluate(() => getComputedStyle(document.querySelector('[data-skin-slot="sidebar-avatar"]')!).display);
     expect(restoredAvatar).not.toBe('none');
