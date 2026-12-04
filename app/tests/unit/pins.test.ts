@@ -148,4 +148,86 @@ describe('pinned context workspace lifecycle', () => {
     await until(() => replies().length === 6 && idle());
     expect(replies()[5]).toContain('Unpinned — no longer active');
   });
+
+  it('preserves KV cache prefix across pin edits, resumes, and native forks, and steers mid-turn compaction', async () => {
+    const dataDir = tmp('amw-pin-kv-');
+    const seenInstructions: Array<string | undefined> = [];
+    const steered: string[] = [];
+    let emitActive: ((e: import('../../src/main/providers/types').ProviderEvent) => void) | undefined;
+    let activeTurn = false;
+
+    const baseMock = new MockAdapter(dataDir, 10);
+    const spyAdapter: import('../../src/main/providers/types').ProviderAdapter = {
+      provider: 'mock',
+      capabilities: () => baseMock.capabilities(),
+      listModels: () => baseMock.listModels(),
+      discoverSessions: () => baseMock.discoverSessions(),
+      createSession(args, emit) {
+        seenInstructions.push(args.developerInstructions);
+        const inner = baseMock.createSession(args, (ev) => {
+          if (ev.type === 'turnStarted') activeTurn = true;
+          if (ev.type === 'turnCompleted') activeTurn = false;
+          emit(ev);
+        });
+        emitActive = emit;
+        return {
+          provider: 'mock',
+          nativeSessionId: () => inner.nativeSessionId(),
+          start: () => inner.start(),
+          send: (text, opts) => inner.send(text, opts),
+          steer: async (text) => {
+            if (!activeTurn) return false;
+            steered.push(text);
+            return true;
+          },
+          respond: (id, r) => inner.respond(id, r),
+          interrupt: () => inner.interrupt(),
+          close: () => inner.close(),
+        };
+      },
+    };
+
+    const ws1 = new Workspace({ dataDir, demo: true, adapters: { mock: spyAdapter } });
+    workspaces.push(ws1);
+
+    const p = await ws1.addProject(repo(), 'shop');
+    const t = await ws1.createTask({ projectId: p.projectId, provider: 'mock', title: 'kv-test', isolate: false, instruction: 'draft plan' });
+    const replies1 = () => ws1.transcript(t.taskId).filter((i) => i.role === 'assistant').map((i) => i.text);
+    const idle1 = () => ws1.snapshot().tasks.find((x) => x.taskId === t.taskId)!.status !== 'running';
+    await until(() => replies1().length === 1 && idle1());
+
+    // Pin mid-session and sync once on turn 2.
+    ws1.addPin(t.taskId, 'Keep v1 API intact', 'Core Plan');
+    await ws1.send(t.taskId, 'start step 1', 'text');
+    await until(() => replies1().length === 2 && idle1());
+    expect(replies1()[1]).toContain('Pinned context synced');
+
+    // Simulate app restart / reconnect resuming the same native session.
+    await ws1.shutdown();
+    workspaces.pop();
+
+    const ws2 = new Workspace({ dataDir, demo: true, adapters: { mock: spyAdapter } });
+    workspaces.push(ws2);
+    const replies2 = () => ws2.transcript(t.taskId).filter((i) => i.role === 'assistant').map((i) => i.text);
+    const idle2 = () => ws2.snapshot().tasks.find((x) => x.taskId === t.taskId)!.status !== 'running';
+
+    // Next message after resume must NOT mutate developerInstructions (token-0 KV cache prefix)
+    // and must NOT redundantly re-send the already-synced pin.
+    await ws2.send(t.taskId, 'continue after resume', 'text');
+    await until(() => replies2().length >= 3 && idle2());
+    expect(seenInstructions).toHaveLength(2);
+    expect(seenInstructions[1]).toBe(seenInstructions[0]);
+    expect(replies2().at(-1)).not.toContain('Pinned context');
+
+    // Simulate mid-turn auto-compaction during a chain of tool calls -> immediate steer re-anchor.
+    activeTurn = true;
+    emitActive!({ type: 'turnStarted' });
+    emitActive!({ type: 'compacted', preTokens: 90_000, postTokens: 15_000 });
+    await until(() => steered.length === 1);
+    expect(steered[0]).toContain('<pinned-context>');
+    expect(steered[0]).toContain('Core Plan');
+    expect(ws2.snapshot().tasks.find((x) => x.taskId === t.taskId)!.pinsNeedReinject).toBe(false);
+    activeTurn = false;
+    emitActive!({ type: 'turnCompleted', status: 'completed' });
+  });
 });

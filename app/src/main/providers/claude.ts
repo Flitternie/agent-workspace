@@ -546,6 +546,17 @@ class ClaudeSession implements ProviderSession {
     return delivery;
   }
 
+  async steer(text: string): Promise<boolean> {
+    if (this.closed || !this.query || !this.active) return false;
+    this.queue.push({
+      type: 'user',
+      message: { role: 'user', content: text },
+      parent_tool_use_id: null,
+    } as SDKUserMessage);
+    this.wake?.();
+    return true;
+  }
+
   private beginTurn(): void {
     if (this.active) return;
     this.active = true;

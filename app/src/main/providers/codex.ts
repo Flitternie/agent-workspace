@@ -742,6 +742,17 @@ class CodexSession implements ProviderSession {
     return 'turn';
   }
 
+  async steer(text: string): Promise<boolean> {
+    if (!this.server || this.server.closed || !this.threadId || !this.working || !this.turnId) return false;
+    try {
+      const input = await codexInput(text, [], !!this.args.host);
+      await this.server.rpc('turn/steer', { threadId: this.threadId, expectedTurnId: this.turnId, input });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Resolves once the current turn has completed (after `stop`, if given). */
   private waitForIdle(stop?: () => Promise<void>): Promise<void> {
     if (!this.working) return Promise.resolve();

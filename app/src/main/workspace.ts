@@ -45,7 +45,6 @@ import {
   MAX_TOTAL_PIN_CHARS,
   pinsDelta,
   pinsDeltaSize,
-  pinsInstructionsFor,
   pinsReanchorText,
   pinsSeenOf,
   pinsUpdateText,
@@ -123,6 +122,8 @@ interface LiveSession {
   researchTools?: boolean;
   /** When it was last connected to or sent to (ms): a research agent idle for long is disconnected. */
   lastUsed?: number;
+  /** Guards against overlapping mid-turn compaction pin re-anchor steers. */
+  reanchoringPins?: boolean;
 }
 
 /** How long an agent starting on an SSH host waits for its project's research tree before starting without its tools. */
@@ -2635,9 +2636,10 @@ export class Workspace {
     const injected = this.memoryGiven(task);
     task.injectedMemoryIds = injected.map((m) => m.id);
     task.memorySeen = seenOf(injected);
-    const pins = isMain ? [] : (task.pins ?? []);
-    task.pinsSeen = pinsSeenOf(pins);
-    task.pinsNeedReinject = false;
+    // Keep per-task pins strictly append-only at the conversation tail (never injected into
+    // developerInstructions / systemPrompt) so adding, editing, unpinning, or reconnecting/resuming
+    // a session never mutates token-0 prefix bytes or invalidates the model's KV / prompt cache.
+    if (!isMain && task.pinsSeen === undefined) task.pinsSeen = {};
     this.changed();
 
     const skills = isMain ? undefined : await this.skillsFor(task);
@@ -2671,7 +2673,7 @@ export class Workspace {
         // The main agent gets its role and the workspace tools; it never edits code itself.
         developerInstructions: isMain
           ? [MAIN_AGENT_PROMPT, instructionsFor(task, injected)].filter(Boolean).join('\n\n')
-          : [roleText, instructionsFor(task, injected), pinsInstructionsFor(pins)].filter(Boolean).join('\n\n') || undefined,
+          : [roleText, instructionsFor(task, injected)].filter(Boolean).join('\n\n') || undefined,
         mockScript: task.mockScript,
         model: task.model,
         permissionMode: isMain ? 'ask' : this.permissionModeOf(task),
@@ -3320,7 +3322,18 @@ export class Workspace {
       if (last) task.summary = summaryFor(last.text);
     }
     if (src.pins?.length) {
-      task.pins = src.pins.map((p) => ({ ...p, id: `pin-${randomUUID().slice(0, 8)}` }));
+      const seen: NonNullable<Task['pinsSeen']> = {};
+      task.pins = src.pins.map((p) => {
+        const nextId = `pin-${randomUUID().slice(0, 8)}`;
+        // Native forks share the parent's conversation history (and KV cache prefix), so pins
+        // already synced in the parent stay marked seen instead of being redundantly re-sent.
+        if (!asText && src.pinsSeen?.[p.id]) seen[nextId] = { ...src.pinsSeen[p.id] };
+        return { ...p, id: nextId };
+      });
+      if (!asText) {
+        task.pinsSeen = seen;
+        if (src.pinsNeedReinject) task.pinsNeedReinject = true;
+      }
     }
     this.changed();
     if (!asText && src.provider !== 'mock') void this.previewHistory(task, src.provider, forkId);
@@ -3907,11 +3920,19 @@ export class Workspace {
         task.suggestion = clip(event.text, 500);
         break;
       case 'usage':
-        if (task.pins?.length && detectContextDrop(task.usage?.context, event.context)) task.pinsNeedReinject = true;
+        if (task.pins?.length && detectContextDrop(task.usage?.context, event.context)) {
+          task.pinsNeedReinject = true;
+          const live = this.live.get(taskId);
+          if (live?.turnActive && live.session.steer) void this.reanchorPinsMidTurn(taskId, live);
+        }
         task.usage = addUsage(task.usage, event);
         return this.changedThrottled();
       case 'compacted':
-        if (task.pins?.length) task.pinsNeedReinject = true;
+        if (task.pins?.length) {
+          task.pinsNeedReinject = true;
+          const live = this.live.get(taskId);
+          if (live?.turnActive && live.session.steer) void this.reanchorPinsMidTurn(taskId, live);
+        }
         return this.changedThrottled();
       case 'limits': {
         // Per account: the same provider signed in on another machine has limits of its own.
@@ -4895,6 +4916,34 @@ export class Workspace {
     task.pins = next.length ? next : undefined;
     if (!task.pins) task.pinsNeedReinject = false;
     this.changed();
+  }
+
+  /**
+   * When auto-compaction happens mid-turn (e.g. during a long chain of tool calls), immediately
+   * steers the pinned context back into the active turn right after compaction so the remaining
+   * tool calls never lose the plan. Because compaction itself already rebuilt the prefix, this
+   * adds zero KV-cache invalidation. Falls back to next-message re-injection if the turn ended.
+   */
+  private async reanchorPinsMidTurn(taskId: string, live: LiveSession): Promise<void> {
+    if (live.reanchoringPins || !live.turnActive || !live.session.steer) return;
+    const task = this.store.data.tasks.find((t) => t.taskId === taskId);
+    const activePins = task?.pins?.length ? [...task.pins] : [];
+    if (!task || !activePins.length || !task.pinsNeedReinject) return;
+    live.reanchoringPins = true;
+    try {
+      const ok = await live.session.steer(pinsReanchorText(activePins));
+      if (!ok || this.live.get(taskId) !== live) return;
+      task.pinsSeen = pinsSeenOf(activePins);
+      task.pinsNeedReinject = false;
+      this.appendSystem(taskId, `Pinned context re-anchored after compaction: ${activePins.length}`, {
+        pinUpdate: { reason: 'compaction', items: activePins.map((p) => p.title) },
+      });
+      this.changed();
+    } catch {
+      // Leave pinsNeedReinject=true so the next user message re-anchors cleanly.
+    } finally {
+      live.reanchoringPins = false;
+    }
   }
 
   // ---------------------------------------------------------------- memory

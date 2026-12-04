@@ -169,6 +169,11 @@ export interface ProviderSession {
    * and starts a new one with this message. Resolves with what actually happened.
    */
   send(text: string, opts?: { interrupt?: boolean; images?: ImageInput[] }): Promise<Delivery>;
+  /**
+   * Steers an already-running turn at the next safe tool boundary without starting a new turn if idle.
+   * Returns true if delivered into the active turn, false if idle or unsupported.
+   */
+  steer?(text: string): Promise<boolean>;
   /** Answers a native approval / question by its provider request id. */
   respond(requestId: string, response: ApprovalResponse): Promise<void>;
   interrupt(): Promise<void>;
