@@ -1452,7 +1452,7 @@ export function SettingsPage({
                   : t('Off: messages are routed by name and the routing model instead.')}
               </div>
               {snapshot.main ? (
-                <SettingSwitch checked={s.mainChapters !== 'off'} onChange={(on) => update({ mainChapters: on ? 'auto' : 'off' })} label={t('Start a new chapter by itself')} hint={t('after a night away, or a long stretch')} testId="setting-main-chapters" />
+                <SettingSwitch checked={s.mainChapters !== 'off'} onChange={(on) => update({ mainChapters: on ? 'auto' : 'off' })} label={t('Start a new conversation by itself')} hint={t('after a long break or a long conversation, with a summary of where things stand')} testId="setting-main-chapters" />
               ) : null}
             </Section>
             <Section id="newcli" {...secProps}>

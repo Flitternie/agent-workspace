@@ -447,23 +447,17 @@ export function Sidebar({
       </button>
 
       {snapshot.main ? (
+        // A place of its own, as the Overview is (not one of the agents): the same kind of item, its state as a dot.
         <button
-          className={`agent-row main-row status-${snapshot.main.status}${snapshot.main.taskId === focusId ? ' active' : ''}`}
+          className={`nav-item main-row status-${snapshot.main.status}${snapshot.main.taskId === focusId ? ' active' : ''}`}
           onClick={() => onSelect(snapshot.main!.taskId)}
           data-testid="main-agent-row"
-          title={`${tr('Coordinator')} · ${PROVIDER_LABEL[snapshot.main.provider]}`}
+          title={[`${tr('Coordinator')} · ${PROVIDER_LABEL[snapshot.main.provider]}`, snapshot.workTitles?.[snapshot.main.taskId]].filter(Boolean).join('\n')}
         >
-          <span className="alias alias-sm main-mark" aria-hidden data-skin-slot="sidebar-avatar">
-            <Icon name="spark" size={12} />
-          </span>
-          <span className="agent-row-text">
-            <span className="agent-row-name">
-              <span className="truncate">{tr('Coordinator')}</span>
-              <span className={`status status-${snapshot.main.status}`}>
-                <span className="dot" aria-label={tr(STATUS_LABEL[snapshot.main.status])} />
-              </span>
-            </span>
-            {snapshot.workTitles?.[snapshot.main.taskId] ? <span className="agent-row-sub" data-skin-slot="sidebar-subtitle">{snapshot.workTitles[snapshot.main.taskId]}</span> : null}
+          <Icon name="spark" />
+          <span className="truncate">{tr('Coordinator')}</span>
+          <span className={`status status-${snapshot.main.status} nav-status`}>
+            <span className="dot" aria-label={tr(STATUS_LABEL[snapshot.main.status])} />
           </span>
         </button>
       ) : null}
