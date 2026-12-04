@@ -1716,6 +1716,41 @@ body.resizing .sidebar-resizer {
   border-color: var(--needs);
   box-shadow: 0 0 0 3px var(--needs-bg);
 }
+/* Known `/command` or `/skill` matched at the start of the draft (paths like `/tmp/foo` stay normal). */
+.composer-box.command-mode,
+.composer-box.command-mode:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+.composer-cmd-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 0;
+  min-width: 0;
+  margin-right: auto;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.composer-cmd-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.composer-cmd-desc {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .composer-box.shell-mode .composer-input {
   font-family: var(--mono);
   font-size: 13px;
@@ -3059,6 +3094,39 @@ details[open] > summary .tool-more {
 .delivery-tag.interrupt {
   background: var(--needs-bg);
   color: var(--needs);
+}
+.msg.user.steer-pending {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.steer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+}
+.steer-action {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 10.5px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.steer-action:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.steer-action.withdraw:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--danger, #dc2626) 55%, var(--border));
+  color: var(--danger, #dc2626);
+}
+.steer-action:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 /* Settings page (VS Code-like: fixed header, section index, scrolling content) */
@@ -5519,6 +5587,231 @@ button.subtask-row:hover {
   flex-direction: column;
   gap: 4px;
 }
+/* Pinned context (per-task plans/notes anchored across compactions) */
+.pin-chip {
+  position: relative;
+}
+.pin-chip.reinject {
+  border-color: color-mix(in srgb, var(--needs) 45%, var(--border));
+  color: var(--needs);
+}
+.pin-chip-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  flex: none;
+}
+.pin-chip.reinject .pin-chip-dot {
+  background: var(--needs-dot);
+}
+.pin-sel-pop {
+  position: fixed;
+  transform: translate(-50%, -100%);
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--menu-border);
+  border-radius: 999px;
+  background: var(--menu-bg);
+  color: var(--text);
+  box-shadow: var(--menu-shadow);
+  white-space: nowrap;
+}
+.pin-sel-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.pin-sel-btn:hover {
+  background: var(--menu-item-hover);
+  color: var(--accent);
+}
+.pin-sel-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--border);
+  flex: none;
+}
+.pin-mode-tabs {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+}
+.pin-mode-tab {
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: calc(var(--radius-sm) - 2px);
+  cursor: pointer;
+}
+.pin-mode-tab.active {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: var(--shadow-1);
+}
+.transcript.pin-picking .msg.pickable {
+  position: relative;
+  padding-left: 28px;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  user-select: none;
+  transition: background 120ms ease, box-shadow 120ms ease;
+}
+.transcript.pin-picking .msg.pickable:hover {
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+.transcript.pin-picking .msg.pickable.pick-selected {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+.msg-pick-check {
+  position: absolute;
+  left: 8px;
+  top: 12px;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border-strong, var(--border));
+  background: var(--panel);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--bg);
+}
+.msg-pick-check.checked {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+.pin-pick-bar {
+  position: sticky;
+  bottom: 10px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: 680px;
+  margin: 10px auto 0;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-radius: var(--radius-md);
+  background: var(--menu-bg);
+  box-shadow: var(--menu-shadow);
+}
+.pin-pick-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+.pin-pick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.pin-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pin-dialog-lead {
+  margin: 0;
+  line-height: 1.5;
+}
+.pin-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pin-textarea {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+  min-height: 110px;
+}
+.pin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pin-panel-err {
+  margin: 0 0 8px;
+}
+.pin-state {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.pin-state.pending {
+  color: var(--accent);
+}
+.pin-state.reinject {
+  color: var(--needs);
+}
+.pin-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pin-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.pin-card-actions > .muted {
+  margin-right: auto;
+}
+.pin-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel-2);
+}
+.pin-card-body .pin-editor {
+  margin-bottom: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.pin-editor-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pin-editor-foot > .muted {
+  margin-right: auto;
+}
 .am-note {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -7587,6 +7880,29 @@ button.subtask-row:hover {
 .team-head.archived-head:hover {
   background: none;
 }
+.project-restore-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-3);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+}
+.team-head.archived-head:hover .project-restore-btn,
+.project-restore-btn:focus-visible {
+  opacity: 1;
+}
+.project-restore-btn:hover {
+  background: var(--hover);
+  color: var(--accent);
+}
 
 /* @-mentions: the agent's files, listed above its message box (the project chooser's list items). */
 .mention-pop {
@@ -7616,6 +7932,152 @@ button.subtask-row:hover {
 .mention-pop .project-item-name {
   font-weight: 500;
   white-space: nowrap;
+}
+/* Slash command menu extras (inherits --menu-* tokens via .mention-pop). */
+.command-kind {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel-2);
+  color: var(--text-3);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.command-hint {
+  padding: 6px 10px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  user-select: none;
+}
+/* Sent slash command / skill chip inside a user message bubble. */
+.user-cmd-msg {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.user-cmd-msg.multiline {
+  flex-direction: column;
+  align-items: flex-start;
+}
+.user-cmd-msg .md {
+  min-width: 0;
+}
+.user-cmd-msg:not(.multiline) .md > p:only-child {
+  margin: 0;
+}
+.command-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.command-chip .icon {
+  flex: none;
+  opacity: 0.85;
+}
+/* Slash command feedback in the transcript (status dividers & local command output cards). */
+.cmd-status {
+  margin: 10px 0;
+}
+.cmd-status-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.cmd-status-meta {
+  color: var(--text-3);
+  font-size: 11px;
+}
+.cmd-badge {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+.cmd-output {
+  margin: 4px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel-2);
+  overflow: hidden;
+}
+.cmd-output.error {
+  border-color: color-mix(in srgb, var(--risk) 45%, var(--border));
+  background: color-mix(in srgb, var(--risk) 8%, var(--panel));
+}
+.cmd-output-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.cmd-output.error .cmd-output-head {
+  color: var(--risk);
+  border-bottom-color: color-mix(in srgb, var(--risk) 25%, var(--border));
+}
+.cmd-output-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+.cmd-output-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.cmd-output-copy:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.cmd-output-body {
+  margin: 0;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.cmd-output-fold summary {
+  padding: 6px 10px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  cursor: pointer;
+  user-select: none;
+}
+.cmd-output-fold summary:hover {
+  color: var(--text-2);
 }
 /* A file the user mentioned with @, in their message. */
 .mention-chip {
@@ -9306,7 +9768,13 @@ code.nowrap {
 .appearance-tools {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.vibe-create-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 .theme-cards {
   display: grid;
@@ -9551,6 +10019,100 @@ code.nowrap {
 }
 .theme-card-act:hover {
   background: var(--hover);
+  color: var(--text);
+}
+.theme-card-act.vibe {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-right: auto;
+  color: var(--accent);
+  font-weight: 500;
+}
+.theme-card-act.vibe:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+/* Vibe Skin Studio modal */
+.vibe-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.vibe-lead {
+  margin: 0;
+  line-height: 1.5;
+}
+.vibe-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.vibe-name-field {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.vibe-kind-field {
+  flex: none;
+}
+.vibe-prompt-box {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  overflow: hidden;
+  transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
+}
+.vibe-prompt-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.vibe-prompt-box.dropping {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 35%, var(--panel));
+}
+.vibe-prompt-input {
+  width: 100%;
+  min-height: 88px;
+  padding: 10px 12px 6px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+}
+.vibe-prompt-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 6px;
+  border-top: 1px solid var(--border);
+  background: var(--panel-2);
+}
+.vibe-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.vibe-preset-chip {
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease), border-color 120ms var(--ease), color 120ms var(--ease);
+}
+.vibe-preset-chip:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
   color: var(--text);
 }
 .skin-empty {
@@ -11092,19 +11654,9 @@ code.nowrap {
   color: var(--menu-item-selected);
 }
 
-/* The header's info line: what the agent is on gives way first (it is in the sidebar too); the rest keeps
-   its full text, and when the column is narrow the work title goes rather than shrinking to a letter. */
+/* The header's info line keeps its metadata chips crisp without wrapping. */
 .focus-meta > * {
   flex: none;
-}
-.focus-meta > [data-testid='focus-work'] {
-  flex: 0 1 auto;
-  min-width: 4em;
-}
-@container focus-main (max-width: 760px) {
-  .focus-meta > [data-testid='focus-work'] {
-    display: none;
-  }
 }
 
 /* A tool row's own actions (details, preview) never break onto two lines: the title gives way instead. */

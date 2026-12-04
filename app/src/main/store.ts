@@ -43,6 +43,9 @@ export interface WorkspaceData {
   monitors?: import('../shared/monitors').Monitor[];
   /** Each monitor's latest reading (with recent history), kept across restarts. */
   monitorReadings?: Record<string, import('../shared/monitors').MonitorReading>;
+  /** The latest "/" commands each provider account reported, keyed by `commandsKey` (its project) and by
+   *  `accountKey` (anywhere), so a task whose session has not started yet can still list them. */
+  commandsByAccount?: Record<string, import('../shared/types').SlashCommand[]>;
   /** Conversations carried over from another CLI, by agent: they go with the agent's first message. */
   carried?: Record<string, import('../shared/conversation-copy').SaidLine[]>;
   /** Research health: how far each health log was read (`host\0folder`), and the problems reported per agent. */

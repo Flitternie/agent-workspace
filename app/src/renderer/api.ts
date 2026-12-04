@@ -18,6 +18,7 @@ import type {
   MemoryRecord,
   MemorySyncStatus,
   NativeSessionInfo,
+  PinnedContext,
   Project,
   RemoteHostStatus,
   RouteDecision,
@@ -48,6 +49,7 @@ export interface Outputs {
   'project:pickDirectory': string | null;
   'project:add': Project;
   'project:rename': Project;
+  'project:archive': Project;
   'ssh:hosts': Array<{ host: string; hostName?: string; user?: string }>;
   'ssh:setEnabled': void;
   'ssh:check': RemoteHostStatus;
@@ -80,6 +82,8 @@ export interface Outputs {
   'research:addTasks': void;
   'attachment:save': ImageRef;
   'task:interrupt': void;
+  'task:cancelSteer': { cancelled: boolean; text?: string };
+  'task:flushSteer': boolean;
   'task:models': ModelOption[];
   'task:setModel': void;
   'task:shell': { ok: boolean; error?: string };
@@ -117,6 +121,9 @@ export interface Outputs {
   'btw:list': BtwEntry[];
   'btw:ask': BtwEntry;
   'btw:clear': void;
+  'pin:add': PinnedContext;
+  'pin:update': PinnedContext;
+  'pin:remove': void;
   'files:search': FileMatch[];
   'files:dropped': FileMatch[];
   'files:agent': FileMatch & { name: string };
@@ -153,6 +160,7 @@ export interface Outputs {
   'theme:trustPack': ThemePayload;
   'theme:createStarter': ThemePayload;
   'theme:createStarterPack': ThemePayload;
+  'theme:vibeStart': { task: Task; theme: ThemePayload };
   'theme:setCustomEnabled': ThemePayload;
   'theme:removeCustom': ThemePayload;
   'theme:openFile': void;

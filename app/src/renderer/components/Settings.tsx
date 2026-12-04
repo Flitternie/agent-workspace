@@ -979,7 +979,7 @@ function ShortcutField({ value, onChange }: { value: string; onChange: (shortcut
 // The settings, grouped: general first (language), then connecting the CLIs, how agents work, what they know, voice.
 const SECTIONS: Array<{ id: string; group: string; title: string; keywords: string[] }> = [
   { id: 'language', group: 'General', title: 'Language', keywords: ['English', '中文', 'locale'] },
-  { id: 'appearance', group: 'General', title: 'Appearance', keywords: ['theme', 'skin', 'style', 'ChatGPT', 'CSS', 'custom', 'hot reload'] },
+  { id: 'appearance', group: 'General', title: 'Appearance', keywords: ['theme', 'skin', 'style', 'vibe', 'CSS', 'custom', 'hot reload'] },
   { id: 'update', group: 'General', title: 'Updates', keywords: ['update', 'version', 'Check for updates', 'Restart to update', 'release', 'upgrade'] },
   { id: 'guide', group: 'General', title: 'Setup guide', keywords: ['guide', 'onboarding', 'first run', 'setup', 'Open the guide'] },
   { id: 'sleep', group: 'General', title: 'Sleep', keywords: ['Keep the computer awake while agents work', 'sleep', 'awake', 'caffeinate', 'lid'] },
@@ -1026,7 +1026,19 @@ function Section({ id, query, actions, children }: { id: string; query: string; 
  * Settings as a page in the main area (like VS Code): a fixed header with search,
  * a section index on the left, and the settings themselves scrolling on the right.
  */
-export function SettingsPage({ snapshot, theme, section, onClose }: { snapshot: WorkspaceSnapshot; theme: ThemePayload; section?: string; onClose: () => void }) {
+export function SettingsPage({
+  snapshot,
+  theme,
+  section,
+  onClose,
+  onOpenTask,
+}: {
+  snapshot: WorkspaceSnapshot;
+  theme: ThemePayload;
+  section?: string;
+  onClose: () => void;
+  onOpenTask?: (taskId: string) => void;
+}) {
   const [query, setQuery] = useState('');
   useEffect(() => {
     if (section) document.getElementById(`settings-${section}`)?.scrollIntoView({ block: 'start' });
@@ -1093,7 +1105,7 @@ export function SettingsPage({ snapshot, theme, section, onClose }: { snapshot: 
         </div>
       </Section>
       <Section id="appearance" query={query}>
-        <AppearanceSettings theme={theme} />
+        <AppearanceSettings theme={theme} snapshot={snapshot} onOpenTask={onOpenTask} />
       </Section>
       {snapshot.update ? (
         <Section id="update" query={query}>

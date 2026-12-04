@@ -17,6 +17,7 @@ import type { ModelOption,
   MemorySyncStatus,
   NativeSessionInfo,
   PermissionMode,
+  PinnedContext,
   Project,
   ProviderCapabilities,
   CodexRemoteControl,
@@ -29,19 +30,31 @@ import type { ModelOption,
   TranscriptItem,
   TransientKind,
   WorkspaceSnapshot, BtwEntry, ImageRef, AgentStatus, TaskUsage, ProviderLimits, LimitWindow } from '../shared/types';
-import { accountKey, CODING_PROVIDERS, type CodingProvider, type UpdateState } from '../shared/types';
+import { accountKey, CODING_PROVIDERS, commandsFor, commandsKey, findSlashCommand, type CodingProvider, type UpdateState } from '../shared/types';
 import { acpAgent, isAcpProvider } from '../shared/acp-agents';
 import { clipOutput, type FileDiff } from '../shared/content';
 import { CARRY_NOTE, conversationCopy, parseCopy, type SaidLine } from '../shared/conversation-copy';
-import { statusGroup, type Group } from '../shared/agent-order';
+import { IDLE_AFTER_MS, statusGroup, type Group } from '../shared/agent-order';
 import { asksUser, clip, headlineFor, summaryFor, userDecides } from './attention';
 import { detectSignIn, signInHost } from './signin';
 import { deltaSize, instructionsFor, memoryDelta, memoryForTask, memoryUpdateText, seenOf } from './memory';
+import {
+  detectContextDrop,
+  MAX_PIN_CHARS,
+  MAX_PINS_PER_TASK,
+  MAX_TOTAL_PIN_CHARS,
+  pinsDelta,
+  pinsDeltaSize,
+  pinsReanchorText,
+  pinsSeenOf,
+  pinsUpdateText,
+  pinTitleFromBody,
+} from './pins';
 import { bodyHash, candidatesFrom, importCandidates, LOCAL, markCandidates, MEMORY_SCAN_SCRIPT, parseScanOutput, syncUserMemory, tombstone } from './memory-import';
 import type { OpenAiClient } from './openai';
 import type { LocalStt } from './stt/local';
 import { STT_MODEL, ROUTER_MODEL } from './openai';
-import type { HistoryImage, ProviderAdapter, ProviderEvent, ProviderSession } from './providers/types';
+import type { Delivery, HistoryImage, ProviderAdapter, ProviderEvent, ProviderSession } from './providers/types';
 import { AttachmentStore, MAX_IMAGES } from './attachments';
 import { planLimited, transientKind } from './retry';
 import { AWAY_PROMPT, CONTINUE_PROMPT, DEFAULT_RETRY, RECONNECT_PROMPT, RETRY_LABEL, RETRY_PROMPT, retryDelayMs, type RetryPolicy } from './retry';
@@ -112,6 +125,18 @@ interface LiveSession {
   researchTools?: boolean;
   /** When it was last connected to or sent to (ms): a research agent idle for long is disconnected. */
   lastUsed?: number;
+  /** Guards against overlapping mid-turn compaction pin re-anchor steers. */
+  reanchoringPins?: boolean;
+  /** Timestamp (ms) of the last handled compaction so trailing usage drops never double-trigger re-injection. */
+  lastCompactionAt?: number;
+  /** Active non-skill slash command for the current turn (e.g. "/compact", "/usage"). */
+  slashCommand?: string;
+  /** Previous task summary saved before a control slash command so transient progress restores cleanly. */
+  slashPrevSummary?: string;
+  /** Whether the current turn emitted an assistant reply or tool call (e.g. "/review"). */
+  slashTurnSawReply?: boolean;
+  /** Whether the current turn emitted explicit command feedback (stdout or status divider). */
+  slashTurnSawFeedback?: boolean;
 }
 
 /** How long an agent starting on an SSH host waits for its project's research tree before starting without its tools. */
@@ -1596,6 +1621,7 @@ export class Workspace {
       codexRemote: Object.fromEntries(this.liveRemote().flatMap(([id, r]) => (r.codex ? [[id, r.codex]] : []))),
       // Read from the cached groupings only: nothing is asked of a model to fill it.
       limits: d.limits ?? {},
+      commands: d.commandsByAccount,
       update: this.updateState,
       workTitles: Object.fromEntries(Object.entries(d.sessionMaps ?? {}).flatMap(([id, g]) => (g.version === GROUPING_VERSION && g.tasks.length ? [[id, g.tasks.at(-1)!.title]] : []))),
       ...(this.health.size ? { researchHealth: Object.fromEntries(this.health) } : {}),
@@ -2278,10 +2304,13 @@ export class Workspace {
     researchAgent?: boolean;
     /** Images that go with the first instruction (the main agent passing on the user's). */
     images?: ImageRef[];
+    /** Optional per-task permission mode applied before the first instruction runs. */
+    permissionMode?: PermissionMode;
   }): Promise<Task> {
     const project = this.project(args.projectId);
     if (!this.opts.adapters[args.provider]) throw new Error(`Provider ${args.provider} is not available.`);
     if (project.host) this.requireOnHost(args.provider, project.host);
+    if (project.archived) this.restoreArchivedProject(project);
     const ids = this.newTaskIds();
     const { taskId } = ids;
     if (args.subdir && !isResearchDir(args.subdir)) throw new Error(`Not a folder of the project: ${args.subdir}`);
@@ -2322,6 +2351,7 @@ export class Workspace {
     });
     if (args.researchManager) task.researchManager = true;
     if (args.researchAgent || args.researchManager) task.researchAgent = true;
+    if (args.permissionMode) task.permissionMode = args.permissionMode;
     this.changed();
     if (args.instruction?.trim()) {
       const r = await this.send(taskId, args.instruction, 'initial', { images: args.images });
@@ -2583,9 +2613,48 @@ export class Workspace {
    */
   private touched(t: Task, unarchive = true): void {
     t.lastUserActivityAt = now();
-    if (unarchive) t.setAside = undefined;
+    if (unarchive) {
+      t.setAside = undefined;
+      const p = this.store.data.projects.find((x) => x.projectId === t.projectId);
+      if (p?.archived) this.restoreArchivedProject(p);
+    }
     // An old role name: label the work now that it is in use again.
     if (t.labelStale) this.relabelFromHistory(t);
+  }
+
+  private isProjectArchived(projectId: string): boolean {
+    return !!this.store.data.projects.find((p) => p.projectId === projectId)?.archived;
+  }
+
+  private idleWindowMs(): number {
+    const idleDays = this.store.data.settings.idleAfterDays;
+    return idleDays === undefined ? IDLE_AFTER_MS : idleDays === 0 ? Infinity : idleDays * 86_400_000;
+  }
+
+  /**
+   * Clears `project.archived` and restores each non-set-aside agent's pre-archive activity clock:
+   * agents that were active before `archivedAt` keep their pre-archive recency (not folded into idle
+   * just because time passed while archived), while agents that were already inactive or individually
+   * `setAside` stay inactive / archived.
+   */
+  private restoreArchivedProject(p: Project): void {
+    const archivedAtMs = p.archivedAt ? Date.parse(p.archivedAt) || 0 : 0;
+    p.archived = undefined;
+    p.archivedAt = undefined;
+    if (!archivedAtMs) return;
+    const nowMs = Date.now();
+    if (nowMs <= archivedAtMs) return;
+    const idleMs = this.idleWindowMs();
+    for (const t of this.store.data.tasks) {
+      if (t.projectId !== p.projectId || t.setAside) continue;
+      const lastActive = Math.max(Date.parse(t.lastUserActivityAt ?? t.createdAt) || 0, Date.parse(t.updatedAt) || 0);
+      const ageBeforeArchive = Math.max(0, archivedAtMs - lastActive);
+      // Only preserve recency for agents that were active before the project was archived;
+      // agents that were already inactive (>= idleMs) stay inactive.
+      if (ageBeforeArchive < idleMs) {
+        t.lastUserActivityAt = new Date(nowMs - ageBeforeArchive).toISOString();
+      }
+    }
   }
 
   /**
@@ -2601,6 +2670,10 @@ export class Workspace {
     const t = this.task(taskId);
     if (this.store.data.mainAgent?.taskId === taskId) throw new Error('The main agent cannot be archived.');
     t.setAside = on || undefined;
+    if (!on) {
+      const p = this.store.data.projects.find((x) => x.projectId === t.projectId);
+      if (p?.archived) this.restoreArchivedProject(p);
+    }
     this.changed();
   }
 
@@ -2653,6 +2726,45 @@ export class Workspace {
     if (!next) throw new Error('A project name cannot be empty.');
     if (next === p.name) return p;
     p.name = next.slice(0, 200);
+    this.changed();
+    return p;
+  }
+
+  /**
+   * Archive (or unarchive) an entire project: folds all its agents and teams into the sidebar's
+   * Archived section without stopping running sessions or wiping per-agent `setAside` flags.
+   * On unarchive: preserves each agent's pre-archive active/inactive/setAside state (freezing the
+   * idle clock while archived so previously active agents do not become idle while archived, while
+   * previously inactive or individually archived agents stay inactive / archived).
+   */
+  archiveProject(projectId: string, on: boolean): Project {
+    const p = this.project(projectId);
+    if (on) {
+      if (!p.archived) {
+        p.archived = true;
+        p.archivedAt = now();
+      }
+      this.changed();
+      return p;
+    }
+    const wasManuallyArchived = !!p.archived;
+    if (wasManuallyArchived) {
+      this.restoreArchivedProject(p);
+    } else {
+      // Auto-archived project (all tasks individually set aside, or all idle past idleAfterDays):
+      // bring it back without disturbing individually set-aside agents unless every agent was set aside.
+      const mine = this.store.data.tasks.filter((t) => t.projectId === projectId);
+      if (mine.length && mine.every((t) => t.setAside)) {
+        for (const t of mine) t.setAside = undefined;
+      }
+      const activeMine = mine.filter((t) => !t.setAside);
+      const idleMs = this.idleWindowMs();
+      const nowMs = Date.now();
+      if (activeMine.length && activeMine.every((t) => nowMs - Math.max(Date.parse(t.lastUserActivityAt ?? t.createdAt) || 0, Date.parse(t.updatedAt) || 0) >= idleMs)) {
+        const latest = [...activeMine].sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))[0];
+        if (latest) latest.lastUserActivityAt = now();
+      }
+    }
     this.changed();
     return p;
   }
@@ -2801,12 +2913,16 @@ export class Workspace {
       task.status = 'starting';
       task.lastError = undefined;
     }
+    const isMain = task === this.store.data.mainAgent;
     const injected = this.memoryGiven(task);
     task.injectedMemoryIds = injected.map((m) => m.id);
     task.memorySeen = seenOf(injected);
+    // Keep per-task pins strictly append-only at the conversation tail (never injected into
+    // developerInstructions / systemPrompt) so adding, editing, unpinning, or reconnecting/resuming
+    // a session never mutates token-0 prefix bytes or invalidates the model's KV / prompt cache.
+    if (!isMain && task.pinsSeen === undefined) task.pinsSeen = {};
     this.changed();
 
-    const isMain = task === this.store.data.mainAgent;
     const skills = isMain ? undefined : await this.skillsFor(task);
     // Its project's researches are known before it starts, so it gets their tools: a host's are listed, then
     // their trees fetched (right after the app starts, none is in memory yet, and the agent would start without).
@@ -2836,7 +2952,9 @@ export class Workspace {
         title: task.title,
         resumeNativeSessionId: resumeId,
         // The main agent gets its role and the workspace tools; it never edits code itself.
-        developerInstructions: isMain ? [MAIN_AGENT_PROMPT, instructionsFor(task, injected)].filter(Boolean).join('\n\n') : [roleText, instructionsFor(task, injected)].filter(Boolean).join('\n\n') || undefined,
+        developerInstructions: isMain
+          ? [MAIN_AGENT_PROMPT, instructionsFor(task, injected)].filter(Boolean).join('\n\n')
+          : [roleText, instructionsFor(task, injected)].filter(Boolean).join('\n\n') || undefined,
         mockScript: task.mockScript,
         model: task.model,
         permissionMode: isMain ? 'ask' : this.permissionModeOf(task),
@@ -3485,6 +3603,20 @@ export class Workspace {
       const last = [...carried.items].reverse().find((x) => x.role === 'assistant' && x.text.trim());
       if (last) task.summary = summaryFor(last.text);
     }
+    if (src.pins?.length) {
+      const seen: NonNullable<Task['pinsSeen']> = {};
+      task.pins = src.pins.map((p) => {
+        const nextId = `pin-${randomUUID().slice(0, 8)}`;
+        // Native forks share the parent's conversation history (and KV cache prefix), so pins
+        // already synced in the parent stay marked seen instead of being redundantly re-sent.
+        if (!asText && src.pinsSeen?.[p.id]) seen[nextId] = { ...src.pinsSeen[p.id] };
+        return { ...p, id: nextId };
+      });
+      if (!asText) {
+        task.pinsSeen = seen;
+        if (src.pinsNeedReinject) task.pinsNeedReinject = true;
+      }
+    }
     this.changed();
     if (!asText && src.provider !== 'mock') void this.previewHistory(task, src.provider, forkId);
     const instruction = opts.instruction?.trim();
@@ -3542,7 +3674,7 @@ export class Workspace {
     if (!m) return [];
     const covered = new Map<string, Set<string>>();
     return [...this.store.data.tasks, ...(this.store.data.mainAgent ? [this.store.data.mainAgent] : [])]
-      .filter((t) => !t.setAside && t.memorySeen && this.memoryGiven(t, covered).some((x) => x.id === id) && (!t.memorySeen[id] || t.memorySeen[id].at !== m.updatedAt))
+      .filter((t) => !t.setAside && !this.isProjectArchived(t.projectId) && t.memorySeen && this.memoryGiven(t, covered).some((x) => x.id === id) && (!t.memorySeen[id] || t.memorySeen[id].at !== m.updatedAt))
       .map((t) => ({ taskId: t.taskId, alias: t.alias, idle: t.status !== 'running' && t.status !== 'starting' && !this.hasOpenNative(t.taskId) }));
   }
 
@@ -3629,40 +3761,119 @@ export class Workspace {
       const live = await this.connect(taskId);
       live.lastUsed = Date.now();
       const busy = live.turnActive;
+      // A known slash command ("/compact", "/review", "/skill-name") must reach the CLI cleanly at position 0,
+      // or the CLI reads it as ordinary text: memory updates, `!` output, open-request notes and carried history
+      // wait for the next ordinary message. Paths like "/tmp is full" match nothing and stay ordinary messages.
+      const matchedCommand =
+        !images && task !== this.store.data.mainAgent
+          ? findSlashCommand(text, commandsFor(this.store.data.commandsByAccount, task))
+          : undefined;
+      const slash = !!matchedCommand;
+      const controlCommand = !!matchedCommand && matchedCommand.kind !== 'skill';
       // Memory saved, changed or removed since the session was given its notes reaches it with this message.
       const given = this.memoryGiven(task);
       const delta = memoryDelta(given, task.memorySeen ?? seenOf(given.filter((m) => task.injectedMemoryIds?.includes(m.id))));
-      const update = deltaSize(delta) ? memoryUpdateText(delta) : '';
+      const update = !slash && deltaSize(delta) ? memoryUpdateText(delta) : '';
       if (update) this.appendSystem(taskId, `Memory sent with this message: ${deltaSize(delta)}`, { memoryUpdate: [...delta.added.map((m) => m.body), ...delta.changed.map((m) => m.body), ...delta.removed.map((b) => `✕ ${b}`)] });
-      const item: TranscriptItem = { id: `u-${randomUUID()}`, taskId, role: 'user', text, ...(images ? { images } : {}), via, createdAt: now(), ...(busy ? { delivery: opts.interrupt ? 'interrupt' : 'steer' } : {}) };
+      // Per-task pinned context: re-anchored in full after compaction, or synced incrementally when edited mid-session.
+      // Never prepend harness XML ahead of slash commands (/compact, /model, etc.), and claim pinsSeen/pinsNeedReinject
+      // synchronously before awaiting send() so concurrent sends or mid-turn steers can never inject twice.
+      const isSlash = /^\/[a-zA-Z0-9_-]/.test(text.trim());
+      const activePins = task === this.store.data.mainAgent ? [] : (task.pins ?? []);
+      let pinBlock = '';
+      let pinNotice: { text: string; reason: 'compaction' | 'sync'; items: string[] } | undefined;
+      const prevPinsSeen = task.pinsSeen;
+      const prevPinsNeedReinject = task.pinsNeedReinject;
+      if (!isSlash && task.pinsNeedReinject && activePins.length) {
+        pinBlock = pinsReanchorText(activePins);
+        pinNotice = {
+          text: `Pinned context re-anchored after compaction: ${activePins.length}`,
+          reason: 'compaction',
+          items: activePins.map((p) => p.title),
+        };
+      } else if (!isSlash && task !== this.store.data.mainAgent) {
+        const pDelta = pinsDelta(activePins, task.pinsSeen ?? {});
+        if (pinsDeltaSize(pDelta)) {
+          pinBlock = pinsUpdateText(pDelta);
+          pinNotice = {
+            text: `Pinned context synced with this message: ${pinsDeltaSize(pDelta)}`,
+            reason: 'sync',
+            items: [...pDelta.added.map((p) => p.title), ...pDelta.changed.map((p) => p.title), ...pDelta.removed.map((t) => `✕ ${t}`)],
+          };
+        }
+      }
+      if (pinBlock) {
+        task.pinsSeen = pinsSeenOf(activePins);
+        task.pinsNeedReinject = false;
+      }
+      const item: TranscriptItem = {
+        id: `u-${randomUUID()}`,
+        taskId,
+        role: 'user',
+        text,
+        ...(images ? { images } : {}),
+        ...(matchedCommand ? { slashCommand: { name: matchedCommand.name, ...(matchedCommand.kind ? { kind: matchedCommand.kind } : {}) } } : {}),
+        via,
+        createdAt: now(),
+        ...(busy ? { delivery: opts.interrupt ? 'interrupt' : 'steer' } : {}),
+      };
       this.upsertTranscript(taskId, item);
       task.suggestion = undefined;
       // A new request starts a new set of sub-agents; ones still working (in the background) stay.
       // Not on every turn start: Claude Code starts turns of its own to report background sub-agents.
       if (!busy && task.subtasks) task.subtasks = task.subtasks.filter((s) => s.status === 'running').length ? task.subtasks.filter((s) => s.status === 'running') : undefined;
       // Commands the user ran with `!` since the last message reach the agent with this one.
-      const ran = this.shellOutput.get(taskId) ?? [];
+      const ran = slash ? [] : this.shellOutput.get(taskId) ?? [];
       // The first message of a new chapter carries the hand-over (what is going on now) to the fresh session;
-      // then any memory update, the commands run with `!`, and the message itself.
+      // then any memory update, pinned context sync/re-anchor, commands run with `!`, and the message itself.
       const handover = task === this.store.data.mainAgent ? this.pendingHandover : undefined;
       this.pendingHandover = task === this.store.data.mainAgent ? undefined : this.pendingHandover;
-      const openNote = this.openRequestNote(task, opts.openRequest);
+      const openNote = slash ? undefined : this.openRequestNote(task, opts.openRequest);
       // An agent continuing a conversation from another CLI gets it with its first message.
-      const carried = this.store.data.carried?.[taskId];
+      const carried = slash ? undefined : this.store.data.carried?.[taskId];
       // An agent mentioned by name (@结账页方案, dropped from the sidebar) reaches the CLI as the file its
       // conversation is in, to read; the conversation here keeps the short name.
-      const message = [handover, update, ...ran, openNote, await this.expandAgentMentions(task, text)].filter(Boolean).join('\n\n');
-      const delivery = await live.session.send(carried ? conversationCopy(carried, `${CARRY_NOTE}\n\n${message}`) : message, {
-        interrupt: opts.interrupt,
-        ...(images ? { images: images.map((r) => ({ path: this.attachments.path(r.id), mediaType: r.mediaType })) } : {}),
-      });
-      this.shellOutput.delete(taskId);
+      const message = slash
+        ? await this.expandAgentMentions(task, text.trim())
+        : [handover, update, pinBlock, ...ran, openNote, await this.expandAgentMentions(task, text)].filter(Boolean).join('\n\n');
+      live.slashCommand = controlCommand ? `/${matchedCommand.name}` : undefined;
+      live.slashPrevSummary = controlCommand ? task.summary : undefined;
+      live.slashTurnSawReply = false;
+      live.slashTurnSawFeedback = false;
+      const steerId = busy && !opts.interrupt ? randomUUID() : undefined;
+      let delivery: Delivery;
+      try {
+        delivery = await live.session.send(carried ? conversationCopy(carried, `${CARRY_NOTE}\n\n${message}`) : message, {
+          interrupt: opts.interrupt,
+          ...(steerId ? { steerId } : {}),
+          ...(images ? { images: images.map((r) => ({ path: this.attachments.path(r.id), mediaType: r.mediaType })) } : {}),
+        });
+      } catch (err) {
+        if (pinBlock) {
+          task.pinsSeen = prevPinsSeen;
+          task.pinsNeedReinject = prevPinsNeedReinject;
+        }
+        throw err;
+      }
+      if (!slash) this.shellOutput.delete(taskId);
       if (carried) delete this.store.data.carried![taskId];
       if (update) {
         task.memorySeen = seenOf(given);
         task.injectedMemoryIds = given.map((m) => m.id);
       }
+      if (pinNotice) {
+        this.appendSystem(taskId, pinNotice.text, { pinUpdate: { reason: pinNotice.reason, items: pinNotice.items } });
+      }
       if (delivery === 'turn' && item.delivery) this.upsertTranscript(taskId, { ...item, delivery: undefined });
+      else if (delivery === 'steer' && steerId && live.session.cancelSteer) {
+        this.upsertTranscript(taskId, {
+          ...item,
+          delivery: 'steer',
+          steerId,
+          steerPending: true,
+          ...(live.session.flushSteer ? { steerCanFlush: true } : {}),
+        });
+      }
       // A delivered reply answers this task's heuristic asks (not native approvals, which need their own decision),
       // and takes the place of retrying a failed turn.
       for (const a of this.store.data.attention)
@@ -3672,13 +3883,13 @@ export class Workspace {
       this.untrouble(taskId);
       live.turnActive = true;
       if (!this.hasOpenNative(taskId)) task.status = 'running';
-      // Steering adds to the work in progress; the summary keeps describing it.
-      if (delivery !== 'steer') task.summary = `Working on: ${clip(about, 120)}`;
+      // Steering adds to the work in progress; the summary keeps describing it (as does a control slash command).
+      if (delivery !== 'steer' && !controlCommand) task.summary = `Working on: ${clip(about, 120)}`;
       task.updatedAt = now();
       // Everything sent here comes from the user (typed, spoken, the main agent on their behalf).
       this.touched(task);
       // Started without saying what for: this first message is what the task is, and what its label describes.
-      if (!task.title.trim() && delivery !== 'steer') {
+      if (!task.title.trim() && delivery !== 'steer' && !controlCommand) {
         task.title = clip(about.replace(/\s+/g, ' ').trim(), 80);
         if (task.nameSource !== 'user' && text.trim()) this.autoLabel(task, task.title, text);
       }
@@ -3994,8 +4205,8 @@ export class Workspace {
         if (task.status === 'idle') task.status = live.warm.status;
         return this.changed();
       }
-      // Its start-up (the model, its id, history) is not activity; anything else (a turn of its own) is.
-      quiet = event.type === 'sessionStarted' || event.type === 'model' || (event.type === 'transcriptItem' && !!event.history);
+      // Its start-up (the model, its id, its slash commands, history) is not activity; anything else (a turn of its own) is.
+      quiet = event.type === 'sessionStarted' || event.type === 'model' || event.type === 'commands' || (event.type === 'transcriptItem' && !!event.history);
       if (!quiet) this.claim(taskId, live);
     }
     if (!quiet) task.updatedAt = now();
@@ -4016,14 +4227,30 @@ export class Workspace {
         const images = this.historyImages(event.images, task.host);
         this.upsertTranscript(
           taskId,
-          { id: event.itemId, taskId, role: event.role, text: event.text, ...(images ? { images } : {}), toolLabel: event.toolLabel, toolStatus: event.toolStatus, streaming: false, createdAt: now() },
+          {
+            id: event.itemId,
+            taskId,
+            role: event.role,
+            text: event.text,
+            ...(images ? { images } : {}),
+            ...(event.commandOutput ? { commandOutput: event.commandOutput } : {}),
+            toolLabel: event.toolLabel,
+            toolStatus: event.toolStatus,
+            streaming: false,
+            createdAt: now(),
+          },
           event.tool,
         );
+        if (!event.history) {
+          if (event.role === 'assistant' || event.role === 'tool') live.slashTurnSawReply = true;
+          if (event.commandOutput) live.slashTurnSawFeedback = true;
+        }
         if (event.role === 'assistant' && !event.history) task.summary = summaryFor(event.text);
         if (event.role === 'tool' && !event.history && this.watchSignIn(taskId, event.itemId)) break;
         return this.changedThrottled();
       }
       case 'outputDelta': {
+        if (event.role === 'assistant' || event.role === 'tool') live.slashTurnSawReply = true;
         const items = this.store.transcript(taskId);
         let item = items.find((i) => i.id === event.itemId);
         if (!item) {
@@ -4042,12 +4269,43 @@ export class Workspace {
       case 'model':
         task.activeModel = event.model;
         break;
+      case 'commands': {
+        // Kept once per account and project (not on each agent): every agent there lists them, even before its session starts.
+        if (!event.commands.length || task === this.store.data.mainAgent) return;
+        const known = (this.store.data.commandsByAccount ??= {});
+        if (JSON.stringify(known[commandsKey(task)]) === JSON.stringify(event.commands) && known[accountKey(task)]) return;
+        known[commandsKey(task)] = known[accountKey(task)] = event.commands;
+        return this.changedThrottled();
+      }
       case 'suggestion':
         task.suggestion = clip(event.text, 500);
         break;
-      case 'usage':
+      case 'usage': {
+        const live = this.live.get(taskId);
+        // Fallback compaction detector for CLIs without explicit compacted events; ignore drops
+        // within 30s of an already-handled compaction so trailing usage ticks never double-inject.
+        const recentlyCompacted = Date.now() - (live?.lastCompactionAt ?? 0) < 30_000;
+        if (!recentlyCompacted && task.pins?.length && detectContextDrop(task.usage?.context, event.context)) {
+          if (live) live.lastCompactionAt = Date.now();
+          task.pinsNeedReinject = true;
+          if (live?.turnActive && live.session.steer) void this.reanchorPinsMidTurn(taskId, live);
+        }
         task.usage = addUsage(task.usage, event);
         return this.changedThrottled();
+      }
+      case 'compacted': {
+        const live = this.live.get(taskId);
+        const tsNow = Date.now();
+        if (event.postTokens) task.usage = addUsage(task.usage, { type: 'usage', context: event.postTokens });
+        // Deduplicate rapid duplicate compaction boundary events for the same compaction.
+        if (live && tsNow - (live.lastCompactionAt ?? 0) < 3_000) return this.changedThrottled();
+        if (live) live.lastCompactionAt = tsNow;
+        if (task.pins?.length) {
+          task.pinsNeedReinject = true;
+          if (live?.turnActive && live.session.steer) void this.reanchorPinsMidTurn(taskId, live);
+        }
+        return this.changedThrottled();
+      }
       case 'limits': {
         // Per account: the same provider signed in on another machine has limits of its own.
         this.store.data.limits = withLimits(this.store.data.limits ?? {}, task, event.windows, event.plan);
@@ -4061,6 +4319,10 @@ export class Workspace {
         live.turnActive = true;
         if (!this.hasOpenNative(taskId)) task.status = 'running';
         break;
+      case 'steerConsumed': {
+        this.settleSteer(taskId, event.steerId);
+        return;
+      }
       case 'planUpdated':
         task.plan = event.entries.length ? { entries: event.entries, explanation: event.explanation, updatedAt: now() } : undefined;
         return this.changedThrottled();
@@ -4133,6 +4395,14 @@ export class Workspace {
       }
       case 'turnCompleted': {
         live.turnActive = false;
+        const slashCmd = live.slashCommand;
+        const prevSummary = live.slashPrevSummary;
+        const sawReply = !!live.slashTurnSawReply;
+        const sawFeedback = !!live.slashTurnSawFeedback;
+        live.slashCommand = undefined;
+        live.slashPrevSummary = undefined;
+        live.slashTurnSawReply = false;
+        live.slashTurnSawFeedback = false;
         this.endSignIns(taskId, true, 'The command ended with the turn.');
         // Stopped or failed turns take their sub-agents with them (background ones that outlive a finished turn report their own end).
         if (event.status !== 'completed') this.endSubtasks(task, event.status === 'interrupted' ? 'Stopped with the turn.' : 'Ended with the failed turn.');
@@ -4157,6 +4427,24 @@ export class Workspace {
           break;
         }
         const text = event.finalText?.trim() ?? '';
+        // Quick local/status slash commands (e.g. /usage, /compact) that emit no assistant reply finish
+        // cleanly without creating a noisy sidebar completion badge; if the CLI gave no explicit output,
+        // still append a quiet status line so the command never feels silently swallowed.
+        if (slashCmd && !sawReply && !text && task !== this.store.data.mainAgent) {
+          if (!sawFeedback) {
+            this.upsertTranscript(taskId, {
+              id: `cmd-${randomUUID()}`,
+              taskId,
+              role: 'system',
+              text: 'Command completed',
+              commandOutput: { command: slashCmd, kind: 'status' },
+              createdAt: now(),
+            });
+          }
+          if (prevSummary !== undefined) task.summary = prevSummary;
+          task.status = this.hasOpenNative(taskId) ? 'waiting_for_user' : 'idle';
+          break;
+        }
         if (task === this.store.data.mainAgent) {
           task.status = 'done';
           task.unread = true;
@@ -4183,6 +4471,7 @@ export class Workspace {
       }
       case 'sessionFailed':
       case 'sessionDisconnected': {
+        this.settleSteer(taskId);
         const reason = event.type === 'sessionFailed' ? event.error : event.reason;
         // Waiting on the user's answer to its question is not working: the question stays, answered in a message
         // the resumed session reads (as after a restart).
@@ -4688,9 +4977,13 @@ export class Workspace {
     const item: AttentionItem = { ...a, id: `a-${randomUUID().slice(0, 8)}`, state: 'open', createdAt: now() };
     this.store.data.attention.push(item);
     if ((item.kind === 'approval' || item.kind === 'question') && this.passUp(item)) return item;
-    // Anything but a finished report needs the user: an agent they archived comes back.
+    // Anything but a finished report needs the user: an agent (or project) they archived comes back.
     const target = this.findTask(a.taskId);
-    if (target && a.kind !== 'completion') target.setAside = undefined;
+    if (target && a.kind !== 'completion') {
+      target.setAside = undefined;
+      const p = this.store.data.projects.find((x) => x.projectId === target.projectId);
+      if (p?.archived) this.restoreArchivedProject(p);
+    }
     // The main agent's conversation lists what workers need from the user (a note, not a model turn).
     const main = this.store.data.mainAgent;
     const worker = this.store.data.tasks.find((t) => t.taskId === a.taskId);
@@ -4846,6 +5139,59 @@ export class Workspace {
 
   // ---------------------------------------------------------------- transcript
 
+  private settleSteer(taskId: string, steerId?: string): void {
+    const items = this.store.transcript(taskId);
+    let touched = false;
+    for (const item of items) {
+      if (!item.steerPending) continue;
+      if (steerId && item.steerId !== steerId && item.id !== steerId) continue;
+      item.steerPending = undefined;
+      item.steerCanFlush = undefined;
+      touched = true;
+      this.emitTranscript(taskId, item);
+    }
+    if (touched) this.store.touchTranscript(taskId);
+  }
+
+  /**
+   * Withdraws a pending steered/queued user message before the model consumes it.
+   * Returns `{ cancelled: true, text }` only when the provider genuinely dropped it;
+   * otherwise clears `steerPending` so the UI honestly reflects it was already consumed.
+   */
+  async cancelSteer(taskId: string, itemId: string): Promise<{ cancelled: boolean; text?: string }> {
+    const items = this.store.transcript(taskId);
+    const idx = items.findIndex((x) => x.id === itemId);
+    const item = idx >= 0 ? items[idx] : undefined;
+    if (!item || !item.steerPending) return { cancelled: false };
+    const live = this.live.get(taskId);
+    if (!live?.session.cancelSteer) {
+      this.settleSteer(taskId, item.steerId ?? item.id);
+      return { cancelled: false };
+    }
+    const ok = await live.session.cancelSteer(item.steerId ?? item.id).catch(() => false);
+    if (!ok) {
+      this.settleSteer(taskId, item.steerId ?? item.id);
+      return { cancelled: false };
+    }
+    const cur = this.store.transcript(taskId);
+    const curIdx = cur.findIndex((x) => x.id === itemId);
+    if (curIdx >= 0) {
+      cur.splice(curIdx, 1);
+      this.store.touchTranscript(taskId);
+      for (const cb of this.transcriptListeners) cb(taskId, null);
+    }
+    return { cancelled: true, text: item.text };
+  }
+
+  /** Flushes a buffered pending steer immediately (e.g. Codex grace window "Send now"). */
+  async flushSteer(taskId: string, itemId: string): Promise<boolean> {
+    const item = this.store.transcript(taskId).find((x) => x.id === itemId);
+    if (!item || !item.steerPending) return false;
+    const live = this.live.get(taskId);
+    if (!live?.session.flushSteer) return false;
+    return live.session.flushSteer(item.steerId ?? item.id).catch(() => false);
+  }
+
   private upsertTranscript(taskId: string, item: TranscriptItem, tool?: Partial<ToolCallInfo>): void {
     const items = this.store.transcript(taskId);
     const i = items.findIndex((x) => x.id === item.id);
@@ -4977,6 +5323,121 @@ export class Workspace {
     });
     if (!lines.length) return 'No tasks yet. Say "start a new Claude task for …" or use New task.';
     return `${open.length} open item(s) across ${d.tasks.length} task(s):\n${lines.join('\n')}`;
+  }
+
+  // ---------------------------------------------------------------- pinned context
+
+  addPin(taskId: string, body: string, title?: string, sourceItemId?: string): PinnedContext {
+    const task = this.task(taskId);
+    if (task === this.store.data.mainAgent) throw new Error('Pinned context is only available on worker agents.');
+    const cleaned = body.trim();
+    if (!cleaned) throw new Error('Pinned content cannot be empty.');
+    if (cleaned.length > MAX_PIN_CHARS) throw new Error(`Pinned item is too long (max ${MAX_PIN_CHARS} characters).`);
+    const list = (task.pins ??= []);
+    if (list.length >= MAX_PINS_PER_TASK) throw new Error(`At most ${MAX_PINS_PER_TASK} pinned items per agent.`);
+    const total = list.reduce((sum, p) => sum + p.body.length, 0);
+    if (total + cleaned.length > MAX_TOTAL_PIN_CHARS) throw new Error(`Total pinned context exceeds ${MAX_TOTAL_PIN_CHARS} characters.`);
+    const explicitTitle = title?.trim().slice(0, 80);
+    const ts = now();
+    const pin: PinnedContext = {
+      id: `pin-${randomUUID().slice(0, 8)}`,
+      title: explicitTitle || pinTitleFromBody(cleaned),
+      body: cleaned,
+      ...(sourceItemId ? { sourceItemId } : {}),
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    list.push(pin);
+    this.changed();
+    if (!explicitTitle) void this.refinePinTitle(taskId, pin.id, pin.title, cleaned);
+    return pin;
+  }
+
+  /**
+   * Generates a concise title for an untitled pinned snippet in the background using the same
+   * lightweight model path as agent labels. If the pin was already synced before the title arrives,
+   * updates `pinsSeen` in lockstep so cosmetic title refinement never triggers a duplicate injection.
+   */
+  private async refinePinTitle(taskId: string, pinId: string, stopgap: string, body: string): Promise<void> {
+    if (!this.canLabel()) return;
+    const hasCjk = /[\u4e00-\u9fff\u3400-\u4dbf]/.test(body);
+    const lang: 'en' | 'zh' = hasCjk || this.store.data.settings.language === 'zh' ? 'zh' : 'en';
+    const label = await this.suggestLabel(body.slice(0, 1500), lang).catch(() => undefined);
+    if (!label) return;
+    const task = this.store.data.tasks.find((t) => t.taskId === taskId);
+    const pin = task?.pins?.find((p) => p.id === pinId);
+    if (!task || !pin || pin.title !== stopgap) return;
+    pin.title = label;
+    if (task.pinsSeen?.[pinId] && task.pinsSeen[pinId].title === stopgap && task.pinsSeen[pinId].body === pin.body) {
+      task.pinsSeen[pinId].title = label;
+    }
+    this.changed();
+  }
+
+  updatePin(taskId: string, pinId: string, patch: { title?: string; body?: string }): PinnedContext {
+    const task = this.task(taskId);
+    const list = task.pins ?? [];
+    const pin = list.find((p) => p.id === pinId);
+    if (!pin) throw new Error('Pinned item not found.');
+    if (patch.body !== undefined) {
+      const cleaned = patch.body.trim();
+      if (!cleaned) throw new Error('Pinned content cannot be empty.');
+      if (cleaned.length > MAX_PIN_CHARS) throw new Error(`Pinned item is too long (max ${MAX_PIN_CHARS} characters).`);
+      const otherTotal = list.filter((p) => p.id !== pinId).reduce((sum, p) => sum + p.body.length, 0);
+      if (otherTotal + cleaned.length > MAX_TOTAL_PIN_CHARS) throw new Error(`Total pinned context exceeds ${MAX_TOTAL_PIN_CHARS} characters.`);
+      pin.body = cleaned;
+    }
+    if (patch.title !== undefined) {
+      pin.title = patch.title.trim().slice(0, 80) || pinTitleFromBody(pin.body);
+    }
+    pin.updatedAt = now();
+    this.changed();
+    return pin;
+  }
+
+  removePin(taskId: string, pinId: string): void {
+    const task = this.task(taskId);
+    if (!task.pins?.length) return;
+    const next = task.pins.filter((p) => p.id !== pinId);
+    if (next.length === task.pins.length) return;
+    task.pins = next.length ? next : undefined;
+    if (!task.pins) task.pinsNeedReinject = false;
+    this.changed();
+  }
+
+  /**
+   * When auto-compaction happens mid-turn (e.g. during a long chain of tool calls), immediately
+   * steers the pinned context back into the active turn right after compaction so the remaining
+   * tool calls never lose the plan. Because compaction itself already rebuilt the prefix, this
+   * adds zero KV-cache invalidation. Falls back to next-message re-injection if the turn ended.
+   */
+  private async reanchorPinsMidTurn(taskId: string, live: LiveSession): Promise<void> {
+    if (live.reanchoringPins || !live.turnActive || !live.session.steer) return;
+    const task = this.store.data.tasks.find((t) => t.taskId === taskId);
+    const activePins = task?.pins?.length ? [...task.pins] : [];
+    if (!task || !activePins.length || !task.pinsNeedReinject) return;
+    // Claim synchronously before awaiting steer() so a concurrent send() cannot inject a duplicate.
+    const prevSeen = task.pinsSeen;
+    task.pinsNeedReinject = false;
+    task.pinsSeen = pinsSeenOf(activePins);
+    live.reanchoringPins = true;
+    try {
+      const ok = await live.session.steer(pinsReanchorText(activePins));
+      if (!ok || this.live.get(taskId) !== live) {
+        task.pinsNeedReinject = true;
+        task.pinsSeen = prevSeen;
+        return;
+      }
+      this.appendSystem(taskId, `Pinned context re-anchored after compaction: ${activePins.length}`, {
+        pinUpdate: { reason: 'compaction', items: activePins.map((p) => p.title) },
+      });
+      this.changed();
+    } catch {
+      task.pinsNeedReinject = true;
+      task.pinsSeen = prevSeen;
+    } finally {
+      live.reanchoringPins = false;
+    }
   }
 
   // ---------------------------------------------------------------- memory
@@ -5385,7 +5846,7 @@ export class Workspace {
     const d = this.store.data;
     const open = d.attention.filter((a) => a.state === 'open' && a.kind !== 'completion');
     const now = Date.now();
-    const going = d.tasks.filter((t) => !t.setAside && (t.status === 'running' || t.status === 'starting' || open.some((a) => a.taskId === t.taskId) || now - Date.parse(t.updatedAt) < IDLE_NEW));
+    const going = d.tasks.filter((t) => !t.setAside && !this.isProjectArchived(t.projectId) && (t.status === 'running' || t.status === 'starting' || open.some((a) => a.taskId === t.taskId) || now - Date.parse(t.updatedAt) < IDLE_NEW));
     const project = (id: string) => d.projects.find((p) => p.projectId === id)?.name ?? '';
     const lines = going.map((t) => `- ${t.alias} (${project(t.projectId)}, ${t.name || t.title}): ${t.status}${open.some((a) => a.taskId === t.taskId) ? ', waiting on the user' : ''}${t.summary ? ` — ${clip(t.summary, 140)}` : ''}`);
     return [

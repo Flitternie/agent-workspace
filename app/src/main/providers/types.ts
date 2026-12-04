@@ -1,8 +1,10 @@
 import type { RunHandle } from '../util/detached';
 import type {
   CodexRemoteControl,
+  CommandOutput,
   ForkPoint,
   PlanEntry,
+  SlashCommand,
   ToolCallInfo,
   ToolContent,
   ToolStatus,
@@ -51,12 +53,15 @@ export type ProviderEvent =
       history?: boolean;
       /** Images in a user message read back from history: base64 bytes, or a file on the agent's machine. */
       images?: HistoryImage[];
+      /** Structured output or status from a slash command. */
+      commandOutput?: CommandOutput;
     }
   /** Streaming text. For tool items it extends the terminal output. */
   | { type: 'outputDelta'; itemId: string; role: 'assistant' | 'tool' | 'thought'; delta: string }
   /** Full snapshot of the agent's checklist. */
   | { type: 'planUpdated'; entries: PlanEntry[]; explanation?: string }
   | { type: 'turnStarted' }
+  | { type: 'steerConsumed'; steerId: string }
   /** A sub-agent started, moved on to another step, or finished (fields given are updated). */
   | { type: 'subtask'; id: string; description?: string; status?: 'running' | 'done' | 'failed'; step?: string; result?: string }
   | {
@@ -96,8 +101,12 @@ export type ProviderEvent =
   | { type: 'suggestion'; text: string }
   /** The model the session runs on (at start, and after a switch). */
   | { type: 'model'; model: string }
+  /** The slash commands the CLI accepts in this session (replaces any earlier list). */
+  | { type: 'commands'; commands: SlashCommand[] }
   /** Tokens used since the last usage event (to add), and/or the context now; history replay never sends it. */
   | { type: 'usage'; add?: Partial<UsageTokens> & { costUsd?: number }; context?: number; contextWindow?: number }
+  /** Context compaction occurred in the CLI session (triggers pinned-context re-anchor on next message). */
+  | { type: 'compacted'; preTokens?: number; postTokens?: number }
   /** The account's usage limits (rate-limit windows), as just reported. */
   | { type: 'limits'; windows: LimitWindow[]; plan?: string }
   /** Codex Remote Control changed (paired, connection status, devices); undefined: off. */
@@ -166,7 +175,19 @@ export interface ProviderSession {
    * (read at the next safe point, no restart), or with `interrupt` stops the turn
    * and starts a new one with this message. Resolves with what actually happened.
    */
-  send(text: string, opts?: { interrupt?: boolean; images?: ImageInput[] }): Promise<Delivery>;
+  send(text: string, opts?: { interrupt?: boolean; images?: ImageInput[]; steerId?: string }): Promise<Delivery>;
+  /**
+   * Withdraws a pending steered/queued message before the model consumes it.
+   * Returns true only when genuinely cancelled; false if already consumed or unknown.
+   */
+  cancelSteer?(steerId: string): Promise<boolean>;
+  /** Flushes a buffered pending steer immediately instead of waiting for its grace window. */
+  flushSteer?(steerId: string): Promise<boolean>;
+  /**
+   * Steers an already-running turn at the next safe tool boundary without starting a new turn if idle.
+   * Returns true if delivered into the active turn, false if idle or unsupported.
+   */
+  steer?(text: string): Promise<boolean>;
   /** Answers a native approval / question by its provider request id. */
   respond(requestId: string, response: ApprovalResponse): Promise<void>;
   interrupt(): Promise<void>;
