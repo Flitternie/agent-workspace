@@ -4586,7 +4586,7 @@ button.subtask-row:hover {
   left: 0;
   z-index: 30;
   width: 320px;
-  max-height: 380px;
+  max-height: 440px;
   overflow: auto;
   padding: 6px;
   background: var(--panel);
@@ -4645,6 +4645,134 @@ button.subtask-row:hover {
   border-radius: 0 0 6px 6px;
   margin-top: 2px;
   color: var(--text-2);
+}
+.model-chip-effort {
+  color: var(--text-2);
+  font-weight: 500;
+}
+.effort-section {
+  margin-top: 6px;
+  padding: 10px 10px 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.effort-head {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 6px;
+}
+.effort-title {
+  font-size: 11.5px;
+  color: var(--text-3);
+  font-weight: 500;
+}
+.effort-value-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 3px 10px 3px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+.effort-value-pill:hover {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+}
+.effort-value-pill svg {
+  color: var(--text-3);
+}
+.effort-reset,
+.effort-default-tag {
+  justify-self: end;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.effort-reset {
+  border: 0;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font: inherit;
+  cursor: pointer;
+}
+.effort-reset:hover {
+  background: var(--hover);
+  color: var(--accent);
+}
+.effort-track {
+  position: relative;
+  height: 28px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent);
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+  outline: none;
+}
+.effort-track:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.effort-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 130ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  pointer-events: none;
+}
+.effort-track.dragging .effort-fill,
+.effort-track.dragging .effort-thumb {
+  transition: none;
+}
+.effort-dot {
+  position: absolute;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  transition: background 130ms ease, opacity 130ms ease;
+}
+.effort-dot.filled {
+  background: rgba(255, 255, 255, 0.55);
+}
+.effort-dot.empty {
+  background: color-mix(in srgb, var(--text-3) 65%, transparent);
+}
+.effort-dot.active {
+  opacity: 0;
+}
+.effort-thumb {
+  position: absolute;
+  top: 50%;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18), 0 0 1px rgba(0, 0, 0, 0.08);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  transition: left 130ms cubic-bezier(0.2, 0.8, 0.2, 1), transform 120ms ease;
+}
+.effort-track:active .effort-thumb,
+.effort-track.dragging .effort-thumb {
+  transform: translate(-50%, -50%) scale(1.04);
 }
 
 /* Preview: the line asked for, highlighted briefly (the panel's flash when asked again is a Web Animation). */

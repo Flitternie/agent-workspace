@@ -30,8 +30,8 @@ interface MockHistory {
 
 /** The demo's model list (shaped like a real CLI's). */
 const MOCK_MODELS: ModelOption[] = [
-  { id: 'mock-large', label: 'Mock Large', description: 'Most capable, for complex work', isDefault: true },
-  { id: 'mock-fast', label: 'Mock Fast', description: 'Quick answers for everyday tasks' },
+  { id: 'mock-large', label: 'Mock Large', description: 'Most capable, for complex work', isDefault: true, efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'high' },
+  { id: 'mock-fast', label: 'Mock Fast', description: 'Quick answers for everyday tasks', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
   { id: 'mock-mini', label: 'Mock Mini', description: 'Cheapest, for simple edits' },
 ];
 
@@ -505,6 +505,10 @@ class MockSession implements ProviderSession {
   async setModel(model: string | undefined): Promise<void> {
     this.args.model = model;
     this.emit({ type: 'model', model: model ?? MOCK_MODELS[0].id });
+  }
+
+  async setEffort(effort: string | undefined): Promise<void> {
+    this.args.effort = effort;
   }
 
   async interrupt(): Promise<void> {

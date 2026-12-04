@@ -86,6 +86,7 @@ export interface Outputs {
   'task:flushSteer': boolean;
   'task:models': ModelOption[];
   'task:setModel': void;
+  'task:setEffort': void;
   'task:shell': { ok: boolean; error?: string };
   'memory:linkPreview': { incoming: MemoryCandidate[]; files: Array<{ path: string; kind: string; exists: boolean; before: string; after: string | null }>; blocked: string[] };
   'memory:link': { added: number; written: string[]; notices: string[]; errors: string[] };

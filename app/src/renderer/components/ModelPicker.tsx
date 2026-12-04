@@ -1,8 +1,170 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { ModelOption, Task } from '../../shared/types';
 import { call, errorText } from '../api';
 import { t } from '../i18n';
 import { Icon, PROVIDER_LABEL } from './bits';
+
+/** Human-readable label for a model's thinking/reasoning effort value. */
+export function effortLabel(level: string): string {
+  switch (level.toLowerCase()) {
+    case 'none':
+    case 'off':
+      return t('Off');
+    case 'minimal':
+      return t('Minimal');
+    case 'low':
+      return t('Low');
+    case 'medium':
+      return t('Medium');
+    case 'high':
+      return t('High');
+    case 'xhigh':
+      return t('Extra high');
+    case 'max':
+      return t('Max');
+    default:
+      return level ? level[0].toUpperCase() + level.slice(1) : level;
+  }
+}
+
+/**
+ * Stepped pill slider for thinking/reasoning effort: discrete dots on a rounded track,
+ * accent fill up to the circular thumb, drag + click + keyboard accessible.
+ */
+function EffortSlider({
+  efforts,
+  value,
+  defaultValue,
+  customized,
+  onChange,
+  onReset,
+}: {
+  efforts: string[];
+  value: string;
+  defaultValue?: string;
+  customized: boolean;
+  onChange: (next: string) => void;
+  onReset: () => void;
+}) {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const committedIdx = Math.max(0, efforts.indexOf(value));
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const activeIdx = dragIdx ?? committedIdx;
+  const activeValue = efforts[activeIdx] ?? value;
+  const ratio = efforts.length > 1 ? activeIdx / (efforts.length - 1) : 0;
+
+  const indexFromClientX = (clientX: number): number => {
+    const el = trackRef.current;
+    if (!el || efforts.length <= 1) return 0;
+    const rect = el.getBoundingClientRect();
+    const pad = Math.min(14, rect.width / 2);
+    const usable = Math.max(1, rect.width - pad * 2);
+    const frac = Math.max(0, Math.min(1, (clientX - rect.left - pad) / usable));
+    return Math.round(frac * (efforts.length - 1));
+  };
+
+  const commit = (idx: number) => {
+    const target = efforts[idx];
+    if (!target) return;
+    if (defaultValue && target === defaultValue && customized) onReset();
+    else onChange(target);
+  };
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragIdx(indexFromClientX(e.clientX));
+  };
+
+  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (dragIdx === null) return;
+    setDragIdx(indexFromClientX(e.clientX));
+  };
+
+  const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (dragIdx === null) return;
+    const finalIdx = indexFromClientX(e.clientX);
+    setDragIdx(null);
+    commit(finalIdx);
+  };
+
+  return (
+    <div className="effort-section" data-testid="effort-section">
+      <div className="effort-head">
+        <span className="effort-title">{t('Thinking effort')}</span>
+        <button
+          type="button"
+          className="effort-value-pill"
+          data-testid="effort-value"
+          title={t('Cycle thinking effort')}
+          onClick={() => commit((activeIdx + 1) % efforts.length)}
+        >
+          <span>{effortLabel(activeValue)}</span>
+          <Icon name="chevron" size={10} />
+        </button>
+        {customized ? (
+          <button type="button" className="effort-reset" onClick={onReset} data-testid="effort-reset">
+            {t('Default')}
+          </button>
+        ) : (
+          <span className="effort-default-tag">{t('default')}</span>
+        )}
+      </div>
+      <div
+        ref={trackRef}
+        className={`effort-track${dragIdx !== null ? ' dragging' : ''}`}
+        role="slider"
+        tabIndex={0}
+        aria-label={t('Thinking effort')}
+        aria-valuemin={0}
+        aria-valuemax={efforts.length - 1}
+        aria-valuenow={activeIdx}
+        aria-valuetext={effortLabel(activeValue)}
+        data-testid="effort-slider"
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={() => setDragIdx(null)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+            e.preventDefault();
+            commit(Math.max(0, activeIdx - 1));
+          } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            commit(Math.min(efforts.length - 1, activeIdx + 1));
+          } else if (e.key === 'Home') {
+            e.preventDefault();
+            commit(0);
+          } else if (e.key === 'End') {
+            e.preventDefault();
+            commit(efforts.length - 1);
+          }
+        }}
+      >
+        <div className="effort-fill" style={{ width: `calc(28px + (100% - 28px) * ${ratio})` }} />
+        {efforts.map((lvl, i) => {
+          const r = efforts.length > 1 ? i / (efforts.length - 1) : 0;
+          const state = i < activeIdx ? 'filled' : i === activeIdx ? 'active' : 'empty';
+          return (
+            <span
+              key={lvl}
+              className={`effort-dot ${state}`}
+              style={{ left: `calc(14px + (100% - 28px) * ${r})` }}
+              data-testid="effort-step"
+              data-effort={lvl}
+            />
+          );
+        })}
+        <span
+          className="effort-thumb"
+          style={{ left: `calc(14px + (100% - 28px) * ${ratio})` }}
+          aria-hidden
+        />
+      </div>
+    </div>
+  );
+}
 
 /** Display names already learnt from a CLI's model list (shared by every agent view). */
 // Kept across restarts: the header names the model before its list is asked for again.
@@ -89,6 +251,10 @@ export function ModelPicker({ task, placement = 'down' }: { task: Task; placemen
   const listed = models?.find((o) => matches(o, current) && !o.isDefault) ?? models?.find((o) => matches(o, current));
   // One tick: the pick, else the default entry (when it is what runs), else what runs.
   const onId = task.model ?? (models?.find((o) => o.isDefault && (matches(o, current) || !current)) ?? models?.find((o) => matches(o, current)))?.id;
+  const activeOption = models?.find((o) => o.id === onId) ?? listed ?? models?.find((o) => o.isDefault);
+  const efforts = activeOption?.efforts && activeOption.efforts.length >= 2 ? activeOption.efforts : undefined;
+  const defaultEffort = activeOption?.defaultEffort ?? (efforts ? (efforts.includes('high') ? 'high' : efforts[Math.floor(efforts.length / 2)]) : undefined);
+  const currentEffort = efforts ? (task.effort && efforts.includes(task.effort) ? task.effort : defaultEffort ?? efforts[0]) : undefined;
   const label = listed?.label ?? (current ? modelName(current) : t('Default model'));
   // Only Codex keeps a running turn on its model: picked meanwhile, it applies from the next turn.
   const nextTurn = task.provider === 'codex';
@@ -96,12 +262,21 @@ export function ModelPicker({ task, placement = 'down' }: { task: Task; placemen
   const pick = (model: string | null) => {
     setOpen(false);
     setError('');
+    const nextOption = model ? models?.find((o) => o.id === model) : models?.find((o) => o.isDefault);
     call('task:setModel', { taskId: task.taskId, model }).catch((e) => setError(errorText(e)));
+    if (task.effort && (!nextOption?.efforts?.includes(task.effort))) {
+      call('task:setEffort', { taskId: task.taskId, effort: null }).catch(() => {});
+    }
+  };
+  const pickEffort = (effort: string | null) => {
+    setError('');
+    call('task:setEffort', { taskId: task.taskId, effort }).catch((e) => setError(errorText(e)));
   };
   return (
     <span className="model-picker" ref={ref}>
       <button className={`model-chip${open ? ' open' : ''}`} onClick={() => setOpen(!open)} title={t('Switch model')} data-testid="model-chip">
         {label}
+        {task.effort ? <span className="model-chip-effort" data-testid="model-chip-effort">· {effortLabel(task.effort)}</span> : null}
         {pending ? <span className="model-pending">{t('next turn')}</span> : null}
         <Icon name="chevron" size={10} />
       </button>
@@ -130,6 +305,16 @@ export function ModelPicker({ task, placement = 'down' }: { task: Task; placemen
               <span className="model-option-check" />
               <span className="model-option-text">{t('Back to the default of {name}', { name: PROVIDER_LABEL[task.provider] })}</span>
             </button>
+          ) : null}
+          {efforts && currentEffort ? (
+            <EffortSlider
+              efforts={efforts}
+              value={currentEffort}
+              defaultValue={defaultEffort}
+              customized={!!task.effort}
+              onChange={(next) => pickEffort(next)}
+              onReset={() => pickEffort(null)}
+            />
           ) : null}
         </div>
       ) : null}

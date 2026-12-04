@@ -505,7 +505,19 @@ export class CodexAdapter implements ProviderAdapter {
       return (Array.isArray(listed) ? listed : [])
         .map(rec)
         .filter((m) => !m.hidden && str(m.id))
-        .map((m) => ({ id: str(m.id), label: str(m.displayName) || str(m.id), description: str(m.description) || undefined, isDefault: m.isDefault === true }));
+        .map((m) => {
+          const efforts = (Array.isArray(m.supportedReasoningEfforts) ? (m.supportedReasoningEfforts as unknown[]) : [])
+            .map((e) => str(rec(e).reasoningEffort) || str(e))
+            .filter(Boolean);
+          const defaultEffort = str(m.defaultReasoningEffort) || undefined;
+          return {
+            id: str(m.id),
+            label: str(m.displayName) || str(m.id),
+            description: str(m.description) || undefined,
+            isDefault: m.isDefault === true,
+            ...(efforts.length ? { efforts, ...(defaultEffort ? { defaultEffort } : {}) } : {}),
+          };
+        });
     } finally {
       server.kill();
     }
@@ -619,6 +631,7 @@ class CodexSession implements ProviderSession {
   private interruptRequested = false;
   private modeChanged = false;
   private modelChanged = false;
+  private effortChanged = false;
   private idleWaiters: Array<() => void> = [];
   private lastAgentText = '';
   /** Our string request id -> the server's original JSON-RPC id and request kind. */
@@ -918,12 +931,15 @@ class CodexSession implements ProviderSession {
           ...(this.modeChanged && !this.args.tools?.length ? codexPolicy(this.args.permissionMode ?? 'auto') : {}),
           // A model switch, likewise from this turn on.
           ...(this.modelChanged && this.args.model ? { model: this.args.model } : {}),
+          // Reasoning effort override (applied on every turn while set; null clears back to default).
+          ...(this.args.effort ? { effort: this.args.effort } : this.effortChanged ? { effort: null } : {}),
         }),
       );
       this.turnId = str(rec(result.turn).id) || this.turnId;
       this.modeChanged = false;
       if (this.modelChanged && this.args.model) this.emit({ type: 'model', model: this.args.model });
       this.modelChanged = false;
+      this.effortChanged = false;
     } catch (error) {
       this.working = false;
       throw error;
@@ -944,6 +960,12 @@ class CodexSession implements ProviderSession {
     }
     this.args.model = id;
     this.modelChanged = !!id;
+  }
+
+  /** From the next turn on; unset resets to the model's default reasoning effort. */
+  async setEffort(effort: string | undefined): Promise<void> {
+    this.args.effort = effort;
+    this.effortChanged = true;
   }
 
   async respond(requestId: string, response: ApprovalResponse): Promise<void> {

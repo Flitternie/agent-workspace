@@ -1,0 +1,81 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { _electron as electron } from 'playwright-core';
+import { expect, it } from 'vitest';
+import type { WorkspaceSnapshot } from '../../src/shared/types';
+
+const appDir = resolve(__dirname, '../..');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const electronPath = require('electron') as unknown as string;
+
+it('shows stepped pill thinking-effort slider in ModelPicker, updates effort, and hides for unsupported models', async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'amw-effort-e2e-')));
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k !== 'ELECTRON_RUN_AS_NODE') env[k] = v;
+  const app = await electron.launch({
+    executablePath: electronPath,
+    args: [appDir],
+    cwd: appDir,
+    env: {
+      ...env,
+      HOME: home,
+      AMW_MAIN_AGENT: 'off',
+      AMW_DATA_DIR: mkdtempSync(join(tmpdir(), 'amw-effort-data-')),
+      AMW_MOCK_DELAY_MS: '20',
+      AMW_NO_OPENAI: '1',
+      AMW_NO_AUTOLISTEN: '1',
+    },
+  });
+  try {
+    const page = await app.firstWindow();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForSelector('.app');
+    const inv = <T,>(c: string, p: unknown) =>
+      page.evaluate(([c, p]) => (window as any).amw.invoke(c, p), [c, p] as const) as Promise<T>;
+    await inv('settings:update', { onboarding: { dismissed: true } });
+
+    const dir = join(home, 'shop');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'README.md'), '# shop\n');
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    const p = await inv<{ projectId: string }>('project:add', { rootPath: dir, name: 'shop' });
+    const t = await inv<{ taskId: string }>('task:create', { projectId: p.projectId, provider: 'mock', title: 'effort', name: 'effort', mockScript: 'quick', isolate: false });
+
+    await page.getByTestId('agent-card').first().dblclick();
+    await page.getByTestId('model-chip').click();
+
+    // Mock Large exposes 4 effort steps (low/medium/high/max) with default High.
+    await expect.poll(() => page.getByTestId('effort-section').count(), { timeout: 5000 }).toBe(1);
+    expect(await page.getByTestId('effort-step').count()).toBe(4);
+    expect(await page.getByTestId('effort-value').innerText()).toMatch(/High/);
+
+    // Click pill to cycle High -> Max; chip suffix reflects Max and task.effort persists.
+    await page.getByTestId('effort-value').click();
+    await expect.poll(() => page.getByTestId('effort-value').innerText(), { timeout: 5000 }).toMatch(/Max/);
+    await expect.poll(() => page.getByTestId('model-chip-effort').innerText(), { timeout: 5000 }).toMatch(/Max/);
+    expect((await inv<WorkspaceSnapshot>('workspace:snapshot', {})).tasks.find((x) => x.taskId === t.taskId)?.effort).toBe('max');
+
+    // Keyboard ArrowLeft steps Max -> High (which matches default and resets cleanly).
+    await page.getByTestId('effort-slider').focus();
+    await page.keyboard.press('ArrowLeft');
+    await expect.poll(() => page.getByTestId('effort-value').innerText(), { timeout: 5000 }).toMatch(/High/);
+    await expect.poll(() => page.getByTestId('model-chip-effort').count(), { timeout: 5000 }).toBe(0);
+
+    // Step down to Low, then switch to Mock Mini (no effort support) -> slider hides & effort clears.
+    await page.keyboard.press('Home');
+    await expect.poll(() => page.getByTestId('effort-value').innerText(), { timeout: 5000 }).toMatch(/Low/);
+    await page.locator('[data-testid="model-option"][data-model="mock-mini"]').click();
+    await page.getByTestId('model-chip').click();
+    await expect.poll(() => page.getByTestId('effort-section').count(), { timeout: 5000 }).toBe(0);
+    expect((await inv<WorkspaceSnapshot>('workspace:snapshot', {})).tasks.find((x) => x.taskId === t.taskId)?.effort).toBeUndefined();
+
+    // Switch to Mock Fast -> 3 steps shown.
+    await page.locator('[data-testid="model-option"][data-model="mock-fast"]').click();
+    await page.getByTestId('model-chip').click();
+    await expect.poll(() => page.getByTestId('effort-step').count(), { timeout: 5000 }).toBe(3);
+  } finally {
+    await app.close();
+  }
+});

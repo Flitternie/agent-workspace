@@ -188,7 +188,18 @@ export class ClaudeAdapter implements ProviderAdapter {
     });
     try {
       const models = await q.supportedModels();
-      return models.map((m) => ({ id: m.value, label: m.displayName || m.value, description: m.description, resolves: m.resolvedModel, isDefault: m.value === 'default' }));
+      return models.map((m) => {
+        const efforts = m.supportsEffort && Array.isArray(m.supportedEffortLevels) && m.supportedEffortLevels.length ? [...m.supportedEffortLevels] : undefined;
+        const defaultEffort = efforts ? (efforts.includes('high') ? 'high' : efforts[Math.floor(efforts.length / 2)]) : undefined;
+        return {
+          id: m.value,
+          label: m.displayName || m.value,
+          description: m.description,
+          resolves: m.resolvedModel,
+          isDefault: m.value === 'default',
+          ...(efforts ? { efforts, defaultEffort } : {}),
+        };
+      });
     } finally {
       release();
       q.close();
@@ -496,6 +507,7 @@ class ClaudeSession implements ProviderSession {
         permissionMode: CLAUDE_MODE[this.args.permissionMode ?? 'auto'],
         ...(this.args.additionalDirectories?.length ? { additionalDirectories: this.args.additionalDirectories } : {}),
         ...(this.args.model ? { model: this.args.model } : {}),
+        ...(this.args.effort ? { effort: this.args.effort as 'low' | 'medium' | 'high' | 'xhigh' | 'max' } : {}),
         // Claude in Chrome, as `claude --chrome`: its browser tools (deferred until used) drive the user's Chrome.
         ...(this.args.chrome ? { extraArgs: { chrome: null } } : {}),
         canUseTool: this.canUseTool,
@@ -632,6 +644,14 @@ class ClaudeSession implements ProviderSession {
     this.args.model = model;
     await this.query?.setModel(model);
     if (model) this.emit({ type: 'model', model });
+  }
+
+  /** Applies thinking/reasoning effort mid-session via Claude Code's flag settings layer. */
+  async setEffort(effort: string | undefined): Promise<void> {
+    this.args.effort = effort;
+    await this.query?.applyFlagSettings({
+      effortLevel: (effort ?? null) as 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null,
+    });
   }
 
   async setRemoteControl(on: boolean, name?: string): Promise<{ url?: string }> {

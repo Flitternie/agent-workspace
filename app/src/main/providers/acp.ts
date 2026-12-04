@@ -224,6 +224,19 @@ function permissionModes(modes: Array<{ id: string; name: string }>): Partial<Re
   return { ask, edits, auto: find(/^auto$/i) ?? edits };
 }
 
+/** Pulls a thinking/reasoning effort config option out of ACP configOptions, when advertised. */
+function effortOf(result: Rec): { configId: string; current: string; values: string[] } | undefined {
+  const opts = arr(result.configOptions).map(rec);
+  const cfg =
+    opts.find((o) => o.type === 'select' && (o.category === 'thought_level' || o.category === 'reasoning_effort')) ??
+    opts.find((o) => o.type === 'select' && /^(?:thought|thinking|reasoning)[_-]?(?:level|effort)?$|^effort$/i.test(str(o.id)));
+  if (!cfg) return undefined;
+  const flat = arr(cfg.options).flatMap((o) => (Array.isArray(rec(o).options) ? arr(rec(o).options) : [o])).map(rec);
+  const values = flat.map((o) => str(o.value)).filter(Boolean);
+  if (values.length < 2) return undefined;
+  return { configId: str(cfg.id), current: str(cfg.currentValue), values };
+}
+
 /** Pulls the model choice out of a session/new (or load, config) result: a `model` config option, or the older `models` field. */
 function modelsOf(result: Rec): { kind: 'config'; configId: string; current: string; list: ModelOption[] } | { kind: 'legacy'; current: string; list: ModelOption[] } | undefined {
   const opts = arr(result.configOptions).map(rec);
@@ -787,6 +800,8 @@ class AcpSession implements ProviderSession {
   private model?: { kind: 'config'; configId: string; current: string; list: ModelOption[] } | { kind: 'legacy'; current: string; list: ModelOption[] };
   /** The model the session started on, before any pick: what "the CLI's default" means here. */
   private defaultModel?: string;
+  private effort?: { configId: string; current: string; values: string[] };
+  private defaultEffort?: string;
   private permModes?: Partial<Record<PermissionMode, string>>;
   /** Main agent: the bridge serving its workspace tools. */
   private bridge?: McpBridge;
@@ -939,6 +954,7 @@ class AcpSession implements ProviderSession {
       this.readModels(result ?? {}, true);
       await this.applyPermissionMode().catch(() => undefined);
       if (this.args.model && this.model && this.args.model !== this.model.current) await this.setModel(this.args.model).catch((e: Error) => this.emit({ type: 'progress', text: `Model not changed: ${e.message}` }));
+      if (this.args.effort && this.effort && this.args.effort !== this.effort.current) await this.setEffort(this.args.effort).catch(() => undefined);
       this.plan = planOf(result ?? {});
       this.emit({ type: 'sessionStarted', nativeSessionId: this.sessionId!, resumed });
       this.refreshLimits();
@@ -984,12 +1000,22 @@ class AcpSession implements ProviderSession {
   }
 
   private readModels(result: Rec, atStart = false): void {
+    const e = effortOf(result);
+    if (e) {
+      this.effort = e;
+      if (atStart && this.defaultEffort === undefined) this.defaultEffort = e.current;
+    }
     const m = modelsOf(result);
     if (!m) return;
     const before = this.model?.current;
     this.model = m;
     if (atStart && this.defaultModel === undefined) this.defaultModel = m.current;
-    const list = m.list.map((o) => ({ ...o, isDefault: o.id === this.defaultModel }));
+    const eff = this.effort;
+    const list = m.list.map((o) => ({
+      ...o,
+      isDefault: o.id === this.defaultModel,
+      ...(eff ? { efforts: eff.values, ...(this.defaultEffort ? { defaultEffort: this.defaultEffort } : {}) } : {}),
+    }));
     this.adapter.models.set(this.args.host ?? '', list);
     if (m.current && m.current !== before) this.emit({ type: 'model', model: m.current });
   }
@@ -1014,6 +1040,16 @@ class AcpSession implements ProviderSession {
       await this.conn.rpc('session/set_model', { sessionId: this.sessionId, modelId: target });
       this.setCurrentModel(target);
     }
+  }
+
+  async setEffort(effort: string | undefined): Promise<void> {
+    this.args.effort = effort;
+    if (!this.conn || this.conn.closed || !this.sessionId || !this.effort) return;
+    const target = effort ?? this.defaultEffort;
+    if (!target || target === this.effort.current) return;
+    const r = rec(await this.conn.rpc('session/set_config_option', { sessionId: this.sessionId, configId: this.effort.configId, value: target }));
+    if (Array.isArray(r.configOptions)) this.readModels(r);
+    else this.effort = { ...this.effort, current: target };
   }
 
   private setCurrentModel(id: string): void {
