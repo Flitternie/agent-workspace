@@ -38,8 +38,8 @@ export function effortLabel(level: string, labels?: Record<string, string>): str
 }
 
 /**
- * Stepped pill slider for thinking/reasoning effort: adapts to any option count and names
- * supplied by the active model (discrete dots on a slim pill track, drag + click + keyboard).
+ * Stepped bar slider for thinking/reasoning effort: adapts to any option count and names
+ * supplied by the active model (smooth 60fps drag, single-glide click, keyboard accessible).
  */
 function EffortSlider({
   efforts,
@@ -59,55 +59,64 @@ function EffortSlider({
   onReset: () => void;
 }) {
   const trackRef = useRef<HTMLDivElement>(null);
+  const pointerRef = useRef<{ active: boolean; startX: number; moved: boolean }>({ active: false, startX: 0, moved: false });
   const committedIdx = Math.max(0, efforts.indexOf(value));
-  const [dragIdx, setDragIdx] = useState<number | null>(null);
-  const activeIdx = Math.min(efforts.length - 1, dragIdx ?? committedIdx);
+  const [dragFrac, setDragFrac] = useState<number | null>(null);
+  const committedRatio = efforts.length > 1 ? committedIdx / (efforts.length - 1) : 0;
+  const pos = dragFrac ?? committedRatio;
+  const activeIdx = dragFrac !== null && efforts.length > 1 ? Math.round(dragFrac * (efforts.length - 1)) : Math.min(efforts.length - 1, committedIdx);
   const activeValue = efforts[activeIdx] ?? value;
   const activeLabel = effortLabel(activeValue, labels);
-  const ratio = efforts.length > 1 ? activeIdx / (efforts.length - 1) : 0;
 
-  const indexFromClientX = (clientX: number): number => {
+  const fracFromClientX = (clientX: number): number => {
     const el = trackRef.current;
     if (!el || efforts.length <= 1) return 0;
     const rect = el.getBoundingClientRect();
-    const pad = Math.min(10, rect.width / 2);
+    const pad = Math.min(7, rect.width / 2);
     const usable = Math.max(1, rect.width - pad * 2);
-    const frac = Math.max(0, Math.min(1, (clientX - rect.left - pad) / usable));
-    return Math.round(frac * (efforts.length - 1));
+    return Math.max(0, Math.min(1, (clientX - rect.left - pad) / usable));
   };
 
   const commit = (idx: number) => {
     const target = efforts[idx];
     if (!target) return;
-    if (defaultValue && target === defaultValue && customized) onReset();
-    else onChange(target);
+    if (defaultValue && target === defaultValue) {
+      if (customized) onReset();
+      return;
+    }
+    if (target === value && customized) return;
+    onChange(target);
   };
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    setDragIdx(indexFromClientX(e.clientX));
+    pointerRef.current = { active: true, startX: e.clientX, moved: false };
   };
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (dragIdx === null) return;
-    setDragIdx(indexFromClientX(e.clientX));
+    const st = pointerRef.current;
+    if (!st.active) return;
+    if (!st.moved && Math.abs(e.clientX - st.startX) > 3) st.moved = true;
+    if (st.moved) setDragFrac(fracFromClientX(e.clientX));
   };
 
   const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (dragIdx === null) return;
-    const finalIdx = indexFromClientX(e.clientX);
-    setDragIdx(null);
+    const st = pointerRef.current;
+    if (!st.active) return;
+    pointerRef.current.active = false;
+    const finalIdx = efforts.length > 1 ? Math.round(fracFromClientX(e.clientX) * (efforts.length - 1)) : 0;
+    setDragFrac(null);
     commit(finalIdx);
   };
 
-  const fillWidth =
-    activeIdx === 0
-      ? '0px'
-      : activeIdx === efforts.length - 1
-        ? '100%'
-        : `calc(10px + (100% - 20px) * ${ratio})`;
+  const onPointerCancel = () => {
+    pointerRef.current.active = false;
+    setDragFrac(null);
+  };
+
+  const posExpr = `calc(7px + (100% - 14px) * ${pos})`;
 
   return (
     <div className="effort-section" data-testid="effort-section">
@@ -133,7 +142,7 @@ function EffortSlider({
       <div
         ref={trackRef}
         className="effort-track"
-        data-dragging={dragIdx !== null ? 'true' : undefined}
+        data-dragging={dragFrac !== null ? 'true' : undefined}
         role="slider"
         tabIndex={0}
         aria-label={t('Thinking effort')}
@@ -145,7 +154,7 @@ function EffortSlider({
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerCancel={() => setDragIdx(null)}
+        onPointerCancel={onPointerCancel}
         onKeyDown={(e) => {
           if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
             e.preventDefault();
@@ -163,16 +172,16 @@ function EffortSlider({
         }}
       >
         <div className="effort-track-bar">
-          <div className="effort-fill" style={{ width: fillWidth }} />
+          <div className="effort-fill" style={{ width: posExpr }} />
           {efforts.map((lvl, i) => {
             const r = efforts.length > 1 ? i / (efforts.length - 1) : 0;
-            const state = i < activeIdx ? 'filled' : i === activeIdx ? 'active' : 'empty';
+            const state = r < pos - 0.02 ? 'filled' : Math.abs(r - pos) <= 0.02 ? 'active' : 'empty';
             return (
               <span
                 key={lvl}
                 className="effort-dot"
                 data-state={state}
-                style={{ left: `calc(10px + (100% - 20px) * ${r})` }}
+                style={{ left: `calc(7px + (100% - 14px) * ${r})` }}
                 data-testid="effort-step"
                 data-effort={lvl}
               />
@@ -181,7 +190,7 @@ function EffortSlider({
         </div>
         <span
           className="effort-thumb"
-          style={{ left: `calc(10px + (100% - 20px) * ${ratio})` }}
+          style={{ left: posExpr }}
           data-testid="effort-thumb"
           aria-hidden
         />
@@ -235,6 +244,7 @@ export function ModelPicker({ task, placement = 'down' }: { task: Task; placemen
   const [open, setOpen] = useState(false);
   const [models, setModels] = useState<ModelOption[] | null>(null);
   const [error, setError] = useState('');
+  const [pendingEffort, setPendingEffort] = useState<{ value: string | null } | null>(null);
   const ref = useRef<HTMLSpanElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -275,7 +285,11 @@ export function ModelPicker({ task, placement = 'down' }: { task: Task; placemen
   useEffect(() => {
     setOpen(false);
     setError('');
+    setPendingEffort(null);
   }, [task.taskId]);
+  useEffect(() => {
+    if (pendingEffort && (task.effort ?? null) === pendingEffort.value) setPendingEffort(null);
+  }, [task.effort, pendingEffort]);
   useEffect(() => setModels(null), [task.provider, task.host]);
 
   const current = task.activeModel ?? task.model;
@@ -286,7 +300,8 @@ export function ModelPicker({ task, placement = 'down' }: { task: Task; placemen
   const activeOption = models?.find((o) => o.id === onId) ?? listed ?? models?.find((o) => o.isDefault);
   const efforts = activeOption?.efforts && activeOption.efforts.length >= 2 ? activeOption.efforts : undefined;
   const defaultEffort = activeOption?.defaultEffort ?? (efforts ? (efforts.includes('high') ? 'high' : efforts[Math.floor(efforts.length / 2)]) : undefined);
-  const currentEffort = efforts ? (task.effort && efforts.includes(task.effort) ? task.effort : defaultEffort ?? efforts[0]) : undefined;
+  const effectiveEffort = pendingEffort ? pendingEffort.value : (task.effort ?? null);
+  const currentEffort = efforts ? (effectiveEffort && efforts.includes(effectiveEffort) ? effectiveEffort : defaultEffort ?? efforts[0]) : undefined;
   const label = listed?.label ?? (current ? modelName(current) : t('Default model'));
   // Only Codex keeps a running turn on its model: picked meanwhile, it applies from the next turn.
   const nextTurn = task.provider === 'codex';
@@ -296,19 +311,24 @@ export function ModelPicker({ task, placement = 'down' }: { task: Task; placemen
     setError('');
     const nextOption = model ? models?.find((o) => o.id === model) : models?.find((o) => o.isDefault);
     call('task:setModel', { taskId: task.taskId, model }).catch((e) => setError(errorText(e)));
-    if (task.effort && (!nextOption?.efforts?.includes(task.effort))) {
-      call('task:setEffort', { taskId: task.taskId, effort: null }).catch(() => {});
+    if (effectiveEffort && (!nextOption?.efforts?.includes(effectiveEffort))) {
+      setPendingEffort({ value: null });
+      call('task:setEffort', { taskId: task.taskId, effort: null }).catch(() => setPendingEffort(null));
     }
   };
   const pickEffort = (effort: string | null) => {
     setError('');
-    call('task:setEffort', { taskId: task.taskId, effort }).catch((e) => setError(errorText(e)));
+    setPendingEffort({ value: effort });
+    call('task:setEffort', { taskId: task.taskId, effort }).catch((e) => {
+      setPendingEffort(null);
+      setError(errorText(e));
+    });
   };
   return (
     <span className="model-picker" ref={ref}>
       <button className={`model-chip${open ? ' open' : ''}`} onClick={() => setOpen(!open)} title={t('Switch model')} data-testid="model-chip">
         {label}
-        {task.effort ? <span className="model-chip-effort" data-testid="model-chip-effort">· {effortLabel(task.effort, activeOption?.effortLabels)}</span> : null}
+        {effectiveEffort ? <span className="model-chip-effort" data-testid="model-chip-effort">· {effortLabel(effectiveEffort, activeOption?.effortLabels)}</span> : null}
         {pending ? <span className="model-pending">{t('next turn')}</span> : null}
         <Icon name="chevron" size={10} />
       </button>
@@ -363,7 +383,7 @@ export function ModelPicker({ task, placement = 'down' }: { task: Task; placemen
               labels={activeOption?.effortLabels}
               value={currentEffort}
               defaultValue={defaultEffort}
-              customized={!!task.effort}
+              customized={!!effectiveEffort}
               onChange={(next) => pickEffort(next)}
               onReset={() => pickEffort(null)}
             />
