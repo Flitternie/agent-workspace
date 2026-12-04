@@ -70,7 +70,7 @@ function EffortSlider({
     const el = trackRef.current;
     if (!el || efforts.length <= 1) return 0;
     const rect = el.getBoundingClientRect();
-    const pad = Math.min(7, rect.width / 2);
+    const pad = Math.min(10, rect.width / 2);
     const usable = Math.max(1, rect.width - pad * 2);
     const frac = Math.max(0, Math.min(1, (clientX - rect.left - pad) / usable));
     return Math.round(frac * (efforts.length - 1));
@@ -102,27 +102,33 @@ function EffortSlider({
     commit(finalIdx);
   };
 
+  const fillWidth =
+    activeIdx === 0
+      ? '0px'
+      : activeIdx === efforts.length - 1
+        ? '100%'
+        : `calc(10px + (100% - 20px) * ${ratio})`;
+
   return (
     <div className="effort-section" data-testid="effort-section">
       <div className="effort-head">
-        <span className="effort-title">{t('Thinking effort')}</span>
-        <span className="effort-head-right">
-          {customized ? (
-            <button type="button" className="effort-reset" onClick={onReset} data-testid="effort-reset">
-              {t('Reset')}
-            </button>
-          ) : null}
+        <span className="effort-head-left">
+          <span className="effort-title">{t('Thinking effort')}</span>
           <button
             type="button"
-            className="effort-value-pill"
+            className="effort-value"
             data-testid="effort-value"
             title={t('Cycle thinking effort')}
             onClick={() => commit((activeIdx + 1) % efforts.length)}
           >
-            <span>{activeLabel}</span>
-            {!customized ? <span className="effort-default-dot">· {t('default')}</span> : null}
+            {activeLabel}
           </button>
         </span>
+        {customized ? (
+          <button type="button" className="effort-reset" onClick={onReset} data-testid="effort-reset">
+            {t('Reset')}
+          </button>
+        ) : null}
       </div>
       <div
         ref={trackRef}
@@ -156,27 +162,26 @@ function EffortSlider({
           }
         }}
       >
-        <div
-          className="effort-fill"
-          style={{ width: activeIdx === 0 ? '0px' : `calc(7px + (100% - 14px) * ${ratio})` }}
-        />
-        {efforts.map((lvl, i) => {
-          const r = efforts.length > 1 ? i / (efforts.length - 1) : 0;
-          const state = i < activeIdx ? 'filled' : i === activeIdx ? 'active' : 'empty';
-          return (
-            <span
-              key={lvl}
-              className="effort-dot"
-              data-state={state}
-              style={{ left: `calc(7px + (100% - 14px) * ${r})` }}
-              data-testid="effort-step"
-              data-effort={lvl}
-            />
-          );
-        })}
+        <div className="effort-track-bar">
+          <div className="effort-fill" style={{ width: fillWidth }} />
+          {efforts.map((lvl, i) => {
+            const r = efforts.length > 1 ? i / (efforts.length - 1) : 0;
+            const state = i < activeIdx ? 'filled' : i === activeIdx ? 'active' : 'empty';
+            return (
+              <span
+                key={lvl}
+                className="effort-dot"
+                data-state={state}
+                style={{ left: `calc(10px + (100% - 20px) * ${r})` }}
+                data-testid="effort-step"
+                data-effort={lvl}
+              />
+            );
+          })}
+        </div>
         <span
           className="effort-thumb"
-          style={{ left: `calc(7px + (100% - 14px) * ${ratio})` }}
+          style={{ left: `calc(10px + (100% - 20px) * ${ratio})` }}
           data-testid="effort-thumb"
           aria-hidden
         />

@@ -76,9 +76,9 @@ it('shows stepped pill thinking-effort slider in ModelPicker, updates effort, an
       expect(d.h).toBeLessThanOrEqual(4);
       expect(d.pad).toBe('0px');
     }
-    expect(geometry.trackH).toBe(14);
-    expect(geometry.thumbW).toBe(14);
-    expect(geometry.thumbH).toBe(14);
+    expect(geometry.trackH).toBe(20);
+    expect(geometry.thumbW).toBe(12);
+    expect(geometry.thumbH).toBe(24);
     expect(geometry.optFont).toBe('13px');
     expect(geometry.optPad).toBe('6px 10px');
 

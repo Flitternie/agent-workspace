@@ -4714,11 +4714,11 @@ button.subtask-row:hover {
 .effort-section {
   flex: none;
   margin-top: 2px;
-  padding: 7px 8px 6px;
+  padding: 8px 8px 8px;
   border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
 }
 .effort-head {
   display: flex;
@@ -4726,29 +4726,26 @@ button.subtask-row:hover {
   justify-content: space-between;
   gap: 8px;
 }
-.effort-head-right {
+.effort-head-left {
   display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  align-items: baseline;
+  gap: 5px;
   min-width: 0;
 }
 .effort-title {
   flex: none;
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--text-3);
 }
-.effort-value-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  max-width: 140px;
-  padding: 1px 6px;
+.effort-value {
   border: 0;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--text) 6%, transparent);
+  background: transparent;
+  padding: 0 4px;
+  margin: 0 -4px;
+  border-radius: 4px;
   color: var(--text);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1.4;
   white-space: nowrap;
@@ -4757,25 +4754,28 @@ button.subtask-row:hover {
   cursor: pointer;
   transition: background 120ms ease;
 }
-.effort-value-pill:hover {
-  background: color-mix(in srgb, var(--text) 11%, transparent);
-}
-.effort-default-dot {
-  color: var(--text-3);
-  font-weight: 400;
+.effort-value:hover {
+  background: var(--menu-item-hover, var(--hover));
 }
 .effort-track {
   position: relative;
-  height: 14px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--text) 9%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent);
+  height: 20px;
+  margin: 2px 0;
   cursor: pointer;
   user-select: none;
   touch-action: none;
   outline: none;
 }
-.effort-track:focus-visible {
+.effort-track-bar {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 6px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 7%, transparent);
+}
+.effort-track:focus-visible .effort-track-bar {
   box-shadow: inset 0 0 0 1px var(--menu-item-selected, var(--accent)), 0 0 0 2px color-mix(in srgb, var(--menu-item-selected, var(--accent)) 24%, transparent);
 }
 .effort-fill {
@@ -4783,8 +4783,7 @@ button.subtask-row:hover {
   left: 0;
   top: 0;
   bottom: 0;
-  border-radius: 999px 0 0 999px;
-  background: var(--menu-item-selected, var(--accent));
+  background: linear-gradient(90deg, color-mix(in srgb, var(--menu-item-selected, var(--accent)) 68%, #ffffff), var(--menu-item-selected, var(--accent)));
   transition: width 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
   pointer-events: none;
 }
@@ -4795,8 +4794,8 @@ button.subtask-row:hover {
 .effort-dot {
   position: absolute;
   top: 50%;
-  width: 3px;
-  height: 3px;
+  width: 4px;
+  height: 4px;
   padding: 0;
   margin: 0;
   border-radius: 999px;
@@ -4806,10 +4805,10 @@ button.subtask-row:hover {
   transition: background 120ms ease, opacity 120ms ease;
 }
 .effort-dot[data-state='filled'] {
-  background: rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.62);
 }
 .effort-dot[data-state='empty'] {
-  background: color-mix(in srgb, var(--text-3) 65%, transparent);
+  background: color-mix(in srgb, var(--text-3) 55%, transparent);
 }
 .effort-dot[data-state='active'] {
   opacity: 0;
@@ -4817,14 +4816,14 @@ button.subtask-row:hover {
 .effort-thumb {
   position: absolute;
   top: 50%;
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 24px;
   padding: 0;
   margin: 0;
-  border-radius: 999px;
+  border-radius: 4px;
   background: #ffffff;
   border: 1px solid rgba(0, 0, 0, 0.12);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
   transform: translate(-50%, -50%);
   pointer-events: none;
   z-index: 2;
@@ -4832,7 +4831,7 @@ button.subtask-row:hover {
 }
 .effort-track:active .effort-thumb,
 .effort-track[data-dragging='true'] .effort-thumb {
-  transform: translate(-50%, -50%) scale(1.06);
+  transform: translate(-50%, -50%) scale(1.04);
 }
 
 /* Preview: the line asked for, highlighted briefly (the panel's flash when asked again is a Web Animation). */
