@@ -9,8 +9,12 @@ import { alertFor, mainRow, parseMonitorOutput, type Monitor, type MonitorAlert,
 
 export const MIN_INTERVAL_SEC = 5;
 const HISTORY = 360;
+/** History kept across a restart (enough for rate, time left and a sparkline). */
+const KEEP_HISTORY = 120;
 /** A command taking this long (seconds) runs on its own rather than in its host's batch. */
 const SLOW_SEC = 5;
+/** How often a monitor whose host is out of reach is tried again (seconds). */
+export const OFFLINE_RETRY_SEC = 30;
 const TIMEOUT_MS = 20_000;
 const MAX_OUTPUT = 64 * 1024;
 
@@ -68,7 +72,9 @@ export class MonitorRunner {
       ids.add(m.id);
       if (!m.approved || m.paused || this.running.has(m.id)) continue;
       const last = this.lastRun.get(m.id);
-      if (last !== undefined && now - last < Math.max(MIN_INTERVAL_SEC, m.intervalSec) * 1000) continue;
+      // Out of reach: tried less often (it comes back at once when the host does: retryHost).
+      const every = Math.max(MIN_INTERVAL_SEC, m.intervalSec, this.readings.get(m.id)?.offline ? OFFLINE_RETRY_SEC : 0);
+      if (last !== undefined && now - last < every * 1000) continue;
       if (!m.host || this.slow.has(m.id)) void this.runOne(m);
       else byHost.set(m.host, [...(byHost.get(m.host) ?? []), m]);
     }
@@ -108,6 +114,21 @@ export class MonitorRunner {
     } finally {
       for (const m of list) this.running.delete(m.id);
     }
+  }
+
+  /** The host is back (reconnected, the computer woke): its monitors that were out of reach run at the next tick. */
+  retryHost(host?: string): void {
+    for (const m of this.deps.list()) if ((!host || m.host === host) && this.readings.get(m.id)?.offline) this.lastRun.delete(m.id);
+  }
+
+  /** Readings kept from before the app restarted: shown again, and an alert already given is not given again. */
+  restore(saved: Record<string, MonitorReading>): void {
+    for (const [id, r] of Object.entries(saved)) if (!this.readings.has(id)) this.readings.set(id, { ...r, offline: false, history: (r.history ?? []).slice(-HISTORY) });
+  }
+
+  /** What is worth keeping across a restart: each reading with the latest part of its history. */
+  persisted(): Record<string, MonitorReading> {
+    return Object.fromEntries([...this.readings].map(([id, r]) => [id, { ...r, history: r.history.slice(-KEEP_HISTORY) }]));
   }
 
   forget(id: string): void {
@@ -175,7 +196,15 @@ export function runMonitorCommand(command: string, o: { host?: string; cwd?: str
   const line = o.cwd ? `cd ${shq(o.cwd)} 2>/dev/null || cd ~; ${command}` : command;
   // On a host its time limit is kept there (timeout exits 124), with ssh given longer: a slow command is then told
   // apart from a host that cannot be reached (ssh's own 255, also what a killed ssh gives).
-  if (o.host) return sshRun(o.host, `if command -v timeout >/dev/null 2>&1; then timeout ${Math.round(o.timeoutMs / 1000)} sh -c ${shq(line)}; else sh -c ${shq(line)}; fi`, o.timeoutMs + 10_000);
+  if (o.host) {
+    const began = Date.now();
+    const limit = o.timeoutMs + 10_000;
+    return sshRun(o.host, `if command -v timeout >/dev/null 2>&1; then timeout ${Math.round(o.timeoutMs / 1000)} sh -c ${shq(line)}; else sh -c ${shq(line)}; fi`, limit).then((r) =>
+      // ssh itself stopped at its limit (the host's own timeout never answered): a stalled connection, as after
+      // the computer slept. Out of reach, like ssh's 255, not a failing command.
+      r.code !== 0 && r.code !== 124 && Date.now() - began >= limit - 1000 ? { code: 255, stdout: '', stderr: `No answer from ${o.host}.` } : r,
+    );
+  }
   return run(process.env.SHELL || '/bin/sh', ['-lc', line], { timeoutMs: o.timeoutMs });
 }
 
@@ -220,7 +249,9 @@ export function parseBatch(stdout: string): Map<string, Result & { secs?: number
 
 /** Several monitors on one host in one ssh call; ssh failing to connect (255) means the host is out of reach. */
 export async function runMonitorBatch(host: string, items: Array<{ id: string; command: string; cwd?: string }>, timeoutMs: number): Promise<Map<string, Result & { secs?: number }> | { offline: string }> {
+  const began = Date.now();
   const r = await sshRun(host, `sh -c ${shq(batchScript(items))}`, timeoutMs);
-  if (r.code === 255 && !r.stdout.includes(MARK)) return { offline: r.stderr.trim().split('\n').pop() ?? 'unreachable' };
+  // Could not connect (255), or no answer before ssh's own limit (a stalled connection): out of reach.
+  if (!r.stdout.includes(MARK) && (r.code === 255 || Date.now() - began >= timeoutMs - 1000)) return { offline: r.stderr.trim().split('\n').pop() || `No answer from ${host}.` };
   return parseBatch(r.stdout);
 }

@@ -79,7 +79,8 @@ export function shq(s: string): string {
 
 /** Short socket dir (unix socket paths are limited to ~104 bytes), verified to belong only to this user. */
 function controlDir(): string {
-  const dir = join(process.platform === 'darwin' ? '/tmp' : tmpdir(), `amw-ssh-${userInfo().uid}`);
+  // Tests may keep their own connections apart from the app's (AMW_SSH_CONTROL_DIR, a short path: sockets).
+  const dir = process.env.AMW_SSH_CONTROL_DIR || join(process.platform === 'darwin' ? '/tmp' : tmpdir(), `amw-ssh-${userInfo().uid}`);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const st = lstatSync(dir);
   if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`Refusing to use unsafe SSH control directory: ${dir}`);

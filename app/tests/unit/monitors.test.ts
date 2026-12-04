@@ -187,3 +187,48 @@ describe('several monitors on one host in one call', () => {
     expect(alerts).toEqual([]);
   });
 });
+
+describe('through sleep, lost connections and restarts', () => {
+  it('tries an unreachable host less often, and at once when it is back', async () => {
+    let now = 0;
+    let code = 255;
+    const runs: number[] = [];
+    const m = mon({ host: 'srv', intervalSec: 5 });
+    const r = new MonitorRunner({ list: () => [m], exec: async () => (runs.push(now), { code, stdout: code ? '' : '1/2', stderr: '' }), onReading: () => {}, onAlert: () => {}, now: () => now });
+    const tick = async (t: number) => {
+      now = t;
+      r.tick();
+      await new Promise((res) => setTimeout(res, 0));
+    };
+    await tick(0);
+    expect(r.readings.get('m1')?.offline).toBe(true);
+    for (const t of [5_000, 10_000, 20_000]) await tick(t);
+    expect(runs).toEqual([0]); // waits 30 s while out of reach
+    await tick(30_000);
+    expect(runs).toEqual([0, 30_000]);
+    // The host is back (reconnected, the computer woke): read at the next tick, then every 5 s again.
+    code = 0;
+    r.retryHost('srv');
+    await tick(31_000);
+    expect(runs).toEqual([0, 30_000, 31_000]);
+    expect(r.readings.get('m1')).toMatchObject({ ok: true, failures: 0 });
+    expect(r.readings.get('m1')?.offline).toBeUndefined();
+    await tick(36_000);
+    expect(runs).toHaveLength(4);
+  });
+
+  it('after a restart, shows what it had and does not give an alert again', async () => {
+    const alerts: string[] = [];
+    const m = mon({ stallMin: 15 });
+    const first = new MonitorRunner({ list: () => [m], exec: async () => ({ code: 0, stdout: '20/20', stderr: '' }), onReading: () => {}, onAlert: (_m, a) => alerts.push(a) });
+    await first.runOne(m);
+    expect(alerts).toEqual(['done']);
+    const kept = JSON.parse(JSON.stringify(first.persisted()));
+    const again = new MonitorRunner({ list: () => [m], exec: async () => ({ code: 0, stdout: '20/20', stderr: '' }), onReading: () => {}, onAlert: (_m, a) => alerts.push(a) });
+    again.restore(kept);
+    expect(again.readings.get('m1')?.view?.rows[0]).toEqual({ value: 20, max: 20 });
+    await again.runOne(m);
+    expect(alerts).toEqual(['done']);
+    expect(again.readings.get('m1')?.history).toHaveLength(2);
+  });
+});

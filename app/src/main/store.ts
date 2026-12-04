@@ -41,6 +41,8 @@ export interface WorkspaceData {
   limits?: Record<string, import('../shared/types').ProviderLimits>;
   /** Monitors (shared/monitors.ts): what is kept an eye on, by command. */
   monitors?: import('../shared/monitors').Monitor[];
+  /** Each monitor's latest reading (with recent history), kept across restarts. */
+  monitorReadings?: Record<string, import('../shared/monitors').MonitorReading>;
   /** Conversations carried over from another CLI, by agent: they go with the agent's first message. */
   carried?: Record<string, import('../shared/conversation-copy').SaidLine[]>;
   /** Research health: how far each health log was read (`host\0folder`), and the problems reported per agent. */

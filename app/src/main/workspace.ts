@@ -243,6 +243,8 @@ export class Workspace {
       this.healthTimer.unref?.();
     }
     this.idleSweep.unref?.();
+    // Readings from before a restart: shown again, alerts already given not given again.
+    this.monitors.restore(this.store.data.monitorReadings ?? {});
     if (!opts.noMonitors) this.monitors.start();
   }
 
@@ -618,6 +620,7 @@ export class Workspace {
     this.retries.clear();
     clearInterval(this.idleSweep);
     this.monitors.stop();
+    this.saveReadings();
     for (const r of this.reconnects.values()) clearTimeout(r.timer);
     this.reconnects.clear();
     for (const t of this.awayTimers.values()) clearTimeout(t);
@@ -1610,9 +1613,32 @@ export class Workspace {
     execBatch: (host, items, timeoutMs) => runMonitorBatch(host, items, timeoutMs),
     // Reconnecting, or found unreachable: its monitors wait instead of failing.
     hostDown: (host) => this.reconnects.has(host) || ['unreachable', 'needs_key', 'needs_login', 'unknown_host_key'].includes(this.hostStatus.get(host)?.ssh ?? ''),
-    onReading: () => this.shown(),
-    onAlert: (m, alert, reading) => this.monitorAlert(m, alert, reading),
+    onReading: () => {
+      this.shown();
+      this.saveReadingsSoon();
+    },
+    onAlert: (m, alert, reading) => {
+      this.monitorAlert(m, alert, reading);
+      // Kept at once: after a restart the same alert is not given again.
+      this.saveReadings();
+    },
   });
+
+  private readingsTimer?: NodeJS.Timeout;
+  /** Readings are kept across restarts (not saved with every reading: once a minute, and on alerts and quitting). */
+  private saveReadingsSoon(): void {
+    if (this.readingsTimer) return;
+    this.readingsTimer = setTimeout(() => this.saveReadings(), 60_000);
+    this.readingsTimer.unref?.();
+  }
+
+  private saveReadings(): void {
+    clearTimeout(this.readingsTimer);
+    this.readingsTimer = undefined;
+    const ids = new Set((this.store.data.monitors ?? []).map((m) => m.id));
+    this.store.data.monitorReadings = Object.fromEntries(Object.entries(this.monitors.persisted()).filter(([id]) => ids.has(id)));
+    this.store.save();
+  }
 
   /** Shown without saving: a change only the snapshot carries (monitor readings). */
   private shown(): void {
@@ -4246,6 +4272,8 @@ export class Workspace {
 
   /** The computer woke up (or the screen unlocked): try every waiting host again shortly, from the start. */
   reconnectNow(): void {
+    // The computer woke: monitors that were out of reach try again at once.
+    this.monitors.retryHost();
     for (const [host, r] of this.reconnects) {
       r.attempt = 0;
       r.since = Date.now();
@@ -4281,6 +4309,8 @@ export class Workspace {
       return;
     }
     if (status?.ssh === 'ok') {
+      // Its monitors that could not reach it read again now.
+      this.monitors.retryHost(host);
       for (const [taskId, working] of [...r.tasks]) {
         const task = this.findTask(taskId);
         if (!task || this.live.has(taskId)) {
