@@ -103,7 +103,10 @@ describe('real entry: first run, settings, language', () => {
     await app?.close();
     let page = await launch();
     await page.getByTestId('open-settings').click();
-    await page.getByTestId('settings-tab-advanced').click();
+    // Scrollspy: scrolling down into Advanced automatically highlights its left nav tab.
+    await expect.poll(() => page.getByTestId('settings-tab-general').getAttribute('aria-selected')).toBe('true');
+    await page.getByTestId('settings-advanced').scrollIntoViewIfNeeded();
+    await expect.poll(() => page.getByTestId('settings-tab-advanced').getAttribute('aria-selected')).toBe('true');
     const value = (key: string) => page.getByTestId(`adv-${key}`).getAttribute('data-value');
     expect(await value('openTurns')).toBe('1');
     expect(await value('toolsOpen')).toBe('folded');

@@ -1037,41 +1037,24 @@ const ADVANCED: Array<{ key: 'openTurns' | 'toolsOpen' | 'idleAfterDays' | 'main
   { key: 'commandTimeoutMin', label: 'Timeout for commands run with !', def: 10, options: [5, 10, 30, 60].map((n) => ({ v: n, label: () => t('{n} min', { n }) })) },
 ];
 
-/** A settings card; shown when its tab is active or when the cross-tab search matches it. */
+/** A settings section inside its category group; filtered when searching. */
 function Section({
   id,
-  activeTab,
   query,
   actions,
-  onOpenTab,
   children,
 }: {
   id: string;
-  activeTab: SettingsTabId;
   query: string;
   actions?: ReactNode;
-  onOpenTab: (tab: SettingsTabId) => void;
   children: ReactNode;
 }) {
   const meta = SECTIONS.find((x) => x.id === id)!;
-  const searching = !!query.trim();
-  if (searching) {
-    if (!sectionMatches(id, query)) return null;
-  } else if (meta.tab !== activeTab) {
-    return null;
-  }
-  const tabMeta = SETTINGS_TABS.find((x) => x.id === meta.tab)!;
+  if (query.trim() && !sectionMatches(id, query)) return null;
   return (
     <section className="settings-section" id={`settings-${id}`} data-testid={`settings-${id}`}>
       <div className="settings-head">
-        <div className="settings-head-title">
-          <h2>{t(meta.title)}</h2>
-          {searching ? (
-            <button type="button" className="settings-section-tab" onClick={() => onOpenTab(meta.tab)}>
-              {t(tabMeta.title)}
-            </button>
-          ) : null}
-        </div>
+        <h2>{t(meta.title)}</h2>
         {actions}
       </div>
       {children}
@@ -1079,10 +1062,32 @@ function Section({
   );
 }
 
+/** Category group wrapper for continuous scrolling + left-nav scrollspy. */
+function SettingsGroup({
+  tab,
+  eyebrow,
+  visible,
+  children,
+}: {
+  tab: SettingsTabId;
+  eyebrow?: boolean;
+  visible: boolean;
+  children: ReactNode;
+}) {
+  if (!visible) return null;
+  const meta = SETTINGS_TABS.find((x) => x.id === tab)!;
+  return (
+    <div className="settings-group" id={`settings-group-${tab}`} data-settings-group={tab} data-testid={`settings-group-${tab}`}>
+      {eyebrow ? <div className="settings-group-eyebrow">{t(meta.title)}</div> : null}
+      {children}
+    </div>
+  );
+}
+
 /**
- * Settings as a single-tab page in the main stage: keeps the workspace sidebar intact on the left
- * (so users can see agents live and click straight back to work) and organizes all settings into
- * 8 clean horizontal tabs with cross-tab search.
+ * Settings as a continuous-scroll page in the main stage: keeps the workspace sidebar live on the left,
+ * pairs a slim 8-category vertical nav with scrollspy (scrolling automatically tracks the active section,
+ * clicking smoothly jumps to it), and filters across all categories when searching.
  */
 export function SettingsPage({
   snapshot,
@@ -1103,13 +1108,20 @@ export function SettingsPage({
 }) {
   const [query, setQuery] = useState('');
   const contentRef = useRef<HTMLDivElement>(null);
+  const scrollLockUntil = useRef(0);
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+
   useEffect(() => {
-    if (section) {
-      document.getElementById(`settings-${section}`)?.scrollIntoView({ block: 'start' });
-    } else {
-      contentRef.current?.scrollTo({ top: 0 });
-    }
-  }, [section, activeTab]);
+    if (!section) return;
+    const tab = resolveSettingsTab(section);
+    scrollLockUntil.current = Date.now() + 450;
+    onSelectTab(tab);
+    const target = document.getElementById(`settings-${section}`) ?? document.getElementById(`settings-group-${tab}`);
+    target?.scrollIntoView({ block: 'start' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section]);
+
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState('');
   const s = snapshot.settings;
@@ -1126,18 +1138,46 @@ export function SettingsPage({
   const searching = !!query.trim();
   const u = snapshot.update;
   const hasUpdate = !!u && (u.status === 'ready' || u.status === 'downloading' || (u.status === 'available' && u.manual));
-  const visibleSectionIds = SECTIONS.filter(
-    (sec) => !(snapshot.demo && sec.id === 'guide') && !(sec.id === 'update' && !snapshot.update),
-  )
-    .filter((sec) => (searching ? sectionMatches(sec.id, query) : sec.tab === activeTab))
-    .map((sec) => sec.id);
 
-  const openTab = (tab: SettingsTabId) => {
-    if (query) setQuery('');
-    onSelectTab(tab);
+  const availableSections = SECTIONS.filter(
+    (sec) => !(snapshot.demo && sec.id === 'guide') && !(sec.id === 'update' && !snapshot.update),
+  );
+  const visibleSectionIds = availableSections
+    .filter((sec) => !searching || sectionMatches(sec.id, query))
+    .map((sec) => sec.id);
+  const groupVisible = (tab: SettingsTabId) =>
+    availableSections.some((sec) => sec.tab === tab && (!searching || sectionMatches(sec.id, query)));
+
+  const syncActiveFromScroll = () => {
+    const el = contentRef.current;
+    if (!el || Date.now() < scrollLockUntil.current) return;
+    const groups = [...el.querySelectorAll<HTMLElement>('[data-settings-group]')];
+    if (!groups.length) return;
+    let next = groups[0].dataset.settingsGroup as SettingsTabId;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 8) {
+      next = groups[groups.length - 1].dataset.settingsGroup as SettingsTabId;
+    } else {
+      const top = el.getBoundingClientRect().top + 80;
+      for (const g of groups) {
+        if (g.getBoundingClientRect().top <= top) next = g.dataset.settingsGroup as SettingsTabId;
+        else break;
+      }
+    }
+    if (next && next !== activeTabRef.current) onSelectTab(next);
   };
 
-  const secProps = { activeTab, query, onOpenTab: openTab };
+  const jumpToTab = (tab: SettingsTabId) => {
+    const wasSearching = !!query.trim();
+    if (wasSearching) setQuery('');
+    scrollLockUntil.current = Date.now() + 500;
+    onSelectTab(tab);
+    const scrollNow = () => {
+      const target = document.getElementById(`settings-group-${tab}`);
+      if (target) target.scrollIntoView({ behavior: wasSearching ? 'auto' : 'smooth', block: 'start' });
+    };
+    if (wasSearching) requestAnimationFrame(scrollNow);
+    else scrollNow();
+  };
 
   return (
     <div className="settings-page" data-testid="settings-page" data-skin="settings">
@@ -1179,7 +1219,7 @@ export function SettingsPage({
                   role="tab"
                   aria-selected={on}
                   className={`nav-item settings-nav-item${on ? ' active' : ''}`}
-                  onClick={() => openTab(tab.id)}
+                  onClick={() => jumpToTab(tab.id)}
                   data-testid={`settings-tab-${tab.id}`}
                 >
                   <Icon name={tab.icon} size={14} />
@@ -1190,229 +1230,251 @@ export function SettingsPage({
             })}
           </div>
           {u ? (
-            <button type="button" className="settings-version-row" onClick={() => openTab('general')} title={t('Updates')}>
+            <button type="button" className="settings-version-row" onClick={() => jumpToTab('general')} title={t('Updates')}>
               <span className="muted small truncate">{t('Version {version}', { version: u.current })}</span>
               {u.status === 'ready' && u.latest ? <span className="settings-update-pill">{u.latest}</span> : null}
             </button>
           ) : null}
         </nav>
-        <div className="settings-content" ref={contentRef}>
-        <Section id="language" {...secProps}>
-          <div className="segmented" role="radiogroup" aria-label={t('Language')}>
-            {LANGUAGES.map((l) => (
-              <button key={l.id} role="radio" aria-checked={s.language === l.id} className={s.language === l.id ? 'on' : ''} onClick={() => update({ language: l.id })} data-testid={`lang-${l.id}`}>
-                {l.label}
-              </button>
-            ))}
-          </div>
-        </Section>
-        <Section id="sleep" {...secProps}>
-          <SettingSwitch checked={s.keepAwake !== false} onChange={(on) => update({ keepAwake: on })} label={t('Keep the computer awake while agents work')} hint={t('closing the lid still sleeps')} testId="keep-awake" />
-        </Section>
-        {snapshot.update ? (
-          <Section id="update" {...secProps}>
-            <UpdateSettings snapshot={snapshot} />
-          </Section>
-        ) : null}
-        {snapshot.demo ? null : (
-          <Section id="guide" {...secProps}>
-            <div className="settings-row-inline">
-              <span className="muted small">{t('Connect your coding agents, machines and voice, step by step.')}</span>
-              <button
-                className="btn btn-sm"
-                onClick={() => {
-                  // The guide lives where the Overview is: back there, with the guide reopened.
-                  void call('settings:update', { onboarding: { ...s.onboarding, started: true, dismissed: false } });
-                  window.dispatchEvent(new CustomEvent('amw:open-guide'));
-                }}
-                data-testid="reopen-onboarding"
-              >
-                {t('Open the guide')}
-              </button>
-            </div>
-          </Section>
-        )}
-        <Section id="data" {...secProps}>
-          <div className="small">
-            {t('Workspace data is stored in')} <code>{snapshot.dataDir}</code>
-          </div>
-          <div className="muted small">{snapshot.demo ? t('This is the demo entry; its data is separate from your real workspace.') : t('To try mock agents without touching this workspace, run npm run demo.')}</div>
-        </Section>
-        <Section id="appearance" {...secProps}>
-          <AppearanceSettings theme={theme} snapshot={snapshot} onOpenTask={onOpenTask} />
-        </Section>
-        <Section
-          id="agents"
-          {...secProps}
-          actions={
-            <button className="btn btn-sm" disabled={checking} onClick={() => void recheck()}>
-              {checking ? t('Checking…') : t('Recheck')}
-            </button>
-          }
+        <div
+          className="settings-content"
+          ref={contentRef}
+          onScroll={syncActiveFromScroll}
+          onWheel={() => (scrollLockUntil.current = 0)}
+          onPointerDown={() => (scrollLockUntil.current = 0)}
         >
-          <p className="muted small">
-            {t(
-              'Uses the coding agents already signed in on this computer. The app never reads their credentials.',
-            )}
-          </p>
-          {(['claude', 'codex'] as const).map((p) => {
-            const c = snapshot.capabilities.find((x) => x.provider === p);
-            const state = readiness(c);
-            return (
-              <div key={p} className="settings-row" data-testid={`provider-${p}`}>
-                <div className="settings-row-main">
-                  <strong>{PROVIDER_LABEL[p]}</strong>
-                  {c?.version ? <span className="muted small mono"> {shortVersion(c.version)}</span> : null}
-                  <ReadinessBadge state={state} method={c?.auth?.method} />
-                </div>
-                {state === 'signed_out' ? (
-                  <div className="small">
-                    {t('Sign in once in a terminal, then click Recheck:')} <code>{SIGN_IN[p]}</code>
-                  </div>
-                ) : null}
-                {state === 'missing' ? <div className="small">{t('Install the {name} CLI so it is on your PATH, then click Recheck.', { name: PROVIDER_LABEL[p] })}</div> : null}
-              </div>
-            );
-          })}
-          {ACP_AGENTS.map((a) => (
-            <AcpAgentRow key={a.id} spec={a} cap={snapshot.capabilities.find((x) => x.provider === a.id)} />
-          ))}
-        </Section>
-        <Section id="main" {...secProps}>
-          <p className="muted small">
-            {t('Who you talk to when no agent is selected: it passes instructions on, starts agents and answers status questions.')}
-          </p>
-          {(() => {
-            // Claude Code and Codex always; an ACP CLI once installed. Many choices: a dropdown (choice-layout.ts).
-            const choices = [...CODING_PROVIDERS.filter((p) => p === 'claude' || p === 'codex' || snapshot.capabilities.find((x) => x.provider === p)?.available), 'off' as const];
-            const current = s.mainAgent ?? (snapshot.main?.provider as (typeof CODING_PROVIDERS)[number] | undefined) ?? 'off';
-            const usable = (p: (typeof choices)[number]) => p === 'off' || readiness(snapshot.capabilities.find((x) => x.provider === p)) === 'ready';
-            const label = (p: (typeof choices)[number]) => (p === 'off' ? t('Off') : PROVIDER_LABEL[p]);
-            if (choiceControl(choices.length) === 'dropdown')
-              return (
-                <Select
-                  className="main-agent-select"
-                  ariaLabel={t('Main agent')}
-                  value={current}
-                  onChange={(v) => update({ mainAgent: v as (typeof choices)[number] })}
-                  testId="main-agent-select"
-                  options={choices.map((p) => ({ value: p, label: label(p), disabled: !usable(p), ...(usable(p) ? {} : { hint: t('Not installed or not signed in') }) }))}
-                />
-              );
-            return (
-              <div className="segmented" role="radiogroup" aria-label={t('Main agent')}>
-                {choices.map((p) => (
-                  <button key={p} role="radio" aria-checked={current === p} className={current === p ? 'on' : ''} disabled={!usable(p)} onClick={() => update({ mainAgent: p })} data-testid={`main-${p}`} title={usable(p) ? undefined : t('Not installed or not signed in')}>
-                    {label(p)}
+          <SettingsGroup tab="general" eyebrow visible={groupVisible('general')}>
+            <Section id="language" query={query}>
+              <div className="segmented" role="radiogroup" aria-label={t('Language')}>
+                {LANGUAGES.map((l) => (
+                  <button key={l.id} role="radio" aria-checked={s.language === l.id} className={s.language === l.id ? 'on' : ''} onClick={() => update({ language: l.id })} data-testid={`lang-${l.id}`}>
+                    {l.label}
                   </button>
                 ))}
               </div>
-            );
-          })()}
-          <div className="muted small">
-            {snapshot.main
-              ? t('Changing it starts a new main-agent conversation.')
-              : t('Off: messages are routed by name and the routing model instead.')}
-          </div>
-          {snapshot.main ? (
-            <SettingSwitch checked={s.mainChapters !== 'off'} onChange={(on) => update({ mainChapters: on ? 'auto' : 'off' })} label={t('Start a new chapter by itself')} hint={t('after a night away, or a long stretch')} testId="setting-main-chapters" />
-          ) : null}
-        </Section>
-        <Section id="permissions" {...secProps}>
-          <p className="muted small">{t('Default for new agents; each agent can change its own.')}</p>
-          <PermissionChoice value={s.permissionMode ?? 'auto'} onChange={(m) => update({ permissionMode: m })} />
-        </Section>
-        <Section id="remote" {...secProps}>
-          <p className="muted small">
-            {t(
-              'Run agents on machines from your ~/.ssh/config, with the coding agents signed in there.',
+            </Section>
+            <Section id="sleep" query={query}>
+              <SettingSwitch checked={s.keepAwake !== false} onChange={(on) => update({ keepAwake: on })} label={t('Keep the computer awake while agents work')} hint={t('closing the lid still sleeps')} testId="keep-awake" />
+            </Section>
+            {snapshot.update ? (
+              <Section id="update" query={query}>
+                <UpdateSettings snapshot={snapshot} />
+              </Section>
+            ) : null}
+            {snapshot.demo ? null : (
+              <Section id="guide" query={query}>
+                <div className="settings-row-inline">
+                  <span className="muted small">{t('Connect your coding agents, machines and voice, step by step.')}</span>
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => {
+                      // The guide lives where the Overview is: back there, with the guide reopened.
+                      void call('settings:update', { onboarding: { ...s.onboarding, started: true, dismissed: false } });
+                      window.dispatchEvent(new CustomEvent('amw:open-guide'));
+                    }}
+                    data-testid="reopen-onboarding"
+                  >
+                    {t('Open the guide')}
+                  </button>
+                </div>
+              </Section>
             )}
-          </p>
-          <RemoteHosts snapshot={snapshot} />
-        </Section>
-        <Section id="memory" {...secProps}>
-          <MemorySettings snapshot={snapshot} />
-        </Section>
-        <Section id="skills" {...secProps}>
-          <SkillsSettings />
-        </Section>
-        <Section id="voice" {...secProps}>
-          <div className="settings-row">
-            <div className="settings-row-main">
-              <strong>{t('Speech recognition')}</strong>
-              <ReadinessBadge state={snapshot.voice.sttAvailable ? 'ready' : 'missing'} missing="Not configured" />
-            </div>
-            {!snapshot.voice.sttAvailable ? <div className="small">{t('Pick a model below or add an OpenAI key. Typing always works.')}</div> : null}
-          </div>
-          <div className="settings-field">
-            <strong>{t('Microphone')}</strong>
-            <div className="segmented" role="radiogroup" aria-label={t('Microphone')}>
-              {MIC_MODES.map((m) => (
-                <button key={m.id} role="radio" aria-checked={micMode === m.id} className={micMode === m.id ? 'on' : ''} onClick={() => update({ micMode: m.id })} data-testid={`mic-mode-${m.id}`}>
-                  {t(m.label)}
-                </button>
-              ))}
-            </div>
-            <div className="muted small">{t(MIC_MODES.find((m) => m.id === micMode)!.detail)}</div>
-          </div>
-          <div className="settings-inline">
-            <span>
-              {t('Shortcut')}
-              <span className="muted small"> — {t('works while this app is in front')}</span>
-            </span>
-            <ShortcutField value={s.micShortcut ?? defaultShortcut()} onChange={(micShortcut) => update({ micShortcut })} />
-          </div>
-          <ModelPickers snapshot={snapshot} onChange={update} />
-          {micMode === 'open' ? (
-            <SettingSwitch checked={s.autoListen} onChange={(on) => update({ autoListen: on })} label={t('Open the microphone when the app starts')} testId="setting-autolisten" />
-          ) : null}
-          {micMode === 'open' ? (
-            <div className="settings-inline">
-              <span>
-                {t('Send after a pause of')}
-                <span className="muted small"> — {t('shorter pauses keep adding to the same message')}</span>
-              </span>
-              <div className="segmented" role="radiogroup" aria-label={t('Send after a pause of')}>
-                {[1500, 2500, 4000].map((ms) => {
-                  const on = (s.voicePauseMs ?? 2500) === ms;
-                  return (
-                    <button key={ms} role="radio" aria-checked={on} className={on ? 'on' : ''} onClick={() => update({ voicePauseMs: ms })} data-testid={`pause-${ms}`}>
-                      {t('{n} s', { n: ms / 1000 })}
-                    </button>
-                  );
-                })}
+            <Section id="data" query={query}>
+              <div className="small">
+                {t('Workspace data is stored in')} <code>{snapshot.dataDir}</code>
               </div>
-            </div>
-          ) : null}
-          <SettingSwitch checked={s.alwaysConfirmVoice} onChange={(on) => update({ alwaysConfirmVoice: on })} label={t('Confirm every voice send')} hint={t('off: messages that name an agent go right away')} />
-        </Section>
-        <Section id="openai" {...secProps}>
-          <OpenAiKey snapshot={snapshot} />
-        </Section>
-        <Section
-          id="advanced"
-          {...secProps}
-          actions={
-            <button className="btn small" disabled={ADVANCED.every((a) => (s[a.key] ?? a.def) === a.def)} onClick={() => update(Object.fromEntries(ADVANCED.map((a) => [a.key, a.def])))} data-testid="advanced-reset">
-              {t('Restore defaults')}
-            </button>
-          }
-        >
-          {ADVANCED.map((a) => (
-            <div className="settings-inline advanced-row" key={a.key}>
-              <span>{t(a.label)}</span>
-              <Select
-                ariaLabel={t(a.label)}
-                value={String(s[a.key] ?? a.def)}
-                onChange={(v) => update({ [a.key]: a.options.find((o) => String(o.v) === v)!.v })}
-                testId={`adv-${a.key}`}
-                options={a.options.map((o) => ({ value: String(o.v), label: o.label() }))}
-              />
-            </div>
-          ))}
-        </Section>
-        {searching && visibleSectionIds.length === 0 ? <div className="settings-empty muted small">{t('No matching settings.')}</div> : null}
-        {error ? <div className="error-text">{error}</div> : null}
+              <div className="muted small">{snapshot.demo ? t('This is the demo entry; its data is separate from your real workspace.') : t('To try mock agents without touching this workspace, run npm run demo.')}</div>
+            </Section>
+          </SettingsGroup>
+          <SettingsGroup tab="appearance" visible={groupVisible('appearance')}>
+            <Section id="appearance" query={query}>
+              <AppearanceSettings theme={theme} snapshot={snapshot} onOpenTask={onOpenTask} />
+            </Section>
+          </SettingsGroup>
+          <SettingsGroup tab="agents" eyebrow visible={groupVisible('agents')}>
+            <Section
+              id="agents"
+              query={query}
+              actions={
+                <button className="btn btn-sm" disabled={checking} onClick={() => void recheck()}>
+                  {checking ? t('Checking…') : t('Recheck')}
+                </button>
+              }
+            >
+              <p className="muted small">
+                {t(
+                  'Uses the coding agents already signed in on this computer. The app never reads their credentials.',
+                )}
+              </p>
+              {(['claude', 'codex'] as const).map((p) => {
+                const c = snapshot.capabilities.find((x) => x.provider === p);
+                const state = readiness(c);
+                return (
+                  <div key={p} className="settings-row" data-testid={`provider-${p}`}>
+                    <div className="settings-row-main">
+                      <strong>{PROVIDER_LABEL[p]}</strong>
+                      {c?.version ? <span className="muted small mono"> {shortVersion(c.version)}</span> : null}
+                      <ReadinessBadge state={state} method={c?.auth?.method} />
+                    </div>
+                    {state === 'signed_out' ? (
+                      <div className="small">
+                        {t('Sign in once in a terminal, then click Recheck:')} <code>{SIGN_IN[p]}</code>
+                      </div>
+                    ) : null}
+                    {state === 'missing' ? <div className="small">{t('Install the {name} CLI so it is on your PATH, then click Recheck.', { name: PROVIDER_LABEL[p] })}</div> : null}
+                  </div>
+                );
+              })}
+              {ACP_AGENTS.map((a) => (
+                <AcpAgentRow key={a.id} spec={a} cap={snapshot.capabilities.find((x) => x.provider === a.id)} />
+              ))}
+            </Section>
+            <Section id="main" query={query}>
+              <p className="muted small">
+                {t('Who you talk to when no agent is selected: it passes instructions on, starts agents and answers status questions.')}
+              </p>
+              {(() => {
+                // Claude Code and Codex always; an ACP CLI once installed. Many choices: a dropdown (choice-layout.ts).
+                const choices = [...CODING_PROVIDERS.filter((p) => p === 'claude' || p === 'codex' || snapshot.capabilities.find((x) => x.provider === p)?.available), 'off' as const];
+                const current = s.mainAgent ?? (snapshot.main?.provider as (typeof CODING_PROVIDERS)[number] | undefined) ?? 'off';
+                const usable = (p: (typeof choices)[number]) => p === 'off' || readiness(snapshot.capabilities.find((x) => x.provider === p)) === 'ready';
+                const label = (p: (typeof choices)[number]) => (p === 'off' ? t('Off') : PROVIDER_LABEL[p]);
+                if (choiceControl(choices.length) === 'dropdown')
+                  return (
+                    <Select
+                      className="main-agent-select"
+                      ariaLabel={t('Main agent')}
+                      value={current}
+                      onChange={(v) => update({ mainAgent: v as (typeof choices)[number] })}
+                      testId="main-agent-select"
+                      options={choices.map((p) => ({ value: p, label: label(p), disabled: !usable(p), ...(usable(p) ? {} : { hint: t('Not installed or not signed in') }) }))}
+                    />
+                  );
+                return (
+                  <div className="segmented" role="radiogroup" aria-label={t('Main agent')}>
+                    {choices.map((p) => (
+                      <button key={p} role="radio" aria-checked={current === p} className={current === p ? 'on' : ''} disabled={!usable(p)} onClick={() => update({ mainAgent: p })} data-testid={`main-${p}`} title={usable(p) ? undefined : t('Not installed or not signed in')}>
+                        {label(p)}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
+              <div className="muted small">
+                {snapshot.main
+                  ? t('Changing it starts a new main-agent conversation.')
+                  : t('Off: messages are routed by name and the routing model instead.')}
+              </div>
+              {snapshot.main ? (
+                <SettingSwitch checked={s.mainChapters !== 'off'} onChange={(on) => update({ mainChapters: on ? 'auto' : 'off' })} label={t('Start a new chapter by itself')} hint={t('after a night away, or a long stretch')} testId="setting-main-chapters" />
+              ) : null}
+            </Section>
+            <Section id="permissions" query={query}>
+              <p className="muted small">{t('Default for new agents; each agent can change its own.')}</p>
+              <PermissionChoice value={s.permissionMode ?? 'auto'} onChange={(m) => update({ permissionMode: m })} />
+            </Section>
+          </SettingsGroup>
+          <SettingsGroup tab="remote" visible={groupVisible('remote')}>
+            <Section id="remote" query={query}>
+              <p className="muted small">
+                {t(
+                  'Run agents on machines from your ~/.ssh/config, with the coding agents signed in there.',
+                )}
+              </p>
+              <RemoteHosts snapshot={snapshot} />
+            </Section>
+          </SettingsGroup>
+          <SettingsGroup tab="memory" visible={groupVisible('memory')}>
+            <Section id="memory" query={query}>
+              <MemorySettings snapshot={snapshot} />
+            </Section>
+          </SettingsGroup>
+          <SettingsGroup tab="skills" visible={groupVisible('skills')}>
+            <Section id="skills" query={query}>
+              <SkillsSettings />
+            </Section>
+          </SettingsGroup>
+          <SettingsGroup tab="voice" eyebrow visible={groupVisible('voice')}>
+            <Section id="voice" query={query}>
+              <div className="settings-row">
+                <div className="settings-row-main">
+                  <strong>{t('Speech recognition')}</strong>
+                  <ReadinessBadge state={snapshot.voice.sttAvailable ? 'ready' : 'missing'} missing="Not configured" />
+                </div>
+                {!snapshot.voice.sttAvailable ? <div className="small">{t('Pick a model below or add an OpenAI key. Typing always works.')}</div> : null}
+              </div>
+              <div className="settings-field">
+                <strong>{t('Microphone')}</strong>
+                <div className="segmented" role="radiogroup" aria-label={t('Microphone')}>
+                  {MIC_MODES.map((m) => (
+                    <button key={m.id} role="radio" aria-checked={micMode === m.id} className={micMode === m.id ? 'on' : ''} onClick={() => update({ micMode: m.id })} data-testid={`mic-mode-${m.id}`}>
+                      {t(m.label)}
+                    </button>
+                  ))}
+                </div>
+                <div className="muted small">{t(MIC_MODES.find((m) => m.id === micMode)!.detail)}</div>
+              </div>
+              <div className="settings-inline">
+                <span>
+                  {t('Shortcut')}
+                  <span className="muted small"> — {t('works while this app is in front')}</span>
+                </span>
+                <ShortcutField value={s.micShortcut ?? defaultShortcut()} onChange={(micShortcut) => update({ micShortcut })} />
+              </div>
+              <ModelPickers snapshot={snapshot} onChange={update} />
+              {micMode === 'open' ? (
+                <SettingSwitch checked={s.autoListen} onChange={(on) => update({ autoListen: on })} label={t('Open the microphone when the app starts')} testId="setting-autolisten" />
+              ) : null}
+              {micMode === 'open' ? (
+                <div className="settings-inline">
+                  <span>
+                    {t('Send after a pause of')}
+                    <span className="muted small"> — {t('shorter pauses keep adding to the same message')}</span>
+                  </span>
+                  <div className="segmented" role="radiogroup" aria-label={t('Send after a pause of')}>
+                    {[1500, 2500, 4000].map((ms) => {
+                      const on = (s.voicePauseMs ?? 2500) === ms;
+                      return (
+                        <button key={ms} role="radio" aria-checked={on} className={on ? 'on' : ''} onClick={() => update({ voicePauseMs: ms })} data-testid={`pause-${ms}`}>
+                          {t('{n} s', { n: ms / 1000 })}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+              <SettingSwitch checked={s.alwaysConfirmVoice} onChange={(on) => update({ alwaysConfirmVoice: on })} label={t('Confirm every voice send')} hint={t('off: messages that name an agent go right away')} />
+            </Section>
+            <Section id="openai" query={query}>
+              <OpenAiKey snapshot={snapshot} />
+            </Section>
+          </SettingsGroup>
+          <SettingsGroup tab="advanced" visible={groupVisible('advanced')}>
+            <Section
+              id="advanced"
+              query={query}
+              actions={
+                <button className="btn small" disabled={ADVANCED.every((a) => (s[a.key] ?? a.def) === a.def)} onClick={() => update(Object.fromEntries(ADVANCED.map((a) => [a.key, a.def])))} data-testid="advanced-reset">
+                  {t('Restore defaults')}
+                </button>
+              }
+            >
+              {ADVANCED.map((a) => (
+                <div className="settings-inline advanced-row" key={a.key}>
+                  <span>{t(a.label)}</span>
+                  <Select
+                    ariaLabel={t(a.label)}
+                    value={String(s[a.key] ?? a.def)}
+                    onChange={(v) => update({ [a.key]: a.options.find((o) => String(o.v) === v)!.v })}
+                    testId={`adv-${a.key}`}
+                    options={a.options.map((o) => ({ value: String(o.v), label: o.label() }))}
+                  />
+                </div>
+              ))}
+            </Section>
+          </SettingsGroup>
+          {searching && visibleSectionIds.length === 0 ? <div className="settings-empty muted small">{t('No matching settings.')}</div> : null}
+          {error ? <div className="error-text">{error}</div> : null}
         </div>
       </div>
     </div>

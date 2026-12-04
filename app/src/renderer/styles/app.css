@@ -3218,14 +3218,36 @@ details[open] > summary .tool-more {
   padding: 24px 36px 56px;
   display: flex;
   flex-direction: column;
-  gap: var(--settings-gap);
+  gap: 28px;
 }
-.settings-content > .settings-section,
+.settings-content > .settings-group,
 .settings-content > .settings-empty,
 .settings-content > .error-text {
   width: 100%;
   max-width: var(--settings-max-w);
-  scroll-margin-top: 16px;
+  scroll-margin-top: 20px;
+}
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--settings-gap);
+  padding-top: 24px;
+  border-top: 1px solid var(--border);
+}
+.settings-group:first-of-type {
+  padding-top: 0;
+  border-top: 0;
+}
+.settings-group-eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  margin-bottom: -8px;
+}
+.settings-group > .settings-section {
+  scroll-margin-top: 20px;
 }
 .settings-head-title {
   display: inline-flex;
