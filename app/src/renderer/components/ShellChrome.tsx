@@ -83,8 +83,8 @@ export function IconRail({
             type="button"
             className={`shell-rail-btn${focusId === snapshot.main.taskId && !settingsOpen ? ' active' : ''}`}
             onClick={() => onSelect(snapshot.main!.taskId)}
-            title={t('Main agent')}
-            aria-label={t('Main agent')}
+            title={t('Coordinator')}
+            aria-label={t('Coordinator')}
             data-testid="rail-main"
           >
             <Icon name="spark" size={16} />
@@ -226,7 +226,7 @@ export function TopTabBar({
             data-testid="tab-main"
           >
             <Icon name="spark" size={13} />
-            <span>{t('Main agent')}</span>
+            <span>{t('Coordinator')}</span>
           </button>
         ) : null}
         {snapshot.research.map((r) => (

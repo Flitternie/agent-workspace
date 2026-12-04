@@ -266,7 +266,7 @@ export function RememberDialog({ task, itemId, snapshot, onClose }: { task: Task
               </button>
               <button role="radio" aria-checked={scope === 'project'} disabled={!canProject} className={scope === 'project' ? 'on' : ''} onClick={() => setScope('project')} data-testid="remember-scope-project">
                 <strong>{t('Project memory')}</strong>
-                <span>{canProject ? projectName : t('not for the main agent')}</span>
+                <span>{canProject ? projectName : t('not for the coordinator')}</span>
               </button>
             </div>
 

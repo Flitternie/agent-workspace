@@ -22,7 +22,7 @@ function workspace(caps: ProviderCapabilities[]) {
   const stub = { provider: 'claude' } as unknown as ProviderAdapter;
   const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(dataDir), claude: stub, codex: { ...stub, provider: 'codex' } as ProviderAdapter }, noMonitors: true });
   spaces.push(ws);
-  const internals = ws as unknown as { capabilities: ProviderCapabilities[]; store: { data: { tasks: Task[]; settings: { mainAgent?: string } } }; researchProvider(): Promise<string> };
+  const internals = ws as unknown as { capabilities: ProviderCapabilities[]; store: { data: { tasks: Task[]; settings: { mainAgent?: string; defaultProvider?: string } } }; researchProvider(): Promise<string> };
   internals.capabilities = caps;
   return { ws, internals };
 }
@@ -39,6 +39,11 @@ describe('the preferred CLI', () => {
     expect(ws.preferredProvider()).toBe('codex');
     // First among the ready ones (the main agent's create_agent default).
     expect(ws.availableProviders()[0]).toBe('codex');
+    // Set for new agents in Settings: that one, whatever the coordinator runs on; 'auto' as before.
+    internals.store.data.settings.defaultProvider = 'claude';
+    expect(ws.preferredProvider()).toBe('claude');
+    internals.store.data.settings.defaultProvider = 'auto';
+    expect(ws.preferredProvider()).toBe('codex');
   });
 
   it('is only a ready one, and a team’s agents start on it', async () => {

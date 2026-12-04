@@ -144,7 +144,7 @@ describe('first-run guide', () => {
     await page.getByTestId('onboarding-codex-key').fill('sk-test-1234567');
     await page.getByTestId('onboarding-codex-key').press('Enter');
     await expect.poll(() => state('codex'), { timeout: 20_000 }).toBe('ready');
-    await expect.poll(() => page.getByTestId('onboarding').innerText()).toContain('Your main agent');
+    await expect.poll(() => page.getByTestId('onboarding').innerText()).toContain('Your coordinator');
     await page.screenshot({ path: join(shots, 'onboarding-03-connected.png') });
 
     // Other machines (before bringing work in): a host with no agent says how to get one there.

@@ -1231,7 +1231,7 @@ function SummaryNote({ ctx }: { ctx: Ctx }) {
       of={doc.title}
       note={ctx.notes.summary}
       behind={resultsSince(doc, ctx.notes.summary?.updatedAt)}
-      empty={t('No summary yet. The main agent writes it from the aspects’ notes as results come in; you can also ask it below.')}
+      empty={t('No summary yet. The team lead writes it from the aspects’ notes as results come in; you can also ask it below.')}
       testId="research-summary"
     />
   );

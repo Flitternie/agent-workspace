@@ -1384,7 +1384,7 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
             >
               {pinnable && pickPinIds ? <span className={`msg-pick-check${picked ? ' checked' : ''}`} aria-hidden>{picked ? <Icon name="check" size={10} /> : null}</span> : null}
               {item.role === 'user' ? <div className="msg-via">
-                  {item.via === 'main' ? t('Main agent') : item.via === 'agent' ? t('Another agent') : t('You')}
+                  {item.via === 'main' ? t('Coordinator') : item.via === 'agent' ? t('Another agent') : t('You')}
                   {item.via === 'voice' ? ` · ${t('voice')}` : item.via === 'card' ? ` · ${t('from tile')}` : item.via === 'main' ? ` · ${t('on your behalf')}` : ''}
                   {item.delivery === 'steer' ? <span className="delivery-tag">{t('added mid-turn')}</span> : null}
                   {item.delivery === 'interrupt' ? <span className="delivery-tag interrupt">{t('stopped the turn')}</span> : null}
@@ -1928,7 +1928,7 @@ export function Composer({
           autoFocus={!!task && !target && !task.title.trim()}
           value={draft}
           disabled={target?.disabled}
-          placeholder={target ? target.placeholder : btwHint ? t('Type a side question, then ⌥↵') : suggestion || t('Message {alias}…', { alias: task && isMainAgent(task) ? t('Main agent') : (task?.alias ?? '') })}
+          placeholder={target ? target.placeholder : btwHint ? t('Type a side question, then ⌥↵') : suggestion || t('Message {alias}…', { alias: task && isMainAgent(task) ? t('Coordinator') : (task?.alias ?? '') })}
           onChange={(e) => {
             takeVoice();
             setDraft(e.target.value);
@@ -1991,7 +1991,7 @@ export function Composer({
                 </>
               ) : (
                 <>
-                  {target ? target.label : task ? `${t('To: {alias}', { alias: isMainAgent(task) ? t('Main agent') : task.alias })} · ${PROVIDER_LABEL[task.provider]}` : null}
+                  {target ? target.label : task ? `${t('To: {alias}', { alias: isMainAgent(task) ? t('Coordinator') : task.alias })} · ${PROVIDER_LABEL[task.provider]}` : null}
                 </>
               )}
             </span>

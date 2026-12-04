@@ -294,7 +294,7 @@ function MainAgentChoice({ snapshot }: { snapshot: WorkspaceSnapshot }) {
   const current = snapshot.settings.mainAgent && snapshot.settings.mainAgent !== 'off' ? snapshot.settings.mainAgent : 'claude';
   return (
     <div className="ob-main-agent">
-      <span className="muted small">{t('Your main agent (the one you talk to by default) runs on:')}</span>
+      <span className="muted small">{t('Your coordinator (the agent you talk to by default) runs on:')}</span>
       <div className="segmented">
         {(['claude', 'codex'] as const).map((p) => (
           <button key={p} className={current === p ? 'on' : ''} onClick={() => void call('settings:update', { mainAgent: p }).catch(() => {})}>

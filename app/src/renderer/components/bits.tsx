@@ -137,7 +137,7 @@ type Named = { name: string; alias: string; taskId?: string; title?: string; nam
 
 /** What the agent is working on ("订单接口迁移"), or its alias while it has no label yet. */
 export function labelOf(t: Named): string {
-  if (isMainAgent(t)) return tr('Main agent');
+  if (isMainAgent(t)) return tr('Coordinator');
   const name = t.name.trim() && t.name !== t.alias ? t.name : t.alias;
   // A stopgap label is the first message cut short ("读一下 README.md 和 …") until a model names the work:
   // the whole first line then, so a wider column shows more of it (it is cut by the width, not the text).

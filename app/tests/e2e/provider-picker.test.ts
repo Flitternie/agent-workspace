@@ -178,7 +178,7 @@ describe('provider picker', () => {
         await page.getByTestId('provider-claude').scrollIntoViewIfNeeded();
         await page.screenshot({ path: join(shots, `provider-picker-settings-${language}-${width}.png`) });
         // The main agent's choice (a dropdown beyond four choices, else a segmented control): inside its section.
-        const seg = page.locator(`[data-testid="main-agent-select"], .segmented[aria-label="${language === 'zh' ? '主 Agent' : 'Main agent'}"]`);
+        const seg = page.locator(`[data-testid="main-agent-select"], .segmented[aria-label="${language === 'zh' ? '全局调度' : 'Coordinator'}"]`);
         expect(await seg.count()).toBe(1);
         {
           const box = await seg.evaluate((el) => ({ right: el.getBoundingClientRect().right, parent: (el.closest('.settings-section') as HTMLElement).getBoundingClientRect().right }));

@@ -6093,12 +6093,14 @@ export class Workspace {
   }
 
   /**
-   * The CLI a new agent starts on when none is chosen for it (a team's agents, the main agent's, the New agent
-   * dialog's first pick): the one chosen for the main agent in Settings, else the one the user last started an
-   * agent on, else Claude Code or Codex. Only a ready one (installed, not signed out).
+   * The CLI a new agent starts on when none is chosen for it (a team's agents, the coordinator's, the New agent
+   * dialog's first pick): the one set for new agents in Settings, else the coordinator's, else the one the user
+   * last started an agent on, else Claude Code or Codex. Only a ready one (installed, not signed out).
    */
   preferredProvider(): CodingProvider | undefined {
     const ready = (p: AgentProvider) => this.providerReady(p);
+    const chosen = this.store.data.settings.defaultProvider;
+    if (chosen && chosen !== 'auto' && ready(chosen)) return chosen;
     const setting = this.store.data.settings.mainAgent;
     if (setting && setting !== 'off' && ready(setting)) return setting;
     const last = [...this.store.data.tasks]

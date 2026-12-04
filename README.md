@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/en/demo.webp" alt="A run through the app: agents at work, one asks a question and moves to the top, you answer it on its page beside its Session Map, then the main agent passes an instruction to everyone, then a team whose agents work on different CLIs: one asks a question and you send another an instruction" width="900">
+  <img src="docs/assets/en/demo.webp" alt="A run through the app: agents at work, one asks a question and moves to the top, you answer it on its page beside its Session Map, then the coordinator passes an instruction to everyone, then a team whose agents work on different CLIs: one asks a question and you send another an instruction" width="900">
 </p>
 
 If you run several coding agents at once, you know how it goes: a dozen terminals, an agent that has been waiting on you for twenty minutes, and no easy way to see what each one already tried. Agent Workspace puts them all in one window, whichever CLI they run on: Claude Code, Codex, Antigravity or OpenCode. And when one goal needs many of them, they work as a team: a lead hands out the work, and each agent runs on the CLI and model that suits its part.
@@ -70,7 +70,7 @@ If you run several coding agents at once, you know how it goes: a dozen terminal
 </p>
 
 - **Session Map:** an agent's conversation as a tree of tasks, with outcomes, the decisions along the way and the forks that tried something else. Click a task to jump there.
-- **Main agent map:** one lane per agent beside the main agent: what went to whom, and where each stands. Long conversations turn into chapters, and the map follows.
+- **Coordinator map:** one lane per agent beside the coordinator: what went to whom, and where each stands. Long conversations turn into chapters, and the map follows.
 
 ## Memory
 
@@ -80,17 +80,17 @@ If you run several coding agents at once, you know how it goes: a dozen terminal
 - The note reaches every agent on this machine and on your servers, whatever CLI it uses. Running agents get it with their next message.
 - Your own memory files stay yours. The app writes only its own marked section, after a backup.
 
-## Main agent
+## Coordinator
 
 **Tell one agent. It tells the rest.**
 
 <p align="center">
-  <img src="docs/assets/en/team-map.png" alt="The main agent relaying instructions to three agents, with its map">
+  <img src="docs/assets/en/team-map.png" alt="The coordinator relaying instructions to three agents, with its map">
 </p>
 
-- Tell the main agent what you need; it briefs the right agents, starts new ones, or forks one to try another approach.
+- Tell the coordinator what you need; it briefs the right agents, starts new ones, or forks one to try another approach.
 - Ask "how is everyone doing?" and get an answer from what each agent is doing now.
-- Keep the mic open like a call: "Alice, add a regression test" goes straight to Alice, everything else to the main agent. Speech recognition can run entirely on device.
+- Keep the mic open like a call: "Alice, add a regression test" goes straight to Alice, everything else to the coordinator. Speech recognition can run entirely on device.
 - It coordinates, and never edits code or approves a permission request on its own.
 
 ## Also built in
@@ -110,8 +110,8 @@ What each CLI supports:
 |---|:---:|:---:|:---:|:---:|
 | Overview cards, permissions on the card | ✓ | ✓ | ✓ | ✓ |
 | Teams: lead, parts and experiments | ✓ | ✓ | ✓ | ✓ |
-| Runs the main agent | ✓ | ✓ | ✓ | ✓ |
-| Session Map and main agent map | ✓ | ✓ | ✓ | ✓ |
+| Runs the coordinator | ✓ | ✓ | ✓ | ✓ |
+| Session Map and coordinator map | ✓ | ✓ | ✓ | ✓ |
 | Fork | ✓ | ✓ | ✓ | ✓ |
 | Side questions | ✓ | ✓ | ✓ | ✓ |
 | Images and `@` files | ✓ | ✓ | ✓ | ✓ |
@@ -154,7 +154,7 @@ No. There is no server of ours. Agents run through their own CLIs (`claude`, `co
 <details>
 <summary><b>Can it approve things on my behalf?</b></summary>
 
-No. Each agent follows the permission mode you choose for it, enforced by its CLI's own permission system, and nothing bypasses it. The main agent cannot approve another agent's request either.
+No. Each agent follows the permission mode you choose for it, enforced by its CLI's own permission system, and nothing bypasses it. The coordinator cannot approve another agent's request either.
 </details>
 
 <details>
