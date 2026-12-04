@@ -5,8 +5,8 @@ import type { WorkspaceTool } from './main-agent';
 
 /** What the monitor tools need from the workspace. */
 export interface MonitorHost {
-  monitorCreate(i: { title: string; command: string; host?: string; cwd?: string; intervalSec?: number; taskId?: string; stallMin?: number; wake?: boolean; by?: 'user' | 'agent' }): Monitor;
-  monitorUpdate(id: string, patch: Partial<Monitor>, by?: 'user' | 'agent'): Monitor;
+  monitorCreate(i: { title: string; command: string; host?: string; cwd?: string; intervalSec?: number; taskId?: string; stallMin?: number; wake?: boolean; by?: 'user' | 'agent'; caller?: string }): Monitor;
+  monitorUpdate(id: string, patch: Partial<Monitor>, by?: 'user' | 'agent', caller?: string): Monitor;
   monitorDelete(id: string): void;
   snapshot(): { monitors?: Monitor[]; monitorReadings?: Record<string, MonitorReading> };
   findAgent?(name: string): Task | undefined;
@@ -32,6 +32,8 @@ function describe(m: Monitor, r?: MonitorReading): string {
  */
 export function monitorTools(host: MonitorHost, scope: { kind: 'agent'; taskId: string } | { kind: 'main' }): WorkspaceTool[] {
   const forMain = scope.kind === 'main';
+  /** Who calls (the user may have asked it for a monitor: then it runs without asking back). */
+  const caller = scope.kind === 'main' ? 'main' : scope.taskId;
   const owner = (args: Record<string, unknown>): string | undefined => {
     if (!forMain) return scope.taskId;
     if (!args.agent) return undefined;
@@ -75,10 +77,11 @@ export function monitorTools(host: MonitorHost, scope: { kind: 'agent'; taskId: 
           ...(forMain ? {} : { wake: a.wake_on_alert !== false }),
         };
         if (existing) {
-          const m = host.monitorUpdate(existing.id, fields, 'agent');
+          const m = host.monitorUpdate(existing.id, fields, 'agent', caller);
           return `Updated "${m.title}".${m.approved ? '' : ' The user is asked to allow the new command before it runs.'}`;
         }
-        const m = host.monitorCreate({ ...fields, ...(taskId ? { taskId } : {}), ...(forMain && !taskId && a.host ? { host: String(a.host) } : {}), by: 'agent' });
+        const m = host.monitorCreate({ ...fields, ...(taskId ? { taskId } : {}), ...(forMain && !taskId && a.host ? { host: String(a.host) } : {}), by: 'agent', caller });
+        if (m.approved) return `Saved "${m.title}": it runs every ${m.intervalSec}s and shows live${taskId ? ' with the agent' : ' in the sidebar'}. Check it with monitor_list after a run; fix the command if it fails.`;
         return `Saved "${m.title}". The user is asked to allow it; then it runs every ${m.intervalSec}s and shows live${taskId ? ' with the agent' : ' in the sidebar'}.`;
       },
     },

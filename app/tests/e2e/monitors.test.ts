@@ -74,6 +74,23 @@ describe('monitors', () => {
     await expect.poll(() => card.getByTestId('monitor-ask').count()).toBe(0);
     await expect.poll(() => card.locator('.mon-value').first().innerText(), { timeout: 15_000 }).toBe('7');
 
+    // Said in a sentence to the agent: it sets the monitor up with its tool, and it runs at once (the user asked).
+    await page.getByTestId('monitor-add-agent').click();
+    await page.getByTestId('monitor-ask-input').fill('Rows done');
+    await page.getByTestId('monitor-ask-send').click();
+    await expect.poll(() => page.getByTestId('monitor-asked').count()).toBe(1);
+    const made = page.getByTestId('monitor-card').filter({ hasText: 'Rows done' });
+    await expect.poll(() => made.locator('.mon-bar').count(), { timeout: 20_000 }).toBe(1);
+    expect(await made.getByTestId('monitor-ask').count()).toBe(0);
+
+    // The sidebar's cards are dragged into the order wanted (and it is kept).
+    await invoke(page, 'monitor:create', { title: 'Second', command: 'echo 1', intervalSec: 60 });
+    const tiles = page.getByTestId('sidebar-monitors').getByTestId('monitor-tile');
+    await expect.poll(() => tiles.count()).toBe(2);
+    await tiles.nth(1).dragTo(tiles.nth(0), { targetPosition: { x: 20, y: 4 } });
+    await expect.poll(async () => (await invoke<{ monitors: Monitor[] }>(page, 'workspace:snapshot', {})).monitors.filter((m) => !m.taskId).map((m) => m.title)).toEqual(['Second', 'Half way']);
+    await page.screenshot({ path: join(shots, 'monitors-02.png') });
+
     // Paused: shown as such; removed: gone.
     await card.getByTestId('monitor-pause').click();
     await expect.poll(() => strip.getByTestId('monitor-line').filter({ hasText: 'Asked' }).innerText()).toMatch(/Paused/);

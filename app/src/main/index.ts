@@ -462,6 +462,8 @@ const handlers: { [C in IpcChannel]: Handler } = {
     return workspace.monitorUpdate(i.id, patch as Parameters<Workspace['monitorUpdate']>[1], 'user');
   },
   'monitor:delete': (i: { id: string }) => workspace.monitorDelete(i.id),
+  'monitor:ask': (i: { taskId?: string; text: string }) => workspace.monitorAsk(i),
+  'monitor:reorder': (i: { ids: string[] }) => workspace.monitorReorder(i.ids),
   'monitor:run': (i: { id: string }) => workspace.monitorRunNow(i.id),
   'monitor:try': (i: { command: string; host?: string; cwd?: string; taskId?: string }) => workspace.monitorTry(i),
   'files:list': (i: { taskId: string; dir?: string }) => workspace.listDir(i.taskId, i.dir),

@@ -11432,3 +11432,136 @@ code.nowrap {
   border: 1px dashed var(--border-strong, var(--border));
   border-radius: var(--radius-md);
 }
+/* The sidebar's monitors as small cards, dragged into order. */
+.mon-tiles {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 0 4px;
+}
+.mon-tile-wrap {
+  position: relative;
+  border-radius: 8px;
+}
+.mon-tile-wrap.dragging {
+  opacity: 0.4;
+}
+.mon-tile-wrap.drop-before::before,
+.mon-drop-end {
+  content: '';
+  display: block;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+.mon-tile-wrap.drop-before::before {
+  position: absolute;
+  top: -3px;
+  left: 4px;
+  right: 4px;
+}
+.mon-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 11.5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: grab;
+}
+.mon-tile:hover {
+  border-color: var(--border-strong, var(--border));
+}
+.mon-tile:active {
+  cursor: grabbing;
+}
+.mon-tile.tone-warn {
+  border-color: var(--needs-border, var(--needs));
+}
+.mon-tile.tone-bad {
+  border-color: var(--risk-border, var(--risk));
+}
+.mon-tile.paused {
+  opacity: 0.6;
+}
+.mon-tile-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.mon-tile-head .mon-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--text);
+}
+.mon-tile-head .mon-side {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+.mon-tile.tone-warn .mon-side {
+  color: var(--needs);
+}
+.mon-tile.tone-bad .mon-side {
+  color: var(--risk);
+}
+.mon-tile.tone-ok .mon-side {
+  color: var(--ok);
+}
+.mon-tile-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.mon-tile-row .mon-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  color: var(--text-3);
+}
+.mon-tile-row .mon-bar {
+  flex: 1 1 auto;
+}
+.mon-tile-row .mon-value {
+  flex: none;
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.mon-tile-text {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-3);
+}
+.mon-card-fold {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mon-ask-input {
+  resize: vertical;
+  font-size: 13px;
+}
+.mon-sent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  color: var(--text);
+}
+.mon-sent svg {
+  color: var(--ok);
+}

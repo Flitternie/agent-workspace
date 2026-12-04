@@ -173,6 +173,8 @@ export interface Outputs {
   'monitor:create': import('../shared/monitors').Monitor;
   'monitor:update': import('../shared/monitors').Monitor;
   'monitor:delete': void;
+  'monitor:ask': { to: string; queued: boolean };
+  'monitor:reorder': void;
   'monitor:run': import('../shared/monitors').MonitorReading;
   'monitor:try': { ok: boolean; view?: import('../shared/monitors').MonitorView; error?: string };
   'git:diff': FileDiff | null;

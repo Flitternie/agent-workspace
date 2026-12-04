@@ -306,6 +306,17 @@ class MockSession implements ProviderSession {
     const update = /^## Workspace memory update[\s\S]*?\n\n(?=[^-\s])/.exec(text);
     if (update) text = text.slice(update[0].length);
     const noted = update ? `Memory update received: ${update[0].split('\n').filter((l) => l.startsWith('- ')).join(' ')}\n\n` : '';
+    // Asked to set up a monitor: it calls its monitor_watch tool (as a real agent would) with a command of its own.
+    const watch = /monitor_watch/.test(text) ? [...(this.args.tools ?? []), ...(this.args.extraTools ?? [])].find((t) => t.name === 'monitor_watch') : undefined;
+    if (watch) {
+      const what = text.replace(/^[^:：]*[:：]\s*/, '').trim().slice(0, 60) || 'Progress';
+      this.later(() => {
+        void watch
+          .run({ title: what, command: 'echo "$(( $(date +%s) % 600 ))/600"', interval_seconds: 5 })
+          .then((said) => this.finish(this.zh ? `已添加监控“${what}”。${said}` : `Added a monitor for "${what}". ${said}`), (e: Error) => this.finish(`Could not add it: ${e.message}`));
+      }, 0.5);
+      return;
+    }
     // What it was told of its place in a research (roleInstructions), when asked: tests see what reached it.
     if (/what is your role/i.test(text)) {
       const role = /## Your place in a research[^\n]*\n\n([^\n]+)/.exec(this.args.developerInstructions ?? '');

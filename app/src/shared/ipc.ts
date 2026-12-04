@@ -228,6 +228,8 @@ export const ipcSchemas = {
     patch: z.object({ title: z.string().min(1).max(200).optional(), command: z.string().min(1).max(8000).optional(), host: host.nullable().optional(), cwd: z.string().min(1).max(4096).nullable().optional(), intervalSec: z.number().int().min(5).max(86_400).optional(), paused: z.boolean().optional(), approved: z.boolean().optional(), stallMin: z.number().int().min(0).max(10_000).optional(), wake: z.boolean().optional() }),
   }),
   'monitor:delete': z.object({ id }),
+  'monitor:ask': z.object({ taskId: id.optional(), text: z.string().min(1).max(2000) }),
+  'monitor:reorder': z.object({ ids: z.array(id).max(500) }),
   'monitor:run': z.object({ id }),
   'monitor:try': z.object({ command: z.string().min(1).max(8000), host: host.optional(), cwd: z.string().min(1).max(4096).optional(), taskId: id.optional() }),
   'files:list': z.object({ taskId: id, dir: z.string().min(1).max(4096).optional() }),

@@ -1641,7 +1641,33 @@ export class Workspace {
     return t ? { ...(t.host ? { host: t.host } : {}), cwd: t.cwd } : {};
   }
 
-  monitorCreate(i: { title: string; command: string; host?: string; cwd?: string; intervalSec?: number; taskId?: string; stallMin?: number; wake?: boolean; by?: 'user' | 'agent' }): Monitor {
+  /** Who was asked by the user to set a monitor up, and when ('main': the main agent, for the workspace's own). */
+  private monitorAsks = new Map<string, number>();
+  /** What the user asked an agent for runs without asking back (for a while after they asked). */
+  private askedFor(caller?: string): boolean {
+    const at = caller ? this.monitorAsks.get(caller) : undefined;
+    return !!at && Date.now() - at < 30 * 60_000;
+  }
+
+  /**
+   * "Watch how many queries are done": said to the agent the monitor is for (it knows its job, its files and
+   * its machine), or to the main agent for the workspace's own. It sets the monitor up with its tools.
+   */
+  async monitorAsk(i: { taskId?: string; text: string }): Promise<{ to: string; queued: boolean }> {
+    const target = i.taskId ? this.findTask(i.taskId) : this.store.data.mainAgent;
+    if (!target) throw new Error(i.taskId ? 'No such agent.' : 'The main agent is off: fill the monitor in yourself.');
+    this.monitorAsks.set(i.taskId ?? 'main', Date.now());
+    const zh = this.language() === 'zh';
+    const what = i.text.trim();
+    const text = i.taskId
+      ? zh ? `添加一个监控（monitor_watch）：${what}` : `Add a monitor (monitor_watch): ${what}`
+      : zh ? `为工作区添加一个监控（monitor_watch，不属于任何 agent）：${what}` : `Add a monitor for the workspace (monitor_watch, not for an agent): ${what}`;
+    const queued = ['running', 'starting'].includes(target.status);
+    await this.send(target.taskId, text, 'text');
+    return { to: target.alias, queued };
+  }
+
+  monitorCreate(i: { title: string; command: string; host?: string; cwd?: string; intervalSec?: number; taskId?: string; stallMin?: number; wake?: boolean; by?: 'user' | 'agent'; caller?: string }): Monitor {
     const place = this.monitorPlace(i.taskId);
     const by = i.by ?? 'user';
     const m: Monitor = {
@@ -1653,8 +1679,8 @@ export class Workspace {
       intervalSec: Math.max(MIN_INTERVAL_SEC, Math.round(i.intervalSec ?? 30)),
       ...(i.taskId ? { taskId: i.taskId } : {}),
       createdBy: by,
-      // What an agent asks to run on a schedule waits for the user's yes.
-      approved: by === 'user',
+      // What an agent asks to run on a schedule waits for the user's yes, unless the user asked it for one.
+      approved: by === 'user' || this.askedFor(i.caller),
       ...(i.stallMin !== undefined ? { stallMin: i.stallMin } : {}),
       ...(i.wake ? { wake: true } : {}),
       createdAt: new Date().toISOString(),
@@ -1666,7 +1692,7 @@ export class Workspace {
     return m;
   }
 
-  monitorUpdate(id: string, patch: Partial<Pick<Monitor, 'title' | 'command' | 'host' | 'cwd' | 'intervalSec' | 'paused' | 'approved' | 'stallMin' | 'wake'>>, by: 'user' | 'agent' = 'user'): Monitor {
+  monitorUpdate(id: string, patch: Partial<Pick<Monitor, 'title' | 'command' | 'host' | 'cwd' | 'intervalSec' | 'paused' | 'approved' | 'stallMin' | 'wake'>>, by: 'user' | 'agent' = 'user', caller?: string): Monitor {
     const m = (this.store.data.monitors ?? []).find((x) => x.id === id);
     if (!m) throw new Error('No such monitor.');
     const commandChanged = (patch.command !== undefined && patch.command.trim() !== m.command) || ('host' in patch && patch.host !== m.host) || ('cwd' in patch && patch.cwd !== m.cwd);
@@ -1677,12 +1703,20 @@ export class Workspace {
     for (const k of ['host', 'cwd'] as const) if (k in patch && !patch[k]) delete m[k];
     // An agent changing what runs asks again; the reading starts over with a new command.
     if (commandChanged) {
-      if (by === 'agent') m.approved = false;
+      if (by === 'agent' && !this.askedFor(caller)) m.approved = false;
       this.monitors.forget(m.id);
     }
     this.changed();
     if (m.approved && !m.paused && (commandChanged || patch.approved)) void this.monitors.runOne(m);
     return m;
+  }
+
+  /** The order the user dragged them into (ids not listed keep their place after these). */
+  monitorReorder(ids: string[]): void {
+    const all = this.store.data.monitors ?? [];
+    const rank = new Map(ids.map((id, n) => [id, n]));
+    this.store.data.monitors = [...all].sort((a, b) => (rank.get(a.id) ?? ids.length + all.indexOf(a)) - (rank.get(b.id) ?? ids.length + all.indexOf(b)));
+    this.changed();
   }
 
   monitorDelete(id: string): void {

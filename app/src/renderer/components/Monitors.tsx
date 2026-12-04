@@ -109,7 +109,7 @@ export function MonitorLine({ monitor, reading, onClick, showPace = true }: { mo
 }
 
 /** A monitor in full, with what can be done to it. */
-export function MonitorCard({ monitor, reading, onEdit, now }: { monitor: Monitor; reading?: MonitorReading; onEdit: () => void; now: number }) {
+export function MonitorCard({ monitor, reading, onEdit, now, onCollapse }: { monitor: Monitor; reading?: MonitorReading; onEdit: () => void; now: number; onCollapse?: () => void }) {
   const [error, setError] = useState('');
   const act = (fn: () => Promise<unknown>) => {
     setError('');
@@ -120,7 +120,13 @@ export function MonitorCard({ monitor, reading, onEdit, now }: { monitor: Monito
     <div className={`mon-card${reading?.alert ? ` tone-${alertTone(reading.alert)}` : ''}`} data-testid="monitor-card" data-id={monitor.id}>
       <div className="mon-card-head">
         <Icon name="pulse" size={13} />
-        <span className="mon-card-title truncate">{monitor.title}</span>
+        {onCollapse ? (
+          <button className="mon-card-title mon-card-fold truncate" onClick={onCollapse} title={t('Fold')} data-testid="monitor-fold">
+            {monitor.title}
+          </button>
+        ) : (
+          <span className="mon-card-title truncate">{monitor.title}</span>
+        )}
         {reading?.alert ? <span className={`mon-badge tone-${alertTone(reading.alert)}`}>{t(ALERT_LABEL[reading.alert])}</span> : null}
         <span className="mon-card-actions">
           {monitor.approved ? (
@@ -314,20 +320,60 @@ function useNow(ms = 5000): number {
   return now;
 }
 
-/** The workspace's own monitors, in the sidebar's foot above Limits: folded to a line, open to one per monitor. */
+/** A monitor as a small card in the sidebar: its title and state, then its rows (bars or values); a click opens it in full. */
+function MonitorTile({ monitor, reading, onClick }: { monitor: Monitor; reading?: MonitorReading; onClick: () => void }) {
+  const view = reading?.view;
+  const tone = !monitor.approved ? 'warn' : alertTone(reading?.alert);
+  const side = !monitor.approved ? t('Waiting for you') : monitor.paused ? t('Paused') : reading?.alert ? t(ALERT_LABEL[reading.alert]) : reading && !reading.ok ? t('Failing') : '';
+  const rows = view?.rows.slice(0, 3) ?? [];
+  return (
+    <button className={`mon-tile${tone ? ` tone-${tone}` : ''}${monitor.paused ? ' paused' : ''}`} onClick={onClick} title={`$ ${monitor.command}`} data-testid="monitor-line" data-id={monitor.id}>
+      <span className="mon-tile-head">
+        <span className="mon-title truncate">{monitor.title}</span>
+        {side ? <span className="mon-side">{side}</span> : null}
+      </span>
+      {rows.map((r, i) => (
+        <span key={i} className={`mon-tile-row${r.status ? ` st-${r.status}` : ''}`}>
+          {r.label && rows.length > 1 ? <span className="mon-label truncate">{r.label}</span> : null}
+          {typeof r.value === 'number' && r.max ? <Bar row={r as MonitorRow & { value: number; max: number }} /> : null}
+          <span className="mon-value">{typeof r.value === 'number' && r.max ? `${Math.floor((r.value / r.max) * 100)}%` : value(r)}</span>
+        </span>
+      ))}
+      {!rows.length && view?.text ? <span className="mon-tile-text truncate">{view.text.split('\n').pop()}</span> : null}
+      {!reading && monitor.approved ? <span className="mon-tile-text muted">{t('Waiting for the first reading…')}</span> : null}
+    </button>
+  );
+}
+
+/** The workspace's own monitors, in the sidebar's foot above Limits: small cards, dragged into the order wanted. */
 export function SidebarMonitors({ snapshot }: { snapshot: WorkspaceSnapshot }) {
   const [open, setOpenState] = useState(() => localStorage.getItem('amw.monitorsOpen') !== '0');
   const [shown, setShown] = useState<string | null>(null);
-  const [editing, setEditing] = useState<Monitor | 'new' | null>(null);
+  const [editing, setEditing] = useState<Monitor | 'new' | 'manual' | null>(null);
+  // Dragging: which card, and where it would land (before the card with this id; null: at the end).
+  const [drag, setDrag] = useState<{ id: string; before: string | null } | null>(null);
+  const [order, setOrder] = useState<string[] | null>(null);
   const now = useNow();
   const setOpen = (on: boolean) => {
     localStorage.setItem('amw.monitorsOpen', on ? '1' : '0');
     setOpenState(on);
   };
-  const list = (snapshot.monitors ?? []).filter((m) => !m.taskId);
+  const all = (snapshot.monitors ?? []).filter((m) => !m.taskId);
+  // Shown in the order just dropped until the snapshot has it.
+  const list = order ? [...all].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)) : all;
+  useEffect(() => setOrder(null), [all.map((m) => m.id).join()]);
   const readings = snapshot.monitorReadings ?? {};
-  const hot = list.some((m) => !m.approved || ['failing', 'error', 'stalled'].includes(readings[m.id]?.alert ?? ''));
-  const card = list.find((m) => m.id === shown);
+  const hot = all.some((m) => !m.approved || ['failing', 'error', 'stalled'].includes(readings[m.id]?.alert ?? ''));
+  const drop = () => {
+    if (!drag) return;
+    const ids = list.map((m) => m.id).filter((id) => id !== drag.id);
+    const at = drag.before ? ids.indexOf(drag.before) : ids.length;
+    ids.splice(at < 0 ? ids.length : at, 0, drag.id);
+    setDrag(null);
+    if (ids.join() === list.map((m) => m.id).join()) return;
+    setOrder(ids);
+    void call('monitor:reorder', { ids });
+  };
   return (
     <div className={`account-limits sidebar-monitors${open ? ' open' : ''}`} data-testid="sidebar-monitors">
       <div className="mon-head-row">
@@ -336,20 +382,138 @@ export function SidebarMonitors({ snapshot }: { snapshot: WorkspaceSnapshot }) {
             <Icon name="chevron" size={12} />
           </span>
           <span>{t('Monitors')}</span>
-          {!open && list.length ? <span className="mono">{list.length}</span> : null}
+          {!open && all.length ? <span className="mono">{all.length}</span> : null}
         </button>
-        <button className="icon-btn mon-add" title={t('New monitor')} aria-label={t('New monitor')} onClick={() => setEditing('new')} data-testid="monitor-add">
+        <button className="icon-btn mon-add" title={t('New monitor')} aria-label={t('New monitor')} onClick={() => setEditing(snapshot.main ? 'new' : 'manual')} data-testid="monitor-add">
           <Icon name="plus" size={12} />
         </button>
       </div>
-      {open ? list.map((m) => <MonitorLine key={m.id} monitor={m} reading={readings[m.id]} showPace={false} onClick={() => setShown(shown === m.id ? null : m.id)} />) : null}
-      {open && card ? (
-        <div className="mon-pop">
-          <MonitorCard monitor={card} reading={readings[card.id]} onEdit={() => setEditing(card)} now={now} />
+      {open ? (
+        <div
+          className="mon-tiles"
+          onDragOver={(e) => {
+            if (!drag) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            drop();
+          }}
+        >
+          {list.map((m) => (
+            <div
+              key={m.id}
+              className={`mon-tile-wrap${drag?.id === m.id ? ' dragging' : ''}${drag && drag.id !== m.id && drag.before === m.id ? ' drop-before' : ''}`}
+              draggable={shown !== m.id}
+              onDragStart={(e) => {
+                e.dataTransfer.setData('application/x-amw-monitor', m.id);
+                e.dataTransfer.effectAllowed = 'move';
+                setDrag({ id: m.id, before: null });
+              }}
+              onDragEnd={() => setDrag(null)}
+              onDragOver={(e) => {
+                if (!drag) return;
+                // The upper half of a card: before it; the lower half: before the next one.
+                const r = e.currentTarget.getBoundingClientRect();
+                const next = list[list.indexOf(m) + 1]?.id ?? null;
+                const before = e.clientY < r.top + r.height / 2 ? m.id : next;
+                if (before !== drag.before) setDrag({ ...drag, before });
+              }}
+              data-testid="monitor-tile"
+            >
+              {shown === m.id ? (
+                <div className="mon-pop">
+                  <MonitorCard monitor={m} reading={readings[m.id]} onEdit={() => setEditing(m)} now={now} onCollapse={() => setShown(null)} />
+                </div>
+              ) : (
+                <MonitorTile monitor={m} reading={readings[m.id]} onClick={() => setShown(m.id)} />
+              )}
+            </div>
+          ))}
+          {drag && drag.before === null ? <div className="mon-drop-end" /> : null}
         </div>
       ) : null}
-      {editing ? <MonitorDialog snapshot={snapshot} monitor={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} /> : null}
+      {editing === 'new' ? <MonitorAskDialog snapshot={snapshot} onClose={() => setEditing(null)} onManual={() => setEditing('manual')} /> : null}
+      {editing === 'manual' || (editing && typeof editing === 'object') ? <MonitorDialog snapshot={snapshot} monitor={typeof editing === 'object' ? editing : undefined} onClose={() => setEditing(null)} /> : null}
     </div>
+  );
+}
+
+const EXAMPLES_AGENT = ['How many queries are done', 'Errors in the log', 'GPU memory on its machine'];
+const EXAMPLES_WORKSPACE = ['GPU memory on my server', 'Disk space on this computer', 'Whether my service is up'];
+
+/**
+ * A new monitor in a sentence ("how many queries are done"): said to the agent it is for, which knows its job,
+ * files and machine, and sets it up with its tools; or to the main agent for the workspace's own. Filling the
+ * command in by hand stays one click away.
+ */
+export function MonitorAskDialog({ snapshot, task, onClose, onManual }: { snapshot: WorkspaceSnapshot; task?: Task; onClose: () => void; onManual: () => void }) {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [sent, setSent] = useState<{ to: string; queued: boolean } | null>(null);
+  const who = task ? task.alias : t('the main agent');
+  const ask = async (what = text) => {
+    if (!what.trim()) return;
+    setBusy(true);
+    setError('');
+    try {
+      setSent(await call('monitor:ask', { ...(task ? { taskId: task.taskId } : {}), text: what.trim() }));
+      setTimeout(onClose, 1800);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title={t('What should be watched?')} onClose={onClose}>
+      {sent ? (
+        <div className="mon-sent" data-testid="monitor-asked">
+          <Icon name="check" size={14} /> {sent.queued ? t('Sent to {name}; it sets it up once its current turn ends.', { name: sent.to }) : t('Sent to {name}; it shows here once set up.', { name: sent.to })}
+        </div>
+      ) : (
+        <>
+          <textarea
+            className="input mon-ask-input"
+            rows={2}
+            autoFocus
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void ask();
+              }
+            }}
+            placeholder={task ? t('e.g. how many of the 50,000 queries are done') : t('e.g. GPU memory on my server')}
+            data-testid="monitor-ask-input"
+          />
+          <div className="mon-templates">
+            {(task ? EXAMPLES_AGENT : EXAMPLES_WORKSPACE).map((x) => (
+              <button key={x} className="chip" onClick={() => setText(t(x))} data-testid="monitor-example">
+                {t(x)}
+              </button>
+            ))}
+          </div>
+          <div className="muted small">{t('{name} writes the command and adds it; you can see and change it on its card.', { name: who })}</div>
+          {error ? <div className="error-text">{error}</div> : null}
+          <div className="modal-foot">
+            <button className="link" onClick={onManual} data-testid="monitor-manual">
+              {t('Fill it in myself')}
+            </button>
+            <span className="grow" />
+            <button className="btn" onClick={onClose}>
+              {t('Cancel')}
+            </button>
+            <button className="btn btn-primary" disabled={busy || !text.trim()} onClick={() => void ask()} data-testid="monitor-ask-send">
+              {t('Ask {name}', { name: who })}
+            </button>
+          </div>
+        </>
+      )}
+    </Modal>
   );
 }
 
@@ -370,7 +534,7 @@ export function AgentMonitorStrip({ task, snapshot, onOpen }: { task: Task; snap
 
 /** An agent's monitors in its side column, in full; "+" adds one. */
 export function MonitorsPanel({ task, snapshot, frame }: { task: Task; snapshot: WorkspaceSnapshot; frame: SideFrame }) {
-  const [editing, setEditing] = useState<Monitor | 'new' | null>(null);
+  const [editing, setEditing] = useState<Monitor | 'new' | 'manual' | null>(null);
   const now = useNow();
   const list = (snapshot.monitors ?? []).filter((m) => m.taskId === task.taskId);
   return (
@@ -389,9 +553,17 @@ export function MonitorsPanel({ task, snapshot, frame }: { task: Task; snapshot:
         {list.map((m) => (
           <MonitorCard key={m.id} monitor={m} reading={snapshot.monitorReadings?.[m.id]} onEdit={() => setEditing(m)} now={now} />
         ))}
-        {!list.length ? <div className="muted small pad-x">{t('Nothing watched yet. Add a command whose output you want to keep an eye on (a job’s progress, a GPU, a log), or ask the agent to watch its job.')}</div> : null}
+        {!list.length ? (
+          <div className="muted small pad-x">
+            {t('Nothing watched yet.')}{' '}
+            <button className="link" onClick={() => setEditing('new')} data-testid="monitor-add-empty">
+              {t('Say what to watch')}
+            </button>
+          </div>
+        ) : null}
       </div>
-      {editing ? <MonitorDialog snapshot={snapshot} task={task} monitor={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} /> : null}
+      {editing === 'new' ? <MonitorAskDialog snapshot={snapshot} task={task} onClose={() => setEditing(null)} onManual={() => setEditing('manual')} /> : null}
+      {editing === 'manual' || (editing && typeof editing === 'object') ? <MonitorDialog snapshot={snapshot} task={task} monitor={typeof editing === 'object' ? editing : undefined} onClose={() => setEditing(null)} /> : null}
     </SidePanel>
   );
 }
