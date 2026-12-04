@@ -54,7 +54,7 @@ import { bodyHash, candidatesFrom, importCandidates, LOCAL, markCandidates, MEMO
 import type { OpenAiClient } from './openai';
 import type { LocalStt } from './stt/local';
 import { STT_MODEL, ROUTER_MODEL } from './openai';
-import type { HistoryImage, ProviderAdapter, ProviderEvent, ProviderSession } from './providers/types';
+import type { Delivery, HistoryImage, ProviderAdapter, ProviderEvent, ProviderSession } from './providers/types';
 import { AttachmentStore, MAX_IMAGES } from './attachments';
 import { planLimited, transientKind } from './retry';
 import { AWAY_PROMPT, CONTINUE_PROMPT, DEFAULT_RETRY, RECONNECT_PROMPT, RETRY_LABEL, RETRY_PROMPT, retryDelayMs, type RetryPolicy } from './retry';
@@ -124,6 +124,8 @@ interface LiveSession {
   lastUsed?: number;
   /** Guards against overlapping mid-turn compaction pin re-anchor steers. */
   reanchoringPins?: boolean;
+  /** Timestamp (ms) of the last handled compaction so trailing usage drops never double-trigger re-injection. */
+  lastCompactionAt?: number;
 }
 
 /** How long an agent starting on an SSH host waits for its project's research tree before starting without its tools. */
@@ -3485,24 +3487,35 @@ export class Workspace {
       const update = deltaSize(delta) ? memoryUpdateText(delta) : '';
       if (update) this.appendSystem(taskId, `Memory sent with this message: ${deltaSize(delta)}`, { memoryUpdate: [...delta.added.map((m) => m.body), ...delta.changed.map((m) => m.body), ...delta.removed.map((b) => `✕ ${b}`)] });
       // Per-task pinned context: re-anchored in full after compaction, or synced incrementally when edited mid-session.
+      // Never prepend harness XML ahead of slash commands (/compact, /model, etc.), and claim pinsSeen/pinsNeedReinject
+      // synchronously before awaiting send() so concurrent sends or mid-turn steers can never inject twice.
+      const isSlash = /^\/[a-zA-Z0-9_-]/.test(text.trim());
       const activePins = task === this.store.data.mainAgent ? [] : (task.pins ?? []);
       let pinBlock = '';
-      if (task.pinsNeedReinject && activePins.length) {
+      let pinNotice: { text: string; reason: 'compaction' | 'sync'; items: string[] } | undefined;
+      const prevPinsSeen = task.pinsSeen;
+      const prevPinsNeedReinject = task.pinsNeedReinject;
+      if (!isSlash && task.pinsNeedReinject && activePins.length) {
         pinBlock = pinsReanchorText(activePins);
-        this.appendSystem(taskId, `Pinned context re-anchored after compaction: ${activePins.length}`, {
-          pinUpdate: { reason: 'compaction', items: activePins.map((p) => p.title) },
-        });
-      } else if (task !== this.store.data.mainAgent) {
+        pinNotice = {
+          text: `Pinned context re-anchored after compaction: ${activePins.length}`,
+          reason: 'compaction',
+          items: activePins.map((p) => p.title),
+        };
+      } else if (!isSlash && task !== this.store.data.mainAgent) {
         const pDelta = pinsDelta(activePins, task.pinsSeen ?? {});
         if (pinsDeltaSize(pDelta)) {
           pinBlock = pinsUpdateText(pDelta);
-          this.appendSystem(taskId, `Pinned context synced with this message: ${pinsDeltaSize(pDelta)}`, {
-            pinUpdate: {
-              reason: 'sync',
-              items: [...pDelta.added.map((p) => p.title), ...pDelta.changed.map((p) => p.title), ...pDelta.removed.map((t) => `✕ ${t}`)],
-            },
-          });
+          pinNotice = {
+            text: `Pinned context synced with this message: ${pinsDeltaSize(pDelta)}`,
+            reason: 'sync',
+            items: [...pDelta.added.map((p) => p.title), ...pDelta.changed.map((p) => p.title), ...pDelta.removed.map((t) => `✕ ${t}`)],
+          };
         }
+      }
+      if (pinBlock) {
+        task.pinsSeen = pinsSeenOf(activePins);
+        task.pinsNeedReinject = false;
       }
       const item: TranscriptItem = { id: `u-${randomUUID()}`, taskId, role: 'user', text, ...(images ? { images } : {}), via, createdAt: now(), ...(busy ? { delivery: opts.interrupt ? 'interrupt' : 'steer' } : {}) };
       this.upsertTranscript(taskId, item);
@@ -3522,19 +3535,27 @@ export class Workspace {
       // An agent mentioned by name (@结账页方案, dropped from the sidebar) reaches the CLI as the file its
       // conversation is in, to read; the conversation here keeps the short name.
       const message = [handover, update, pinBlock, ...ran, openNote, await this.expandAgentMentions(task, text)].filter(Boolean).join('\n\n');
-      const delivery = await live.session.send(carried ? conversationCopy(carried, `${CARRY_NOTE}\n\n${message}`) : message, {
-        interrupt: opts.interrupt,
-        ...(images ? { images: images.map((r) => ({ path: this.attachments.path(r.id), mediaType: r.mediaType })) } : {}),
-      });
+      let delivery: Delivery;
+      try {
+        delivery = await live.session.send(carried ? conversationCopy(carried, `${CARRY_NOTE}\n\n${message}`) : message, {
+          interrupt: opts.interrupt,
+          ...(images ? { images: images.map((r) => ({ path: this.attachments.path(r.id), mediaType: r.mediaType })) } : {}),
+        });
+      } catch (err) {
+        if (pinBlock) {
+          task.pinsSeen = prevPinsSeen;
+          task.pinsNeedReinject = prevPinsNeedReinject;
+        }
+        throw err;
+      }
       this.shellOutput.delete(taskId);
       if (carried) delete this.store.data.carried![taskId];
       if (update) {
         task.memorySeen = seenOf(given);
         task.injectedMemoryIds = given.map((m) => m.id);
       }
-      if (pinBlock) {
-        task.pinsSeen = pinsSeenOf(activePins);
-        task.pinsNeedReinject = false;
+      if (pinNotice) {
+        this.appendSystem(taskId, pinNotice.text, { pinUpdate: { reason: pinNotice.reason, items: pinNotice.items } });
       }
       if (delivery === 'turn' && item.delivery) this.upsertTranscript(taskId, { ...item, delivery: undefined });
       // A delivered reply answers this task's heuristic asks (not native approvals, which need their own decision),
@@ -3919,21 +3940,32 @@ export class Workspace {
       case 'suggestion':
         task.suggestion = clip(event.text, 500);
         break;
-      case 'usage':
-        if (task.pins?.length && detectContextDrop(task.usage?.context, event.context)) {
+      case 'usage': {
+        const live = this.live.get(taskId);
+        // Fallback compaction detector for CLIs without explicit compacted events; ignore drops
+        // within 30s of an already-handled compaction so trailing usage ticks never double-inject.
+        const recentlyCompacted = Date.now() - (live?.lastCompactionAt ?? 0) < 30_000;
+        if (!recentlyCompacted && task.pins?.length && detectContextDrop(task.usage?.context, event.context)) {
+          if (live) live.lastCompactionAt = Date.now();
           task.pinsNeedReinject = true;
-          const live = this.live.get(taskId);
           if (live?.turnActive && live.session.steer) void this.reanchorPinsMidTurn(taskId, live);
         }
         task.usage = addUsage(task.usage, event);
         return this.changedThrottled();
-      case 'compacted':
+      }
+      case 'compacted': {
+        const live = this.live.get(taskId);
+        const tsNow = Date.now();
+        if (event.postTokens) task.usage = addUsage(task.usage, { type: 'usage', context: event.postTokens });
+        // Deduplicate rapid duplicate compaction boundary events for the same compaction.
+        if (live && tsNow - (live.lastCompactionAt ?? 0) < 3_000) return this.changedThrottled();
+        if (live) live.lastCompactionAt = tsNow;
         if (task.pins?.length) {
           task.pinsNeedReinject = true;
-          const live = this.live.get(taskId);
           if (live?.turnActive && live.session.steer) void this.reanchorPinsMidTurn(taskId, live);
         }
         return this.changedThrottled();
+      }
       case 'limits': {
         // Per account: the same provider signed in on another machine has limits of its own.
         this.store.data.limits = withLimits(this.store.data.limits ?? {}, task, event.windows, event.plan);
@@ -4929,18 +4961,25 @@ export class Workspace {
     const task = this.store.data.tasks.find((t) => t.taskId === taskId);
     const activePins = task?.pins?.length ? [...task.pins] : [];
     if (!task || !activePins.length || !task.pinsNeedReinject) return;
+    // Claim synchronously before awaiting steer() so a concurrent send() cannot inject a duplicate.
+    const prevSeen = task.pinsSeen;
+    task.pinsNeedReinject = false;
+    task.pinsSeen = pinsSeenOf(activePins);
     live.reanchoringPins = true;
     try {
       const ok = await live.session.steer(pinsReanchorText(activePins));
-      if (!ok || this.live.get(taskId) !== live) return;
-      task.pinsSeen = pinsSeenOf(activePins);
-      task.pinsNeedReinject = false;
+      if (!ok || this.live.get(taskId) !== live) {
+        task.pinsNeedReinject = true;
+        task.pinsSeen = prevSeen;
+        return;
+      }
       this.appendSystem(taskId, `Pinned context re-anchored after compaction: ${activePins.length}`, {
         pinUpdate: { reason: 'compaction', items: activePins.map((p) => p.title) },
       });
       this.changed();
     } catch {
-      // Leave pinsNeedReinject=true so the next user message re-anchors cleanly.
+      task.pinsNeedReinject = true;
+      task.pinsSeen = prevSeen;
     } finally {
       live.reanchoringPins = false;
     }

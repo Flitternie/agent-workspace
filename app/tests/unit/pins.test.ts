@@ -219,15 +219,75 @@ describe('pinned context workspace lifecycle', () => {
     expect(seenInstructions[1]).toBe(seenInstructions[0]);
     expect(replies2().at(-1)).not.toContain('Pinned context');
 
-    // Simulate mid-turn auto-compaction during a chain of tool calls -> immediate steer re-anchor.
+    // Simulate mid-turn auto-compaction followed immediately by a trailing dropped usage tick (as Claude/Codex emit).
+    // Must re-anchor ONCE via steer, NEVER twice.
     activeTurn = true;
     emitActive!({ type: 'turnStarted' });
+    emitActive!({ type: 'usage', context: 90_000 });
+    emitActive!({ type: 'compacted', preTokens: 90_000, postTokens: 15_000 });
+    emitActive!({ type: 'usage', context: 15_000 });
     emitActive!({ type: 'compacted', preTokens: 90_000, postTokens: 15_000 });
     await until(() => steered.length === 1);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(steered).toHaveLength(1);
     expect(steered[0]).toContain('<pinned-context>');
     expect(steered[0]).toContain('Core Plan');
     expect(ws2.snapshot().tasks.find((x) => x.taskId === t.taskId)!.pinsNeedReinject).toBe(false);
     activeTurn = false;
     emitActive!({ type: 'turnCompleted', status: 'completed' });
+  });
+
+  it('never double-injects on concurrent sends, slash commands, or add-then-unpin', async () => {
+    const dataDir = tmp('amw-pin-dedupe-');
+    const sentPayloads: string[] = [];
+    const baseMock = new MockAdapter(dataDir, 10);
+    const spyAdapter: import('../../src/main/providers/types').ProviderAdapter = {
+      provider: 'mock',
+      capabilities: () => baseMock.capabilities(),
+      listModels: () => baseMock.listModels(),
+      discoverSessions: () => baseMock.discoverSessions(),
+      createSession(args, emit) {
+        const inner = baseMock.createSession(args, emit);
+        return {
+          provider: 'mock',
+          nativeSessionId: () => inner.nativeSessionId(),
+          start: () => inner.start(),
+          send: async (text, opts) => {
+            sentPayloads.push(text);
+            return inner.send(text, opts);
+          },
+          respond: (id, r) => inner.respond(id, r),
+          interrupt: () => inner.interrupt(),
+          close: () => inner.close(),
+        };
+      },
+    };
+
+    const ws = new Workspace({ dataDir, demo: true, adapters: { mock: spyAdapter } });
+    workspaces.push(ws);
+
+    const p = await ws.addProject(repo(), 'shop');
+    const t = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'dedupe', isolate: false, instruction: 'hi' });
+    const idle = () => ws.snapshot().tasks.find((x) => x.taskId === t.taskId)!.status !== 'running';
+    await until(() => sentPayloads.length === 1 && idle());
+
+    // 1. Add then unpin before sending -> zero injections.
+    const transient = ws.addPin(t.taskId, 'Temp note', 'Temp');
+    ws.removePin(t.taskId, transient.id);
+    await ws.send(t.taskId, 'normal message', 'text');
+    await until(() => sentPayloads.length === 2 && idle());
+    expect(sentPayloads[1]).not.toContain('<pinned-context>');
+
+    // 2. Slash command (/compact) right after pinning -> slash command stays intact, pin delivered once after.
+    ws.addPin(t.taskId, 'Keep backward compat', 'Compat');
+    await ws.send(t.taskId, '/compact', 'text');
+    await until(() => sentPayloads.length === 3 && idle());
+    expect(sentPayloads[2]).toBe('/compact');
+
+    // 3. Two rapid back-to-back sends -> pinned context injected ONCE, never twice.
+    await Promise.all([ws.send(t.taskId, 'first after compact', 'text'), ws.send(t.taskId, 'quick follow-up', 'text')]);
+    await until(() => sentPayloads.length === 5 && idle());
+    const injectedCount = sentPayloads.slice(3).filter((s) => s.includes('<pinned-context>')).length;
+    expect(injectedCount).toBe(1);
   });
 });
