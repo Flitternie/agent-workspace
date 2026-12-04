@@ -5519,6 +5519,128 @@ button.subtask-row:hover {
   flex-direction: column;
   gap: 4px;
 }
+/* Pinned context (per-task plans/notes anchored across compactions) */
+.pin-chip {
+  position: relative;
+}
+.pin-chip.reinject {
+  border-color: color-mix(in srgb, var(--needs) 45%, var(--border));
+  color: var(--needs);
+}
+.pin-chip-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  flex: none;
+}
+.pin-chip.reinject .pin-chip-dot {
+  background: var(--needs-dot);
+}
+.pin-sel-pop {
+  position: fixed;
+  transform: translate(-50%, -100%);
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--menu-border);
+  border-radius: 999px;
+  background: var(--menu-bg);
+  color: var(--text);
+  box-shadow: var(--menu-shadow);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pin-sel-pop:hover {
+  background: var(--menu-item-hover);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.pin-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pin-dialog-lead {
+  margin: 0;
+  line-height: 1.5;
+}
+.pin-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pin-textarea {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+  min-height: 110px;
+}
+.pin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pin-panel-err {
+  margin: 0 0 8px;
+}
+.pin-state {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.pin-state.pending {
+  color: var(--accent);
+}
+.pin-state.reinject {
+  color: var(--needs);
+}
+.pin-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pin-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.pin-card-actions > .muted {
+  margin-right: auto;
+}
+.pin-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel-2);
+}
+.pin-card-body .pin-editor {
+  margin-bottom: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.pin-editor-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pin-editor-foot > .muted {
+  margin-right: auto;
+}
 .am-note {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);

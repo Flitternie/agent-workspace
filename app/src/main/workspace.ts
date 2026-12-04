@@ -17,6 +17,7 @@ import type { ModelOption,
   MemorySyncStatus,
   NativeSessionInfo,
   PermissionMode,
+  PinnedContext,
   Project,
   ProviderCapabilities,
   CodexRemoteControl,
@@ -37,6 +38,19 @@ import { statusGroup, type Group } from '../shared/agent-order';
 import { asksUser, clip, headlineFor, summaryFor, userDecides } from './attention';
 import { detectSignIn, signInHost } from './signin';
 import { deltaSize, instructionsFor, memoryDelta, memoryForTask, memoryUpdateText, seenOf } from './memory';
+import {
+  detectContextDrop,
+  MAX_PIN_CHARS,
+  MAX_PINS_PER_TASK,
+  MAX_TOTAL_PIN_CHARS,
+  pinsDelta,
+  pinsDeltaSize,
+  pinsInstructionsFor,
+  pinsReanchorText,
+  pinsSeenOf,
+  pinsUpdateText,
+  pinTitleFromBody,
+} from './pins';
 import { bodyHash, candidatesFrom, importCandidates, LOCAL, markCandidates, MEMORY_SCAN_SCRIPT, parseScanOutput, syncUserMemory, tombstone } from './memory-import';
 import type { OpenAiClient } from './openai';
 import type { LocalStt } from './stt/local';
@@ -2617,12 +2631,15 @@ export class Workspace {
       task.status = 'starting';
       task.lastError = undefined;
     }
+    const isMain = task === this.store.data.mainAgent;
     const injected = this.memoryGiven(task);
     task.injectedMemoryIds = injected.map((m) => m.id);
     task.memorySeen = seenOf(injected);
+    const pins = isMain ? [] : (task.pins ?? []);
+    task.pinsSeen = pinsSeenOf(pins);
+    task.pinsNeedReinject = false;
     this.changed();
 
-    const isMain = task === this.store.data.mainAgent;
     const skills = isMain ? undefined : await this.skillsFor(task);
     // Its project's researches are known before it starts, so it gets their tools: a host's are listed, then
     // their trees fetched (right after the app starts, none is in memory yet, and the agent would start without).
@@ -2652,7 +2669,9 @@ export class Workspace {
         title: task.title,
         resumeNativeSessionId: resumeId,
         // The main agent gets its role and the workspace tools; it never edits code itself.
-        developerInstructions: isMain ? [MAIN_AGENT_PROMPT, instructionsFor(task, injected)].filter(Boolean).join('\n\n') : [roleText, instructionsFor(task, injected)].filter(Boolean).join('\n\n') || undefined,
+        developerInstructions: isMain
+          ? [MAIN_AGENT_PROMPT, instructionsFor(task, injected)].filter(Boolean).join('\n\n')
+          : [roleText, instructionsFor(task, injected), pinsInstructionsFor(pins)].filter(Boolean).join('\n\n') || undefined,
         mockScript: task.mockScript,
         model: task.model,
         permissionMode: isMain ? 'ask' : this.permissionModeOf(task),
@@ -3300,6 +3319,9 @@ export class Workspace {
       const last = [...carried.items].reverse().find((x) => x.role === 'assistant' && x.text.trim());
       if (last) task.summary = summaryFor(last.text);
     }
+    if (src.pins?.length) {
+      task.pins = src.pins.map((p) => ({ ...p, id: `pin-${randomUUID().slice(0, 8)}` }));
+    }
     this.changed();
     if (!asText && src.provider !== 'mock') void this.previewHistory(task, src.provider, forkId);
     const instruction = opts.instruction?.trim();
@@ -3449,6 +3471,26 @@ export class Workspace {
       const delta = memoryDelta(given, task.memorySeen ?? seenOf(given.filter((m) => task.injectedMemoryIds?.includes(m.id))));
       const update = deltaSize(delta) ? memoryUpdateText(delta) : '';
       if (update) this.appendSystem(taskId, `Memory sent with this message: ${deltaSize(delta)}`, { memoryUpdate: [...delta.added.map((m) => m.body), ...delta.changed.map((m) => m.body), ...delta.removed.map((b) => `✕ ${b}`)] });
+      // Per-task pinned context: re-anchored in full after compaction, or synced incrementally when edited mid-session.
+      const activePins = task === this.store.data.mainAgent ? [] : (task.pins ?? []);
+      let pinBlock = '';
+      if (task.pinsNeedReinject && activePins.length) {
+        pinBlock = pinsReanchorText(activePins);
+        this.appendSystem(taskId, `Pinned context re-anchored after compaction: ${activePins.length}`, {
+          pinUpdate: { reason: 'compaction', items: activePins.map((p) => p.title) },
+        });
+      } else if (task !== this.store.data.mainAgent) {
+        const pDelta = pinsDelta(activePins, task.pinsSeen ?? {});
+        if (pinsDeltaSize(pDelta)) {
+          pinBlock = pinsUpdateText(pDelta);
+          this.appendSystem(taskId, `Pinned context synced with this message: ${pinsDeltaSize(pDelta)}`, {
+            pinUpdate: {
+              reason: 'sync',
+              items: [...pDelta.added.map((p) => p.title), ...pDelta.changed.map((p) => p.title), ...pDelta.removed.map((t) => `✕ ${t}`)],
+            },
+          });
+        }
+      }
       const item: TranscriptItem = { id: `u-${randomUUID()}`, taskId, role: 'user', text, ...(images ? { images } : {}), via, createdAt: now(), ...(busy ? { delivery: opts.interrupt ? 'interrupt' : 'steer' } : {}) };
       this.upsertTranscript(taskId, item);
       task.suggestion = undefined;
@@ -3458,7 +3500,7 @@ export class Workspace {
       // Commands the user ran with `!` since the last message reach the agent with this one.
       const ran = this.shellOutput.get(taskId) ?? [];
       // The first message of a new chapter carries the hand-over (what is going on now) to the fresh session;
-      // then any memory update, the commands run with `!`, and the message itself.
+      // then any memory update, pinned context sync/re-anchor, commands run with `!`, and the message itself.
       const handover = task === this.store.data.mainAgent ? this.pendingHandover : undefined;
       this.pendingHandover = task === this.store.data.mainAgent ? undefined : this.pendingHandover;
       const openNote = this.openRequestNote(task, opts.openRequest);
@@ -3466,7 +3508,7 @@ export class Workspace {
       const carried = this.store.data.carried?.[taskId];
       // An agent mentioned by name (@结账页方案, dropped from the sidebar) reaches the CLI as the file its
       // conversation is in, to read; the conversation here keeps the short name.
-      const message = [handover, update, ...ran, openNote, await this.expandAgentMentions(task, text)].filter(Boolean).join('\n\n');
+      const message = [handover, update, pinBlock, ...ran, openNote, await this.expandAgentMentions(task, text)].filter(Boolean).join('\n\n');
       const delivery = await live.session.send(carried ? conversationCopy(carried, `${CARRY_NOTE}\n\n${message}`) : message, {
         interrupt: opts.interrupt,
         ...(images ? { images: images.map((r) => ({ path: this.attachments.path(r.id), mediaType: r.mediaType })) } : {}),
@@ -3476,6 +3518,10 @@ export class Workspace {
       if (update) {
         task.memorySeen = seenOf(given);
         task.injectedMemoryIds = given.map((m) => m.id);
+      }
+      if (pinBlock) {
+        task.pinsSeen = pinsSeenOf(activePins);
+        task.pinsNeedReinject = false;
       }
       if (delivery === 'turn' && item.delivery) this.upsertTranscript(taskId, { ...item, delivery: undefined });
       // A delivered reply answers this task's heuristic asks (not native approvals, which need their own decision),
@@ -3861,7 +3907,11 @@ export class Workspace {
         task.suggestion = clip(event.text, 500);
         break;
       case 'usage':
+        if (task.pins?.length && detectContextDrop(task.usage?.context, event.context)) task.pinsNeedReinject = true;
         task.usage = addUsage(task.usage, event);
+        return this.changedThrottled();
+      case 'compacted':
+        if (task.pins?.length) task.pinsNeedReinject = true;
         return this.changedThrottled();
       case 'limits': {
         // Per account: the same provider signed in on another machine has limits of its own.
@@ -4788,6 +4838,63 @@ export class Workspace {
     });
     if (!lines.length) return 'No tasks yet. Say "start a new Claude task for …" or use New task.';
     return `${open.length} open item(s) across ${d.tasks.length} task(s):\n${lines.join('\n')}`;
+  }
+
+  // ---------------------------------------------------------------- pinned context
+
+  addPin(taskId: string, body: string, title?: string, sourceItemId?: string): PinnedContext {
+    const task = this.task(taskId);
+    if (task === this.store.data.mainAgent) throw new Error('Pinned context is only available on worker agents.');
+    const cleaned = body.trim();
+    if (!cleaned) throw new Error('Pinned content cannot be empty.');
+    if (cleaned.length > MAX_PIN_CHARS) throw new Error(`Pinned item is too long (max ${MAX_PIN_CHARS} characters).`);
+    const list = (task.pins ??= []);
+    if (list.length >= MAX_PINS_PER_TASK) throw new Error(`At most ${MAX_PINS_PER_TASK} pinned items per agent.`);
+    const total = list.reduce((sum, p) => sum + p.body.length, 0);
+    if (total + cleaned.length > MAX_TOTAL_PIN_CHARS) throw new Error(`Total pinned context exceeds ${MAX_TOTAL_PIN_CHARS} characters.`);
+    const ts = now();
+    const pin: PinnedContext = {
+      id: `pin-${randomUUID().slice(0, 8)}`,
+      title: title?.trim().slice(0, 80) || pinTitleFromBody(cleaned),
+      body: cleaned,
+      ...(sourceItemId ? { sourceItemId } : {}),
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    list.push(pin);
+    this.changed();
+    return pin;
+  }
+
+  updatePin(taskId: string, pinId: string, patch: { title?: string; body?: string }): PinnedContext {
+    const task = this.task(taskId);
+    const list = task.pins ?? [];
+    const pin = list.find((p) => p.id === pinId);
+    if (!pin) throw new Error('Pinned item not found.');
+    if (patch.body !== undefined) {
+      const cleaned = patch.body.trim();
+      if (!cleaned) throw new Error('Pinned content cannot be empty.');
+      if (cleaned.length > MAX_PIN_CHARS) throw new Error(`Pinned item is too long (max ${MAX_PIN_CHARS} characters).`);
+      const otherTotal = list.filter((p) => p.id !== pinId).reduce((sum, p) => sum + p.body.length, 0);
+      if (otherTotal + cleaned.length > MAX_TOTAL_PIN_CHARS) throw new Error(`Total pinned context exceeds ${MAX_TOTAL_PIN_CHARS} characters.`);
+      pin.body = cleaned;
+    }
+    if (patch.title !== undefined) {
+      pin.title = patch.title.trim().slice(0, 80) || pinTitleFromBody(pin.body);
+    }
+    pin.updatedAt = now();
+    this.changed();
+    return pin;
+  }
+
+  removePin(taskId: string, pinId: string): void {
+    const task = this.task(taskId);
+    if (!task.pins?.length) return;
+    const next = task.pins.filter((p) => p.id !== pinId);
+    if (next.length === task.pins.length) return;
+    task.pins = next.length ? next : undefined;
+    if (!task.pins) task.pinsNeedReinject = false;
+    this.changed();
   }
 
   // ---------------------------------------------------------------- memory

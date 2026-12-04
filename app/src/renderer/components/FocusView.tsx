@@ -16,6 +16,7 @@ import { ModelPicker } from './ModelPicker';
 import { useStatusBarSlot } from '../theme-host';
 import { useActiveSkin, type SkinFocusSlotProps } from '../skins';
 import { AgentMemoryPanel, MemoryChip, RememberButton, RememberDialog } from './SessionMemory';
+import { PinChip, PinDialog, PinnedContextPanel } from './PinnedContext';
 import { menuAt, useContextMenu } from './ContextMenu';
 import { agentMenuItems, canFork, EditableAgentName, RemoveAgentDialog, type AgentField } from './AgentMenu';
 import { RetryNotice } from './Retry';
@@ -384,13 +385,20 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
     files: main ? null : { id: 'files', label: t('Files'), icon: 'folder' },
     map: hasMap ? { id: 'map', label: main ? t('Agents') : t('Task index'), icon: 'list' } : null,
     btw: btw.length ? { id: 'btw', label: t('Side questions'), icon: 'btw' } : null,
+    pins: main ? null : { id: 'pins', label: t('Pinned context'), icon: 'pin' },
     memory: { id: 'memory', label: t('Memory'), icon: 'remember' },
   };
   const shownTabs: SideTabSpec[] = tabs.flatMap((k): SideTabSpec[] => {
     const f = tabFile(k);
     if (f) return [{ key: k, label: f.split('/').pop() ?? f, icon: 'file', title: f }];
     const tool = TOOLS[tabTool(k)!];
-    return tool ? [{ key: k, label: tool.label, icon: tool.icon, ...(tool.id === 'files' && changes.which === 'current' && changes.files.length ? { count: changes.files.length } : {}) }] : [];
+    const count =
+      tool?.id === 'files' && changes.which === 'current' && changes.files.length
+        ? changes.files.length
+        : tool?.id === 'pins' && task.pins?.length
+          ? task.pins.length
+          : undefined;
+    return tool ? [{ key: k, label: tool.label, icon: tool.icon, ...(count ? { count } : {}) }] : [];
   });
   const choices = Object.values(TOOLS).filter((c): c is ToolChoice<ToolTab> => !!c && !tabs.includes(toolKey(c.id)));
   const tabStrip = (
@@ -475,6 +483,8 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
         }}
         onBring={(text) => thenConversation(() => setInject((cur) => ({ text, n: cur.n + 1 })))}
       />
+    ) : sideKind === 'pins' ? (
+      <PinnedContextPanel task={task} frame={frame(() => setSideTab(null))} />
     ) : sideKind === 'memory' ? (
       <AgentMemoryPanel snapshot={snapshot} task={task} frame={frame(() => setSideTab(null))} />
     ) : null;
@@ -538,6 +548,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 open={sideKind === 'memory'}
                 onToggle={() => toggleTool('memory')}
               />
+              <PinChip task={task} open={sideKind === 'pins'} onToggle={() => toggleTool('pins')} />
               <UsageChips task={task} limits={snapshot.limits?.[accountKey(task)]} now={now} only={['tokens']} />
               {workTitle ? (
                 <span className="truncate" title={workTitle} data-testid="focus-work">
@@ -673,7 +684,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
             ) : null}
             <PreviewContext.Provider value={previewCtx}>
               <ErrorBoundary compact resetKey={task.taskId}>
-                <Transcript items={transcript} main={isMainAgent(task)} task={task} snapshot={snapshot} onForkFrom={forkable ? forkFrom : undefined} />
+                <Transcript items={transcript} main={isMainAgent(task)} task={task} snapshot={snapshot} onForkFrom={forkable ? forkFrom : undefined} onPinned={() => openTool('pins')} />
               </ErrorBoundary>
             </PreviewContext.Provider>
             {/* Requests wait at the end of the conversation, where the agent asked, above the reply box. */}
@@ -1090,12 +1101,50 @@ function TaskName({ task, tasks, snapshot }: { task: Task; tasks: Task[]; snapsh
 
 // Memoized: resizing the window (or the side column) re-renders the view on every frame; the
 // conversation itself only when what it shows changes.
-const Transcript = memo(function Transcript({ items, main, task, snapshot, onForkFrom }: { items: TranscriptItem[]; main?: boolean; task: Task; snapshot: WorkspaceSnapshot; onForkFrom?: (prompt: string) => void }) {
+const Transcript = memo(function Transcript({ items, main, task, snapshot, onForkFrom, onPinned }: { items: TranscriptItem[]; main?: boolean; task: Task; snapshot: WorkspaceSnapshot; onForkFrom?: (prompt: string) => void; onPinned?: () => void }) {
   // A fork starts before one of the user's prompts after the first (the first is a new agent).
   const firstPrompt = items.find((x) => x.role === 'user')?.id;
   const ref = useRef<HTMLDivElement>(null);
   // "Keep as memory" on one of the user's messages: the dialog, and the right-click menu that opens it.
   const [remember, setRemember] = useState<string | null>(null);
+  // "Pin to context" on a message or selected passage (stays anchored for this task across compactions).
+  const [pinDraft, setPinDraft] = useState<{ body: string; sourceItemId?: string } | null>(null);
+  // Floating "Pin selection" chip when the user highlights text in a conversation message.
+  const [selPin, setSelPin] = useState<{ x: number; y: number; text: string; sourceItemId?: string } | null>(null);
+  useEffect(() => {
+    if (main) return;
+    const hide = () => setSelPin(null);
+    const onSelectionChange = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) setSelPin(null);
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    window.addEventListener('resize', hide);
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange);
+      window.removeEventListener('resize', hide);
+    };
+  }, [main]);
+  const checkSelectionPin = () => {
+    if (main) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return setSelPin(null);
+    const text = sel.toString().trim();
+    if (text.length < 4) return setSelPin(null);
+    const range = sel.getRangeAt(0);
+    const host = ref.current;
+    if (!host || !host.contains(range.commonAncestorContainer)) return setSelPin(null);
+    const msgEl = (range.commonAncestorContainer instanceof Element ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement)?.closest('.msg.user, .msg.assistant');
+    if (!msgEl) return setSelPin(null);
+    const rect = range.getBoundingClientRect();
+    if (!rect.width && !rect.height) return setSelPin(null);
+    setSelPin({
+      x: Math.max(80, Math.min(window.innerWidth - 80, rect.left + rect.width / 2)),
+      y: Math.max(44, rect.top - 8),
+      text,
+      sourceItemId: msgEl.getAttribute('data-item-id') ?? undefined,
+    });
+  };
   // Right-click on a message: Copy, and on what the user said themselves, Keep as memory.
   const menu = useContextMenu();
   const stick = useRef(true);
@@ -1210,6 +1259,12 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
                         menuAt(
                           e,
                           [
+                            !main && !!text.trim() && {
+                              id: 'pin',
+                              label: picked ? t('Pin selection to context…') : t('Pin to context…'),
+                              icon: 'pin' as const,
+                              onSelect: () => setPinDraft({ body: text, sourceItemId: item.id }),
+                            },
                             item.role === 'user' && item.via !== 'main' && item.via !== 'agent' && { id: 'remember', label: t('Keep as memory…'), icon: 'remember' as const, onSelect: () => setRemember(item.id) },
                             !!text.trim() && { id: 'copy', label: picked ? t('Copy selection') : t('Copy'), icon: 'copy' as const, onSelect: () => void navigator.clipboard.writeText(text).catch(() => {}) },
                             item.role === 'user' && item.id !== firstPrompt && !!onForkFrom && !!item.text.trim() && { id: 'fork-from', label: t('Fork from here…'), icon: 'branch' as const, onSelect: () => onForkFrom(item.text) },
@@ -1243,6 +1298,22 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
                     ))}
                   </ul>
                 </details>
+              ) : item.role === 'system' && item.pinUpdate?.items.length ? (
+                <details className="msg-system memory-sent pin-sent" data-testid="pin-sent">
+                  <summary>
+                    <Icon name="pin" size={11} />{' '}
+                    {item.pinUpdate.reason === 'compaction'
+                      ? t('Pinned context re-anchored after compaction: {n}', { n: item.pinUpdate.items.length })
+                      : t('Pinned context synced with this message: {n}', { n: item.pinUpdate.items.length })}
+                  </summary>
+                  <ul>
+                    {item.pinUpdate.items.map((b, i) => (
+                      <li key={i} className={b.startsWith('✕ ') ? 'gone' : ''}>
+                        {b.startsWith('✕ ') ? `${t('Unpinned')}: ${b.slice(2)}` : b}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
               ) : item.role === 'system' ? (
                 <div className="msg-system">{systemText(item.text)}</div>
               ) : (
@@ -1263,6 +1334,7 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
       onWheel={byUser}
       onTouchMove={byUser}
       onPointerDown={byUser}
+      onMouseUp={checkSelectionPin}
       onKeyDown={byUser}
       onScroll={(e) => {
         const el = e.currentTarget;
@@ -1297,6 +1369,35 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
       </div>
       {menu.element}
       {remember ? <RememberDialog task={task} itemId={remember} snapshot={snapshot} onClose={() => setRemember(null)} /> : null}
+      {pinDraft ? (
+        <PinDialog
+          taskId={task.taskId}
+          initialBody={pinDraft.body}
+          sourceItemId={pinDraft.sourceItemId}
+          onClose={() => setPinDraft(null)}
+          onSaved={onPinned}
+        />
+      ) : null}
+      {selPin
+        ? createPortal(
+            <button
+              type="button"
+              className="pin-sel-pop"
+              style={{ left: selPin.x, top: selPin.y }}
+              data-testid="selection-pin-btn"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setPinDraft({ body: selPin.text, sourceItemId: selPin.sourceItemId });
+                setSelPin(null);
+                window.getSelection()?.removeAllRanges();
+              }}
+            >
+              <Icon name="pin" size={11} />
+              {t('Pin selection')}
+            </button>,
+            document.body,
+          )
+        : null}
     </div>
     </>
   );

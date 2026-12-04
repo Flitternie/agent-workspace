@@ -1144,6 +1144,7 @@ class CodexSession implements ProviderSession {
         const item = rec(p.item);
         if (item.type === 'agentMessage' && str(item.text)) this.lastAgentText = str(item.text);
         if (item.type === 'fileChange') this.fileChanges.set(str(item.id), item.changes);
+        if (method === 'item/completed' && item.type === 'contextCompaction') this.emit({ type: 'compacted' });
         for (const e of this.subtasks.item(item)) this.emit(e);
         for (const e of itemEvents(item, false, method === 'item/completed', this.args.cwd)) {
           this.emit(e);

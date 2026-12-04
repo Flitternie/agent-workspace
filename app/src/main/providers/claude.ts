@@ -759,6 +759,15 @@ class ClaudeSession implements ProviderSession {
       if (str(m.model) && !history) this.emit({ type: 'model', model: str(m.model) });
       return;
     }
+    if (type === 'system' && m.subtype === 'compact_boundary') {
+      if (history) return;
+      const meta = rec(m.compact_metadata);
+      const preTokens = typeof meta.pre_tokens === 'number' && meta.pre_tokens > 0 ? meta.pre_tokens : undefined;
+      const postTokens = typeof meta.post_tokens === 'number' && meta.post_tokens > 0 ? meta.post_tokens : undefined;
+      this.emit({ type: 'compacted', ...(preTokens ? { preTokens } : {}), ...(postTokens ? { postTokens } : {}) });
+      if (postTokens) this.emit({ type: 'usage', context: postTokens });
+      return;
+    }
     if (type === 'system' && m.subtype === 'api_retry') {
       // Claude Code itself retries overloaded / rate-limited requests with backoff; show the wait.
       if (history) return;

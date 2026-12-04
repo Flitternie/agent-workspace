@@ -98,6 +98,8 @@ export type ProviderEvent =
   | { type: 'model'; model: string }
   /** Tokens used since the last usage event (to add), and/or the context now; history replay never sends it. */
   | { type: 'usage'; add?: Partial<UsageTokens> & { costUsd?: number }; context?: number; contextWindow?: number }
+  /** Context compaction occurred in the CLI session (triggers pinned-context re-anchor on next message). */
+  | { type: 'compacted'; preTokens?: number; postTokens?: number }
   /** The account's usage limits (rate-limit windows), as just reported. */
   | { type: 'limits'; windows: LimitWindow[]; plan?: string }
   /** Codex Remote Control changed (paired, connection status, devices); undefined: off. */

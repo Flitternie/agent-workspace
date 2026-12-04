@@ -177,6 +177,15 @@ class MockSession implements ProviderSession {
     this.emit({ type: 'turnStarted' });
     const script = this.args.mockScript ?? 'work';
     const first = userTurns === 0;
+    if (/^\/compact\b/i.test(text.trim())) {
+      this.later(() => {
+        this.busy = false;
+        this.emit({ type: 'compacted', preTokens: 48200, postTokens: 11400 });
+        this.emit({ type: 'usage', context: 11400 });
+        this.finish(this.zh ? '已压缩上下文。' : 'Compacted context.');
+      }, 0.4);
+      return;
+    }
     // What the work is: the task's title, or (an agent started without one) this message.
     const topic = this.args.title || text.replace(/\s+/g, ' ').trim().slice(0, 80);
     this.later(() => this.emit({ type: 'progress', text: this.zh ? `正在了解“${topic}”的上下文…` : `Reading ${topic} context…` }), 0.3);
@@ -301,11 +310,24 @@ class MockSession implements ProviderSession {
       }, 1);
       return;
     }
-    // A memory update ahead of the message (saved notes changed since the session began): acknowledged
-    // with its notes, so tests can see what reached the agent; the message is what follows it.
+    // A memory update or pinned-context reminder ahead of the message: acknowledged so tests can see what reached the agent.
+    let noted = '';
     const update = /^## Workspace memory update[\s\S]*?\n\n(?=[^-\s])/.exec(text);
-    if (update) text = text.slice(update[0].length);
-    const noted = update ? `Memory update received: ${update[0].split('\n').filter((l) => l.startsWith('- ')).join(' ')}\n\n` : '';
+    if (update) {
+      text = text.slice(update[0].length);
+      noted += `Memory update received: ${update[0].split('\n').filter((l) => l.startsWith('- ')).join(' ')}\n\n`;
+    }
+    const pinBlock = /^<pinned-context>\n([\s\S]*?)\n<\/pinned-context>\n*/.exec(text);
+    if (pinBlock) {
+      const inner = pinBlock[1];
+      const headers = inner
+        .split('\n')
+        .filter((l) => l.startsWith('### ') || l.startsWith('- ['))
+        .join(' | ');
+      const kind = inner.includes('re-anchored') ? 'Pinned context re-anchored' : 'Pinned context synced';
+      noted += `${kind}: ${headers}\n\n`;
+      text = text.slice(pinBlock[0].length);
+    }
     // What it was told of its place in a research (roleInstructions), when asked: tests see what reached it.
     if (/what is your role/i.test(text)) {
       const role = /## Your place in a research[^\n]*\n\n([^\n]+)/.exec(this.args.developerInstructions ?? '');
