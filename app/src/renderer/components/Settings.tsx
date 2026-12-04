@@ -1167,29 +1167,36 @@ export function SettingsPage({
           </button>
         </div>
       </header>
-      <nav className="settings-tabs" role="tablist" aria-label={t('Settings')} data-testid="settings-tabs">
-        <div className="settings-tabs-inner">
-          {SETTINGS_TABS.map((tab) => {
-            const on = !searching && activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={on}
-                className={`settings-tab${on ? ' active' : ''}`}
-                onClick={() => openTab(tab.id)}
-                data-testid={`settings-tab-${tab.id}`}
-              >
-                <Icon name={tab.icon} size={13} />
-                <span>{t(tab.title)}</span>
-                {tab.id === 'general' && hasUpdate ? <span className="settings-tab-dot" aria-label={t('Update available')} /> : null}
-              </button>
-            );
-          })}
-        </div>
-      </nav>
-      <div className="settings-content" ref={contentRef}>
+      <div className="settings-layout">
+        <nav className="settings-nav" role="tablist" aria-orientation="vertical" aria-label={t('Settings')} data-testid="settings-tabs">
+          <div className="settings-nav-list">
+            {SETTINGS_TABS.map((tab) => {
+              const on = !searching && activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={on}
+                  className={`nav-item settings-nav-item${on ? ' active' : ''}`}
+                  onClick={() => openTab(tab.id)}
+                  data-testid={`settings-tab-${tab.id}`}
+                >
+                  <Icon name={tab.icon} size={14} />
+                  <span className="truncate">{t(tab.title)}</span>
+                  {tab.id === 'general' && hasUpdate ? <span className="settings-tab-dot" aria-label={t('Update available')} /> : null}
+                </button>
+              );
+            })}
+          </div>
+          {u ? (
+            <button type="button" className="settings-version-row" onClick={() => openTab('general')} title={t('Updates')}>
+              <span className="muted small truncate">{t('Version {version}', { version: u.current })}</span>
+              {u.status === 'ready' && u.latest ? <span className="settings-update-pill">{u.latest}</span> : null}
+            </button>
+          ) : null}
+        </nav>
+        <div className="settings-content" ref={contentRef}>
         <Section id="language" {...secProps}>
           <div className="segmented" role="radiogroup" aria-label={t('Language')}>
             {LANGUAGES.map((l) => (
@@ -1406,6 +1413,7 @@ export function SettingsPage({
         </Section>
         {searching && visibleSectionIds.length === 0 ? <div className="settings-empty muted small">{t('No matching settings.')}</div> : null}
         {error ? <div className="error-text">{error}</div> : null}
+        </div>
       </div>
     </div>
   );

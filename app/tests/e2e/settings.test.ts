@@ -55,9 +55,9 @@ describe('real entry: first run, settings, language', () => {
     await page.keyboard.press('Escape');
 
     await page.getByTestId('open-settings').click();
-    // Keeps the workspace sidebar live on the left + single-row top tabs (no second sidebar).
+    // Keeps the workspace sidebar live on the left + slim 8-tab Settings nav beside it.
     await expect.poll(() => page.getByTestId('settings-tabs').count()).toBe(1);
-    expect(await page.locator('.settings-nav').count()).toBe(0);
+    expect(await page.locator('.settings-nav [data-testid^="settings-tab-"]').count()).toBe(8);
     await page.getByTestId('lang-zh').click();
     await page.getByTestId('settings-tab-agents').click();
     await expect.poll(() => page.getByTestId('provider-claude').count()).toBe(1);
