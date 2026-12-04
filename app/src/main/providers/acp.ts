@@ -7,7 +7,8 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { acpCommandEnv, type AcpAgentSpec } from '../../shared/acp-agents';
-import type { AgentProvider, AttentionQuestion, ForkPoint, ModelOption, PermissionKind, NativeSessionInfo, PermissionMode, ProviderCapabilities } from '../../shared/types';
+import type { AgentProvider, AttentionQuestion, ForkPoint, ModelOption, PermissionKind, NativeSessionInfo, PermissionMode, ProviderCapabilities, SlashCommand } from '../../shared/types';
+import { isSlashCommand, slashCommands } from '../../shared/types';
 import { transientKind } from '../retry';
 import { detachedSpawn, leaveRun, type RemoteRunner, type RunHandle, runOf } from '../util/detached';
 import { childEnv, findExecutable, needsShell, run } from '../util/exec';
@@ -775,6 +776,8 @@ class AcpSession implements ProviderSession {
   private lastAgentText = '';
   /** The app's instructions, still to go with the next prompt (an agent without ACP system prompts). */
   private instructionsDue?: string;
+  /** The slash commands the ACP agent last reported via `available_commands_update`. */
+  private commands: SlashCommand[] = [];
   private seg?: { role: 'assistant' | 'thought' | 'user'; id: string; text: string; messageId?: string; images?: HistoryImage[] };
   private tools = new Map<string, AcpTool>();
   private declined = new Set<string>();
@@ -1063,8 +1066,11 @@ class AcpSession implements ProviderSession {
     this.startWatch();
     const said = blocks.filter((b) => b.type === 'text').map((b) => str(b.text)).join('\n').trim();
     if (said) this.said.push({ role: 'user', text: said });
-    const prompt = this.instructionsDue ? [{ type: 'text', text: `<system-reminder>\n${this.instructionsDue}\n</system-reminder>` }, ...blocks] : blocks;
-    this.instructionsDue = undefined;
+    // A slash command must be the whole prompt for the agent to run it; first-prompt instructions wait.
+    const slash = blocks.length === 1 && blocks[0].type === 'text' && isSlashCommand(str(blocks[0].text), this.commands);
+    const due = slash ? undefined : this.instructionsDue;
+    const prompt = due ? [{ type: 'text', text: `<system-reminder>\n${due}\n</system-reminder>` }, ...blocks] : blocks;
+    if (due) this.instructionsDue = undefined;
     conn.rpc('session/prompt', { sessionId: this.sessionId, prompt }, 0).then(
       (r) => this.finishTurn(rec(r)),
       (error: unknown) => this.finishTurn(undefined, error),
@@ -1495,6 +1501,11 @@ class AcpSession implements ProviderSession {
         this.emit({ type: 'usage', ...(add ? { add } : {}), ...(typeof u.used === 'number' ? { context: u.used } : {}), ...(typeof u.size === 'number' && u.size > 0 ? { contextWindow: u.size } : {}) });
         return;
       }
+      case 'available_commands_update':
+        if (this.replaying) return;
+        this.commands = slashCommands(arr(u.availableCommands).map(rec).map((c) => ({ name: c.name, description: c.description, hint: rec(c.input).hint })));
+        this.emit({ type: 'commands', commands: this.commands });
+        return;
       case 'config_option_update':
         this.readModels(u);
         return;

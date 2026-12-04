@@ -189,7 +189,18 @@ export function MentionMenu({ m }: { m: ReturnType<typeof useMentions> }) {
  * the box itself (the box stays a plain textarea: voice drafts, suggestions and IME keep working).
  * It copies the box's text metrics and follows its scrolling.
  */
-export function MentionHighlight({ text, box, isAgent }: { text: string; box: RefObject<HTMLTextAreaElement | null>; isAgent?: (ref: string) => boolean }) {
+export function MentionHighlight({
+  text,
+  box,
+  isAgent,
+  command,
+}: {
+  text: string;
+  box: RefObject<HTMLTextAreaElement | null>;
+  isAgent?: (ref: string) => boolean;
+  /** Matched leading slash command name (without "/") to highlight like a chip. */
+  command?: string;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = box.current;
@@ -202,10 +213,19 @@ export function MentionHighlight({ text, box, isAgent }: { text: string; box: Re
     el.addEventListener('scroll', follow);
     return () => el.removeEventListener('scroll', follow);
   });
-  if (!text.includes('@')) return null;
+  const cmdMatch = command ? /^(\s*)(\/[^\s]+)(.*)$/s.exec(text) : null;
+  const hasCmd = !!cmdMatch && cmdMatch[2] === `/${command}`;
+  if (!text.includes('@') && !hasCmd) return null;
+  const rest = hasCmd ? cmdMatch![3] : text;
   return (
     <div className="composer-mirror" ref={ref} aria-hidden>
-      {splitMentions(text, isAgent).map((p, i) => (p.path || p.agent ? <mark key={i}>{p.text}</mark> : <span key={i}>{p.text}</span>))}
+      {hasCmd ? (
+        <>
+          {cmdMatch![1] ? <span>{cmdMatch![1]}</span> : null}
+          <mark className="cmd-hl">{cmdMatch![2]}</mark>
+        </>
+      ) : null}
+      {splitMentions(rest, isAgent).map((p, i) => (p.path || p.agent ? <mark key={i}>{p.text}</mark> : <span key={i}>{p.text}</span>))}
       {'\u200b'}
     </div>
   );
