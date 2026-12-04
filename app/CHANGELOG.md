@@ -2,6 +2,18 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.23.0](https://github.com/Flitternie/agent-workspace/compare/v0.22.1...v0.23.0) (2026-12-04)
+
+### Features
+- **Monitors.** Keep an eye on anything that runs for a long time: how many of 50,000 queries are done, GPU memory, a disk, a log. Tell an agent what to watch in a sentence and it writes the command; the reading updates live above its reply box and in its Monitors tab, with rate and time left for progress. Pin any monitor to the sidebar or to its agent's card in the Overview, and drag the cards into the order you want. It works on SSH hosts too, carries on through sleep and lost connections, and tells you (or the agent) when a job finishes, stalls or fails. ([#156](https://github.com/Flitternie/agent-workspace/pull/156))
+- **Slash commands and skills in every agent.** Type `/` in an agent's box for the commands and skills its CLI offers, in Claude Code, Codex, OpenCode and Antigravity alike. Commands such as `/compact`, `/usage` and `/review` run in the CLI and show their result in the conversation. ([#152](https://github.com/Flitternie/agent-workspace/pull/152))
+- **Pinned context.** Pin a plan, a constraint or any passage you select to one agent's context. It stays with that agent through long detours and is given back to it after the CLI compacts the conversation; pins are kept per task, apart from your memory. ([#154](https://github.com/Flitternie/agent-workspace/pull/154))
+- **Make a skin by describing it.** Settings › Appearance has Vibe create and Vibe edit: describe a mood or paste a screenshot, and an agent writes the skin while the app restyles itself as you watch. ([#153](https://github.com/Flitternie/agent-workspace/pull/153))
+- **Archive a whole project.** Right-click a project in the sidebar to archive it: its agents and teams move to Archived and out of the Overview without stopping. A new request or a message brings it back. ([#155](https://github.com/Flitternie/agent-workspace/pull/155))
+
+### Improvements
+- **Take back a message sent mid-turn.** A message you send while an agent is working can be withdrawn before the agent picks it up, and its text goes back to your box; on Codex, Send now delivers it at once. ([#155](https://github.com/Flitternie/agent-workspace/pull/155))
+
 ## [0.22.1](https://github.com/Flitternie/agent-workspace/compare/v0.22.0...v0.22.1) (2026-12-03)
 
 
