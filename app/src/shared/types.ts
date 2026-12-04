@@ -30,6 +30,10 @@ export interface Project {
   /** SSH alias (from ~/.ssh/config) when the folder is on another machine; unset = this computer. */
   host?: string;
   isGitRepo: boolean;
+  /** Archived by the user: folds the entire project (agents and teams) into the sidebar's Archived section. */
+  archived?: boolean;
+  /** ISO timestamp when the project was archived; used on unarchive to preserve pre-archive active/idle state. */
+  archivedAt?: string;
   createdAt: string;
 }
 
@@ -376,6 +380,12 @@ export interface TranscriptItem {
   via?: 'text' | 'voice' | 'card' | 'initial' | 'main' | 'agent';
   /** User messages sent while the agent was working. */
   delivery?: 'steer' | 'interrupt';
+  /** Provider-side correlation ID for a steered/queued user message so it can be withdrawn while pending. */
+  steerId?: string;
+  /** True while a steered/queued user message has not yet been consumed by the model and can be withdrawn. */
+  steerPending?: boolean;
+  /** True when the pending steer sits in a short grace buffer and can be flushed immediately ("Send now"). */
+  steerCanFlush?: boolean;
   toolLabel?: string;
   toolStatus?: ToolStatus;
   /** Structured tool call (role 'tool'). */

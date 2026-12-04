@@ -106,6 +106,7 @@ export const ipcSchemas = {
   'project:pickDirectory': z.object({}),
   'project:add': z.object({ rootPath: z.string().min(1).max(4096), name: z.string().max(200).optional(), host: host.optional() }),
   'project:rename': z.object({ projectId: id, name: z.string().min(1).max(200) }),
+  'project:archive': z.object({ projectId: id, on: z.boolean() }),
   'ssh:hosts': z.object({}),
   'ssh:setEnabled': z.object({ host, enabled: z.boolean() }),
   'ssh:check': z.object({ host, quiet: z.boolean().optional() }),
@@ -135,6 +136,8 @@ export const ipcSchemas = {
   /** An image pasted, dropped or picked in a message box (already converted and shrunk by the renderer). */
   'attachment:save': z.object({ bytes: z.instanceof(Uint8Array).refine((b) => b.length > 0 && b.length <= 4_000_000, 'The image is too large.'), name: z.string().max(500).optional() }),
   'task:interrupt': z.object({ taskId: id }),
+  'task:cancelSteer': z.object({ taskId: id, itemId: z.string().min(1) }),
+  'task:flushSteer': z.object({ taskId: id, itemId: z.string().min(1) }),
   'task:models': z.object({ taskId: id, fresh: z.boolean().optional() }),
   'task:setModel': z.object({ taskId: id, model: z.string().min(1).max(200).nullable() }),
   'task:shell': z.object({ taskId: id, command: text.min(1) }),

@@ -1,5 +1,6 @@
 import { CodexUsage, codexLimits } from './usage';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -725,6 +726,8 @@ class CodexSession implements ProviderSession {
     if (limits) this.emit({ type: 'limits', ...limits });
   }
 
+  private pendingSteers = new Map<string, { timer: NodeJS.Timeout; flush: () => Promise<void> }>();
+
   /** Publishes built-in RPC commands plus installed Codex & workspace skills via `skills/list`. */
   private async refreshCommands(): Promise<void> {
     const server = this.server;
@@ -760,7 +763,7 @@ class CodexSession implements ProviderSession {
     if (all.length) this.emit({ type: 'commands', commands: all });
   }
 
-  async send(text: string, opts?: { interrupt?: boolean; images?: ImageInput[] }): Promise<Delivery> {
+  async send(text: string, opts?: { interrupt?: boolean; images?: ImageInput[]; steerId?: string }): Promise<Delivery> {
     if (!this.server || this.server.closed || !this.threadId) throw new Error('Codex session is not connected.');
     const cmd = !opts?.images?.length ? slashCommandName(text) : undefined;
     if (cmd === 'compact') {
@@ -783,15 +786,36 @@ class CodexSession implements ProviderSession {
       input = await codexInput(text, opts?.images ?? [], !!this.args.host);
     }
     if (this.working && this.turnId && !opts?.interrupt) {
-      // turn/steer adds the message to the running turn; Codex reads it right away.
-      try {
-        await this.server.rpc('turn/steer', { threadId: this.threadId, expectedTurnId: this.turnId, input });
+      const graceMs = Math.max(0, Number(process.env.AMW_STEER_GRACE_MS ?? 3500));
+      const steerId = opts?.steerId ?? randomUUID();
+      const deliver = async () => {
+        if (!this.server || this.server.closed || !this.threadId) return;
+        this.emit({ type: 'steerConsumed', steerId });
+        if (this.working && this.turnId) {
+          // turn/steer adds the message to the running turn; Codex reads it right away.
+          try {
+            await this.server.rpc('turn/steer', { threadId: this.threadId, expectedTurnId: this.turnId, input });
+            return;
+          } catch (error) {
+            // The turn ended or cannot be steered (e.g. a review turn): start a new one instead.
+            if (process.env.AMW_DEBUG_CODEX) console.error('[codex] steer failed', (error as Error).message);
+            if (this.working) await this.waitForIdle(() => this.interrupt());
+          }
+        }
+        await this.startTurn(input);
+      };
+      if (graceMs > 0) {
+        const timer = setTimeout(() => {
+          this.pendingSteers.delete(steerId);
+          void deliver().catch((e: Error) => {
+            if (process.env.AMW_DEBUG_CODEX) console.error('[codex] delayed steer failed', e.message);
+          });
+        }, graceMs);
+        this.pendingSteers.set(steerId, { timer, flush: deliver });
         return 'steer';
-      } catch (error) {
-        // The turn ended or cannot be steered (e.g. a review turn): start a new one instead.
-        if (process.env.AMW_DEBUG_CODEX) console.error('[codex] steer failed', (error as Error).message);
-        if (this.working) await this.waitForIdle(() => this.interrupt());
       }
+      await deliver();
+      return 'steer';
     } else if (this.working) {
       await this.waitForIdle(() => this.interrupt());
       await this.startTurn(input);
@@ -799,6 +823,23 @@ class CodexSession implements ProviderSession {
     }
     await this.startTurn(input);
     return 'turn';
+  }
+
+  async cancelSteer(steerId: string): Promise<boolean> {
+    const entry = this.pendingSteers.get(steerId);
+    if (!entry) return false;
+    clearTimeout(entry.timer);
+    this.pendingSteers.delete(steerId);
+    return true;
+  }
+
+  async flushSteer(steerId: string): Promise<boolean> {
+    const entry = this.pendingSteers.get(steerId);
+    if (!entry) return false;
+    clearTimeout(entry.timer);
+    this.pendingSteers.delete(steerId);
+    await entry.flush();
+    return true;
   }
 
   async steer(text: string): Promise<boolean> {
@@ -1085,6 +1126,8 @@ class CodexSession implements ProviderSession {
   }
 
   async close(): Promise<void> {
+    for (const entry of this.pendingSteers.values()) clearTimeout(entry.timer);
+    this.pendingSteers.clear();
     this.stopRemotePoll();
     this.server?.kill();
   }

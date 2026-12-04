@@ -34,7 +34,7 @@ import { accountKey, CODING_PROVIDERS, commandsFor, commandsKey, findSlashComman
 import { acpAgent, isAcpProvider } from '../shared/acp-agents';
 import { clipOutput, type FileDiff } from '../shared/content';
 import { CARRY_NOTE, conversationCopy, parseCopy, type SaidLine } from '../shared/conversation-copy';
-import { statusGroup, type Group } from '../shared/agent-order';
+import { IDLE_AFTER_MS, statusGroup, type Group } from '../shared/agent-order';
 import { asksUser, clip, headlineFor, summaryFor, userDecides } from './attention';
 import { detectSignIn, signInHost } from './signin';
 import { deltaSize, instructionsFor, memoryDelta, memoryForTask, memoryUpdateText, seenOf } from './memory';
@@ -2126,6 +2126,7 @@ export class Workspace {
     const project = this.project(args.projectId);
     if (!this.opts.adapters[args.provider]) throw new Error(`Provider ${args.provider} is not available.`);
     if (project.host) this.requireOnHost(args.provider, project.host);
+    if (project.archived) this.restoreArchivedProject(project);
     const ids = this.newTaskIds();
     const { taskId } = ids;
     if (args.subdir && !isResearchDir(args.subdir)) throw new Error(`Not a folder of the project: ${args.subdir}`);
@@ -2428,9 +2429,48 @@ export class Workspace {
    */
   private touched(t: Task, unarchive = true): void {
     t.lastUserActivityAt = now();
-    if (unarchive) t.setAside = undefined;
+    if (unarchive) {
+      t.setAside = undefined;
+      const p = this.store.data.projects.find((x) => x.projectId === t.projectId);
+      if (p?.archived) this.restoreArchivedProject(p);
+    }
     // An old role name: label the work now that it is in use again.
     if (t.labelStale) this.relabelFromHistory(t);
+  }
+
+  private isProjectArchived(projectId: string): boolean {
+    return !!this.store.data.projects.find((p) => p.projectId === projectId)?.archived;
+  }
+
+  private idleWindowMs(): number {
+    const idleDays = this.store.data.settings.idleAfterDays;
+    return idleDays === undefined ? IDLE_AFTER_MS : idleDays === 0 ? Infinity : idleDays * 86_400_000;
+  }
+
+  /**
+   * Clears `project.archived` and restores each non-set-aside agent's pre-archive activity clock:
+   * agents that were active before `archivedAt` keep their pre-archive recency (not folded into idle
+   * just because time passed while archived), while agents that were already inactive or individually
+   * `setAside` stay inactive / archived.
+   */
+  private restoreArchivedProject(p: Project): void {
+    const archivedAtMs = p.archivedAt ? Date.parse(p.archivedAt) || 0 : 0;
+    p.archived = undefined;
+    p.archivedAt = undefined;
+    if (!archivedAtMs) return;
+    const nowMs = Date.now();
+    if (nowMs <= archivedAtMs) return;
+    const idleMs = this.idleWindowMs();
+    for (const t of this.store.data.tasks) {
+      if (t.projectId !== p.projectId || t.setAside) continue;
+      const lastActive = Math.max(Date.parse(t.lastUserActivityAt ?? t.createdAt) || 0, Date.parse(t.updatedAt) || 0);
+      const ageBeforeArchive = Math.max(0, archivedAtMs - lastActive);
+      // Only preserve recency for agents that were active before the project was archived;
+      // agents that were already inactive (>= idleMs) stay inactive.
+      if (ageBeforeArchive < idleMs) {
+        t.lastUserActivityAt = new Date(nowMs - ageBeforeArchive).toISOString();
+      }
+    }
   }
 
   /**
@@ -2446,6 +2486,10 @@ export class Workspace {
     const t = this.task(taskId);
     if (this.store.data.mainAgent?.taskId === taskId) throw new Error('The main agent cannot be archived.');
     t.setAside = on || undefined;
+    if (!on) {
+      const p = this.store.data.projects.find((x) => x.projectId === t.projectId);
+      if (p?.archived) this.restoreArchivedProject(p);
+    }
     this.changed();
   }
 
@@ -2498,6 +2542,45 @@ export class Workspace {
     if (!next) throw new Error('A project name cannot be empty.');
     if (next === p.name) return p;
     p.name = next.slice(0, 200);
+    this.changed();
+    return p;
+  }
+
+  /**
+   * Archive (or unarchive) an entire project: folds all its agents and teams into the sidebar's
+   * Archived section without stopping running sessions or wiping per-agent `setAside` flags.
+   * On unarchive: preserves each agent's pre-archive active/inactive/setAside state (freezing the
+   * idle clock while archived so previously active agents do not become idle while archived, while
+   * previously inactive or individually archived agents stay inactive / archived).
+   */
+  archiveProject(projectId: string, on: boolean): Project {
+    const p = this.project(projectId);
+    if (on) {
+      if (!p.archived) {
+        p.archived = true;
+        p.archivedAt = now();
+      }
+      this.changed();
+      return p;
+    }
+    const wasManuallyArchived = !!p.archived;
+    if (wasManuallyArchived) {
+      this.restoreArchivedProject(p);
+    } else {
+      // Auto-archived project (all tasks individually set aside, or all idle past idleAfterDays):
+      // bring it back without disturbing individually set-aside agents unless every agent was set aside.
+      const mine = this.store.data.tasks.filter((t) => t.projectId === projectId);
+      if (mine.length && mine.every((t) => t.setAside)) {
+        for (const t of mine) t.setAside = undefined;
+      }
+      const activeMine = mine.filter((t) => !t.setAside);
+      const idleMs = this.idleWindowMs();
+      const nowMs = Date.now();
+      if (activeMine.length && activeMine.every((t) => nowMs - Math.max(Date.parse(t.lastUserActivityAt ?? t.createdAt) || 0, Date.parse(t.updatedAt) || 0) >= idleMs)) {
+        const latest = [...activeMine].sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))[0];
+        if (latest) latest.lastUserActivityAt = now();
+      }
+    }
     this.changed();
     return p;
   }
@@ -3406,7 +3489,7 @@ export class Workspace {
     if (!m) return [];
     const covered = new Map<string, Set<string>>();
     return [...this.store.data.tasks, ...(this.store.data.mainAgent ? [this.store.data.mainAgent] : [])]
-      .filter((t) => !t.setAside && t.memorySeen && this.memoryGiven(t, covered).some((x) => x.id === id) && (!t.memorySeen[id] || t.memorySeen[id].at !== m.updatedAt))
+      .filter((t) => !t.setAside && !this.isProjectArchived(t.projectId) && t.memorySeen && this.memoryGiven(t, covered).some((x) => x.id === id) && (!t.memorySeen[id] || t.memorySeen[id].at !== m.updatedAt))
       .map((t) => ({ taskId: t.taskId, alias: t.alias, idle: t.status !== 'running' && t.status !== 'starting' && !this.hasOpenNative(t.taskId) }));
   }
 
@@ -3572,10 +3655,12 @@ export class Workspace {
       live.slashPrevSummary = controlCommand ? task.summary : undefined;
       live.slashTurnSawReply = false;
       live.slashTurnSawFeedback = false;
+      const steerId = busy && !opts.interrupt ? randomUUID() : undefined;
       let delivery: Delivery;
       try {
         delivery = await live.session.send(carried ? conversationCopy(carried, `${CARRY_NOTE}\n\n${message}`) : message, {
           interrupt: opts.interrupt,
+          ...(steerId ? { steerId } : {}),
           ...(images ? { images: images.map((r) => ({ path: this.attachments.path(r.id), mediaType: r.mediaType })) } : {}),
         });
       } catch (err) {
@@ -3595,6 +3680,15 @@ export class Workspace {
         this.appendSystem(taskId, pinNotice.text, { pinUpdate: { reason: pinNotice.reason, items: pinNotice.items } });
       }
       if (delivery === 'turn' && item.delivery) this.upsertTranscript(taskId, { ...item, delivery: undefined });
+      else if (delivery === 'steer' && steerId && live.session.cancelSteer) {
+        this.upsertTranscript(taskId, {
+          ...item,
+          delivery: 'steer',
+          steerId,
+          steerPending: true,
+          ...(live.session.flushSteer ? { steerCanFlush: true } : {}),
+        });
+      }
       // A delivered reply answers this task's heuristic asks (not native approvals, which need their own decision),
       // and takes the place of retrying a failed turn.
       for (const a of this.store.data.attention)
@@ -4040,6 +4134,10 @@ export class Workspace {
         live.turnActive = true;
         if (!this.hasOpenNative(taskId)) task.status = 'running';
         break;
+      case 'steerConsumed': {
+        this.settleSteer(taskId, event.steerId);
+        return;
+      }
       case 'planUpdated':
         task.plan = event.entries.length ? { entries: event.entries, explanation: event.explanation, updatedAt: now() } : undefined;
         return this.changedThrottled();
@@ -4188,6 +4286,7 @@ export class Workspace {
       }
       case 'sessionFailed':
       case 'sessionDisconnected': {
+        this.settleSteer(taskId);
         const reason = event.type === 'sessionFailed' ? event.error : event.reason;
         // Waiting on the user's answer to its question is not working: the question stays, answered in a message
         // the resumed session reads (as after a restart).
@@ -4689,9 +4788,13 @@ export class Workspace {
     const item: AttentionItem = { ...a, id: `a-${randomUUID().slice(0, 8)}`, state: 'open', createdAt: now() };
     this.store.data.attention.push(item);
     if ((item.kind === 'approval' || item.kind === 'question') && this.passUp(item)) return item;
-    // Anything but a finished report needs the user: an agent they archived comes back.
+    // Anything but a finished report needs the user: an agent (or project) they archived comes back.
     const target = this.findTask(a.taskId);
-    if (target && a.kind !== 'completion') target.setAside = undefined;
+    if (target && a.kind !== 'completion') {
+      target.setAside = undefined;
+      const p = this.store.data.projects.find((x) => x.projectId === target.projectId);
+      if (p?.archived) this.restoreArchivedProject(p);
+    }
     // The main agent's conversation lists what workers need from the user (a note, not a model turn).
     const main = this.store.data.mainAgent;
     const worker = this.store.data.tasks.find((t) => t.taskId === a.taskId);
@@ -4846,6 +4949,59 @@ export class Workspace {
   }
 
   // ---------------------------------------------------------------- transcript
+
+  private settleSteer(taskId: string, steerId?: string): void {
+    const items = this.store.transcript(taskId);
+    let touched = false;
+    for (const item of items) {
+      if (!item.steerPending) continue;
+      if (steerId && item.steerId !== steerId && item.id !== steerId) continue;
+      item.steerPending = undefined;
+      item.steerCanFlush = undefined;
+      touched = true;
+      this.emitTranscript(taskId, item);
+    }
+    if (touched) this.store.touchTranscript(taskId);
+  }
+
+  /**
+   * Withdraws a pending steered/queued user message before the model consumes it.
+   * Returns `{ cancelled: true, text }` only when the provider genuinely dropped it;
+   * otherwise clears `steerPending` so the UI honestly reflects it was already consumed.
+   */
+  async cancelSteer(taskId: string, itemId: string): Promise<{ cancelled: boolean; text?: string }> {
+    const items = this.store.transcript(taskId);
+    const idx = items.findIndex((x) => x.id === itemId);
+    const item = idx >= 0 ? items[idx] : undefined;
+    if (!item || !item.steerPending) return { cancelled: false };
+    const live = this.live.get(taskId);
+    if (!live?.session.cancelSteer) {
+      this.settleSteer(taskId, item.steerId ?? item.id);
+      return { cancelled: false };
+    }
+    const ok = await live.session.cancelSteer(item.steerId ?? item.id).catch(() => false);
+    if (!ok) {
+      this.settleSteer(taskId, item.steerId ?? item.id);
+      return { cancelled: false };
+    }
+    const cur = this.store.transcript(taskId);
+    const curIdx = cur.findIndex((x) => x.id === itemId);
+    if (curIdx >= 0) {
+      cur.splice(curIdx, 1);
+      this.store.touchTranscript(taskId);
+      for (const cb of this.transcriptListeners) cb(taskId, null);
+    }
+    return { cancelled: true, text: item.text };
+  }
+
+  /** Flushes a buffered pending steer immediately (e.g. Codex grace window "Send now"). */
+  async flushSteer(taskId: string, itemId: string): Promise<boolean> {
+    const item = this.store.transcript(taskId).find((x) => x.id === itemId);
+    if (!item || !item.steerPending) return false;
+    const live = this.live.get(taskId);
+    if (!live?.session.flushSteer) return false;
+    return live.session.flushSteer(item.steerId ?? item.id).catch(() => false);
+  }
 
   private upsertTranscript(taskId: string, item: TranscriptItem, tool?: Partial<ToolCallInfo>): void {
     const items = this.store.transcript(taskId);
@@ -5501,7 +5657,7 @@ export class Workspace {
     const d = this.store.data;
     const open = d.attention.filter((a) => a.state === 'open' && a.kind !== 'completion');
     const now = Date.now();
-    const going = d.tasks.filter((t) => !t.setAside && (t.status === 'running' || t.status === 'starting' || open.some((a) => a.taskId === t.taskId) || now - Date.parse(t.updatedAt) < IDLE_NEW));
+    const going = d.tasks.filter((t) => !t.setAside && !this.isProjectArchived(t.projectId) && (t.status === 'running' || t.status === 'starting' || open.some((a) => a.taskId === t.taskId) || now - Date.parse(t.updatedAt) < IDLE_NEW));
     const project = (id: string) => d.projects.find((p) => p.projectId === id)?.name ?? '';
     const lines = going.map((t) => `- ${t.alias} (${project(t.projectId)}, ${t.name || t.title}): ${t.status}${open.some((a) => a.taskId === t.taskId) ? ', waiting on the user' : ''}${t.summary ? ` — ${clip(t.summary, 140)}` : ''}`);
     return [

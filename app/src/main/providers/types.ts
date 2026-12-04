@@ -61,6 +61,7 @@ export type ProviderEvent =
   /** Full snapshot of the agent's checklist. */
   | { type: 'planUpdated'; entries: PlanEntry[]; explanation?: string }
   | { type: 'turnStarted' }
+  | { type: 'steerConsumed'; steerId: string }
   /** A sub-agent started, moved on to another step, or finished (fields given are updated). */
   | { type: 'subtask'; id: string; description?: string; status?: 'running' | 'done' | 'failed'; step?: string; result?: string }
   | {
@@ -174,7 +175,14 @@ export interface ProviderSession {
    * (read at the next safe point, no restart), or with `interrupt` stops the turn
    * and starts a new one with this message. Resolves with what actually happened.
    */
-  send(text: string, opts?: { interrupt?: boolean; images?: ImageInput[] }): Promise<Delivery>;
+  send(text: string, opts?: { interrupt?: boolean; images?: ImageInput[]; steerId?: string }): Promise<Delivery>;
+  /**
+   * Withdraws a pending steered/queued message before the model consumes it.
+   * Returns true only when genuinely cancelled; false if already consumed or unknown.
+   */
+  cancelSteer?(steerId: string): Promise<boolean>;
+  /** Flushes a buffered pending steer immediately instead of waiting for its grace window. */
+  flushSteer?(steerId: string): Promise<boolean>;
   /**
    * Steers an already-running turn at the next safe tool boundary without starting a new turn if idle.
    * Returns true if delivered into the active turn, false if idle or unsupported.

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CODING_PROVIDERS } from '../shared/types';
 import { isAcpProvider } from '../shared/acp-agents';
-import { fillSlots, IDLE_AFTER_MS, OVERVIEW_SLOTS, overviewCandidates, slotsFor, teams, visibleOrder } from '../shared/agent-order';
+import { archivedProjectIds, fillSlots, IDLE_AFTER_MS, OVERVIEW_SLOTS, overviewCandidates, slotsFor, teams, visibleOrder } from '../shared/agent-order';
 import { call, errorText } from './api';
 import { AgentCard } from './components/AgentCard';
 import { savePreview } from './preview-store';
@@ -291,10 +291,11 @@ export function App() {
   const order = visibleOrder(teamList, expanded);
   // Overview: busy or recently busy agents, by priority, in as many tiles as the layout has.
   const layout = snapshot?.settings.overviewSlots ?? 0;
-  const candidates = snapshot ? overviewCandidates(snapshot.tasks, openAll, now) : [];
+  const archivedProjects = archivedProjectIds(snapshot?.projects ?? []);
+  const candidates = snapshot ? overviewCandidates(snapshot.tasks, openAll, now, archivedProjects) : [];
   const exists = new Set(snapshot?.tasks.map((t) => t.taskId) ?? []);
   // (Held still under the pointer, an agent still leaves at once when it is removed or archived.)
-  const asideIds = new Set(snapshot?.tasks.filter((t) => t.setAside).map((t) => t.taskId) ?? []);
+  const asideIds = new Set(snapshot?.tasks.filter((t) => t.setAside || archivedProjects.has(t.projectId)).map((t) => t.taskId) ?? []);
   const shownIds = hovering ? slotsRef.current.filter((id) => exists.has(id) && !asideIds.has(id)) : fillSlots(slotsRef.current, candidates, openAll, slotsFor(layout, candidates.length), selectedId);
   slotsRef.current = shownIds;
   const shown = shownIds.map((id) => snapshot!.tasks.find((t) => t.taskId === id)!).filter(Boolean);
@@ -403,7 +404,7 @@ export function App() {
   const onboarding = !snapshot.demo && !ob.dismissed && (!!ob.started || snapshot.tasks.length === 0);
   setLanguage(snapshot.settings.language ?? 'en');
   const openItems = snapshot.attention.filter((a) => a.state === 'open');
-  const needYou = new Set(openItems.filter((a) => a.kind !== 'completion' && !snapshot.tasks.find((t) => t.taskId === a.taskId)?.setAside).map((a) => a.taskId)).size;
+  const needYou = new Set(openItems.filter((a) => a.kind !== 'completion' && !asideIds.has(a.taskId)).map((a) => a.taskId)).size;
   const working = snapshot.tasks.filter((t) => t.status === 'running' || t.status === 'starting').length;
   // A layout keeps its number of tiles; when the Overview is too narrow for its columns, the same
   // tiles go into fewer columns (3×2 becomes 2×3) rather than squeezing below a readable width.

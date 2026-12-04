@@ -384,6 +384,7 @@ class ClaudeSession implements ProviderSession {
   private query?: Query;
   private sessionId?: string;
   private queue: SDKUserMessage[] = [];
+  private pendingSteers = new Set<string>();
   private wake?: () => void;
   private closed = false;
   /** On an SSH host: how its CLI process last ended, to explain a failure. */
@@ -528,13 +529,14 @@ class ClaudeSession implements ProviderSession {
     }
   }
 
-  async send(text: string, opts?: { interrupt?: boolean; images?: ImageInput[] }): Promise<Delivery> {
+  async send(text: string, opts?: { interrupt?: boolean; images?: ImageInput[]; steerId?: string }): Promise<Delivery> {
     if (this.closed || !this.query) throw new Error('Claude session is not connected.');
     // Read before anything changes, so an image that cannot be read leaves the turn as it was.
     const content = opts?.images?.length ? await claudeUserContent(text, opts.images) : text;
     const cmd = !opts?.images?.length ? slashCommandName(text) : undefined;
     this.activeSlashCommand = cmd ? `/${cmd}` : undefined;
     let delivery: Delivery = 'turn';
+    let steerUuid: string | undefined;
     if (this.active && opts?.interrupt) {
       // Stop now; the message below then starts the next turn.
       this.interruptRequested = true;
@@ -542,17 +544,41 @@ class ClaudeSession implements ProviderSession {
       delivery = 'interrupt';
     } else if (this.active) {
       // Claude Code folds a queued message into the running turn at the next tool boundary.
+      // Stamp a UUID so cancel_async_message can withdraw it while it is still queued.
       delivery = 'steer';
+      steerUuid = opts?.steerId ?? randomUUID();
+      this.pendingSteers.add(steerUuid);
     } else {
       this.beginTurn();
     }
     this.queue.push({
       type: 'user',
+      ...(steerUuid ? { uuid: steerUuid } : {}),
       message: { role: 'user', content },
       parent_tool_use_id: null,
     } as SDKUserMessage);
     this.wake?.();
     return delivery;
+  }
+
+  async cancelSteer(steerId: string): Promise<boolean> {
+    const idx = this.queue.findIndex((m) => m.uuid === steerId);
+    if (idx >= 0) {
+      this.queue.splice(idx, 1);
+      this.pendingSteers.delete(steerId);
+      return true;
+    }
+    if (!this.query || this.closed || !this.pendingSteers.has(steerId)) return false;
+    try {
+      const fn = (this.query as unknown as { cancelAsyncMessage?: (uuid: string) => Promise<boolean> }).cancelAsyncMessage;
+      if (!fn) return false;
+      const cancelled = await fn.call(this.query, steerId);
+      this.pendingSteers.delete(steerId);
+      if (!cancelled) this.emit({ type: 'steerConsumed', steerId });
+      return !!cancelled;
+    } catch {
+      return false;
+    }
   }
 
   async steer(text: string): Promise<boolean> {
@@ -965,6 +991,10 @@ class ClaudeSession implements ProviderSession {
       return;
     }
     if (type === 'user') {
+      const uuid = str(m.uuid);
+      if (!history && uuid && this.pendingSteers.delete(uuid)) {
+        this.emit({ type: 'steerConsumed', steerId: uuid });
+      }
       const content = rec(m.message).content;
       if (typeof content === 'string') {
         if (!history) {

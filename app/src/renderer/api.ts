@@ -49,6 +49,7 @@ export interface Outputs {
   'project:pickDirectory': string | null;
   'project:add': Project;
   'project:rename': Project;
+  'project:archive': Project;
   'ssh:hosts': Array<{ host: string; hostName?: string; user?: string }>;
   'ssh:setEnabled': void;
   'ssh:check': RemoteHostStatus;
@@ -81,6 +82,8 @@ export interface Outputs {
   'research:addTasks': void;
   'attachment:save': ImageRef;
   'task:interrupt': void;
+  'task:cancelSteer': { cancelled: boolean; text?: string };
+  'task:flushSteer': boolean;
   'task:models': ModelOption[];
   'task:setModel': void;
   'task:shell': { ok: boolean; error?: string };

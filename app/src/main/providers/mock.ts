@@ -116,7 +116,7 @@ class MockSession implements ProviderSession {
   private closed = false;
   private busy = false;
   /** Messages that arrived mid-turn (steering). */
-  private steered: string[] = [];
+  private steered: Array<{ id: string; text: string }> = [];
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private capacityFailures = 0;
 
@@ -163,20 +163,27 @@ class MockSession implements ProviderSession {
     });
   }
 
-  async send(text: string, opts?: { interrupt?: boolean; images?: ImageInput[] }): Promise<Delivery> {
+  async send(text: string, opts?: { interrupt?: boolean; images?: ImageInput[]; steerId?: string }): Promise<Delivery> {
     if (this.closed || !this.history) throw new Error('Mock session is closed.');
     // Images are not looked at; the message notes how many came, so tests can see they arrived.
     if (opts?.images?.length) text = [text, `[${opts.images.length} image${opts.images.length === 1 ? '' : 's'}: ${opts.images.map((i) => i.mediaType).join(', ')}]`].filter(Boolean).join('\n');
     if (this.busy && !opts?.interrupt) {
-      // Like Claude/Codex steering: noted now, acknowledged in this turn's reply.
-      this.record('user', text);
-      this.steered.push(text);
+      // Held until this turn finishes so cancelSteer() can withdraw it cleanly before the model consumes it.
+      this.steered.push({ id: opts?.steerId ?? randomUUID(), text });
       return 'steer';
     }
     const delivery: Delivery = this.busy ? 'interrupt' : 'turn';
     if (this.busy) await this.interrupt();
     this.startTurn(text);
     return delivery;
+  }
+
+  async cancelSteer(steerId: string): Promise<boolean> {
+    if (!this.busy) return false;
+    const idx = this.steered.findIndex((s) => s.id === steerId);
+    if (idx < 0) return false;
+    this.steered.splice(idx, 1);
+    return true;
   }
 
   private startTurn(text: string): void {
@@ -634,7 +641,13 @@ class MockSession implements ProviderSession {
   }
 
   private finish(reply: string): void {
-    if (this.steered.length) reply = `${reply}\n\nAlso noted while working: ${this.steered.map((s) => `"${s.slice(0, 120)}"`).join(', ')}.`;
+    if (this.steered.length) {
+      for (const s of this.steered) {
+        this.record('user', s.text);
+        this.emit({ type: 'steerConsumed', steerId: s.id });
+      }
+      reply = `${reply}\n\nAlso noted while working: ${this.steered.map((s) => `"${s.text.slice(0, 120)}"`).join(', ')}.`;
+    }
     this.steered = [];
     this.record('assistant', reply);
     this.busy = false;
