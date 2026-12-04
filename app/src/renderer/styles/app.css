@@ -3258,61 +3258,6 @@ details[open] > summary .tool-more {
 .settings-pane > .settings-section {
   scroll-margin-top: 20px;
 }
-.settings-edge-cue {
-  width: 100%;
-  max-width: var(--settings-max-w);
-  display: flex;
-  justify-content: center;
-}
-.settings-edge-cue.prev {
-  max-height: 0;
-  opacity: 0;
-  overflow: hidden;
-  transition: max-height 140ms ease, opacity 140ms ease, margin-bottom 140ms ease;
-}
-.settings-edge-cue.prev.pulling {
-  max-height: 44px;
-  opacity: 1;
-  margin-bottom: 12px;
-}
-.settings-edge-cue.next {
-  margin-top: 32px;
-  padding-top: 12px;
-}
-.settings-edge-btn {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 14px;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-  font: inherit;
-  font-size: 12px;
-  color: var(--text-3);
-  cursor: pointer;
-  transition: color 120ms ease, background 120ms ease;
-}
-.settings-edge-btn:hover,
-.settings-edge-cue.pulling .settings-edge-btn {
-  color: var(--text-2);
-  background: var(--hover);
-}
-.settings-edge-bar {
-  width: 96px;
-  height: 3px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--text) 10%, transparent);
-  overflow: hidden;
-}
-.settings-edge-fill {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--accent);
-  transition: width 70ms linear;
-}
 .settings-head-title {
   display: inline-flex;
   align-items: center;

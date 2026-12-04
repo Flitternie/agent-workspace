@@ -1268,7 +1268,7 @@ export function SettingsPage({
   };
 
   const secProps = { activeTab, query, onOpenTab: (tab: SettingsTabId) => openTab(tab, null) };
-  const pullOffsetY = edgePull ? (edgePull.dir === 'next' ? -edgePull.progress * 8 : edgePull.progress * 8) : 0;
+  const pullOffsetY = edgePull ? (edgePull.dir === 'next' ? -edgePull.progress * 12 : edgePull.progress * 12) : 0;
 
   return (
     <div className="settings-page" data-testid="settings-page" data-skin="settings">
@@ -1328,19 +1328,6 @@ export function SettingsPage({
           ) : null}
         </nav>
         <div className="settings-content" ref={contentRef} onScroll={onContentScroll} onWheel={onContentWheel} data-testid="settings-content">
-          {!searching && prevTab ? (
-            <div
-              className={`settings-edge-cue prev${edgePull?.dir === 'prev' ? ' pulling' : ''}`}
-              data-testid="settings-edge-prev"
-            >
-              <button type="button" className="settings-edge-btn" onClick={() => openTab(prevTab.id, 'prev')}>
-                <span>{t('Keep scrolling up for {name}', { name: t(prevTab.title) })}</span>
-                <span className="settings-edge-bar">
-                  <span className="settings-edge-fill" style={{ width: `${Math.round((edgePull?.dir === 'prev' ? edgePull.progress : 0) * 100)}%` }} />
-                </span>
-              </button>
-            </div>
-          ) : null}
           <div
             key={searching ? 'search' : activeTab}
             className={`settings-pane${transitionDir ? ` enter-${transitionDir}` : ''}`}
@@ -1563,19 +1550,6 @@ export function SettingsPage({
             {searching && visibleSectionIds.length === 0 ? <div className="settings-empty muted small">{t('No matching settings.')}</div> : null}
             {error ? <div className="error-text">{error}</div> : null}
           </div>
-          {!searching && nextTab ? (
-            <div
-              className={`settings-edge-cue next${edgePull?.dir === 'next' ? ' pulling' : ''}`}
-              data-testid="settings-edge-next"
-            >
-              <button type="button" className="settings-edge-btn" onClick={() => openTab(nextTab.id, 'next')}>
-                <span>{t('Keep scrolling down for {name}', { name: t(nextTab.title) })}</span>
-                <span className="settings-edge-bar">
-                  <span className="settings-edge-fill" style={{ width: `${Math.round((edgePull?.dir === 'next' ? edgePull.progress : 0) * 100)}%` }} />
-                </span>
-              </button>
-            </div>
-          ) : null}
         </div>
       </div>
     </div>
