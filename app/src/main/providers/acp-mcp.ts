@@ -278,3 +278,9 @@ export async function startRemoteBridge(host: string, tools: WorkspaceTool[], na
     throw error;
   }
 }
+
+/** Told to an agent on a CLI reached through ACP: where its own tools are (research tools, or monitors only). */
+export function toolsNote(names: string[]): string {
+  if (names.some((n) => n.startsWith('research_'))) return RESEARCH_TOOLS_NOTE;
+  return `Your tools (${names.join(', ')}) are on the MCP server "research"; your CLI may show them prefixed (e.g. research_${names[0]}, mcp_research_${names[0]}). They are not shell commands: never run them in a shell.`;
+}

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, writeFileSync, statSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, powerMonitor, powerSaveBlocker, protocol, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, powerMonitor, powerSaveBlocker, protocol, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
 import { EVENT_APP_ACTION, EVENT_THEME, EVENT_TRANSCRIPT, EVENT_WORKSPACE, ipcSchemas, type AppActionEvent, type IpcChannel } from '../shared/ipc';
 import { parseThemeSwatch, type BuiltinThemeId, type ThemePayload, type ThemeShellId } from '../shared/themes';
 import { openableKind } from '../shared/preview';
@@ -100,6 +100,21 @@ const workspace = new Workspace({
   localStt,
   log,
   demo: demoMode,
+  // A monitor's alert, as a system notification (clicking it brings the app forward).
+  onMonitorAlert: (m, alert, reading) => {
+    if (!Notification.isSupported()) return;
+    const zh = workspace.snapshot().settings.language === 'zh';
+    const said: Record<string, [string, string]> = {
+      done: ['finished', '已完成'],
+      stalled: [`no change for ${m.stallMin} min`, `${m.stallMin} 分钟没有变化`],
+      failing: ['keeps failing', '连续运行失败'],
+      warn: ['warning', '警告'],
+      error: ['error', '出错'],
+    };
+    const n = new Notification({ title: `${m.title} · ${said[alert][zh ? 1 : 0]}`, body: reading.error ?? reading.view?.text?.split('\n').pop() ?? '', silent: alert === 'warn' });
+    n.on('click', () => win?.show());
+    n.show();
+  },
   hiddenSessionDirs: [join(appRoot, '.cache')],
   // Tests: the background model answers from a file (never a real CLI), e.g. a session map grouping.
   ...(process.env.AMW_BACKGROUND_ANSWER ? { backgroundModel: async () => readFileSync(process.env.AMW_BACKGROUND_ANSWER!, 'utf8') } : {}),
@@ -447,6 +462,17 @@ const handlers: { [C in IpcChannel]: Handler } = {
   // A cheap look for the preview's live refresh: changed since it was read? (A host's file: one already previewed.)
   'file:stat': (i: { taskId: string; path: string; allowOutside?: boolean; allowSensitive?: boolean }) => workspace.statPreview(i.taskId, i.path, i.allowOutside, i.allowSensitive),
   'git:changes': (i: { taskId: string }) => workspace.gitChanges(i.taskId),
+  'monitor:create': (i: Parameters<Workspace['monitorCreate']>[0]) => workspace.monitorCreate({ ...i, by: 'user' }),
+  'monitor:update': (i: { id: string; patch: Record<string, unknown> }) => {
+    // null clears a field (host, folder).
+    const patch = Object.fromEntries(Object.entries(i.patch).map(([k, v]) => [k, v === null ? undefined : v]));
+    return workspace.monitorUpdate(i.id, patch as Parameters<Workspace['monitorUpdate']>[1], 'user');
+  },
+  'monitor:delete': (i: { id: string }) => workspace.monitorDelete(i.id),
+  'monitor:ask': (i: { taskId: string; text: string }) => workspace.monitorAsk(i),
+  'monitor:reorder': (i: { ids: string[] }) => workspace.monitorReorder(i.ids),
+  'monitor:run': (i: { id: string }) => workspace.monitorRunNow(i.id),
+  'monitor:try': (i: { command: string; host?: string; cwd?: string; taskId?: string }) => workspace.monitorTry(i),
   'files:list': (i: { taskId: string; dir?: string }) => workspace.listDir(i.taskId, i.dir),
   'git:diff': (i: { taskId: string; path: string }) => workspace.gitDiff(i.taskId, i.path),
   // "Open with…": installed apps from a fixed catalog, with their icons (cached).

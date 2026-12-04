@@ -20,8 +20,8 @@ export function savedPreview(taskId: string): PreviewState | null {
 }
 
 /** A tool the agent's side column can show as a tab. */
-export type ToolTab = 'changes' | 'files' | 'map' | 'btw' | 'memory' | 'pins';
-export const TOOL_TABS: ToolTab[] = ['changes', 'files', 'map', 'btw', 'memory', 'pins'];
+export type ToolTab = 'changes' | 'files' | 'map' | 'btw' | 'memory' | 'pins' | 'monitors';
+export const TOOL_TABS: ToolTab[] = ['changes', 'files', 'map', 'btw', 'memory', 'pins', 'monitors'];
 /** A tab in an agent's side column: a tool, or a file opened in it. */
 export type TabKey = `tool:${ToolTab}` | `file:${string}`;
 export const toolKey = (id: ToolTab): TabKey => `tool:${id}`;

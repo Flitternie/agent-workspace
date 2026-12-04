@@ -4,6 +4,7 @@ import { archivedProjectIds, needsYou, visibleOrder, type Team } from '../../sha
 import type { Task, WorkspaceSnapshot } from '../../shared/types';
 import { Alias, displayName, Icon, Kbd, liveSubtasks, PROVIDER_LABEL, STATUS_LABEL, SubtaskDots, SubtaskThread } from './bits';
 import { AccountLimits } from './SessionUsage';
+import { SidebarMonitors } from './Monitors';
 import { useTick } from '../state';
 import { t as tr } from '../i18n';
 import { defaultShortcut, shortcutLabel } from '../voice/shortcut';
@@ -563,6 +564,8 @@ export function Sidebar({
 
       <div className="sidebar-foot">
         {/* What each provider account has left (per machine): the account's, not any one agent's. */}
+        {/* Monitors pinned here from their agents. */}
+        <SidebarMonitors snapshot={snapshot} onOpenAgent={onSelect} />
         <AccountLimits limits={snapshot.limits ?? {}} now={Date.now()} />
         {signedOut.length ? (
           // Only a CLI that is installed but signed out is flagged: its agents cannot run. A missing CLI

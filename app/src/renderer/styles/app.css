@@ -11665,3 +11665,608 @@ code.nowrap {
   flex: none;
   white-space: nowrap;
 }
+
+/* ---------------------------------------------------------------- monitors */
+/* A monitor's reading, in the app's own widgets (bars, numbers, a sparkline, text), so any command's output
+   follows the skin. One line each in the sidebar and above the reply box; in full on a card. */
+.mon-bar {
+  flex: 0 1 72px;
+  min-width: 28px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--limit-bar-bg, var(--hover));
+  overflow: hidden;
+}
+.mon-bar span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 300ms var(--ease);
+}
+.mon-bar.st-done span,
+.tone-ok .mon-bar span {
+  background: var(--ok);
+}
+.mon-bar.st-warn span,
+.tone-warn .mon-bar span {
+  background: var(--needs);
+}
+.mon-bar.st-error span,
+.tone-bad .mon-bar span {
+  background: var(--risk);
+}
+.mon-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 11.5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+}
+.mon-line:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.mon-line > svg {
+  flex: none;
+  color: var(--text-3);
+}
+.mon-line .mon-title {
+  flex: 1 1 auto;
+  min-width: 3em;
+}
+.mon-line .mon-value {
+  flex: none;
+  max-width: 45%;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-2);
+}
+.mon-line .mon-side {
+  flex: none;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.mon-line.tone-warn .mon-side,
+.mon-line.tone-warn > svg {
+  color: var(--needs);
+}
+.mon-line.tone-bad .mon-side,
+.mon-line.tone-bad > svg {
+  color: var(--risk);
+}
+.mon-line.tone-ok .mon-side,
+.mon-line.tone-ok > svg {
+  color: var(--ok);
+}
+.mon-line.paused {
+  opacity: 0.6;
+}
+.mon-head-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.mon-head-row .account-limits-head {
+  flex: 1;
+}
+.mon-head-row .mon-add {
+  width: 20px;
+  height: 20px;
+  opacity: 0;
+  transition: opacity 120ms var(--ease);
+}
+.sidebar-monitors:hover .mon-add,
+.sidebar-monitors:not(:has(.mon-line)) .mon-add,
+.mon-add:focus-visible {
+  opacity: 1;
+}
+.sidebar-monitors.open .account-limits-head .team-chevron {
+  transform: rotate(90deg);
+}
+.mon-pop {
+  margin: 2px 0 4px;
+}
+.mon-pop .mon-card {
+  background: var(--panel);
+}
+/* Above the reply box, as the plan is. */
+.pinned-monitors {
+  flex: none;
+  width: 100%;
+  max-width: var(--chat-w);
+  margin: 0 auto;
+  padding: 8px 24px 0;
+}
+.mon-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 4px 6px;
+  background: var(--panel-2);
+}
+.mon-strip .mon-line {
+  font-size: 12px;
+}
+.mon-strip .mon-bar {
+  flex-basis: 140px;
+}
+.mon-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  overflow: auto;
+}
+.mon-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel-2);
+}
+.mon-card.tone-warn {
+  border-color: var(--needs-border, var(--needs));
+}
+.mon-card.tone-bad {
+  border-color: var(--risk-border, var(--risk));
+}
+.mon-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.mon-card-head > svg {
+  flex: none;
+  color: var(--text-3);
+}
+.mon-card-title {
+  flex: 1;
+  min-width: 0;
+}
+.mon-card-actions {
+  display: flex;
+  flex: none;
+  gap: 1px;
+}
+.mon-card-actions .icon-btn {
+  width: 24px;
+  height: 24px;
+}
+.mon-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--hover);
+  color: var(--text-2);
+}
+.mon-badge.tone-ok {
+  color: var(--ok);
+}
+.mon-badge.tone-warn {
+  background: var(--needs-bg, var(--hover));
+  color: var(--needs);
+}
+.mon-badge.tone-bad {
+  background: var(--risk-bg, var(--hover));
+  color: var(--risk);
+}
+.mon-reading {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.mon-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.mon-row .mon-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  color: var(--text-2);
+}
+.mon-row .mon-bar {
+  flex: 1 1 auto;
+  height: 6px;
+  border-radius: 3px;
+}
+.mon-row .mon-value {
+  flex: none;
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+}
+.mon-row.st-warn .mon-value {
+  color: var(--needs);
+}
+.mon-row.st-error .mon-value {
+  color: var(--risk);
+}
+.mon-row.st-done .mon-value,
+.mon-row.st-ok .mon-value {
+  color: var(--ok);
+}
+.mon-spark {
+  width: 100%;
+  height: 28px;
+}
+.mon-spark path {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.mon-text,
+.mon-command {
+  margin: 0;
+  max-height: 160px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.mon-error {
+  color: var(--risk);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.mon-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.mon-foot > span:last-child {
+  flex: none;
+}
+.mon-ask {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mon-ask-actions {
+  display: flex;
+  gap: 6px;
+}
+.mon-templates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mon-dialog-row {
+  display: flex;
+  gap: 12px;
+}
+.mon-dialog-row .field {
+  flex: 1;
+  min-width: 0;
+}
+.mon-command-input {
+  resize: vertical;
+  font-size: 12px;
+}
+.mon-try {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px dashed var(--border-strong, var(--border));
+  border-radius: var(--radius-md);
+}
+/* The sidebar's monitors as small cards, dragged into order. */
+.mon-tiles {
+  gap: 4px;
+  padding: 2px 0 4px;
+}
+.mon-tile-wrap {
+  position: relative;
+  border-radius: 8px;
+}
+.mon-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 11.5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: grab;
+}
+.mon-tile:hover {
+  border-color: var(--border-strong, var(--border));
+}
+.mon-tile:active {
+  cursor: grabbing;
+}
+.mon-tile.tone-warn {
+  border-color: var(--needs-border, var(--needs));
+}
+.mon-tile.tone-bad {
+  border-color: var(--risk-border, var(--risk));
+}
+.mon-tile.paused {
+  opacity: 0.6;
+}
+.mon-tile-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.mon-tile-head .mon-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--text);
+}
+.mon-tile-head .mon-side {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+.mon-tile.tone-warn .mon-side {
+  color: var(--needs);
+}
+.mon-tile.tone-bad .mon-side {
+  color: var(--risk);
+}
+.mon-tile.tone-ok .mon-side {
+  color: var(--ok);
+}
+.mon-tile-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.mon-tile-row .mon-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  color: var(--text-3);
+}
+.mon-tile-row .mon-bar {
+  flex: 1 1 auto;
+}
+.mon-tile-row .mon-value {
+  flex: none;
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.mon-tile-text {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-3);
+}
+.mon-card-fold {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mon-ask-input {
+  resize: vertical;
+  font-size: 13px;
+}
+.mon-sent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  color: var(--text);
+}
+.mon-sent svg {
+  color: var(--ok);
+}
+/* One component in the sidebar and the side column, laid out by the room it gets (both can be dragged wider):
+   as many cards across as fit at 200px or more (one in the sidebar), an opened one across the row; wider cards
+   show more (row labels, pace); a very narrow sidebar shows bars alone. */
+.mon-tiles {
+  container: mon-tiles / inline-size;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+}
+.mon-tile-wrap.opened {
+  grid-column: 1 / -1;
+}
+.mon-tile-pace {
+  display: none;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.mon-tile-head > svg {
+  flex: none;
+  color: var(--text-3);
+}
+@container mon-tiles (max-width: 180px) {
+  .mon-tile-row .mon-label {
+    display: none;
+  }
+}
+@container mon-tiles (min-width: 280px) {
+  .mon-tile {
+    height: 100%;
+    padding: 10px 12px;
+    font-size: 12px;
+  }
+  .mon-tile-head .mon-title {
+    font-size: 12.5px;
+  }
+  .mon-tile-pace {
+    display: block;
+  }
+}
+.mon-panel .mon-tiles {
+  gap: 8px;
+  padding: 0;
+}
+.mon-panel .mon-pop {
+  margin: 0;
+}
+.mon-source-link {
+  align-self: flex-start;
+}
+/* In full (the side column): wider cards, as many across as fit. */
+.mon-tiles.open {
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+}
+.mon-tiles.open .mon-pop,
+.mon-tiles.open .mon-card {
+  height: 100%;
+}
+.mon-card-actions .icon-btn.on {
+  color: var(--accent);
+}
+/* Adding a monitor in a sentence: a narrow dialog, the field first, examples as quiet suggestions. */
+.modal:has(.mon-ask-dialog) {
+  width: min(480px, calc(100vw - 48px));
+}
+.mon-ask-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mon-ask-lead {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.mon-ask-dialog .mon-ask-input {
+  resize: none;
+  min-height: 72px;
+  padding: 10px 12px;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.mon-examples {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.mon-examples-label {
+  margin-right: 2px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.mon-example {
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--hover);
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.mon-example:hover {
+  background: var(--selected, var(--hover));
+  color: var(--text);
+}
+.mon-ask-foot {
+  align-items: center;
+  margin-top: 6px;
+}
+.mon-manual {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 0;
+  border: 0;
+  background: none;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.mon-manual:hover {
+  color: var(--text);
+}
+/* Dragging: the dragged card's place, where it would land, is outlined; the others make way. */
+/* Faded, not hidden: what is being dragged (a card's head) must stay in the page for the drag to go on. */
+.mon-tile-wrap.dragging > * {
+  opacity: 0.25;
+}
+.mon-tile-wrap.dragging {
+  border: 1.5px dashed var(--border-strong, var(--border));
+  border-radius: 8px;
+  background: var(--hover);
+}
+.mon-tiles.open .mon-card-head {
+  cursor: grab;
+}
+.mon-tiles.open .mon-card-head button {
+  cursor: pointer;
+}
+/* While a card is dragged: no text selected along the way, the grabbing hand everywhere. */
+body.mon-sorting,
+body.mon-sorting * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+.mon-tile {
+  user-select: none;
+}
+.mon-tiles.open .mon-card-head {
+  user-select: none;
+}
+/* Many pinned or watched: the sidebar's agents and the conversation keep their room; the monitors scroll. */
+.sidebar-monitors .mon-tiles {
+  max-height: 30vh;
+  overflow-y: auto;
+}
+.mon-strip {
+  max-height: 128px;
+  overflow-y: auto;
+}
+/* Monitors on an agent's card in the Overview: a compact block of lines, as its plan is shown there. */
+.card-monitors {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.card-monitors .mon-line {
+  padding: 2px 4px;
+}

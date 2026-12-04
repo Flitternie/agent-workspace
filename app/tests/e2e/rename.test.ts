@@ -160,28 +160,28 @@ describe('right-click menu and renaming', () => {
     await expect.poll(() => title.innerText()).toMatch(/Refunds\s*Rosalind/);
     await row('Rosalind').waitFor();
 
-    // Messages: the same menu, with Keep as memory on the user's own and Copy on both.
+    // Messages: the same menu, with pinning to context, Keep as memory on the user's own, and Copy on both.
     const user = page.locator('.msg.user').first();
     await user.click({ button: 'right' });
     const msgMenu = page.getByTestId('message-menu');
     await msgMenu.waitFor();
-    expect(await msgMenu.getByRole('menuitem').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')))).toEqual(['menu-remember', 'menu-copy']);
+    expect(await msgMenu.getByRole('menuitem').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')))).toEqual(['menu-pin', 'menu-pin-multi', 'menu-remember', 'menu-copy']);
     expect(await msgMenu.evaluate((e) => e.className)).toBe('context-menu');
     await page.screenshot({ path: join(shots, 'rename-04-message-menu.png') });
     await page.getByTestId('menu-copy').click();
     await expect.poll(() => app!.evaluate(({ clipboard }) => clipboard.readText())).toBe('Do orders.');
     const reply = page.locator('.msg.assistant').last();
     await reply.click({ button: 'right' });
-    expect(await msgMenu.getByRole('menuitem').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')))).toEqual(['menu-copy']);
+    expect(await msgMenu.getByRole('menuitem').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')))).toEqual(['menu-pin', 'menu-pin-multi', 'menu-copy']);
     await page.keyboard.press('Escape');
     await user.click({ button: 'right' });
     await page.getByTestId('menu-remember').click();
     await expect.poll(() => page.locator('.modal').count()).toBe(1);
     await page.keyboard.press('Escape');
 
-    // Project: right-click its head, rename in place.
+    // Project: right-click its head (rename, archive), rename in place.
     await page.getByTestId('team-head').first().click({ button: 'right' });
-    expect(await items()).toEqual(['menu-rename-project']);
+    expect(await items()).toEqual(['menu-rename-project', 'menu-archive-project']);
     await page.getByTestId('menu-rename-project').click();
     await page.getByTestId('rename-project-input').fill('Shop front');
     await page.getByTestId('rename-project-input').press('Enter');

@@ -35,6 +35,7 @@ import { sessionMap, type MapGrouping } from '../../shared/session-map';
 import { sessionChanges, turnChanges } from '../turn-changes';
 import { ChangesPanel, type FilesFilter } from './ChangesPanel';
 import { SideTabs, type SideTabSpec, type ToolChoice } from './SideTabs';
+import { AgentMonitorStrip, MonitorsPanel } from './Monitors';
 import { QuickOpen } from './QuickOpen';
 import { resolvePosix } from '../../shared/preview';
 import { t, language } from '../i18n';
@@ -387,6 +388,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
     btw: btw.length ? { id: 'btw', label: t('Side questions'), icon: 'btw' } : null,
     pins: main ? null : { id: 'pins', label: t('Pinned context'), icon: 'pin' },
     memory: { id: 'memory', label: t('Memory'), icon: 'remember' },
+    monitors: { id: 'monitors', label: t('Monitors'), icon: 'pulse' },
   };
   const shownTabs: SideTabSpec[] = tabs.flatMap((k): SideTabSpec[] => {
     const f = tabFile(k);
@@ -463,6 +465,8 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
         current={preview ? resolvePosix(task.cwd, preview.path) : undefined}
         frame={frame(() => setSideTab(null))}
       />
+    ) : sideKind === 'monitors' ? (
+      <MonitorsPanel task={task} snapshot={snapshot} frame={frame(() => setSideTab(null))} />
     ) : sideKind === 'map' ? (
       <SidePanel title={main ? t('Agents') : t('Task index')} label={main ? t('Agents') : t('Task index')} testId="session-map-panel" frame={frame(() => setSideTab(null))}>
         {lanes ? (
@@ -691,6 +695,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 ))}
               </div>
             ) : null}
+            <AgentMonitorStrip task={task} snapshot={snapshot} onOpen={() => openTool('monitors')} />
             {task.plan ? (
               <div className="pinned-plan">
                 <PlanChecklist plan={task.plan} />
