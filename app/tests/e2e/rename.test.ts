@@ -57,10 +57,12 @@ describe('right-click menu and renaming', () => {
     await row(a.alias).waitFor();
     await expect.poll(() => row(a.alias).getByTestId('row-dot').getAttribute('data-dot'), { timeout: 30_000 }).toBe('done');
 
-    // Sidebar row: the agent's items, in the shared menu; the keyboard moves the highlight, Esc closes.
+    // Sidebar row: the agent's items, in the shared menu; the keyboard moves the highlight, Esc closes. (Fork is
+    // offered once the CLIs are detected, a moment after launch: opened after that.)
+    await expect.poll(async () => (await invoke<{ capabilities: unknown[] }>(page, 'workspace:snapshot', {})).capabilities.length, { timeout: 30_000 }).toBeGreaterThan(0);
     await row(a.alias).click({ button: 'right' });
     await menu.waitFor();
-    expect(await items()).toEqual(['menu-rename-agent', 'menu-rename-title', 'menu-open', 'menu-archive', 'menu-remove', 'menu-merge']);
+    expect(await items()).toEqual(['menu-rename-agent', 'menu-rename-title', 'menu-fork', 'menu-open', 'menu-archive', 'menu-remove', 'menu-merge']);
     // From the pointer nothing is highlighted until a key or the pointer moves.
     expect(await menu.locator('button.active').count()).toBe(0);
     await page.keyboard.press('ArrowDown');

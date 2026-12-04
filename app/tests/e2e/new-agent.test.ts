@@ -145,8 +145,10 @@ describe('new agent', () => {
     await expect.poll(async () => (await kinds()).filter((k) => k.startsWith('dir:'))).toEqual(['dir:train/Tab to open']);
     await page.keyboard.press('Tab');
     await expect.poll(() => page.getByTestId('project-search').inputValue()).toBe(`${scratch}/gpu/train/`);
-    // Enter on "Use this folder" (highlighted once inside it): a project on the machine.
+    // Enter on "Use this folder" (highlighted once inside it): a project on the machine. (Waited for as the
+    // highlighted item itself, not as the first in the list.)
     await expect.poll(async () => (await kinds())[0]).toMatch(/^use:Use this folderdevbox:/);
+    await expect.poll(() => page.locator('[data-testid="project-item"][aria-selected="true"]').getAttribute('data-kind')).toBe('use');
     await page.keyboard.press('Enter');
     await expect.poll(() => page.getByTestId('project-current').innerText()).toContain('train');
     expect(await page.getByTestId('project-current').innerText()).toContain('devbox');

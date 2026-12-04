@@ -207,8 +207,20 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshot, stage, place, query, found, dirs, dirKey]);
 
-  // Highlight: the first completion while a name is being typed, else the first item.
-  useEffect(() => setActive(typed && typed.prefix && items.length > 1 ? 1 : 0), [query, stage, place, items.length]);
+  // Highlight: the first completion while a name is being typed, else the first item. Again when what is typed
+  // changes; when results arrive later (folders found, a host's listing), only if the user has not moved it: their
+  // choice stays put under them (Enter must not pick what moved in), kept within the list.
+  const moved = useRef(false);
+  const fallback = typed && typed.prefix && items.length > 1 ? 1 : 0;
+  useEffect(() => {
+    moved.current = false;
+    setActive(fallback);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, stage, place]);
+  useEffect(() => {
+    setActive((i) => (moved.current ? Math.min(i, Math.max(0, items.length - 1)) : fallback));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items.length]);
   useEffect(() => {
     list.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [active]);
@@ -254,8 +266,13 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
     // The highlighted item, kept inside the list: right after the list shrinks (a completion taken),
     // the highlight may still point past its end until it is reset.
     const current = items[Math.min(active, items.length - 1)];
-    if (e.key === 'ArrowDown') setActive((i) => Math.min(items.length - 1, i + 1));
-    else if (e.key === 'ArrowUp') setActive((i) => Math.max(0, Math.min(i, items.length - 1) - 1));
+    if (e.key === 'ArrowDown') {
+      moved.current = true;
+      setActive((i) => Math.min(items.length - 1, i + 1));
+    } else if (e.key === 'ArrowUp') {
+      moved.current = true;
+      setActive((i) => Math.max(0, Math.min(i, items.length - 1) - 1));
+    }
     else if (e.key === 'Enter') void choose(current);
     // Tab completes a folder and goes into it: the highlighted one, else the first that matches (as in a shell).
     else if (e.key === 'Tab' && typed && items.some((i) => i.kind === 'dir')) void choose(current?.kind === 'dir' ? current : items.find((i) => i.kind === 'dir'));
@@ -332,7 +349,10 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
                   data-index={i}
                   data-kind={it.kind}
                   data-testid="project-item"
-                  onMouseEnter={() => setActive(i)}
+                  onMouseEnter={() => {
+                    moved.current = true;
+                    setActive(i);
+                  }}
                   onClick={() => void choose(it)}
                   disabled={busy || (it.kind !== 'place' && !reachable)}
                 >
