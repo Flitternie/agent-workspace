@@ -28,14 +28,13 @@ function workspace(caps: ProviderCapabilities[]) {
 }
 
 describe('the preferred CLI', () => {
-  it('is the main agent’s, else the last one used, else Claude Code', async () => {
+  it('is the one set for new agents, else the last one used, else Claude Code; not the coordinator’s', async () => {
     const { ws, internals } = workspace([cap('claude'), cap('codex')]);
     expect(ws.preferredProvider()).toBe('claude');
     internals.store.data.tasks.push({ taskId: 'a', provider: 'codex', createdAt: new Date().toISOString() } as Task);
     expect(ws.preferredProvider()).toBe('codex');
+    // The coordinator's own CLI is a setting of its own.
     internals.store.data.settings.mainAgent = 'claude';
-    expect(ws.preferredProvider()).toBe('claude');
-    internals.store.data.settings.mainAgent = 'codex';
     expect(ws.preferredProvider()).toBe('codex');
     // First among the ready ones (the main agent's create_agent default).
     expect(ws.availableProviders()[0]).toBe('codex');
@@ -48,7 +47,7 @@ describe('the preferred CLI', () => {
 
   it('is only a ready one, and a team’s agents start on it', async () => {
     const { ws, internals } = workspace([cap('claude'), cap('codex', false)]);
-    internals.store.data.settings.mainAgent = 'codex';
+    internals.store.data.settings.defaultProvider = 'codex';
     expect(ws.preferredProvider()).toBe('claude'); // Codex is signed out
     internals.capabilities = [cap('claude'), cap('codex')];
     expect(await internals.researchProvider()).toBe('codex');

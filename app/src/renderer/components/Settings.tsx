@@ -1234,13 +1234,13 @@ export function SettingsPage({
           const now = snapshot.preferredProvider;
           return (
             <Select
-              className="new-cli-select"
+              className="main-agent-select new-cli-select"
               ariaLabel={t('New agents start on')}
               value={value}
               onChange={(v) => update({ defaultProvider: v as typeof value })}
               testId="new-cli-select"
               options={[
-                { value: 'auto', label: t('Automatic'), hint: now ? t('now {cli}: the coordinator’s, else the one used last', { cli: PROVIDER_LABEL[now] }) : t('the coordinator’s, else the one used last') },
+                { value: 'auto', label: t('Automatic'), hint: now ? t('now {cli}: the one you used last', { cli: PROVIDER_LABEL[now] }) : t('the one you used last') },
                 ...clis.map((p) => ({ value: p, label: PROVIDER_LABEL[p], disabled: !ready(p), ...(ready(p) ? {} : { hint: t('Not installed or not signed in') }) })),
               ]}
             />

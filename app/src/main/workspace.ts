@@ -6106,15 +6106,14 @@ export class Workspace {
 
   /**
    * The CLI a new agent starts on when none is chosen for it (a team's agents, the coordinator's, the New agent
-   * dialog's first pick): the one set for new agents in Settings, else the coordinator's, else the one the user
-   * last started an agent on, else Claude Code or Codex. Only a ready one (installed, not signed out).
+   * dialog's first pick): the one set for new agents in Settings, else (Automatic) the one the user last started
+   * an agent on, else Claude Code or Codex. Only a ready one (installed, not signed out). Apart from the
+   * coordinator's own CLI, which is a setting of its own.
    */
   preferredProvider(): CodingProvider | undefined {
     const ready = (p: AgentProvider) => this.providerReady(p);
     const chosen = this.store.data.settings.defaultProvider;
     if (chosen && chosen !== 'auto' && ready(chosen)) return chosen;
-    const setting = this.store.data.settings.mainAgent;
-    if (setting && setting !== 'off' && ready(setting)) return setting;
     const last = [...this.store.data.tasks]
       .filter((t) => !t.researchAgent && !t.researchManager && (CODING_PROVIDERS as AgentProvider[]).includes(t.provider))
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0]?.provider as CodingProvider | undefined;

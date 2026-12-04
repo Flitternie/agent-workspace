@@ -1693,6 +1693,6 @@ export const zh: Record<string, string> = {
   'New agents start on': '新 agent 默认使用',
   'New agents, a team’s agents and the agents the coordinator starts use this CLI unless one is chosen for them.': '新建的 agent、团队里的 agent，以及全局调度新建的 agent，没有单独指定时都用这个 CLI。',
   'Automatic': '自动',
-  'now {cli}: the coordinator’s, else the one used last': '当前为 {cli}：跟随全局调度，否则用最近用过的',
-  'the coordinator’s, else the one used last': '跟随全局调度，否则用最近用过的',
+  'now {cli}: the one you used last': '当前为 {cli}：最近用过的那个',
+  'the one you used last': '最近用过的那个',
 };
