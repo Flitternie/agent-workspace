@@ -99,6 +99,8 @@ describe('monitors', () => {
     const own = async () => (await invoke<{ monitors: Monitor[] }>(page, 'workspace:snapshot', {})).monitors.filter((m) => m.taskId === a.taskId).map((m) => m.title);
     const before = await own();
     const cards = panel.getByTestId('monitor-card');
+    // (The side column shows the order the sidebar was just dragged into before dragging here.)
+    await expect.poll(() => cards.locator('.mon-card-title').allInnerTexts()).toEqual(before);
     const grab = (await cards.nth(1).locator('.mon-card-title').boundingBox())!;
     const onto = (await cards.nth(0).boundingBox())!;
     await page.mouse.move(grab.x + 5, grab.y + 5);
@@ -117,6 +119,7 @@ describe('monitors', () => {
     expect(await own()).toEqual([before[1], before[0]]);
     // Esc while dragging puts it back.
     const now2 = await own();
+    await expect.poll(() => cards.locator('.mon-card-title').allInnerTexts()).toEqual(now2);
     const g2 = (await cards.nth(1).locator('.mon-card-title').boundingBox())!;
     const o2 = (await cards.nth(0).boundingBox())!;
     await page.mouse.move(g2.x + 5, g2.y + 5);

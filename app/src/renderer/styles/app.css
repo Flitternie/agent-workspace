@@ -11697,3 +11697,12 @@ body.mon-sorting * {
 .mon-tiles.open .mon-card-head {
   user-select: none;
 }
+/* Many pinned or watched: the sidebar's agents and the conversation keep their room; the monitors scroll. */
+.sidebar-monitors .mon-tiles {
+  max-height: 30vh;
+  overflow-y: auto;
+}
+.mon-strip {
+  max-height: 128px;
+  overflow-y: auto;
+}

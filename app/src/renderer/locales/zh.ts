@@ -1591,4 +1591,6 @@ export const zh: Record<string, string> = {
   'Write the command myself': '手动填写命令',
   'Disconnected': '连接断开',
   '{host} disconnected · read {time}': '{host} 连接断开 · {time}读取',
+  'Cannot reach {host} yet; trying again.': '暂时连不上 {host}，稍后会重试。',
+  'Timed out (20 s).': '超时（20 秒）。',
 };

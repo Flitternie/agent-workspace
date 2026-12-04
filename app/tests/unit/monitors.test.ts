@@ -145,7 +145,7 @@ describe('several monitors on one host in one call', () => {
     const start = Date.now();
     const got = parseBatch(execFileSync('sh', ['-c', script], { encoding: 'utf8' }));
     expect(Date.now() - start).toBeLessThan(5000);
-    expect(got.get('lines')).toEqual({ code: 0, stdout: '3/10\n', stderr: '' });
+    expect(got.get('lines')).toEqual({ code: 0, stdout: '3/10\n', stderr: '', secs: 0 });
     expect(got.get('json')?.stdout).toBe('{"value":1,"max":2}\n');
     expect(got.get('bad')).toMatchObject({ code: 3, stdout: '', stderr: 'oops\n' });
     expect(got.get('tricky')?.stdout).toBe('__AMW_MON__ bad 0\n__AMW_MON__END\n');

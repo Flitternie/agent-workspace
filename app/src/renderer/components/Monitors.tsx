@@ -69,9 +69,10 @@ function value(row: MonitorRow): string {
 }
 
 /** A reading, in full: each row (a bar when it has a max), a sparkline of the main value, its text. */
-export function MonitorReadingView({ reading }: { reading?: MonitorReading }) {
+export function MonitorReadingView({ reading, host }: { reading?: MonitorReading; host?: string }) {
   const view = reading?.view;
   if (!reading) return <div className="muted small">{t('Waiting for the first reading…')}</div>;
+  if (reading.offline && !reading.view) return <div className="muted small">{t('Cannot reach {host} yet; trying again.', { host: host ?? '' })}</div>;
   const main = mainRow(view);
   const p = pace(view, reading.history);
   return (
@@ -86,7 +87,7 @@ export function MonitorReadingView({ reading }: { reading?: MonitorReading }) {
       {main && !main.max && view?.rows.length === 1 ? <Sparkline history={reading.history} /> : null}
       {p ? <div className="mon-pace muted small">{p}</div> : null}
       {view?.text ? <pre className="mon-text">{view.text}</pre> : null}
-      {reading.error ? <div className="mon-error small">{reading.error}</div> : null}
+      {reading.error ? <div className="mon-error small">{t(reading.error)}</div> : null}
     </div>
   );
 }
@@ -171,7 +172,7 @@ export function MonitorCard({ monitor, reading, onEdit, now, onCollapse, source,
         </div>
       ) : (
         <>
-          <MonitorReadingView reading={reading} />
+          <MonitorReadingView reading={reading} host={monitor.host} />
           {source ? (
             <button className="link small mon-source-link" onClick={onOpenAgent} disabled={!onOpenAgent} data-testid="monitor-open-agent">
               {t('Open {name}', { name: source })}
@@ -181,7 +182,7 @@ export function MonitorCard({ monitor, reading, onEdit, now, onCollapse, source,
             <span className="truncate" title={`$ ${monitor.command}`}>
               {where} · {t('every {n} s', { n: monitor.intervalSec })}
             </span>
-            {reading ? <span>{monitor.paused ? t('Paused') : reading.offline ? t('{host} disconnected · read {time}', { host: monitor.host ?? '', time: timeAgo(reading.at, now) }) : t('read {time}', { time: timeAgo(reading.at, now) })}</span> : null}
+            {reading ? <span>{monitor.paused ? t('Paused') : reading.offline ? (reading.view ? t('{host} disconnected · read {time}', { host: monitor.host ?? '', time: timeAgo(reading.at, now) }) : t('Disconnected')) : t('read {time}', { time: timeAgo(reading.at, now) })}</span> : null}
           </div>
         </>
       )}
@@ -376,8 +377,14 @@ function MonitorTiles({ list: all, readings, onEdit, sourceOf, onOpenAgent, open
   const swallowClick = useRef(false);
   const now = useNow();
   const saved = all.map((m) => m.id);
+  // The saved order, read by the pointer handlers (set up once: a snapshot arriving mid-drag must not end it).
+  const savedRef = useRef(saved);
+  savedRef.current = saved;
   const list = order ? [...all].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)) : all;
-  useEffect(() => setOrder(null), [saved.join()]);
+  // The snapshot caught up (or changed): its order is shown again, unless a drag is under way.
+  useEffect(() => {
+    if (!press.current?.moved) setOrder(null);
+  }, [saved.join()]);
 
   useEffect(() => {
     const finish = (keep: boolean) => {
@@ -389,7 +396,7 @@ function MonitorTiles({ list: all, readings, onEdit, sourceOf, onOpenAgent, open
       setDrag(null);
       document.body.classList.remove('mon-sorting');
       setOrder((cur) => {
-        if (!keep || !cur || cur.join() === saved.join()) return null;
+        if (!keep || !cur || cur.join() === savedRef.current.join()) return null;
         void call('monitor:reorder', { ids: cur });
         return cur;
       });
@@ -412,7 +419,8 @@ function MonitorTiles({ list: all, readings, onEdit, sourceOf, onOpenAgent, open
       const across = r.width < (box.current?.clientWidth ?? 0) * 0.8;
       const after = across ? e.clientX > r.left + r.width / 2 : e.clientY > r.top + r.height / 2;
       setOrder((cur) => {
-        const shownNow = cur ? [...saved].sort((a, b) => cur.indexOf(a) - cur.indexOf(b)) : saved;
+        const base = savedRef.current;
+        const shownNow = cur ? [...base].sort((a, b) => cur.indexOf(a) - cur.indexOf(b)) : base;
         const ids = shownNow.filter((x) => x !== p.id);
         ids.splice(ids.indexOf(target) + (after ? 1 : 0), 0, p.id);
         return ids.join() === shownNow.join() ? cur : ids;
@@ -434,7 +442,7 @@ function MonitorTiles({ list: all, readings, onEdit, sourceOf, onOpenAgent, open
       window.removeEventListener('pointercancel', up);
       window.removeEventListener('keydown', key, true);
     };
-  }, [saved.join()]);
+  }, []);
 
   return (
     <div ref={box} className={`mon-tiles${open ? ' open' : ''}${drag ? ' sorting' : ''}`}>
