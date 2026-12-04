@@ -359,10 +359,10 @@ function MonitorTile({ monitor, reading, source, onClick }: { monitor: Monitor; 
 }
 
 /**
- * Monitors as small cards, dragged into the order wanted (kept); a click opens one in full, its title folds it.
- * One column in the sidebar; in the wider side column as many as fit, an opened one across the row.
+ * Monitors as cards, dragged into the order wanted (kept). Small in the sidebar (a click opens one in full, its
+ * title folds it); in full in the side column (`open`), where there is room. As many across as fit either way.
  */
-function MonitorTiles({ list: all, readings, onEdit, sourceOf, onOpenAgent }: { list: Monitor[]; readings: Record<string, MonitorReading>; onEdit: (m: Monitor) => void; sourceOf?: (m: Monitor) => string | undefined; onOpenAgent?: (m: Monitor) => void }) {
+function MonitorTiles({ list: all, readings, onEdit, sourceOf, onOpenAgent, open }: { list: Monitor[]; readings: Record<string, MonitorReading>; onEdit: (m: Monitor) => void; sourceOf?: (m: Monitor) => string | undefined; onOpenAgent?: (m: Monitor) => void; open?: boolean }) {
   const [shown, setShown] = useState<string | null>(null);
   // Dragging: which card, and where it would land (before the card with this id; null: at the end).
   const [drag, setDrag] = useState<{ id: string; before: string | null } | null>(null);
@@ -383,7 +383,7 @@ function MonitorTiles({ list: all, readings, onEdit, sourceOf, onOpenAgent }: { 
   };
   return (
     <div
-      className="mon-tiles"
+      className={`mon-tiles${open ? ' open' : ''}`}
       onDragOver={(e) => {
         if (!drag) return;
         e.preventDefault();
@@ -398,7 +398,7 @@ function MonitorTiles({ list: all, readings, onEdit, sourceOf, onOpenAgent }: { 
         <div
           key={m.id}
           className={`mon-tile-wrap${shown === m.id ? ' opened' : ''}${drag?.id === m.id ? ' dragging' : ''}${drag && drag.id !== m.id && drag.before === m.id ? ' drop-before' : ''}`}
-          draggable={shown !== m.id}
+          draggable={open || shown !== m.id}
           onDragStart={(e) => {
             e.dataTransfer.setData('application/x-amw-monitor', m.id);
             e.dataTransfer.effectAllowed = 'move';
@@ -417,9 +417,9 @@ function MonitorTiles({ list: all, readings, onEdit, sourceOf, onOpenAgent }: { 
           data-testid="monitor-tile"
           data-id={m.id}
         >
-          {shown === m.id ? (
+          {open || shown === m.id ? (
             <div className="mon-pop">
-              <MonitorCard monitor={m} reading={readings[m.id]} onEdit={() => onEdit(m)} now={now} onCollapse={() => setShown(null)} source={sourceOf?.(m)} onOpenAgent={onOpenAgent && m.taskId ? () => onOpenAgent(m) : undefined} />
+              <MonitorCard monitor={m} reading={readings[m.id]} onEdit={() => onEdit(m)} now={now} onCollapse={open ? undefined : () => setShown(null)} source={sourceOf?.(m)} onOpenAgent={onOpenAgent && m.taskId ? () => onOpenAgent(m) : undefined} />
             </div>
           ) : (
             <MonitorTile monitor={m} reading={readings[m.id]} source={sourceOf?.(m)} onClick={() => setShown(m.id)} />
@@ -571,7 +571,7 @@ export function MonitorsPanel({ task, snapshot, frame }: { task: Task; snapshot:
       }
     >
       <div className="mon-panel">
-        {list.length ? <MonitorTiles list={list} readings={snapshot.monitorReadings ?? {}} onEdit={setEditing} /> : null}
+        {list.length ? <MonitorTiles list={list} readings={snapshot.monitorReadings ?? {}} onEdit={setEditing} open /> : null}
         {!list.length ? (
           <div className="muted small pad-x">
             {t('Nothing watched yet.')}{' '}

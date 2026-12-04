@@ -61,7 +61,8 @@ describe('monitors', () => {
     await page.getByTestId('monitor-ask-input').fill('Rows done');
     await page.getByTestId('monitor-ask-send').click();
     await expect.poll(() => page.getByTestId('monitor-asked').count()).toBe(1);
-    const made = panel.getByTestId('monitor-tile').filter({ hasText: 'Rows done' });
+    // In full in the side column, as it has the room.
+    const made = panel.getByTestId('monitor-card').filter({ hasText: 'Rows done' });
     await expect.poll(() => made.locator('.mon-bar').count(), { timeout: 20_000 }).toBe(1);
     expect(await made.innerText()).not.toContain('Waiting for you');
 
@@ -73,21 +74,15 @@ describe('monitors', () => {
     await page.getByTestId('monitor-try').click();
     await expect.poll(() => page.getByTestId('monitor-tried').innerText()).toContain('3 / 4');
     await page.getByTestId('monitor-save').click();
-    const half = panel.getByTestId('monitor-tile').filter({ hasText: 'Half way' });
-    await expect.poll(() => half.innerText(), { timeout: 15_000 }).toContain('75%');
+    const half = panel.getByTestId('monitor-card').filter({ hasText: 'Half way' });
+    await expect.poll(() => half.innerText(), { timeout: 15_000 }).toContain('3 / 4');
     // One line each above the reply box.
     await expect.poll(() => page.getByTestId('agent-monitors').innerText()).toContain('Half way');
 
-    // Opened in full on a click, folded by its title.
-    await half.getByTestId('monitor-line').click();
-    await expect.poll(() => panel.getByTestId('monitor-card').innerText()).toContain('3 / 4');
-
     // Pinned to the sidebar: shown there too (without its agent's name on the card), dragged into order.
-    await panel.getByTestId('monitor-card').getByTestId('monitor-pin').click();
-    await panel.getByTestId('monitor-fold').click();
-    await made.getByTestId('monitor-line').click();
-    await panel.getByTestId('monitor-card').getByTestId('monitor-pin').click();
-    await panel.getByTestId('monitor-fold').click();
+    await half.getByTestId('monitor-pin').click();
+    await made.getByTestId('monitor-pin').click();
+    await expect.poll(() => half.getByTestId('monitor-pin').getAttribute('aria-pressed')).toBe('true');
     const tiles = page.getByTestId('sidebar-monitors').getByTestId('monitor-tile');
     await expect.poll(() => tiles.count()).toBe(2);
     expect(await tiles.first().innerText()).not.toContain('Alice');
@@ -103,9 +98,8 @@ describe('monitors', () => {
     // What an agent asks for on its own waits for the user's yes; then it runs.
     const asked = await invoke<Monitor>(page, 'monitor:create', { taskId: a.taskId, title: 'Asked', command: 'echo 7', intervalSec: 5 });
     await invoke(page, 'monitor:update', { id: asked.id, patch: { approved: false } });
-    await expect.poll(() => panel.locator(`[data-testid="monitor-tile"][data-id="${asked.id}"]`).innerText()).toContain('Waiting for you');
-    await panel.locator(`[data-testid="monitor-tile"][data-id="${asked.id}"] [data-testid="monitor-line"]`).click();
-    const card = page.locator(`[data-testid="monitor-card"][data-id="${asked.id}"]`);
+    const card = panel.locator(`[data-testid="monitor-card"][data-id="${asked.id}"]`);
+    await expect.poll(() => card.getByTestId('monitor-ask').count()).toBe(1);
     await card.getByTestId('monitor-allow').click();
     await expect.poll(() => card.getByTestId('monitor-ask').count()).toBe(0);
     await expect.poll(() => card.locator('.mon-value').first().innerText(), { timeout: 15_000 }).toBe('7');

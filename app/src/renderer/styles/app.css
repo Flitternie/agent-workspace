@@ -11623,3 +11623,17 @@ code.nowrap {
 .mon-source-link {
   align-self: flex-start;
 }
+/* In full (the side column): wider cards, as many across as fit. */
+.mon-tiles.open {
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+}
+.mon-tiles.open .mon-pop,
+.mon-tiles.open .mon-card {
+  height: 100%;
+}
+.mon-tiles.open .mon-tile-wrap {
+  cursor: grab;
+}
+.mon-card-actions .icon-btn.on {
+  color: var(--accent);
+}
