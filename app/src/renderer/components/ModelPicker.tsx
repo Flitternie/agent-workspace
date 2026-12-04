@@ -4,12 +4,18 @@ import { call, errorText } from '../api';
 import { t } from '../i18n';
 import { Icon, PROVIDER_LABEL } from './bits';
 
-/** Human-readable label for a model's thinking/reasoning effort value. */
-export function effortLabel(level: string): string {
+const knownEffortLabels = new Map<string, string>();
+
+/** Human-readable label for a model's thinking/reasoning effort value (supports arbitrary custom option names). */
+export function effortLabel(level: string, labels?: Record<string, string>): string {
   switch (level.toLowerCase()) {
     case 'none':
     case 'off':
       return t('Off');
+    case 'on':
+      return t('On');
+    case 'auto':
+      return t('Auto');
     case 'minimal':
       return t('Minimal');
     case 'low':
@@ -22,17 +28,22 @@ export function effortLabel(level: string): string {
       return t('Extra high');
     case 'max':
       return t('Max');
-    default:
-      return level ? level[0].toUpperCase() + level.slice(1) : level;
+    default: {
+      const custom = labels?.[level] ?? knownEffortLabels.get(level);
+      if (custom) return custom;
+      const pretty = level.replace(/[_-]+/g, ' ').trim();
+      return pretty ? pretty[0].toUpperCase() + pretty.slice(1) : level;
+    }
   }
 }
 
 /**
- * Stepped pill slider for thinking/reasoning effort: discrete dots on a rounded track,
- * accent fill up to the circular thumb, drag + click + keyboard accessible.
+ * Stepped pill slider for thinking/reasoning effort: adapts to any option count and names
+ * supplied by the active model (discrete dots on a slim pill track, drag + click + keyboard).
  */
 function EffortSlider({
   efforts,
+  labels,
   value,
   defaultValue,
   customized,
@@ -40,6 +51,7 @@ function EffortSlider({
   onReset,
 }: {
   efforts: string[];
+  labels?: Record<string, string>;
   value: string;
   defaultValue?: string;
   customized: boolean;
@@ -49,15 +61,16 @@ function EffortSlider({
   const trackRef = useRef<HTMLDivElement>(null);
   const committedIdx = Math.max(0, efforts.indexOf(value));
   const [dragIdx, setDragIdx] = useState<number | null>(null);
-  const activeIdx = dragIdx ?? committedIdx;
+  const activeIdx = Math.min(efforts.length - 1, dragIdx ?? committedIdx);
   const activeValue = efforts[activeIdx] ?? value;
+  const activeLabel = effortLabel(activeValue, labels);
   const ratio = efforts.length > 1 ? activeIdx / (efforts.length - 1) : 0;
 
   const indexFromClientX = (clientX: number): number => {
     const el = trackRef.current;
     if (!el || efforts.length <= 1) return 0;
     const rect = el.getBoundingClientRect();
-    const pad = Math.min(8, rect.width / 2);
+    const pad = Math.min(7, rect.width / 2);
     const usable = Math.max(1, rect.width - pad * 2);
     const frac = Math.max(0, Math.min(1, (clientX - rect.left - pad) / usable));
     return Math.round(frac * (efforts.length - 1));
@@ -96,7 +109,7 @@ function EffortSlider({
         <span className="effort-head-right">
           {customized ? (
             <button type="button" className="effort-reset" onClick={onReset} data-testid="effort-reset">
-              {t('Default')}
+              {t('Reset')}
             </button>
           ) : null}
           <button
@@ -106,7 +119,7 @@ function EffortSlider({
             title={t('Cycle thinking effort')}
             onClick={() => commit((activeIdx + 1) % efforts.length)}
           >
-            <span>{effortLabel(activeValue)}</span>
+            <span>{activeLabel}</span>
             {!customized ? <span className="effort-default-dot">· {t('default')}</span> : null}
           </button>
         </span>
@@ -120,7 +133,7 @@ function EffortSlider({
         aria-valuemin={0}
         aria-valuemax={efforts.length - 1}
         aria-valuenow={activeIdx}
-        aria-valuetext={effortLabel(activeValue)}
+        aria-valuetext={activeLabel}
         data-testid="effort-slider"
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -142,7 +155,7 @@ function EffortSlider({
           }
         }}
       >
-        <div className="effort-fill" style={{ width: `calc(16px + (100% - 16px) * ${ratio})` }} />
+        <div className="effort-fill" style={{ width: `calc(14px + (100% - 14px) * ${ratio})` }} />
         {efforts.map((lvl, i) => {
           const r = efforts.length > 1 ? i / (efforts.length - 1) : 0;
           const state = i < activeIdx ? 'filled' : i === activeIdx ? 'active' : 'empty';
@@ -150,7 +163,7 @@ function EffortSlider({
             <span
               key={lvl}
               className={`effort-dot ${state}`}
-              style={{ left: `calc(8px + (100% - 16px) * ${r})` }}
+              style={{ left: `calc(7px + (100% - 14px) * ${r})` }}
               data-testid="effort-step"
               data-effort={lvl}
             />
@@ -158,7 +171,7 @@ function EffortSlider({
         })}
         <span
           className="effort-thumb"
-          style={{ left: `calc(8px + (100% - 16px) * ${ratio})` }}
+          style={{ left: `calc(7px + (100% - 14px) * ${ratio})` }}
           aria-hidden
         />
       </div>
@@ -212,13 +225,17 @@ export function ModelPicker({ task, placement = 'down' }: { task: Task; placemen
   const [models, setModels] = useState<ModelOption[] | null>(null);
   const [error, setError] = useState('');
   const ref = useRef<HTMLSpanElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
     let live = true;
     call('task:models', { taskId: task.taskId, fresh: true }).then(
       (list) => {
         if (!live) return;
-        for (const o of list) if (!o.isDefault) for (const id of [o.id, o.resolves]) if (id) remember(id, o.label);
+        for (const o of list) {
+          if (!o.isDefault) for (const id of [o.id, o.resolves]) if (id) remember(id, o.label);
+          if (o.effortLabels) for (const [k, v] of Object.entries(o.effortLabels)) knownEffortLabels.set(k, v);
+        }
         setModels(list);
         setError('');
       },
@@ -240,6 +257,10 @@ export function ModelPicker({ task, placement = 'down' }: { task: Task; placemen
       window.removeEventListener('keydown', esc, true);
     };
   }, [open, task.taskId]);
+  useEffect(() => {
+    if (!open || !models) return;
+    listRef.current?.querySelector<HTMLElement>('.model-option.on')?.scrollIntoView({ block: 'nearest' });
+  }, [open, models]);
   useEffect(() => {
     setOpen(false);
     setError('');
@@ -276,39 +297,59 @@ export function ModelPicker({ task, placement = 'down' }: { task: Task; placemen
     <span className="model-picker" ref={ref}>
       <button className={`model-chip${open ? ' open' : ''}`} onClick={() => setOpen(!open)} title={t('Switch model')} data-testid="model-chip">
         {label}
-        {task.effort ? <span className="model-chip-effort" data-testid="model-chip-effort">· {effortLabel(task.effort)}</span> : null}
+        {task.effort ? <span className="model-chip-effort" data-testid="model-chip-effort">· {effortLabel(task.effort, activeOption?.effortLabels)}</span> : null}
         {pending ? <span className="model-pending">{t('next turn')}</span> : null}
         <Icon name="chevron" size={10} />
       </button>
       {open ? (
         <div className={`model-menu${placement === 'up' ? ' up' : ''}`} data-testid="model-menu">
-          <div className="model-menu-head">{nextTurn ? t('Model for this agent · from its next turn') : t('Model for this agent')}</div>
-          {error ? <div className="error-text small">{error}</div> : null}
-          {!models && !error ? <div className="muted small">{t('Asking {name} for its models…', { name: PROVIDER_LABEL[task.provider] })}</div> : null}
-          {models?.map((o) => {
-            const on = o.id === onId;
-            return (
-              <button key={o.id} className={`model-option${on ? ' on' : ''}`} onClick={() => pick(o.id)} data-testid="model-option" data-model={o.id}>
-                <span className="model-option-check">{on ? <Icon name="check" size={12} /> : null}</span>
-                <span className="model-option-text">
-                  <span>
-                    <strong>{o.label}</strong>
-                    {o.isDefault ? <span className="muted small"> · {t('default')}</span> : null}
-                  </span>
-                  {o.description ? <span className="model-option-desc">{o.description}</span> : null}
-                </span>
+          <div className="model-menu-head">
+            <span className="model-menu-title">{nextTurn ? t('Model for this agent · from its next turn') : t('Model for this agent')}</span>
+            {models && task.model ? (
+              <button
+                type="button"
+                className="model-reset"
+                onClick={() => pick(null)}
+                title={t('Back to the default of {name}', { name: PROVIDER_LABEL[task.provider] })}
+                data-testid="model-reset"
+              >
+                {t('Reset')}
               </button>
-            );
-          })}
-          {models && task.model ? (
-            <button className="model-option model-reset" onClick={() => pick(null)} data-testid="model-reset">
-              <span className="model-option-check" />
-              <span className="model-option-text">{t('Back to the default of {name}', { name: PROVIDER_LABEL[task.provider] })}</span>
-            </button>
+            ) : null}
+          </div>
+          {error ? <div className="model-menu-status error-text small">{error}</div> : null}
+          {!models && !error ? <div className="model-menu-status muted small">{t('Asking {name} for its models…', { name: PROVIDER_LABEL[task.provider] })}</div> : null}
+          {models ? (
+            <div className="model-list" ref={listRef} data-testid="model-list">
+              {models.map((o) => {
+                const on = o.id === onId;
+                return (
+                  <button
+                    key={o.id}
+                    type="button"
+                    className={`model-option${on ? ' on' : ''}`}
+                    onClick={() => pick(o.id)}
+                    title={o.description ? `${o.label} — ${o.description}` : o.label}
+                    data-testid="model-option"
+                    data-model={o.id}
+                  >
+                    <span className="model-option-check">{on ? <Icon name="check" size={12} /> : null}</span>
+                    <span className="model-option-text">
+                      <span className="model-option-name">
+                        <strong className="model-option-label">{o.label}</strong>
+                        {o.isDefault ? <span className="model-option-tag">· {t('default')}</span> : null}
+                      </span>
+                      {o.description ? <span className="model-option-desc">{o.description}</span> : null}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           ) : null}
           {efforts && currentEffort ? (
             <EffortSlider
               efforts={efforts}
+              labels={activeOption?.effortLabels}
               value={currentEffort}
               defaultValue={defaultEffort}
               customized={!!task.effort}

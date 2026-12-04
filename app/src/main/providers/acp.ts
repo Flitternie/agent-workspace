@@ -225,16 +225,24 @@ function permissionModes(modes: Array<{ id: string; name: string }>): Partial<Re
 }
 
 /** Pulls a thinking/reasoning effort config option out of ACP configOptions, when advertised. */
-function effortOf(result: Rec): { configId: string; current: string; values: string[] } | undefined {
+function effortOf(result: Rec): { configId: string; current: string; values: string[]; labels?: Record<string, string> } | undefined {
   const opts = arr(result.configOptions).map(rec);
   const cfg =
     opts.find((o) => o.type === 'select' && (o.category === 'thought_level' || o.category === 'reasoning_effort')) ??
     opts.find((o) => o.type === 'select' && /^(?:thought|thinking|reasoning)[_-]?(?:level|effort)?$|^effort$/i.test(str(o.id)));
   if (!cfg) return undefined;
   const flat = arr(cfg.options).flatMap((o) => (Array.isArray(rec(o).options) ? arr(rec(o).options) : [o])).map(rec);
-  const values = flat.map((o) => str(o.value)).filter(Boolean);
+  const values: string[] = [];
+  const labels: Record<string, string> = {};
+  for (const o of flat) {
+    const v = str(o.value);
+    if (!v) continue;
+    values.push(v);
+    const name = str(o.name);
+    if (name && name !== v) labels[v] = name;
+  }
   if (values.length < 2) return undefined;
-  return { configId: str(cfg.id), current: str(cfg.currentValue), values };
+  return { configId: str(cfg.id), current: str(cfg.currentValue), values, ...(Object.keys(labels).length ? { labels } : {}) };
 }
 
 /** Pulls the model choice out of a session/new (or load, config) result: a `model` config option, or the older `models` field. */
@@ -800,7 +808,7 @@ class AcpSession implements ProviderSession {
   private model?: { kind: 'config'; configId: string; current: string; list: ModelOption[] } | { kind: 'legacy'; current: string; list: ModelOption[] };
   /** The model the session started on, before any pick: what "the CLI's default" means here. */
   private defaultModel?: string;
-  private effort?: { configId: string; current: string; values: string[] };
+  private effort?: { configId: string; current: string; values: string[]; labels?: Record<string, string> };
   private defaultEffort?: string;
   private permModes?: Partial<Record<PermissionMode, string>>;
   /** Main agent: the bridge serving its workspace tools. */
@@ -1003,7 +1011,10 @@ class AcpSession implements ProviderSession {
     const e = effortOf(result);
     if (e) {
       this.effort = e;
-      if (atStart && this.defaultEffort === undefined) this.defaultEffort = e.current;
+      if (atStart || this.defaultEffort === undefined || !e.values.includes(this.defaultEffort)) this.defaultEffort = e.current;
+    } else if (Array.isArray(result.configOptions)) {
+      this.effort = undefined;
+      this.defaultEffort = undefined;
     }
     const m = modelsOf(result);
     if (!m) return;
@@ -1014,7 +1025,13 @@ class AcpSession implements ProviderSession {
     const list = m.list.map((o) => ({
       ...o,
       isDefault: o.id === this.defaultModel,
-      ...(eff ? { efforts: eff.values, ...(this.defaultEffort ? { defaultEffort: this.defaultEffort } : {}) } : {}),
+      ...(eff
+        ? {
+            efforts: eff.values,
+            ...(eff.labels ? { effortLabels: eff.labels } : {}),
+            ...(this.defaultEffort ? { defaultEffort: this.defaultEffort } : {}),
+          }
+        : {}),
     }));
     this.adapter.models.set(this.args.host ?? '', list);
     if (m.current && m.current !== before) this.emit({ type: 'model', model: m.current });

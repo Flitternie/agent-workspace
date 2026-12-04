@@ -63,6 +63,15 @@ it('shows stepped pill thinking-effort slider in ModelPicker, updates effort, an
     await expect.poll(() => page.getByTestId('effort-value').innerText(), { timeout: 5000 }).toMatch(/High/);
     await expect.poll(() => page.getByTestId('model-chip-effort').count(), { timeout: 5000 }).toBe(0);
 
+    // Scrollable model list caps height and scrolls independently of the pinned effort footer.
+    const listBox = await page.getByTestId('model-list').evaluate((el) => ({
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      overflowY: getComputedStyle(el).overflowY,
+    }));
+    expect(listBox.overflowY).toBe('auto');
+    expect(listBox.scrollHeight).toBeGreaterThan(listBox.clientHeight);
+
     // Step down to Low, then switch to Mock Mini (no effort support) -> slider hides & effort clears.
     await page.keyboard.press('Home');
     await expect.poll(() => page.getByTestId('effort-value').innerText(), { timeout: 5000 }).toMatch(/Low/);
@@ -71,10 +80,29 @@ it('shows stepped pill thinking-effort slider in ModelPicker, updates effort, an
     await expect.poll(() => page.getByTestId('effort-section').count(), { timeout: 5000 }).toBe(0);
     expect((await inv<WorkspaceSnapshot>('workspace:snapshot', {})).tasks.find((x) => x.taskId === t.taskId)?.effort).toBeUndefined();
 
-    // Switch to Mock Fast -> 3 steps shown.
-    await page.locator('[data-testid="model-option"][data-model="mock-fast"]').click();
+    // Inline compact reset button lives in the header and restores the default model.
+    expect(await page.locator('.model-menu-head [data-testid="model-reset"]').count()).toBe(1);
+
+    // Switch to Mock Pro -> 5 steps shown.
+    await page.locator('[data-testid="model-option"][data-model="mock-pro"]').click();
+    await page.getByTestId('model-chip').click();
+    await expect.poll(() => page.getByTestId('effort-step').count(), { timeout: 5000 }).toBe(5);
+
+    // Switch to Mock Research -> 3 custom-named options render both in slider and on the closed chip.
+    await page.locator('[data-testid="model-option"][data-model="mock-research"]').click();
     await page.getByTestId('model-chip').click();
     await expect.poll(() => page.getByTestId('effort-step').count(), { timeout: 5000 }).toBe(3);
+    expect(await page.getByTestId('effort-value').innerText()).toMatch(/Balanced/);
+    await page.getByTestId('effort-value').click();
+    await expect.poll(() => page.getByTestId('effort-value').innerText(), { timeout: 5000 }).toMatch(/Deep Think/);
+    await expect.poll(() => page.getByTestId('model-chip-effort').innerText(), { timeout: 5000 }).toMatch(/Deep Think/);
+
+    // Resetting the model from the compact header button clears custom model & incompatible effort.
+    await page.getByTestId('model-reset').click();
+    await expect.poll(() => page.getByTestId('model-chip').innerText(), { timeout: 5000 }).toMatch(/Default model/);
+    const afterReset = (await inv<WorkspaceSnapshot>('workspace:snapshot', {})).tasks.find((x) => x.taskId === t.taskId);
+    expect(afterReset?.model).toBeUndefined();
+    expect(afterReset?.effort).toBeUndefined();
   } finally {
     await app.close();
   }

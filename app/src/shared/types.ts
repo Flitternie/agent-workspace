@@ -838,6 +838,8 @@ export interface ModelOption {
   resolves?: string;
   /** Thinking/reasoning effort levels this model supports, ordered lowest → highest. */
   efforts?: string[];
+  /** Optional provider-supplied display names for effort ids (e.g. ACP option labels). */
+  effortLabels?: Record<string, string>;
   /** Default effort level for this model when none is explicitly chosen. */
   defaultEffort?: string;
 }

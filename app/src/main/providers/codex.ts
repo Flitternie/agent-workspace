@@ -506,16 +506,30 @@ export class CodexAdapter implements ProviderAdapter {
         .map(rec)
         .filter((m) => !m.hidden && str(m.id))
         .map((m) => {
-          const efforts = (Array.isArray(m.supportedReasoningEfforts) ? (m.supportedReasoningEfforts as unknown[]) : [])
-            .map((e) => str(rec(e).reasoningEffort) || str(e))
-            .filter(Boolean);
+          const rawEfforts = Array.isArray(m.supportedReasoningEfforts) ? (m.supportedReasoningEfforts as unknown[]) : [];
+          const efforts: string[] = [];
+          const effortLabels: Record<string, string> = {};
+          for (const e of rawEfforts) {
+            const obj = rec(e);
+            const id = str(obj.reasoningEffort) || str(e);
+            if (!id) continue;
+            efforts.push(id);
+            const name = str(obj.displayName) || str(obj.label);
+            if (name && name !== id) effortLabels[id] = name;
+          }
           const defaultEffort = str(m.defaultReasoningEffort) || undefined;
           return {
             id: str(m.id),
             label: str(m.displayName) || str(m.id),
             description: str(m.description) || undefined,
             isDefault: m.isDefault === true,
-            ...(efforts.length ? { efforts, ...(defaultEffort ? { defaultEffort } : {}) } : {}),
+            ...(efforts.length
+              ? {
+                  efforts,
+                  ...(Object.keys(effortLabels).length ? { effortLabels } : {}),
+                  ...(defaultEffort ? { defaultEffort } : {}),
+                }
+              : {}),
           };
         });
     } finally {

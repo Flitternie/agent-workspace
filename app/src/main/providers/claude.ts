@@ -507,7 +507,7 @@ class ClaudeSession implements ProviderSession {
         permissionMode: CLAUDE_MODE[this.args.permissionMode ?? 'auto'],
         ...(this.args.additionalDirectories?.length ? { additionalDirectories: this.args.additionalDirectories } : {}),
         ...(this.args.model ? { model: this.args.model } : {}),
-        ...(this.args.effort ? { effort: this.args.effort as 'low' | 'medium' | 'high' | 'xhigh' | 'max' } : {}),
+        ...(this.args.effort ? { effort: this.args.effort as never } : {}),
         // Claude in Chrome, as `claude --chrome`: its browser tools (deferred until used) drive the user's Chrome.
         ...(this.args.chrome ? { extraArgs: { chrome: null } } : {}),
         canUseTool: this.canUseTool,

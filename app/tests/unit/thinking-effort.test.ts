@@ -74,10 +74,14 @@ describe('thinking effort selection', () => {
     await until(() => idle() && ws.transcript(t.taskId).some((i) => i.role === 'assistant'));
 
     const models = await ws.listModels(t.taskId);
-    expect(models[0].efforts).toEqual(['low', 'medium', 'high', 'max']);
-    expect(models[0].defaultEffort).toBe('high');
-    expect(models[1].efforts).toEqual(['low', 'medium', 'high']);
-    expect(models[2].efforts).toBeUndefined();
+    const byId = (id: string) => models.find((m) => m.id === id);
+    expect(byId('mock-large')?.efforts).toEqual(['low', 'medium', 'high', 'max']);
+    expect(byId('mock-large')?.defaultEffort).toBe('high');
+    expect(byId('mock-pro')?.efforts).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh']);
+    expect(byId('mock-research')?.efforts).toEqual(['quick', 'balanced', 'deep']);
+    expect(byId('mock-research')?.effortLabels).toEqual({ quick: 'Quick (2k)', balanced: 'Balanced', deep: 'Deep Think' });
+    expect(byId('mock-fast')?.efforts).toEqual(['low', 'medium', 'high']);
+    expect(byId('mock-mini')?.efforts).toBeUndefined();
 
     // Live switch to 'max' -> persisted on task and forwarded to session.setEffort.
     await ws.setEffort(t.taskId, 'max');

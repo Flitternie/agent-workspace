@@ -227,6 +227,7 @@ export const zh: Record<string, string> = {
   Hide: '收起',
   'Working…': '处理中…',
   Off: '关闭',
+  On: '开启',
   'Not installed or not signed in': '未安装或未登录',
   'Talk to the main agent — or name an agent: “Charlie, hold the migration”': '对主 Agent 说 — 或直接点名，如“小张，迁移先停一下”',
   'Changing it starts a new main-agent conversation.': '切换后会开始一段新的主 Agent 对话。',
