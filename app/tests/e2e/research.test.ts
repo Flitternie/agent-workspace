@@ -70,7 +70,7 @@ describe('research page (demo)', () => {
       .poll(async () => {
         const f = page.frames().find((x) => x.url().startsWith('amw-preview://'));
         return f ? f.evaluate(() => document.getElementById('out')?.textContent ?? '').catch(() => '') : '';
-      })
+      }, { timeout: 20_000 }) // (a frame of its own, loaded and run: slower on a busy machine)
       .toBe('drawn by script');
     await page.getByTestId('research-view-pick').click();
     await page.getByTestId('research-view-pick-menu').locator('[data-value="overview"]').click();

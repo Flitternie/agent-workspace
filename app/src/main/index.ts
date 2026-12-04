@@ -435,9 +435,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'attention:dismiss': (i: { attentionId: string }) => workspace.dismissAttention(i.attentionId),
   'attention:openLink': async (i: { attentionId: string }) => {
     const url = workspace.signInUrl(i.attentionId);
-    // Tests record the link instead of opening a browser.
-    if (process.env.AMW_OPEN_LINKS_LOG) appendFileSync(process.env.AMW_OPEN_LINKS_LOG, `${url}\n`);
-    else await shell.openExternal(url);
+    await openLink(url);
   },
   'voice:ensureMic': async () => {
     if (process.platform !== 'darwin') return true;
@@ -683,6 +681,17 @@ function wireEvents(): void {
  * still renders and runs its timers as if shown.
  */
 const background = process.env.AMW_BACKGROUND === '1';
+
+/**
+ * A link opened in the user's browser. Never under test (AMW_BACKGROUND, or AMW_OPEN_LINKS_LOG): an automated run
+ * must not open pages in the user's own browser (a test's stand-in sign-in link showed them an error page); the
+ * link is written to AMW_OPEN_LINKS_LOG when set, for tests to read.
+ */
+async function openLink(url: string): Promise<void> {
+  if (process.env.AMW_OPEN_LINKS_LOG) return appendFileSync(process.env.AMW_OPEN_LINKS_LOG, `${url}\n`);
+  if (background) return;
+  await shell.openExternal(url);
+}
 if (background && process.platform === 'darwin') app.setActivationPolicy('accessory');
 
 function createWindow(): void {
@@ -713,7 +722,7 @@ function createWindow(): void {
   });
   syncWindowTheme(themeService.current());
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//.test(url)) void shell.openExternal(url);
+    if (/^https?:\/\//.test(url)) void openLink(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());

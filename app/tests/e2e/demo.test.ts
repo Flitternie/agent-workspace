@@ -41,8 +41,9 @@ describe('end-to-end demo script (mock agents)', () => {
   it('runs the full journey and survives a restart', async () => {
     let page = await launch();
     // 1. Overview first.
-    // The demo entry seeds three mock agents on first launch.
-    await expect.poll(() => page.getByTestId('agent-card').count()).toBe(3);
+    // The demo entry seeds three mock agents on first launch, one git worktree each, one after another: on a busy
+    // machine (other e2e files run at once) that alone can take longer than the default wait.
+    await expect.poll(() => page.getByTestId('agent-card').count(), { timeout: 20_000 }).toBe(3);
     // 3/4. Two substantive requests visible on their cards at once.
     await expect.poll(() => card(page, 'Alice').getByTestId('attention-item').filter({ hasText: 'compatibility adapter' }).count(), { timeout: 15_000 }).toBe(1);
     await expect.poll(() => card(page, 'Charlie').getByTestId('attention-item').filter({ hasText: 'data-loss risk' }).count(), { timeout: 15_000 }).toBe(1);
