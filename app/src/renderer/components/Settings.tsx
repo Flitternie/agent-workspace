@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type WheelEvent as ReactWheelEvent } from 'react';
 import { Select } from './Select';
 import type { Language, MicMode, PermissionMode, ProviderCapabilities, RemoteHostStatus, WorkspaceSnapshot } from '../../shared/types';
 import type { ThemePayload } from '../../shared/themes';
@@ -1037,24 +1037,41 @@ const ADVANCED: Array<{ key: 'openTurns' | 'toolsOpen' | 'idleAfterDays' | 'main
   { key: 'commandTimeoutMin', label: 'Timeout for commands run with !', def: 10, options: [5, 10, 30, 60].map((n) => ({ v: n, label: () => t('{n} min', { n }) })) },
 ];
 
-/** A settings section inside its category group; filtered when searching. */
+/** A settings section; shown when its tab is active or when cross-tab search matches it. */
 function Section({
   id,
+  activeTab,
   query,
   actions,
+  onOpenTab,
   children,
 }: {
   id: string;
+  activeTab: SettingsTabId;
   query: string;
   actions?: ReactNode;
+  onOpenTab: (tab: SettingsTabId) => void;
   children: ReactNode;
 }) {
   const meta = SECTIONS.find((x) => x.id === id)!;
-  if (query.trim() && !sectionMatches(id, query)) return null;
+  const searching = !!query.trim();
+  if (searching) {
+    if (!sectionMatches(id, query)) return null;
+  } else if (meta.tab !== activeTab) {
+    return null;
+  }
+  const tabMeta = SETTINGS_TABS.find((x) => x.id === meta.tab)!;
   return (
     <section className="settings-section" id={`settings-${id}`} data-testid={`settings-${id}`}>
       <div className="settings-head">
-        <h2>{t(meta.title)}</h2>
+        <div className="settings-head-title">
+          <h2>{t(meta.title)}</h2>
+          {searching ? (
+            <button type="button" className="settings-section-tab" onClick={() => onOpenTab(meta.tab)}>
+              {t(tabMeta.title)}
+            </button>
+          ) : null}
+        </div>
         {actions}
       </div>
       {children}
@@ -1062,32 +1079,31 @@ function Section({
   );
 }
 
-/** Category group wrapper for continuous scrolling + left-nav scrollspy. */
-function SettingsGroup({
-  tab,
-  eyebrow,
-  visible,
-  children,
-}: {
-  tab: SettingsTabId;
-  eyebrow?: boolean;
-  visible: boolean;
-  children: ReactNode;
-}) {
-  if (!visible) return null;
-  const meta = SETTINGS_TABS.find((x) => x.id === tab)!;
-  return (
-    <div className="settings-group" id={`settings-group-${tab}`} data-settings-group={tab} data-testid={`settings-group-${tab}`}>
-      {eyebrow ? <div className="settings-group-eyebrow">{t(meta.title)}</div> : null}
-      {children}
-    </div>
-  );
+/** Wheel pixels of deliberate overscroll at a tab edge before stepping to the next/previous tab. */
+const EDGE_PULL_THRESHOLD = 180;
+/** Quiet settle window after inner scrolling hits an edge so trackpad momentum stops cleanly first. */
+const EDGE_SETTLE_MS = 180;
+/** Cooldown after switching tabs so leftover momentum never double-skips. */
+const EDGE_SWITCH_COOLDOWN_MS = 450;
+
+/** Returns true if an inner scrollable element between `target` and `root` can still scroll in `dir`. */
+function innerCanScroll(target: EventTarget | null, root: HTMLElement, dir: 1 | -1): boolean {
+  let el = target instanceof HTMLElement ? target : null;
+  while (el && el !== root) {
+    const oy = getComputedStyle(el).overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1) {
+      if (dir > 0 && el.scrollTop + el.clientHeight < el.scrollHeight - 1) return true;
+      if (dir < 0 && el.scrollTop > 1) return true;
+    }
+    el = el.parentElement;
+  }
+  return false;
 }
 
 /**
- * Settings as a continuous-scroll page in the main stage: keeps the workspace sidebar live on the left,
- * pairs a slim 8-category vertical nav with scrollspy (scrolling automatically tracks the active section,
- * clicking smoothly jumps to it), and filters across all categories when searching.
+ * Settings as a paged tab view in the main stage: each tab renders only its own clean page,
+ * while pushing deliberately past the bottom/top edge (with tactile resistance feedback)
+ * steps smoothly into the next or previous category.
  */
 export function SettingsPage({
   snapshot,
@@ -1107,20 +1123,41 @@ export function SettingsPage({
   onOpenTask?: (taskId: string) => void;
 }) {
   const [query, setQuery] = useState('');
+  const [edgePull, setEdgePull] = useState<{ dir: 'next' | 'prev'; progress: number } | null>(null);
+  const [transitionDir, setTransitionDir] = useState<'next' | 'prev' | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const scrollLockUntil = useRef(0);
-  const activeTabRef = useRef(activeTab);
-  activeTabRef.current = activeTab;
+  const pendingScrollRef = useRef<'top' | 'bottom'>('top');
+  const pullStateRef = useRef<{ dir: 'next' | 'prev' | null; amount: number; lastInnerScrollAt: number; cooldownUntil: number }>({
+    dir: null,
+    amount: 0,
+    lastInnerScrollAt: 0,
+    cooldownUntil: 0,
+  });
+  const decayTimerRef = useRef<number | null>(null);
+
+  const tabIdx = Math.max(0, SETTINGS_TABS.findIndex((x) => x.id === activeTab));
+  const prevTab = tabIdx > 0 ? SETTINGS_TABS[tabIdx - 1] : undefined;
+  const nextTab = tabIdx < SETTINGS_TABS.length - 1 ? SETTINGS_TABS[tabIdx + 1] : undefined;
 
   useEffect(() => {
-    if (!section) return;
-    const tab = resolveSettingsTab(section);
-    scrollLockUntil.current = Date.now() + 450;
-    onSelectTab(tab);
-    const target = document.getElementById(`settings-${section}`) ?? document.getElementById(`settings-group-${tab}`);
-    target?.scrollIntoView({ block: 'start' });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [section]);
+    const el = contentRef.current;
+    if (!el) return;
+    if (section) {
+      document.getElementById(`settings-${section}`)?.scrollIntoView({ block: 'start' });
+    } else if (pendingScrollRef.current === 'bottom') {
+      el.scrollTop = el.scrollHeight;
+    } else {
+      el.scrollTop = 0;
+    }
+    pendingScrollRef.current = 'top';
+  }, [section, activeTab]);
+
+  useEffect(
+    () => () => {
+      if (decayTimerRef.current !== null) window.clearTimeout(decayTimerRef.current);
+    },
+    [],
+  );
 
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState('');
@@ -1139,45 +1176,99 @@ export function SettingsPage({
   const u = snapshot.update;
   const hasUpdate = !!u && (u.status === 'ready' || u.status === 'downloading' || (u.status === 'available' && u.manual));
 
-  const availableSections = SECTIONS.filter(
+  const visibleSectionIds = SECTIONS.filter(
     (sec) => !(snapshot.demo && sec.id === 'guide') && !(sec.id === 'update' && !snapshot.update),
-  );
-  const visibleSectionIds = availableSections
-    .filter((sec) => !searching || sectionMatches(sec.id, query))
+  )
+    .filter((sec) => (searching ? sectionMatches(sec.id, query) : sec.tab === activeTab))
     .map((sec) => sec.id);
-  const groupVisible = (tab: SettingsTabId) =>
-    availableSections.some((sec) => sec.tab === tab && (!searching || sectionMatches(sec.id, query)));
 
-  const syncActiveFromScroll = () => {
-    const el = contentRef.current;
-    if (!el || Date.now() < scrollLockUntil.current) return;
-    const groups = [...el.querySelectorAll<HTMLElement>('[data-settings-group]')];
-    if (!groups.length) return;
-    let next = groups[0].dataset.settingsGroup as SettingsTabId;
-    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 8) {
-      next = groups[groups.length - 1].dataset.settingsGroup as SettingsTabId;
-    } else {
-      const top = el.getBoundingClientRect().top + 80;
-      for (const g of groups) {
-        if (g.getBoundingClientRect().top <= top) next = g.dataset.settingsGroup as SettingsTabId;
-        else break;
-      }
+  const resetPull = () => {
+    if (decayTimerRef.current !== null) {
+      window.clearTimeout(decayTimerRef.current);
+      decayTimerRef.current = null;
     }
-    if (next && next !== activeTabRef.current) onSelectTab(next);
+    pullStateRef.current.dir = null;
+    pullStateRef.current.amount = 0;
+    setEdgePull(null);
   };
 
-  const jumpToTab = (tab: SettingsTabId) => {
-    const wasSearching = !!query.trim();
-    if (wasSearching) setQuery('');
-    scrollLockUntil.current = Date.now() + 500;
+  const openTab = (tab: SettingsTabId, dir: 'next' | 'prev' | null = null) => {
+    if (query) setQuery('');
+    resetPull();
+    pendingScrollRef.current = dir === 'prev' ? 'bottom' : 'top';
+    setTransitionDir(dir);
     onSelectTab(tab);
-    const scrollNow = () => {
-      const target = document.getElementById(`settings-group-${tab}`);
-      if (target) target.scrollIntoView({ behavior: wasSearching ? 'auto' : 'smooth', block: 'start' });
-    };
-    if (wasSearching) requestAnimationFrame(scrollNow);
-    else scrollNow();
   };
+
+  const onContentScroll = () => {
+    const el = contentRef.current;
+    if (!el) return;
+    const atTop = el.scrollTop <= 1;
+    const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+    if (!atTop && !atBottom) {
+      pullStateRef.current.lastInnerScrollAt = Date.now();
+      if (pullStateRef.current.amount > 0) resetPull();
+    }
+  };
+
+  const onContentWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
+    if (searching || Math.abs(e.deltaY) < Math.abs(e.deltaX) || e.deltaY === 0) return;
+    const el = contentRef.current;
+    if (!el) return;
+    const now = Date.now();
+    const st = pullStateRef.current;
+    if (now < st.cooldownUntil) return;
+
+    const dir: 1 | -1 = e.deltaY > 0 ? 1 : -1;
+    if (innerCanScroll(e.target, el, dir)) {
+      st.lastInnerScrollAt = now;
+      if (st.amount > 0) resetPull();
+      return;
+    }
+
+    const atTop = el.scrollTop <= 1;
+    const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+    const canStepNext = dir > 0 && atBottom && !!nextTab;
+    const canStepPrev = dir < 0 && atTop && !!prevTab;
+
+    if (!canStepNext && !canStepPrev) {
+      // Still scrolling within the current tab: record activity so hitting the edge doesn't auto-jump on momentum.
+      st.lastInnerScrollAt = now;
+      if (st.amount > 0) resetPull();
+      return;
+    }
+
+    // Brief settle resistance right after reaching the edge from normal scrolling.
+    if (now - st.lastInnerScrollAt < EDGE_SETTLE_MS) return;
+
+    const edgeDir: 'next' | 'prev' = canStepNext ? 'next' : 'prev';
+    if (st.dir !== edgeDir) {
+      st.dir = edgeDir;
+      st.amount = 0;
+    }
+    const step = Math.min(90, Math.abs(e.deltaY));
+    st.amount = Math.min(EDGE_PULL_THRESHOLD, st.amount + step);
+    const progress = Math.min(1, st.amount / EDGE_PULL_THRESHOLD);
+
+    if (decayTimerRef.current !== null) window.clearTimeout(decayTimerRef.current);
+    if (st.amount >= EDGE_PULL_THRESHOLD) {
+      st.cooldownUntil = now + EDGE_SWITCH_COOLDOWN_MS;
+      const target = edgeDir === 'next' ? nextTab! : prevTab!;
+      openTab(target.id, edgeDir);
+      return;
+    }
+
+    setEdgePull({ dir: edgeDir, progress });
+    decayTimerRef.current = window.setTimeout(() => {
+      st.dir = null;
+      st.amount = 0;
+      setEdgePull(null);
+      decayTimerRef.current = null;
+    }, 240);
+  };
+
+  const secProps = { activeTab, query, onOpenTab: (tab: SettingsTabId) => openTab(tab, null) };
+  const pullOffsetY = edgePull ? (edgePull.dir === 'next' ? -edgePull.progress * 8 : edgePull.progress * 8) : 0;
 
   return (
     <div className="settings-page" data-testid="settings-page" data-skin="settings">
@@ -1219,7 +1310,7 @@ export function SettingsPage({
                   role="tab"
                   aria-selected={on}
                   className={`nav-item settings-nav-item${on ? ' active' : ''}`}
-                  onClick={() => jumpToTab(tab.id)}
+                  onClick={() => openTab(tab.id, null)}
                   data-testid={`settings-tab-${tab.id}`}
                 >
                   <Icon name={tab.icon} size={14} />
@@ -1230,21 +1321,32 @@ export function SettingsPage({
             })}
           </div>
           {u ? (
-            <button type="button" className="settings-version-row" onClick={() => jumpToTab('general')} title={t('Updates')}>
+            <button type="button" className="settings-version-row" onClick={() => openTab('general', null)} title={t('Updates')}>
               <span className="muted small truncate">{t('Version {version}', { version: u.current })}</span>
               {u.status === 'ready' && u.latest ? <span className="settings-update-pill">{u.latest}</span> : null}
             </button>
           ) : null}
         </nav>
-        <div
-          className="settings-content"
-          ref={contentRef}
-          onScroll={syncActiveFromScroll}
-          onWheel={() => (scrollLockUntil.current = 0)}
-          onPointerDown={() => (scrollLockUntil.current = 0)}
-        >
-          <SettingsGroup tab="general" eyebrow visible={groupVisible('general')}>
-            <Section id="language" query={query}>
+        <div className="settings-content" ref={contentRef} onScroll={onContentScroll} onWheel={onContentWheel} data-testid="settings-content">
+          {!searching && prevTab ? (
+            <div
+              className={`settings-edge-cue prev${edgePull?.dir === 'prev' ? ' pulling' : ''}`}
+              data-testid="settings-edge-prev"
+            >
+              <button type="button" className="settings-edge-btn" onClick={() => openTab(prevTab.id, 'prev')}>
+                <span>{t('Keep scrolling up for {name}', { name: t(prevTab.title) })}</span>
+                <span className="settings-edge-bar">
+                  <span className="settings-edge-fill" style={{ width: `${Math.round((edgePull?.dir === 'prev' ? edgePull.progress : 0) * 100)}%` }} />
+                </span>
+              </button>
+            </div>
+          ) : null}
+          <div
+            key={searching ? 'search' : activeTab}
+            className={`settings-pane${transitionDir ? ` enter-${transitionDir}` : ''}`}
+            style={pullOffsetY ? { transform: `translateY(${pullOffsetY.toFixed(1)}px)` } : undefined}
+          >
+            <Section id="language" {...secProps}>
               <div className="segmented" role="radiogroup" aria-label={t('Language')}>
                 {LANGUAGES.map((l) => (
                   <button key={l.id} role="radio" aria-checked={s.language === l.id} className={s.language === l.id ? 'on' : ''} onClick={() => update({ language: l.id })} data-testid={`lang-${l.id}`}>
@@ -1253,16 +1355,16 @@ export function SettingsPage({
                 ))}
               </div>
             </Section>
-            <Section id="sleep" query={query}>
+            <Section id="sleep" {...secProps}>
               <SettingSwitch checked={s.keepAwake !== false} onChange={(on) => update({ keepAwake: on })} label={t('Keep the computer awake while agents work')} hint={t('closing the lid still sleeps')} testId="keep-awake" />
             </Section>
             {snapshot.update ? (
-              <Section id="update" query={query}>
+              <Section id="update" {...secProps}>
                 <UpdateSettings snapshot={snapshot} />
               </Section>
             ) : null}
             {snapshot.demo ? null : (
-              <Section id="guide" query={query}>
+              <Section id="guide" {...secProps}>
                 <div className="settings-row-inline">
                   <span className="muted small">{t('Connect your coding agents, machines and voice, step by step.')}</span>
                   <button
@@ -1279,22 +1381,18 @@ export function SettingsPage({
                 </div>
               </Section>
             )}
-            <Section id="data" query={query}>
+            <Section id="data" {...secProps}>
               <div className="small">
                 {t('Workspace data is stored in')} <code>{snapshot.dataDir}</code>
               </div>
               <div className="muted small">{snapshot.demo ? t('This is the demo entry; its data is separate from your real workspace.') : t('To try mock agents without touching this workspace, run npm run demo.')}</div>
             </Section>
-          </SettingsGroup>
-          <SettingsGroup tab="appearance" visible={groupVisible('appearance')}>
-            <Section id="appearance" query={query}>
+            <Section id="appearance" {...secProps}>
               <AppearanceSettings theme={theme} snapshot={snapshot} onOpenTask={onOpenTask} />
             </Section>
-          </SettingsGroup>
-          <SettingsGroup tab="agents" eyebrow visible={groupVisible('agents')}>
             <Section
               id="agents"
-              query={query}
+              {...secProps}
               actions={
                 <button className="btn btn-sm" disabled={checking} onClick={() => void recheck()}>
                   {checking ? t('Checking…') : t('Recheck')}
@@ -1329,7 +1427,7 @@ export function SettingsPage({
                 <AcpAgentRow key={a.id} spec={a} cap={snapshot.capabilities.find((x) => x.provider === a.id)} />
               ))}
             </Section>
-            <Section id="main" query={query}>
+            <Section id="main" {...secProps}>
               <p className="muted small">
                 {t('Who you talk to when no agent is selected: it passes instructions on, starts agents and answers status questions.')}
               </p>
@@ -1369,13 +1467,11 @@ export function SettingsPage({
                 <SettingSwitch checked={s.mainChapters !== 'off'} onChange={(on) => update({ mainChapters: on ? 'auto' : 'off' })} label={t('Start a new chapter by itself')} hint={t('after a night away, or a long stretch')} testId="setting-main-chapters" />
               ) : null}
             </Section>
-            <Section id="permissions" query={query}>
+            <Section id="permissions" {...secProps}>
               <p className="muted small">{t('Default for new agents; each agent can change its own.')}</p>
               <PermissionChoice value={s.permissionMode ?? 'auto'} onChange={(m) => update({ permissionMode: m })} />
             </Section>
-          </SettingsGroup>
-          <SettingsGroup tab="remote" visible={groupVisible('remote')}>
-            <Section id="remote" query={query}>
+            <Section id="remote" {...secProps}>
               <p className="muted small">
                 {t(
                   'Run agents on machines from your ~/.ssh/config, with the coding agents signed in there.',
@@ -1383,19 +1479,13 @@ export function SettingsPage({
               </p>
               <RemoteHosts snapshot={snapshot} />
             </Section>
-          </SettingsGroup>
-          <SettingsGroup tab="memory" visible={groupVisible('memory')}>
-            <Section id="memory" query={query}>
+            <Section id="memory" {...secProps}>
               <MemorySettings snapshot={snapshot} />
             </Section>
-          </SettingsGroup>
-          <SettingsGroup tab="skills" visible={groupVisible('skills')}>
-            <Section id="skills" query={query}>
+            <Section id="skills" {...secProps}>
               <SkillsSettings />
             </Section>
-          </SettingsGroup>
-          <SettingsGroup tab="voice" eyebrow visible={groupVisible('voice')}>
-            <Section id="voice" query={query}>
+            <Section id="voice" {...secProps}>
               <div className="settings-row">
                 <div className="settings-row-main">
                   <strong>{t('Speech recognition')}</strong>
@@ -1445,14 +1535,12 @@ export function SettingsPage({
               ) : null}
               <SettingSwitch checked={s.alwaysConfirmVoice} onChange={(on) => update({ alwaysConfirmVoice: on })} label={t('Confirm every voice send')} hint={t('off: messages that name an agent go right away')} />
             </Section>
-            <Section id="openai" query={query}>
+            <Section id="openai" {...secProps}>
               <OpenAiKey snapshot={snapshot} />
             </Section>
-          </SettingsGroup>
-          <SettingsGroup tab="advanced" visible={groupVisible('advanced')}>
             <Section
               id="advanced"
-              query={query}
+              {...secProps}
               actions={
                 <button className="btn small" disabled={ADVANCED.every((a) => (s[a.key] ?? a.def) === a.def)} onClick={() => update(Object.fromEntries(ADVANCED.map((a) => [a.key, a.def])))} data-testid="advanced-reset">
                   {t('Restore defaults')}
@@ -1472,9 +1560,22 @@ export function SettingsPage({
                 </div>
               ))}
             </Section>
-          </SettingsGroup>
-          {searching && visibleSectionIds.length === 0 ? <div className="settings-empty muted small">{t('No matching settings.')}</div> : null}
-          {error ? <div className="error-text">{error}</div> : null}
+            {searching && visibleSectionIds.length === 0 ? <div className="settings-empty muted small">{t('No matching settings.')}</div> : null}
+            {error ? <div className="error-text">{error}</div> : null}
+          </div>
+          {!searching && nextTab ? (
+            <div
+              className={`settings-edge-cue next${edgePull?.dir === 'next' ? ' pulling' : ''}`}
+              data-testid="settings-edge-next"
+            >
+              <button type="button" className="settings-edge-btn" onClick={() => openTab(nextTab.id, 'next')}>
+                <span>{t('Keep scrolling down for {name}', { name: t(nextTab.title) })}</span>
+                <span className="settings-edge-bar">
+                  <span className="settings-edge-fill" style={{ width: `${Math.round((edgePull?.dir === 'next' ? edgePull.progress : 0) * 100)}%` }} />
+                </span>
+              </button>
+            </div>
+          ) : null}
         </div>
       </div>
     </div>

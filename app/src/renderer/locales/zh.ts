@@ -968,6 +968,8 @@ export const zh: Record<string, string> = {
   'Remote machines': '远程机器',
   'No matching settings.': '没有匹配的设置项。',
   'Update available': '有可用更新',
+  'Keep scrolling down for {name}': '继续下滑进入「{name}」',
+  'Keep scrolling up for {name}': '继续上滑返回「{name}」',
   'Voice and OpenAI': '语音与 OpenAI',
   'Connect your coding agents, machines and voice, step by step.': '一步步连接你的 Agent、远程机器和语音。',
   'Open the guide': '打开引导',

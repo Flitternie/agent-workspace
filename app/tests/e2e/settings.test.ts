@@ -103,10 +103,19 @@ describe('real entry: first run, settings, language', () => {
     await app?.close();
     let page = await launch();
     await page.getByTestId('open-settings').click();
-    // Scrollspy: scrolling down into Advanced automatically highlights its left nav tab.
+    // Paged view with overscroll resistance: a gentle wheel nudge stays on General,
+    // while sustained overscroll past the bottom edge steps smoothly into Appearance.
     await expect.poll(() => page.getByTestId('settings-tab-general').getAttribute('aria-selected')).toBe('true');
-    await page.getByTestId('settings-advanced').scrollIntoViewIfNeeded();
-    await expect.poll(() => page.getByTestId('settings-tab-advanced').getAttribute('aria-selected')).toBe('true');
+    const contentBox = await page.getByTestId('settings-content').boundingBox();
+    expect(contentBox).toBeTruthy();
+    await page.mouse.move(contentBox!.x + contentBox!.width / 2, contentBox!.y + contentBox!.height / 2);
+    await page.mouse.wheel(0, 60);
+    await page.waitForTimeout(80);
+    expect(await page.getByTestId('settings-tab-general').getAttribute('aria-selected')).toBe('true');
+    await page.mouse.wheel(0, 90);
+    await page.mouse.wheel(0, 90);
+    await expect.poll(() => page.getByTestId('settings-tab-appearance').getAttribute('aria-selected'), { timeout: 3000 }).toBe('true');
+    await page.getByTestId('settings-tab-advanced').click();
     const value = (key: string) => page.getByTestId(`adv-${key}`).getAttribute('data-value');
     expect(await value('openTurns')).toBe('1');
     expect(await value('toolsOpen')).toBe('folded');
