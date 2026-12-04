@@ -75,6 +75,9 @@ import { moveClaudeSession } from './research-move';
 import { asksTo, aspectOf, childrenOf, formatValue, isResearchDir, nextResearchColor, parseResearchId, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, updateNode, type ResearchDoc, type ResearchNotes, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
 import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, sshRunner, unlockKeys, type SshHostEntry } from './util/ssh';
 import { settleStops } from './util/detached';
+import { monitorTools } from './monitor-tools';
+import { MIN_INTERVAL_SEC, MonitorRunner, newMonitorId, runMonitorCommand } from './monitors';
+import { mainRow, parseMonitorOutput, type Monitor, type MonitorAlert, type MonitorReading, type MonitorView } from '../shared/monitors';
 
 /** Words that clearly approve (zh / en). */
 const APPROVAL = /(批准|允许|同意|可以|行吧|没问题|好的|确认|执行吧|跑吧|(?:^|[\s，,。！!])行(?:$|[\s，,。！!吧啊的])|\b(yes|yep|allow|approve|approved|go ahead|ok|okay|sure|do it|confirm)\b)/i;
@@ -138,6 +141,10 @@ export function shellContext(command: string, stdout: string, stderr: string): s
 
 export interface WorkspaceOptions {
   dataDir: string;
+  /** A monitor's alert showed (the app tells the user: a system notification). */
+  onMonitorAlert?: (m: Monitor, alert: MonitorAlert, reading: MonitorReading) => void;
+  /** Monitors are not run (tests that do not need them). */
+  noMonitors?: boolean;
   adapters: Partial<Record<AgentProvider, ProviderAdapter>>;
   openai?: OpenAiClient;
   log?: (...args: unknown[]) => void;
@@ -236,6 +243,7 @@ export class Workspace {
       this.healthTimer.unref?.();
     }
     this.idleSweep.unref?.();
+    if (!opts.noMonitors) this.monitors.start();
   }
 
   private idleSweep?: NodeJS.Timeout;
@@ -609,6 +617,7 @@ export class Workspace {
     for (const r of this.retries.values()) clearTimeout(r.timer);
     this.retries.clear();
     clearInterval(this.idleSweep);
+    this.monitors.stop();
     for (const r of this.reconnects.values()) clearTimeout(r.timer);
     this.reconnects.clear();
     for (const t of this.awayTimers.values()) clearTimeout(t);
@@ -1587,7 +1596,119 @@ export class Workspace {
       update: this.updateState,
       workTitles: Object.fromEntries(Object.entries(d.sessionMaps ?? {}).flatMap(([id, g]) => (g.version === GROUPING_VERSION && g.tasks.length ? [[id, g.tasks.at(-1)!.title]] : []))),
       ...(this.health.size ? { researchHealth: Object.fromEntries(this.health) } : {}),
+      monitors: d.monitors ?? [],
+      monitorReadings: Object.fromEntries(this.monitors.readings),
     };
+  }
+
+  // ---------------------------------------------------------------- monitors
+
+  /** Monitors (main/monitors.ts): their commands run on schedule; readings are kept in memory and shown. */
+  readonly monitors = new MonitorRunner({
+    list: () => this.store.data.monitors ?? [],
+    exec: (command, o) => runMonitorCommand(command, o),
+    onReading: () => this.shown(),
+    onAlert: (m, alert, reading) => this.monitorAlert(m, alert, reading),
+  });
+
+  /** Shown without saving: a change only the snapshot carries (monitor readings). */
+  private shown(): void {
+    for (const cb of this.changeListeners) cb();
+  }
+
+  private monitorAlert(m: Monitor, alert: MonitorAlert, reading: MonitorReading): void {
+    this.opts.onMonitorAlert?.(m, alert, reading);
+    const task = m.taskId ? this.findTask(m.taskId) : undefined;
+    if (!task || !m.wake) return;
+    // Told to its agent, which can look into it (restart a job that stopped, report one that finished).
+    const main = mainRow(reading.view);
+    const value = main ? `${main.value}${main.max ? `/${main.max}` : ''}${main.unit ? ` ${main.unit}` : ''}` : '';
+    const what: Record<MonitorAlert, string> = {
+      done: 'has finished',
+      stalled: `has not changed for ${m.stallMin} minutes`,
+      failing: `failed ${reading.failures} times in a row`,
+      warn: 'reports a warning',
+      error: 'reports an error',
+    };
+    const detail = [value && `Latest value: ${value}.`, reading.error && `Error: ${reading.error}`, reading.view?.text && `Output:\n${reading.view.text}`].filter(Boolean).join('\n');
+    void this.send(task.taskId, `[Monitor "${m.title}"] It ${what[alert]}.${detail ? `\n${detail}` : ''}\nLook into it if it needs anything; otherwise carry on.`, 'agent').catch((e) => this.log('monitor wake', e));
+  }
+
+  /** Where an agent's monitor runs: its machine and folder. */
+  private monitorPlace(taskId?: string): { host?: string; cwd?: string } {
+    const t = taskId ? this.findTask(taskId) : undefined;
+    if (taskId && !t) throw new Error('No such agent.');
+    return t ? { ...(t.host ? { host: t.host } : {}), cwd: t.cwd } : {};
+  }
+
+  monitorCreate(i: { title: string; command: string; host?: string; cwd?: string; intervalSec?: number; taskId?: string; stallMin?: number; wake?: boolean; by?: 'user' | 'agent' }): Monitor {
+    const place = this.monitorPlace(i.taskId);
+    const by = i.by ?? 'user';
+    const m: Monitor = {
+      id: newMonitorId(),
+      title: i.title.trim().slice(0, 80) || 'Monitor',
+      command: i.command.trim(),
+      ...(i.host ?? place.host ? { host: i.host ?? place.host } : {}),
+      ...(i.cwd ?? place.cwd ? { cwd: i.cwd ?? place.cwd } : {}),
+      intervalSec: Math.max(MIN_INTERVAL_SEC, Math.round(i.intervalSec ?? 30)),
+      ...(i.taskId ? { taskId: i.taskId } : {}),
+      createdBy: by,
+      // What an agent asks to run on a schedule waits for the user's yes.
+      approved: by === 'user',
+      ...(i.stallMin !== undefined ? { stallMin: i.stallMin } : {}),
+      ...(i.wake ? { wake: true } : {}),
+      createdAt: new Date().toISOString(),
+    };
+    if (!m.command) throw new Error('A monitor needs a command.');
+    this.store.data.monitors = [...(this.store.data.monitors ?? []), m];
+    this.changed();
+    if (m.approved) void this.monitors.runOne(m);
+    return m;
+  }
+
+  monitorUpdate(id: string, patch: Partial<Pick<Monitor, 'title' | 'command' | 'host' | 'cwd' | 'intervalSec' | 'paused' | 'approved' | 'stallMin' | 'wake'>>, by: 'user' | 'agent' = 'user'): Monitor {
+    const m = (this.store.data.monitors ?? []).find((x) => x.id === id);
+    if (!m) throw new Error('No such monitor.');
+    const commandChanged = (patch.command !== undefined && patch.command.trim() !== m.command) || ('host' in patch && patch.host !== m.host) || ('cwd' in patch && patch.cwd !== m.cwd);
+    Object.assign(m, patch);
+    if (patch.title !== undefined) m.title = patch.title.trim().slice(0, 80) || m.title;
+    if (patch.command !== undefined) m.command = patch.command.trim();
+    if (patch.intervalSec !== undefined) m.intervalSec = Math.max(MIN_INTERVAL_SEC, Math.round(patch.intervalSec));
+    for (const k of ['host', 'cwd'] as const) if (k in patch && !patch[k]) delete m[k];
+    // An agent changing what runs asks again; the reading starts over with a new command.
+    if (commandChanged) {
+      if (by === 'agent') m.approved = false;
+      this.monitors.forget(m.id);
+    }
+    this.changed();
+    if (m.approved && !m.paused && (commandChanged || patch.approved)) void this.monitors.runOne(m);
+    return m;
+  }
+
+  monitorDelete(id: string): void {
+    this.store.data.monitors = (this.store.data.monitors ?? []).filter((m) => m.id !== id);
+    this.monitors.forget(id);
+    this.changed();
+  }
+
+  async monitorRunNow(id: string): Promise<MonitorReading> {
+    const m = (this.store.data.monitors ?? []).find((x) => x.id === id);
+    if (!m) throw new Error('No such monitor.');
+    if (!m.approved) throw new Error('Allow this monitor first.');
+    return this.monitors.runOne(m);
+  }
+
+  /** A command tried before it is saved: what it prints, as it would show. */
+  async monitorTry(i: { command: string; host?: string; cwd?: string; taskId?: string }): Promise<{ ok: boolean; view?: MonitorView; error?: string }> {
+    const place = this.monitorPlace(i.taskId);
+    const r = await runMonitorCommand(i.command, { host: i.host ?? place.host, cwd: i.cwd ?? place.cwd, timeoutMs: 20_000 });
+    const ok = r.code === 0;
+    return { ok, ...(r.stdout.trim() || ok ? { view: parseMonitorOutput(r.stdout.slice(-64 * 1024)) } : {}), ...(ok ? {} : { error: (r.stderr.trim() || `Exited with ${r.code}`).slice(0, 500) }) };
+  }
+
+  /** Monitors of an agent (by its tools). */
+  monitorsOf(taskId: string): Monitor[] {
+    return (this.store.data.monitors ?? []).filter((m) => m.taskId === taskId);
   }
 
   // ---------------------------------------------------------------- research health
@@ -2656,9 +2777,11 @@ export class Workspace {
         mockScript: task.mockScript,
         model: task.model,
         permissionMode: isMain ? 'ask' : this.permissionModeOf(task),
-        tools: isMain ? [...workspaceTools(this), ...researchTools(this, { kind: 'main' })] : undefined,
+        tools: isMain ? [...workspaceTools(this), ...researchTools(this, { kind: 'main' }), ...monitorTools(this, { kind: 'main' })] : undefined,
         // In a project with a research, any agent may read the tree; what it may change is decided per call (its place in it).
-        extraTools: inResearch ? researchTools(this, { kind: 'agent', taskId: task.taskId }) : undefined,
+        // Every agent can keep an eye on a long job it started (monitors), except where tools would need a bridge on its
+        // host (an ACP CLI there, or research tools served there).
+        extraTools: [...(inResearch ? researchTools(this, { kind: 'agent', taskId: task.taskId }) : []), ...(researchMcp || (task.host && isAcpProvider(task.provider)) ? [] : monitorTools(this, { kind: 'agent', taskId: task.taskId }))],
         ...(researchMcp ? { researchMcp } : {}),
         ...(manages ? { disallowedTools: ['Agent', 'Task'] } : {}),
         // A research's lead plans and hands work out; it edits files only when the user asked it to (research_hands_on).

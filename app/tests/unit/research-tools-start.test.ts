@@ -59,7 +59,7 @@ describe('research tools for an agent on an SSH host', () => {
       internals.researchIndex.clear();
       internals.researchIds.clear();
       await ws.send(a.taskId, 'first', 'text');
-      expect(spy.mock.calls.at(-1)![0].extraTools).toBeUndefined();
+      expect(spy.mock.calls.at(-1)![0].extraTools?.map((t) => t.name)).not.toContain('research_overview');
       await new Promise((r) => setTimeout(r, 100));
       // The tree arrives later (the host is back).
       files.arrive();

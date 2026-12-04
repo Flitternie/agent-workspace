@@ -39,6 +39,8 @@ export interface WorkspaceData {
   sessionMaps?: Record<string, import('../shared/session-map').MapGrouping>;
   /** Each provider account's usage limits as last seen, keyed by `accountKey` (provider, or provider@host). */
   limits?: Record<string, import('../shared/types').ProviderLimits>;
+  /** Monitors (shared/monitors.ts): what is kept an eye on, by command. */
+  monitors?: import('../shared/monitors').Monitor[];
   /** Conversations carried over from another CLI, by agent: they go with the agent's first message. */
   carried?: Record<string, import('../shared/conversation-copy').SaidLine[]>;
   /** Research health: how far each health log was read (`host\0folder`), and the problems reported per agent. */

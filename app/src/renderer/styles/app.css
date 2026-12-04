@@ -11113,3 +11113,322 @@ code.nowrap {
   flex: none;
   white-space: nowrap;
 }
+
+/* ---------------------------------------------------------------- monitors */
+/* A monitor's reading, in the app's own widgets (bars, numbers, a sparkline, text), so any command's output
+   follows the skin. One line each in the sidebar and above the reply box; in full on a card. */
+.mon-bar {
+  flex: 0 1 72px;
+  min-width: 28px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--limit-bar-bg, var(--hover));
+  overflow: hidden;
+}
+.mon-bar span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 300ms var(--ease);
+}
+.mon-bar.st-done span,
+.tone-ok .mon-bar span {
+  background: var(--ok);
+}
+.mon-bar.st-warn span,
+.tone-warn .mon-bar span {
+  background: var(--needs);
+}
+.mon-bar.st-error span,
+.tone-bad .mon-bar span {
+  background: var(--risk);
+}
+.mon-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 11.5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+}
+.mon-line:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.mon-line > svg {
+  flex: none;
+  color: var(--text-3);
+}
+.mon-line .mon-title {
+  flex: 1 1 auto;
+  min-width: 3em;
+}
+.mon-line .mon-value {
+  flex: none;
+  max-width: 45%;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-2);
+}
+.mon-line .mon-side {
+  flex: none;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.mon-line.tone-warn .mon-side,
+.mon-line.tone-warn > svg {
+  color: var(--needs);
+}
+.mon-line.tone-bad .mon-side,
+.mon-line.tone-bad > svg {
+  color: var(--risk);
+}
+.mon-line.tone-ok .mon-side,
+.mon-line.tone-ok > svg {
+  color: var(--ok);
+}
+.mon-line.paused {
+  opacity: 0.6;
+}
+.mon-head-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.mon-head-row .account-limits-head {
+  flex: 1;
+}
+.mon-head-row .mon-add {
+  width: 20px;
+  height: 20px;
+  opacity: 0;
+  transition: opacity 120ms var(--ease);
+}
+.sidebar-monitors:hover .mon-add,
+.sidebar-monitors:not(:has(.mon-line)) .mon-add,
+.mon-add:focus-visible {
+  opacity: 1;
+}
+.sidebar-monitors.open .account-limits-head .team-chevron {
+  transform: rotate(90deg);
+}
+.mon-pop {
+  margin: 2px 0 4px;
+}
+.mon-pop .mon-card {
+  background: var(--panel);
+}
+/* Above the reply box, as the plan is. */
+.pinned-monitors {
+  flex: none;
+  width: 100%;
+  max-width: var(--chat-w);
+  margin: 0 auto;
+  padding: 8px 24px 0;
+}
+.mon-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 4px 6px;
+  background: var(--panel-2);
+}
+.mon-strip .mon-line {
+  font-size: 12px;
+}
+.mon-strip .mon-bar {
+  flex-basis: 140px;
+}
+.mon-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  overflow: auto;
+}
+.mon-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel-2);
+}
+.mon-card.tone-warn {
+  border-color: var(--needs-border, var(--needs));
+}
+.mon-card.tone-bad {
+  border-color: var(--risk-border, var(--risk));
+}
+.mon-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.mon-card-head > svg {
+  flex: none;
+  color: var(--text-3);
+}
+.mon-card-title {
+  flex: 1;
+  min-width: 0;
+}
+.mon-card-actions {
+  display: flex;
+  flex: none;
+  gap: 1px;
+}
+.mon-card-actions .icon-btn {
+  width: 24px;
+  height: 24px;
+}
+.mon-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--hover);
+  color: var(--text-2);
+}
+.mon-badge.tone-ok {
+  color: var(--ok);
+}
+.mon-badge.tone-warn {
+  background: var(--needs-bg, var(--hover));
+  color: var(--needs);
+}
+.mon-badge.tone-bad {
+  background: var(--risk-bg, var(--hover));
+  color: var(--risk);
+}
+.mon-reading {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.mon-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.mon-row .mon-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  color: var(--text-2);
+}
+.mon-row .mon-bar {
+  flex: 1 1 auto;
+  height: 6px;
+  border-radius: 3px;
+}
+.mon-row .mon-value {
+  flex: none;
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+}
+.mon-row.st-warn .mon-value {
+  color: var(--needs);
+}
+.mon-row.st-error .mon-value {
+  color: var(--risk);
+}
+.mon-row.st-done .mon-value,
+.mon-row.st-ok .mon-value {
+  color: var(--ok);
+}
+.mon-spark {
+  width: 100%;
+  height: 28px;
+}
+.mon-spark path {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.mon-text,
+.mon-command {
+  margin: 0;
+  max-height: 160px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.mon-error {
+  color: var(--risk);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.mon-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.mon-foot > span:last-child {
+  flex: none;
+}
+.mon-ask {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mon-ask-actions {
+  display: flex;
+  gap: 6px;
+}
+.mon-templates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mon-dialog-row {
+  display: flex;
+  gap: 12px;
+}
+.mon-dialog-row .field {
+  flex: 1;
+  min-width: 0;
+}
+.mon-command-input {
+  resize: vertical;
+  font-size: 12px;
+}
+.mon-try {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px dashed var(--border-strong, var(--border));
+  border-radius: var(--radius-md);
+}

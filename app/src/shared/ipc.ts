@@ -221,6 +221,15 @@ export const ipcSchemas = {
   // A file the agent wrote, for the preview column (main checks it lies inside the task's folders).
   'file:preview': z.object({ taskId: id, path: z.string().min(1).max(4096), allowOutside: z.boolean().optional(), allowSensitive: z.boolean().optional(), maxBytes: z.number().int().positive().max(16_000_000).optional() }),
   'git:changes': z.object({ taskId: id }),
+  // Monitors: a command the user (or an agent, once allowed) has run on a schedule, and what it prints shown.
+  'monitor:create': z.object({ title: z.string().min(1).max(200), command: z.string().min(1).max(8000), host: host.optional(), cwd: z.string().min(1).max(4096).optional(), intervalSec: z.number().int().min(5).max(86_400).optional(), taskId: id.optional(), stallMin: z.number().int().min(0).max(10_000).optional(), wake: z.boolean().optional() }),
+  'monitor:update': z.object({
+    id,
+    patch: z.object({ title: z.string().min(1).max(200).optional(), command: z.string().min(1).max(8000).optional(), host: host.nullable().optional(), cwd: z.string().min(1).max(4096).nullable().optional(), intervalSec: z.number().int().min(5).max(86_400).optional(), paused: z.boolean().optional(), approved: z.boolean().optional(), stallMin: z.number().int().min(0).max(10_000).optional(), wake: z.boolean().optional() }),
+  }),
+  'monitor:delete': z.object({ id }),
+  'monitor:run': z.object({ id }),
+  'monitor:try': z.object({ command: z.string().min(1).max(8000), host: host.optional(), cwd: z.string().min(1).max(4096).optional(), taskId: id.optional() }),
   'files:list': z.object({ taskId: id, dir: z.string().min(1).max(4096).optional() }),
   'git:diff': z.object({ taskId: id, path: z.string().min(1).max(4096) }),
   'file:open': z.object({ taskId: id, path: z.string().min(1).max(4096), allowOutside: z.boolean().optional() }),

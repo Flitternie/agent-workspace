@@ -1,0 +1,397 @@
+import { useEffect, useState } from 'react';
+import type { Task, WorkspaceSnapshot } from '../../shared/types';
+import { etaMs, isDone, mainRow, MONITOR_TEMPLATES, ratePerMin, type Monitor, type MonitorAlert, type MonitorReading, type MonitorRow, type MonitorView } from '../../shared/monitors';
+import { call, errorText } from '../api';
+import { t } from '../i18n';
+import { timeAgo } from '../state';
+import { Icon } from './bits';
+import { Modal } from './Dialogs';
+import { Select } from './Select';
+import { SidePanel, type SideFrame } from './SidePanel';
+
+// Monitors in the UI: a reading drawn with the app's own few widgets (bars, numbers, a sparkline, text), so
+// any command's output looks at home in every skin. The workspace's own monitors sit in the sidebar under
+// Limits; an agent's show above its reply box (one line each) and in full in its side column.
+
+const ALERT_LABEL: Record<MonitorAlert, string> = { done: 'Done', stalled: 'Stalled', failing: 'Failing', warn: 'Warning', error: 'Error' };
+const alertTone = (a?: MonitorAlert) => (a === 'done' ? 'ok' : a === 'warn' || a === 'stalled' ? 'warn' : a ? 'bad' : '');
+
+const fmt = (v: number) => (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString() : Number.isInteger(v) ? String(v) : v.toFixed(Math.abs(v) < 10 ? 2 : 1));
+
+function duration(ms: number): string {
+  const m = Math.round(ms / 60_000);
+  if (m < 1) return t('under a minute');
+  if (m < 60) return t('{n} min', { n: m });
+  const h = Math.floor(m / 60);
+  return h < 48 ? t('{h} h {m} min', { h, m: m % 60 }) : t('{d} days', { d: Math.round(h / 24) });
+}
+
+/** Rate and time left, from the main value's history ("210/min · ~3 h left"). */
+function pace(view: MonitorView | undefined, history: Array<[number, number]>): string {
+  // Only for one count heading for its total (a job's progress); a gauge's ups and downs are not a pace.
+  if (view?.rows.length !== 1 || !mainRow(view)?.max) return '';
+  const rate = ratePerMin(history);
+  if (rate === undefined || isDone(view)) return '';
+  const eta = etaMs(view, history);
+  const unit = mainRow(view)?.unit;
+  return [rate !== 0 ? t('{n}/min', { n: `${rate > 0 ? '' : '−'}${fmt(Math.abs(rate))}${unit ? ` ${unit}` : ''}` }) : '', eta ? t('~{time} left', { time: duration(eta) }) : ''].filter(Boolean).join(' · ');
+}
+
+function Bar({ row }: { row: MonitorRow & { value: number; max: number } }) {
+  const pct = Math.max(0, Math.min(100, (row.value / row.max) * 100));
+  return (
+    <span className={`mon-bar${row.status ? ` st-${row.status}` : ''}`} aria-hidden>
+      <span style={{ width: `${pct}%` }} />
+    </span>
+  );
+}
+
+function Sparkline({ history }: { history: Array<[number, number]> }) {
+  const pts = history.slice(-60);
+  if (pts.length < 3) return null;
+  const vs = pts.map((p) => p[1]);
+  const lo = Math.min(...vs);
+  const hi = Math.max(...vs);
+  const w = 120;
+  const h = 24;
+  const d = pts.map((p, i) => `${i ? 'L' : 'M'}${((i / (pts.length - 1)) * w).toFixed(1)},${(hi === lo ? h / 2 : h - 2 - ((p[1] - lo) / (hi - lo)) * (h - 4)).toFixed(1)}`).join(' ');
+  return (
+    <svg className="mon-spark" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden>
+      <path d={d} />
+    </svg>
+  );
+}
+
+function value(row: MonitorRow): string {
+  if (typeof row.value !== 'number') return row.value;
+  return `${fmt(row.value)}${row.max ? ` / ${fmt(row.max)}` : ''}${row.unit ? ` ${row.unit}` : ''}`;
+}
+
+/** A reading, in full: each row (a bar when it has a max), a sparkline of the main value, its text. */
+export function MonitorReadingView({ reading }: { reading?: MonitorReading }) {
+  const view = reading?.view;
+  if (!reading) return <div className="muted small">{t('Waiting for the first reading…')}</div>;
+  const main = mainRow(view);
+  const p = pace(view, reading.history);
+  return (
+    <div className="mon-reading">
+      {view?.rows.map((r, i) => (
+        <div key={i} className={`mon-row${r.status ? ` st-${r.status}` : ''}`}>
+          <span className="mon-label truncate">{r.label ?? (view.rows.length === 1 ? '' : `#${i + 1}`)}</span>
+          {typeof r.value === 'number' && r.max ? <Bar row={r as MonitorRow & { value: number; max: number }} /> : null}
+          <span className="mon-value">{value(r)}</span>
+        </div>
+      ))}
+      {main && !main.max && view?.rows.length === 1 ? <Sparkline history={reading.history} /> : null}
+      {p ? <div className="mon-pace muted small">{p}</div> : null}
+      {view?.text ? <pre className="mon-text">{view.text}</pre> : null}
+      {reading.error ? <div className="mon-error small">{reading.error}</div> : null}
+    </div>
+  );
+}
+
+/** One line: title, the main bar or value, and its pace or alert. */
+export function MonitorLine({ monitor, reading, onClick, showPace = true }: { monitor: Monitor; reading?: MonitorReading; onClick?: () => void; showPace?: boolean }) {
+  const main = mainRow(reading?.view);
+  const first = reading?.view?.rows[0];
+  const tone = !monitor.approved ? 'warn' : alertTone(reading?.alert);
+  const side = !monitor.approved ? t('Waiting for you') : monitor.paused ? t('Paused') : reading?.alert ? t(ALERT_LABEL[reading.alert]) : showPace && reading ? pace(reading.view, reading.history) : '';
+  const shown = main ?? first;
+  return (
+    <button className={`mon-line${tone ? ` tone-${tone}` : ''}${monitor.paused ? ' paused' : ''}`} onClick={onClick} title={`${monitor.title}\n$ ${monitor.command}`} data-testid="monitor-line" data-id={monitor.id}>
+      <Icon name="pulse" size={12} />
+      <span className="mon-title truncate">{monitor.title}</span>
+      {main?.max ? <Bar row={main as MonitorRow & { value: number; max: number }} /> : null}
+      {shown ? <span className="mon-value">{main?.max ? `${Math.floor((main.value / main.max) * 100)}%` : value(shown)}</span> : reading?.view?.text ? <span className="mon-value truncate">{reading.view.text.split('\n').pop()}</span> : null}
+      {side ? <span className="mon-side">{side}</span> : null}
+    </button>
+  );
+}
+
+/** A monitor in full, with what can be done to it. */
+export function MonitorCard({ monitor, reading, onEdit, now }: { monitor: Monitor; reading?: MonitorReading; onEdit: () => void; now: number }) {
+  const [error, setError] = useState('');
+  const act = (fn: () => Promise<unknown>) => {
+    setError('');
+    fn().catch((e) => setError(errorText(e)));
+  };
+  const where = `${monitor.host ?? t('This computer')}${monitor.cwd ? ` · ${monitor.cwd}` : ''}`;
+  return (
+    <div className={`mon-card${reading?.alert ? ` tone-${alertTone(reading.alert)}` : ''}`} data-testid="monitor-card" data-id={monitor.id}>
+      <div className="mon-card-head">
+        <Icon name="pulse" size={13} />
+        <span className="mon-card-title truncate">{monitor.title}</span>
+        {reading?.alert ? <span className={`mon-badge tone-${alertTone(reading.alert)}`}>{t(ALERT_LABEL[reading.alert])}</span> : null}
+        <span className="mon-card-actions">
+          {monitor.approved ? (
+            <>
+              <button className="icon-btn" title={t('Run now')} aria-label={t('Run now')} onClick={() => act(() => call('monitor:run', { id: monitor.id }))} data-testid="monitor-run">
+                <Icon name="refresh" size={12} />
+              </button>
+              <button className="icon-btn" title={monitor.paused ? t('Resume') : t('Pause')} aria-label={monitor.paused ? t('Resume') : t('Pause')} onClick={() => act(() => call('monitor:update', { id: monitor.id, patch: { paused: !monitor.paused } }))} data-testid="monitor-pause">
+                <Icon name={monitor.paused ? 'play' : 'pause'} size={12} />
+              </button>
+            </>
+          ) : null}
+          <button className="icon-btn" title={t('Edit')} aria-label={t('Edit')} onClick={onEdit} data-testid="monitor-edit">
+            <Icon name="pencil" size={12} />
+          </button>
+          <button className="icon-btn" title={t('Remove')} aria-label={t('Remove')} onClick={() => act(() => call('monitor:delete', { id: monitor.id }))} data-testid="monitor-delete">
+            <Icon name="trash" size={12} />
+          </button>
+        </span>
+      </div>
+      {!monitor.approved ? (
+        <div className="mon-ask" data-testid="monitor-ask">
+          <div className="small">{t('An agent asks to run this every {n} s:', { n: monitor.intervalSec })}</div>
+          <pre className="mon-command">{monitor.command}</pre>
+          <div className="muted small truncate" title={where}>
+            {where}
+          </div>
+          <div className="mon-ask-actions">
+            <button className="btn btn-primary btn-sm" onClick={() => act(() => call('monitor:update', { id: monitor.id, patch: { approved: true } }))} data-testid="monitor-allow">
+              {t('Allow')}
+            </button>
+            <button className="btn btn-sm" onClick={() => act(() => call('monitor:delete', { id: monitor.id }))} data-testid="monitor-deny">
+              {t('Don’t allow')}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <MonitorReadingView reading={reading} />
+          <div className="mon-foot muted small">
+            <span className="truncate" title={`$ ${monitor.command}`}>
+              {where} · {t('every {n} s', { n: monitor.intervalSec })}
+            </span>
+            {reading ? <span>{monitor.paused ? t('Paused') : t('read {time}', { time: timeAgo(reading.at, now) })}</span> : null}
+          </div>
+        </>
+      )}
+      {error ? <div className="error-text small">{error}</div> : null}
+    </div>
+  );
+}
+
+/** New monitor, or a change to one: a title, a command (or a template), where it runs, how often. */
+export function MonitorDialog({ snapshot, monitor, task, onClose }: { snapshot: WorkspaceSnapshot; monitor?: Monitor; task?: Task; onClose: () => void }) {
+  const [title, setTitle] = useState(monitor?.title ?? '');
+  const [command, setCommand] = useState(monitor?.command ?? '');
+  const [host, setHost] = useState(monitor ? (monitor.host ?? '') : (task?.host ?? ''));
+  const [cwd, setCwd] = useState(monitor ? (monitor.cwd ?? '') : (task?.cwd ?? ''));
+  const [interval, setIntervalSec] = useState(String(monitor?.intervalSec ?? 30));
+  const [stall, setStall] = useState(String(monitor?.stallMin ?? 15));
+  const [wake, setWake] = useState(monitor?.wake ?? false);
+  const [tried, setTried] = useState<{ ok: boolean; view?: MonitorView; error?: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const taskId = monitor?.taskId ?? task?.taskId;
+  const hosts = [...new Set([...snapshot.remoteHosts.map((h) => h.host), ...(host ? [host] : [])])];
+  const pick = (id: string) => {
+    const tpl = MONITOR_TEMPLATES.find((x) => x.id === id);
+    if (!tpl) return;
+    setTitle(t(tpl.title));
+    setCommand(tpl.command);
+    setIntervalSec(String(tpl.intervalSec));
+    setTried(null);
+  };
+  const where = { ...(host ? { host } : {}), ...(cwd ? { cwd } : {}) };
+  const tryIt = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      setTried(await call('monitor:try', { command, ...where }));
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const save = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const common = { title: title.trim() || t('Monitor'), command, intervalSec: Math.max(5, Number(interval) || 30), stallMin: Math.max(0, Number(stall) || 0), ...(taskId ? { wake } : {}) };
+      if (monitor) await call('monitor:update', { id: monitor.id, patch: { ...common, host: host || null, cwd: cwd || null } });
+      else await call('monitor:create', { ...common, ...where, ...(taskId ? { taskId } : {}) });
+      onClose();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title={monitor ? t('Edit monitor') : task ? t('Monitor for {name}', { name: task.alias }) : t('New monitor')} onClose={onClose}>
+      {!monitor ? (
+        <div className="field">
+          <label>{t('Start from')}</label>
+          <div className="mon-templates" data-testid="monitor-templates">
+            {MONITOR_TEMPLATES.map((tpl) => (
+              <button key={tpl.id} className="chip" title={t(tpl.hint)} onClick={() => pick(tpl.id)} data-testid={`monitor-template-${tpl.id}`}>
+                {t(tpl.title)}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      <div className="field">
+        <label>{t('Name')}</label>
+        <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('Queries processed')} data-testid="monitor-title" />
+      </div>
+      <div className="field">
+        <label>{t('Command')}</label>
+        <textarea
+          className="input mono mon-command-input"
+          rows={3}
+          value={command}
+          onChange={(e) => {
+            setCommand(e.target.value);
+            setTried(null);
+          }}
+          placeholder={'echo "$(wc -l < output.jsonl)/50000"'}
+          spellCheck={false}
+          data-testid="monitor-command"
+        />
+        <div className="muted small">{t('Anything that prints: a number, done/total such as 120/500, text, or JSON such as {"value": 71, "max": 80, "unit": "GB"}.')}</div>
+      </div>
+      <div className="mon-dialog-row">
+        <div className="field">
+          <label>{t('Runs on')}</label>
+          <Select value={host} options={[{ value: '', label: t('This computer') }, ...hosts.map((h) => ({ value: h, label: h }))]} onChange={setHost} testId="monitor-host" />
+        </div>
+        <div className="field grow">
+          <label>{t('In folder')}</label>
+          <input className="input mono" value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="~" data-testid="monitor-cwd" />
+        </div>
+      </div>
+      <div className="mon-dialog-row">
+        <div className="field">
+          <label>{t('Every (seconds)')}</label>
+          <input className="input" type="number" min={5} value={interval} onChange={(e) => setIntervalSec(e.target.value)} data-testid="monitor-interval" />
+        </div>
+        <div className="field">
+          <label>{t('Stalled after (minutes)')}</label>
+          <input className="input" type="number" min={0} value={stall} onChange={(e) => setStall(e.target.value)} data-testid="monitor-stall" />
+        </div>
+      </div>
+      {taskId ? (
+        <label className="check">
+          <input type="checkbox" role="switch" className="switch switch-sm" checked={wake} onChange={(e) => setWake(e.target.checked)} data-testid="monitor-wake" />
+          {t('Tell the agent when it finishes, stalls or fails')}
+        </label>
+      ) : null}
+      {tried ? (
+        <div className="mon-try" data-testid="monitor-tried">
+          <div className="muted small">{tried.ok ? t('It prints:') : t('It failed:')}</div>
+          <MonitorReadingView reading={{ at: new Date().toISOString(), ok: tried.ok, view: tried.view, error: tried.error, history: [], failures: tried.ok ? 0 : 1 }} />
+        </div>
+      ) : null}
+      {error ? <div className="error-text">{error}</div> : null}
+      <div className="modal-foot">
+        <button className="btn" disabled={busy || !command.trim()} onClick={() => void tryIt()} data-testid="monitor-try">
+          {t('Try it')}
+        </button>
+        <span className="grow" />
+        <button className="btn" onClick={onClose}>
+          {t('Cancel')}
+        </button>
+        <button className="btn btn-primary" disabled={busy || !command.trim()} onClick={() => void save()} data-testid="monitor-save">
+          {monitor ? t('Save') : t('Add')}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+/** Ticks once in a while, for "read 20 s ago". */
+function useNow(ms = 5000): number {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), ms);
+    return () => clearInterval(id);
+  }, [ms]);
+  return now;
+}
+
+/** The workspace's own monitors, in the sidebar's foot above Limits: folded to a line, open to one per monitor. */
+export function SidebarMonitors({ snapshot }: { snapshot: WorkspaceSnapshot }) {
+  const [open, setOpenState] = useState(() => localStorage.getItem('amw.monitorsOpen') !== '0');
+  const [shown, setShown] = useState<string | null>(null);
+  const [editing, setEditing] = useState<Monitor | 'new' | null>(null);
+  const now = useNow();
+  const setOpen = (on: boolean) => {
+    localStorage.setItem('amw.monitorsOpen', on ? '1' : '0');
+    setOpenState(on);
+  };
+  const list = (snapshot.monitors ?? []).filter((m) => !m.taskId);
+  const readings = snapshot.monitorReadings ?? {};
+  const hot = list.some((m) => !m.approved || ['failing', 'error', 'stalled'].includes(readings[m.id]?.alert ?? ''));
+  const card = list.find((m) => m.id === shown);
+  return (
+    <div className={`account-limits sidebar-monitors${open ? ' open' : ''}`} data-testid="sidebar-monitors">
+      <div className="mon-head-row">
+        <button className={`account-limits-head${hot ? ' hot' : ''}`} onClick={() => setOpen(!open)} aria-expanded={open} data-testid="sidebar-monitors-head">
+          <span className="team-chevron" aria-hidden>
+            <Icon name="chevron" size={12} />
+          </span>
+          <span>{t('Monitors')}</span>
+          {!open && list.length ? <span className="mono">{list.length}</span> : null}
+        </button>
+        <button className="icon-btn mon-add" title={t('New monitor')} aria-label={t('New monitor')} onClick={() => setEditing('new')} data-testid="monitor-add">
+          <Icon name="plus" size={12} />
+        </button>
+      </div>
+      {open ? list.map((m) => <MonitorLine key={m.id} monitor={m} reading={readings[m.id]} showPace={false} onClick={() => setShown(shown === m.id ? null : m.id)} />) : null}
+      {open && card ? (
+        <div className="mon-pop">
+          <MonitorCard monitor={card} reading={readings[card.id]} onEdit={() => setEditing(card)} now={now} />
+        </div>
+      ) : null}
+      {editing ? <MonitorDialog snapshot={snapshot} monitor={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} /> : null}
+    </div>
+  );
+}
+
+/** An agent's monitors, one line each above its reply box (as its plan is); a click opens them in full. */
+export function AgentMonitorStrip({ task, snapshot, onOpen }: { task: Task; snapshot: WorkspaceSnapshot; onOpen: () => void }) {
+  const list = (snapshot.monitors ?? []).filter((m) => m.taskId === task.taskId);
+  if (!list.length) return null;
+  return (
+    <div className="pinned-monitors" data-testid="agent-monitors">
+      <div className="mon-strip">
+        {list.map((m) => (
+          <MonitorLine key={m.id} monitor={m} reading={snapshot.monitorReadings?.[m.id]} onClick={onOpen} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** An agent's monitors in its side column, in full; "+" adds one. */
+export function MonitorsPanel({ task, snapshot, frame }: { task: Task; snapshot: WorkspaceSnapshot; frame: SideFrame }) {
+  const [editing, setEditing] = useState<Monitor | 'new' | null>(null);
+  const now = useNow();
+  const list = (snapshot.monitors ?? []).filter((m) => m.taskId === task.taskId);
+  return (
+    <SidePanel
+      title={t('Monitors')}
+      label={t('Monitors')}
+      testId="monitors-panel"
+      frame={frame}
+      actions={
+        <button className="icon-btn" title={t('New monitor')} aria-label={t('New monitor')} onClick={() => setEditing('new')} data-testid="monitor-add-agent">
+          <Icon name="plus" size={13} />
+        </button>
+      }
+    >
+      <div className="mon-panel">
+        {list.map((m) => (
+          <MonitorCard key={m.id} monitor={m} reading={snapshot.monitorReadings?.[m.id]} onEdit={() => setEditing(m)} now={now} />
+        ))}
+        {!list.length ? <div className="muted small pad-x">{t('Nothing watched yet. Add a command whose output you want to keep an eye on (a job’s progress, a GPU, a log), or ask the agent to watch its job.')}</div> : null}
+      </div>
+      {editing ? <MonitorDialog snapshot={snapshot} task={task} monitor={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} /> : null}
+    </SidePanel>
+  );
+}

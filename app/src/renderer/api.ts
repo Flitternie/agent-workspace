@@ -170,6 +170,11 @@ export interface Outputs {
   'task:remoteControlRevoke': void;
   'file:stat': { mtimeMs: number; size: number } | null;
   'git:changes': { top: string; files: GitChange[] } | { noRepo: true };
+  'monitor:create': import('../shared/monitors').Monitor;
+  'monitor:update': import('../shared/monitors').Monitor;
+  'monitor:delete': void;
+  'monitor:run': import('../shared/monitors').MonitorReading;
+  'monitor:try': { ok: boolean; view?: import('../shared/monitors').MonitorView; error?: string };
   'git:diff': FileDiff | null;
   'files:list': { dir: string; entries: Array<{ name: string; dir: boolean; ignored?: boolean }> };
   'models:list': string[];
