@@ -2098,7 +2098,7 @@ export class Workspace {
     const project = this.project(args.projectId);
     if (!this.opts.adapters[args.provider]) throw new Error(`Provider ${args.provider} is not available.`);
     if (project.host) this.requireOnHost(args.provider, project.host);
-    if (project.archived) project.archived = undefined;
+    if (project.archived) this.restoreArchivedProject(project);
     const ids = this.newTaskIds();
     const { taskId } = ids;
     if (args.subdir && !isResearchDir(args.subdir)) throw new Error(`Not a folder of the project: ${args.subdir}`);
@@ -2403,7 +2403,7 @@ export class Workspace {
     if (unarchive) {
       t.setAside = undefined;
       const p = this.store.data.projects.find((x) => x.projectId === t.projectId);
-      if (p?.archived) p.archived = undefined;
+      if (p?.archived) this.restoreArchivedProject(p);
     }
     // An old role name: label the work now that it is in use again.
     if (t.labelStale) this.relabelFromHistory(t);
@@ -2411,6 +2411,37 @@ export class Workspace {
 
   private isProjectArchived(projectId: string): boolean {
     return !!this.store.data.projects.find((p) => p.projectId === projectId)?.archived;
+  }
+
+  private idleWindowMs(): number {
+    const idleDays = this.store.data.settings.idleAfterDays;
+    return idleDays === undefined ? IDLE_AFTER_MS : idleDays === 0 ? Infinity : idleDays * 86_400_000;
+  }
+
+  /**
+   * Clears `project.archived` and restores each non-set-aside agent's pre-archive activity clock:
+   * agents that were active before `archivedAt` keep their pre-archive recency (not folded into idle
+   * just because time passed while archived), while agents that were already inactive or individually
+   * `setAside` stay inactive / archived.
+   */
+  private restoreArchivedProject(p: Project): void {
+    const archivedAtMs = p.archivedAt ? Date.parse(p.archivedAt) || 0 : 0;
+    p.archived = undefined;
+    p.archivedAt = undefined;
+    if (!archivedAtMs) return;
+    const nowMs = Date.now();
+    if (nowMs <= archivedAtMs) return;
+    const idleMs = this.idleWindowMs();
+    for (const t of this.store.data.tasks) {
+      if (t.projectId !== p.projectId || t.setAside) continue;
+      const lastActive = Math.max(Date.parse(t.lastUserActivityAt ?? t.createdAt) || 0, Date.parse(t.updatedAt) || 0);
+      const ageBeforeArchive = Math.max(0, archivedAtMs - lastActive);
+      // Only preserve recency for agents that were active before the project was archived;
+      // agents that were already inactive (>= idleMs) stay inactive.
+      if (ageBeforeArchive < idleMs) {
+        t.lastUserActivityAt = new Date(nowMs - ageBeforeArchive).toISOString();
+      }
+    }
   }
 
   /**
@@ -2428,7 +2459,7 @@ export class Workspace {
     t.setAside = on || undefined;
     if (!on) {
       const p = this.store.data.projects.find((x) => x.projectId === t.projectId);
-      if (p?.archived) p.archived = undefined;
+      if (p?.archived) this.restoreArchivedProject(p);
     }
     this.changed();
   }
@@ -2489,19 +2520,32 @@ export class Workspace {
   /**
    * Archive (or unarchive) an entire project: folds all its agents and teams into the sidebar's
    * Archived section without stopping running sessions or wiping per-agent `setAside` flags.
-   * Unarchiving an auto-archived project (all agents set aside or idle) wakes it back up.
+   * On unarchive: preserves each agent's pre-archive active/inactive/setAside state (freezing the
+   * idle clock while archived so previously active agents do not become idle while archived, while
+   * previously inactive or individually archived agents stay inactive / archived).
    */
   archiveProject(projectId: string, on: boolean): Project {
     const p = this.project(projectId);
-    p.archived = on || undefined;
-    if (!on) {
+    if (on) {
+      if (!p.archived) {
+        p.archived = true;
+        p.archivedAt = now();
+      }
+      this.changed();
+      return p;
+    }
+    const wasManuallyArchived = !!p.archived;
+    if (wasManuallyArchived) {
+      this.restoreArchivedProject(p);
+    } else {
+      // Auto-archived project (all tasks individually set aside, or all idle past idleAfterDays):
+      // bring it back without disturbing individually set-aside agents unless every agent was set aside.
       const mine = this.store.data.tasks.filter((t) => t.projectId === projectId);
       if (mine.length && mine.every((t) => t.setAside)) {
         for (const t of mine) t.setAside = undefined;
       }
       const activeMine = mine.filter((t) => !t.setAside);
-      const idleDays = this.store.data.settings.idleAfterDays;
-      const idleMs = idleDays === undefined ? IDLE_AFTER_MS : idleDays === 0 ? Infinity : idleDays * 86_400_000;
+      const idleMs = this.idleWindowMs();
       const nowMs = Date.now();
       if (activeMine.length && activeMine.every((t) => nowMs - Math.max(Date.parse(t.lastUserActivityAt ?? t.createdAt) || 0, Date.parse(t.updatedAt) || 0) >= idleMs)) {
         const latest = [...activeMine].sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))[0];
@@ -4559,7 +4603,7 @@ export class Workspace {
     if (target && a.kind !== 'completion') {
       target.setAside = undefined;
       const p = this.store.data.projects.find((x) => x.projectId === target.projectId);
-      if (p?.archived) p.archived = undefined;
+      if (p?.archived) this.restoreArchivedProject(p);
     }
     // The main agent's conversation lists what workers need from the user (a note, not a model turn).
     const main = this.store.data.mainAgent;

@@ -7620,6 +7620,29 @@ button.subtask-row:hover {
 .team-head.archived-head:hover {
   background: none;
 }
+.project-restore-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-3);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+}
+.team-head.archived-head:hover .project-restore-btn,
+.project-restore-btn:focus-visible {
+  opacity: 1;
+}
+.project-restore-btn:hover {
+  background: var(--hover);
+  color: var(--accent);
+}
 
 /* @-mentions: the agent's files, listed above its message box (the project chooser's list items). */
 .mention-pop {

@@ -79,4 +79,39 @@ describe('project-level archiving', () => {
     await ws.createTask({ projectId: p1.projectId, provider: 'mock', title: 'Fresh work', isolate: false });
     expect(ws.snapshot().projects.find((p) => p.projectId === p1.projectId)?.archived).toBeUndefined();
   });
+
+  it('preserves each agent’s pre-archive active/idle/setAside state even after staying archived for days', async () => {
+    const dataDir = tmp('amw-parch-freeze-');
+    const ws = new Workspace({ dataDir, demo: true, adapters: { mock: new MockAdapter(dataDir, 10) } });
+    workspaces.push(ws);
+
+    const p = await ws.addProject(repo('legacy'), 'legacy');
+    const activeBefore = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'Active before', isolate: false });
+    const idleBefore = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'Idle before', isolate: false });
+    const asideBefore = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'Aside before', isolate: false });
+    ws.setAside(asideBefore.taskId, true);
+
+    // Archive the project, then backdate timestamps to simulate 5 days spent archived:
+    // - archivedAt = 5 days ago
+    // - activeBefore was active 10 min before archivedAt (should stay active on unarchive!)
+    // - idleBefore was already 5 days idle before archivedAt (10 days ago total; should stay idle on unarchive!)
+    ws.archiveProject(p.projectId, true);
+    const DAY = 24 * 3600_000;
+    const nowMs = Date.now();
+    const archivedAtMs = nowMs - 5 * DAY;
+    const storeData = (ws as unknown as { store: { data: { projects: Array<{ projectId: string; archivedAt?: string }>; tasks: Array<{ taskId: string; updatedAt: string; lastUserActivityAt?: string; createdAt: string }> } } }).store.data;
+    storeData.projects.find((x) => x.projectId === p.projectId)!.archivedAt = new Date(archivedAtMs).toISOString();
+    const tActive = storeData.tasks.find((x) => x.taskId === activeBefore.taskId)!;
+    tActive.createdAt = tActive.updatedAt = tActive.lastUserActivityAt = new Date(archivedAtMs - 10 * 60_000).toISOString();
+    const tIdle = storeData.tasks.find((x) => x.taskId === idleBefore.taskId)!;
+    tIdle.createdAt = tIdle.updatedAt = tIdle.lastUserActivityAt = new Date(archivedAtMs - 5 * DAY).toISOString();
+
+    ws.archiveProject(p.projectId, false);
+    const snap = ws.snapshot();
+    const team = teams(snap.tasks, snap.projects, [], Date.now()).find((x) => x.project.projectId === p.projectId)!;
+    expect(team.active).toBe(true);
+    expect(team.members.map((t) => t.taskId)).toEqual([activeBefore.taskId]);
+    expect(team.idle.map((t) => t.taskId)).toEqual([idleBefore.taskId]);
+    expect(team.archived.map((t) => t.taskId)).toEqual([asideBefore.taskId]);
+  });
 });

@@ -302,6 +302,21 @@ export function Sidebar({
         >
           {editingProject(team.project.projectId) ? projectNameEdit(team) : <span className="team-name truncate">{team.project.name}</span>}
           <span className="team-counts">
+            {wholeProjectArchived ? (
+              <button
+                type="button"
+                className="project-restore-btn"
+                title={tr('Unarchive project')}
+                aria-label={tr('Unarchive project')}
+                data-testid="unarchive-project-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void call('project:archive', { projectId: team.project.projectId, on: false }).catch(() => {});
+                }}
+              >
+                <Icon name="archive" size={11} />
+              </button>
+            ) : null}
             <span className="team-count idle">{agents.length === 1 ? tr('1 agent') : tr('{n} agents', { n: agents.length })}</span>
           </span>
         </div>
@@ -521,6 +536,21 @@ export function Sidebar({
                   <div key={projectId} className="team archived open" data-testid="team" data-project={snapshot.projects.find((p) => p.projectId === projectId)?.name}>
                     <div className="team-head archived-head" data-testid="team-head" onContextMenu={(e) => projectMenu(e, projectId, true)}>
                       <span className="team-name truncate">{snapshot.projects.find((p) => p.projectId === projectId)?.name}</span>
+                      <span className="team-counts">
+                        <button
+                          type="button"
+                          className="project-restore-btn"
+                          title={tr('Unarchive project')}
+                          aria-label={tr('Unarchive project')}
+                          data-testid="unarchive-project-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void call('project:archive', { projectId, on: false }).catch(() => {});
+                          }}
+                        >
+                          <Icon name="archive" size={11} />
+                        </button>
+                      </span>
                     </div>
                     {researchRows(projectId)}
                   </div>

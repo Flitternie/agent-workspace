@@ -73,6 +73,14 @@ it('archives and unarchives an entire project from the sidebar project context m
     await page.getByTestId('menu-archive-project').click();
     await expect.poll(() => liveTeam('shop').count(), { timeout: 5000 }).toBe(1);
     await expect.poll(() => archivedTeam('shop').count(), { timeout: 5000 }).toBe(0);
+
+    // Archive again, then restore via the inline hover restore button on the archived project header.
+    await liveTeam('shop').getByTestId('team-head').click({ button: 'right' });
+    await page.getByTestId('menu-archive-project').click();
+    await expect.poll(() => archivedTeam('shop').count(), { timeout: 5000 }).toBe(1);
+    await archivedTeam('shop').getByTestId('team-head').hover();
+    await archivedTeam('shop').getByTestId('unarchive-project-btn').click();
+    await expect.poll(() => liveTeam('shop').count(), { timeout: 5000 }).toBe(1);
     const snap = await inv<WorkspaceSnapshot>('workspace:snapshot', {});
     expect(snap.projects.find((p) => p.projectId === p1.projectId)?.archived).toBeUndefined();
   } finally {

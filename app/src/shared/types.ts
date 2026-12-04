@@ -32,6 +32,8 @@ export interface Project {
   isGitRepo: boolean;
   /** Archived by the user: folds the entire project (agents and teams) into the sidebar's Archived section. */
   archived?: boolean;
+  /** ISO timestamp when the project was archived; used on unarchive to preserve pre-archive active/idle state. */
+  archivedAt?: string;
   createdAt: string;
 }
 
