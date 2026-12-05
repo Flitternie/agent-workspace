@@ -454,7 +454,7 @@ export function Sidebar({
           data-testid="main-agent-row"
           title={[`${tr('Coordinator')} · ${PROVIDER_LABEL[snapshot.main.provider]}`, snapshot.workTitles?.[snapshot.main.taskId]].filter(Boolean).join('\n')}
         >
-          <Icon name="spark" />
+          <Icon name="hub" />
           <span className="truncate">{tr('Coordinator')}</span>
           <span className={`status status-${snapshot.main.status} nav-status`}>
             <span className="dot" aria-label={tr(STATUS_LABEL[snapshot.main.status])} />

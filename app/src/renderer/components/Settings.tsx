@@ -999,7 +999,7 @@ const SECTIONS: Array<{ id: string; tab: SettingsTabId; title: string; keywords:
   { id: 'appearance', tab: 'appearance', title: 'Appearance', keywords: ['theme', 'skin', 'style', 'vibe', 'CSS', 'custom', 'hot reload'] },
   { id: 'agents', tab: 'agents', title: 'Coding agents', keywords: ['Claude Code', 'Codex', 'Signed in', 'login', 'Recheck', 'CLI'] },
   { id: 'main', tab: 'agents', title: 'Coordinator', keywords: ['Claude Code', 'Codex', 'Off', 'coordinator', 'dispatch', 'routing'] },
-  { id: 'newcli', tab: 'agents', title: 'New agents start on', keywords: ['Claude Code', 'Codex', 'CLI', 'default', 'Last used', 'team'] },
+  { id: 'newcli', tab: 'agents', title: 'Default agent', keywords: ['Claude Code', 'Codex', 'CLI', 'default', 'Last used', 'team'] },
   { id: 'permissions', tab: 'agents', title: 'Permissions', keywords: ['Decide automatically', 'Allow file edits', 'Ask every time', 'auto', 'approval'] },
   { id: 'remote', tab: 'remote', title: 'Remote machines (SSH)', keywords: ['SSH', 'server', 'remote', 'host', '~/.ssh/config', 'password', 'key', 'Claude Code', 'Codex'] },
   { id: 'memory', tab: 'memory', title: 'Memory', keywords: ['User memory', 'Project memory', 'Keep user memory in sync', 'Import…', 'CLAUDE.md', 'AGENTS.md', 'notes'] },
@@ -1456,7 +1456,7 @@ export function SettingsPage({
               ) : null}
             </Section>
             <Section id="newcli" {...secProps}>
-              <p className="muted small">{t('New agents, a team’s agents and the agents the coordinator starts use this CLI unless one is chosen for them.')}</p>
+              <p className="muted small">{t('New agents, a team’s agents and the agents the coordinator starts run on this one unless another is chosen.')}</p>
               {(() => {
                 const clis = CODING_PROVIDERS.filter((p) => p === 'claude' || p === 'codex' || snapshot.capabilities.find((x) => x.provider === p)?.available);
                 const ready = (p: (typeof clis)[number]) => readiness(snapshot.capabilities.find((x) => x.provider === p)) === 'ready';
@@ -1464,7 +1464,7 @@ export function SettingsPage({
                 return (
                   <Select
                     className="main-agent-select new-cli-select"
-                    ariaLabel={t('New agents start on')}
+                    ariaLabel={t('Default agent')}
                     value={value}
                     onChange={(v) => update({ defaultProvider: v as typeof value })}
                     testId="new-cli-select"

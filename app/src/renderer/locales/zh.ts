@@ -1703,7 +1703,7 @@ export const zh: Record<string, string> = {
   'Command failed': '命令执行失败',
   'Show output ({n} lines)': '展开输出（共 {n} 行）',
   '{cli} (default)': '{cli}（默认）',
-  'New agents start on': '新 Agent 默认 CLI',
-  'New agents, a team’s agents and the agents the coordinator starts use this CLI unless one is chosen for them.': '新建的 Agent、团队中的 Agent 以及全局调度新建的 Agent，未单独指定时均使用此 CLI。',
+  'Default agent': '默认 Agent',
+  'New agents, a team’s agents and the agents the coordinator starts run on this one unless another is chosen.': '新建的 Agent、团队中的 Agent 以及全局调度新建的 Agent，未单独指定时均使用此项。',
   'Last used': '最近使用',
 };

@@ -536,7 +536,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
           ) : null}
           {isMainAgent(task) ? (
             <span className="alias alias-lg main-mark" aria-hidden data-skin-slot="header-avatar">
-              <Icon name="spark" size={18} />
+              <Icon name="hub" size={18} />
             </span>
           ) : (
             <Alias alias={task.alias} size="lg" slot="header-avatar" />

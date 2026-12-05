@@ -87,7 +87,7 @@ export function IconRail({
             aria-label={t('Coordinator')}
             data-testid="rail-main"
           >
-            <Icon name="spark" size={16} />
+            <Icon name="hub" size={16} />
             <span className={`shell-rail-dot status status-${railDotStatus(snapshot.main)}`}>
               <span className="dot" />
             </span>
@@ -225,7 +225,7 @@ export function TopTabBar({
             onClick={() => onSelect(snapshot.main!.taskId)}
             data-testid="tab-main"
           >
-            <Icon name="spark" size={13} />
+            <Icon name="hub" size={13} />
             <span>{t('Coordinator')}</span>
           </button>
         ) : null}
