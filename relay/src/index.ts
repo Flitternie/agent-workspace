@@ -14,6 +14,8 @@ export { HostRoom };
 
 export interface Env {
   DB: D1Database;
+  /** The phone page's files (served on its own host name). */
+  ASSETS?: Fetcher;
   ROOMS: DurableObjectNamespace;
   /** Web Push (VAPID) key pair, as JWK JSON (secrets). */
   VAPID_PUBLIC_KEY?: string;
@@ -46,6 +48,8 @@ async function liveHost(env: Env, hostId: string): Promise<{ token_hash: string 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
+    // The phone page has a host name of its own: its files, nothing of the relay.
+    if (env.ASSETS && url.hostname.startsWith('m.')) return env.ASSETS.fetch(req);
     const origin = env.PHONE_ORIGIN ?? '*';
     if (req.method === 'OPTIONS')
       return new Response(null, { headers: { 'access-control-allow-origin': origin, 'access-control-allow-methods': 'GET, POST', 'access-control-allow-headers': 'content-type', 'access-control-max-age': '86400' } });
