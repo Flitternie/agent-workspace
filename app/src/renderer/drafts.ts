@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import type { ImageRef } from '../shared/types';
+import type { FileCard } from '../shared/chat-uploads';
 
 // What is typed to an agent but not sent yet, kept per agent: leaving its page (for the Overview
 // or another agent) and coming back finds the message where it was, and the agent's page and its
@@ -14,6 +15,7 @@ type Listener = () => void;
 const listeners = new Set<Listener>();
 let texts: Record<string, string> = load();
 const images = new Map<string, ImageRef[]>();
+const files = new Map<string, FileCard[]>();
 
 function load(): Record<string, string> {
   try {
@@ -53,6 +55,7 @@ export function setDraftText(taskId: string, text: string): void {
 export function pruneDrafts(liveTaskIds: Iterable<string>): void {
   const live = new Set(liveTaskIds);
   for (const id of images.keys()) if (!live.has(id)) images.delete(id);
+  for (const id of files.keys()) if (!live.has(id)) files.delete(id);
   const gone = Object.keys(texts).filter((id) => !live.has(id));
   if (!gone.length) return;
   texts = Object.fromEntries(Object.entries(texts).filter(([id]) => live.has(id)));
@@ -67,6 +70,16 @@ export function draftImages(taskId: string): ImageRef[] {
 export function setDraftImages(taskId: string, refs: ImageRef[]): void {
   if (refs.length) images.set(taskId, refs);
   else images.delete(taskId);
+}
+
+/** Files waiting to go with an agent's next message, as cards (kept while the app runs). */
+export function draftFiles(taskId: string): FileCard[] {
+  return files.get(taskId) ?? [];
+}
+
+export function setDraftFiles(taskId: string, cards: FileCard[]): void {
+  if (cards.length) files.set(taskId, cards);
+  else files.delete(taskId);
 }
 
 function subscribe(l: Listener): () => void {

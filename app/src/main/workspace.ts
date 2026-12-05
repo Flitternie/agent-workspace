@@ -56,6 +56,7 @@ import type { LocalStt } from './stt/local';
 import { STT_MODEL, ROUTER_MODEL } from './openai';
 import type { Delivery, HistoryImage, ProviderAdapter, ProviderEvent, ProviderSession } from './providers/types';
 import { AttachmentStore, MAX_IMAGES } from './attachments';
+import { removeChatDocument, uploadChatDocument, uploadsFolder } from './chat-uploads';
 import { planLimited, transientKind } from './retry';
 import { AWAY_PROMPT, CONTINUE_PROMPT, DEFAULT_RETRY, RECONNECT_PROMPT, RETRY_LABEL, RETRY_PROMPT, retryDelayMs, type RetryPolicy } from './retry';
 import { decideDeterministic, decideRoute, type RouteContext } from './router';
@@ -2959,6 +2960,9 @@ export class Workspace {
     // Its place in a research and how it works there, with every connect (an attached conversation never had a brief).
     const place = isMain ? undefined : this.researchPlace(task);
     const doc = place ? this.researchGet(place.id) : null;
+    // Files attached for an agent on a host wait in one folder there, which its CLI may read without asking.
+    const uploads = task.host && !isMain ? await this.uploadsFolderOn(task.host) : undefined;
+    const extraDirs = [...(place && doc?.policy?.extraDirs?.length ? doc.policy.extraDirs : []), ...(uploads ? [uploads] : [])];
     const roleText = place && doc ? roleInstructions(doc, place.role, task.taskId, this.language(), this.researchNotes(place.id)) : undefined;
     const history: TranscriptItem[] = [];
     let replaying = true;
@@ -2989,7 +2993,8 @@ export class Workspace {
         // research's agents never write the CLI's own memory (kept by folder, read by every session there):
         // what holds for the research goes in its memory (research_memory).
         // Folders its research works in besides its own (scratch space on another disk).
-        ...(place && doc?.policy?.extraDirs?.length ? { additionalDirectories: doc.policy.extraDirs } : {}),
+        // and the host's uploads folder (attached files).
+        ...(extraDirs.length ? { additionalDirectories: extraDirs } : {}),
         ...(inResearch ? { denyEdit: ['**/.research/**', ...(task.researchAgent || manages || this.inAnyResearch(task.taskId) ? ['~/.claude/projects/**/memory/**', '~/.claude/**/CLAUDE.md', '~/.codex/**', '~/.gemini/**', '~/.config/opencode/**'] : [])] } : {}),
         skills,
         // As the interactive CLI has them (each use still asks first). The browser is the user's own
@@ -3231,6 +3236,33 @@ export class Workspace {
     const home = homedir();
     const path = !other.host && (file === home || file.startsWith(home + sep)) ? `~${file.slice(home.length)}`.split(sep).join('/') : file;
     return { path, dir: false, name: agentRefName(this.store.data.tasks, other) };
+  }
+
+  /** The uploads folder on each host (chat-uploads), once known. */
+  private uploadsFolders = new Map<string, string>();
+
+  private async uploadsFolderOn(host: string): Promise<string | undefined> {
+    const known = this.uploadsFolders.get(host);
+    if (known) return known;
+    const dir = await uploadsFolder(host);
+    if (dir) this.uploadsFolders.set(host, dir);
+    return dir;
+  }
+
+  /** A file attached to a message for an agent on an SSH host: copied there (chat-uploads); its path there. */
+  async uploadFile(taskId: string, file: { name: string; path?: string; bytes?: Uint8Array }): Promise<string> {
+    const { host } = this.task(taskId);
+    if (!host) throw new Error('Files are uploaded only for agents on SSH hosts.');
+    this.requireHost(host);
+    return uploadChatDocument(host, file);
+  }
+
+  /** An uploaded file taken off a message before it was sent: removed from the host's uploads folder. */
+  async removeUpload(taskId: string, path: string): Promise<void> {
+    const { host } = this.task(taskId);
+    if (!host) return;
+    this.requireHost(host);
+    await removeChatDocument(host, path);
   }
 
   /**

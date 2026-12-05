@@ -8084,8 +8084,30 @@ button.subtask-row:hover {
   opacity: 0;
 }
 .attach-thumb:hover .attach-remove,
+.attach-file:hover .attach-remove,
 .attach-remove:focus-visible {
   opacity: 1;
+}
+/* A file attached to the message: a card with its name, removable like an image. */
+.attach-file {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  height: 56px;
+  padding: 0 28px 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: 12px;
+}
+.attach-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
 }
 .attach-loading {
   background: linear-gradient(90deg, var(--panel-2), var(--hover), var(--panel-2));

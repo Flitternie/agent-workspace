@@ -40,9 +40,9 @@ import { QuickOpen } from './QuickOpen';
 import { resolvePosix } from '../../shared/preview';
 import { t, language } from '../i18n';
 import { OpenInApp } from './OpenInApp';
-import { AttachButton, AttachmentStrip, MessageImages, useAttachments } from './Attachments';
+import { AttachButton, AttachmentStrip, MessageImages, removeFileCard, useAttachments, withFiles } from './Attachments';
 import { findAgentIn } from '../../shared/agent-ref';
-import { agentMention, dropMentions, MentionHighlight, MentionMenu, useMentions } from './Mentions';
+import { agentMention, fileCards, MentionHighlight, MentionMenu, useMentions } from './Mentions';
 import { CommandMenu, CommandOutputView, splitUserCommand, useCommandMenu } from './CommandMenu';
 import { activeSlashCommand, composerMenu } from '../../shared/commandMenu';
 import { fileKey, readActive, readTabs, saveActive, savedPreview, savePreview, saveTabs, tabFile, tabTool, toolKey, withTab, type PreviewState, type TabKey, type ToolTab } from '../preview-store';
@@ -1801,12 +1801,8 @@ export function Composer({
   );
   const command = useCommandMenu(menu.commands, box, draft, setDraft, menu.hint);
   const activeCommand = useMemo(() => activeSlashCommand(menu.commands, draft), [menu.commands, draft]);
-  // Other files dropped here are mentioned with @, as if picked from the list.
-  const attach = useAttachments(async (files) => {
-    const text = task ? await dropMentions(task.taskId, files) : '';
-    if (text) mention.insert(text);
-    box.current?.focus();
-  }, draftKey, task ? async (other) => {
+  // Other files, as cards above the text (copied to the agent's host first when it runs on one).
+  const attach = useAttachments(task ? (files, add) => fileCards(task.taskId, task.host, files, add).finally(() => box.current?.focus()) : undefined, draftKey, task ? async (other) => {
     // Another agent dragged from the sidebar: the file its conversation is in, for this agent to read.
     mention.insert(await agentMention(task.taskId, other));
     box.current?.focus();
@@ -1836,7 +1832,7 @@ export function Composer({
     if (text) setDraft('');
   };
   const send = async (interrupt = false) => {
-    const text = draft.trim();
+    const text = shell ? draft.trim() : withFiles(draft.trim(), attach.files);
     const images = shell ? [] : attach.refs;
     if ((!text && !images.length) || sending || attach.busy || target?.disabled) return;
     takeVoice();
@@ -1915,7 +1911,7 @@ export function Composer({
         data-voice={voice !== null || undefined}
         {...attach.dropProps}
       >
-        <AttachmentStrip items={attach.items} busy={attach.busy} onRemove={attach.remove} />
+        <AttachmentStrip items={attach.items} files={attach.files} busy={attach.busy} onRemove={attach.remove} onRemoveFile={(path) => removeFileCard(task?.taskId, attach.removeFile(path))} />
         <div className="composer-field">
         <MentionHighlight text={draft} box={box} isAgent={isAgent} command={shell ? undefined : activeCommand?.name} />
         <textarea
@@ -1959,7 +1955,7 @@ export function Composer({
         <div className="composer-foot">
           {/* The mic, on an agent's page: here, like the buttons on the right (VoiceDock renders into it). */}
           <span id="composer-voice" className="composer-voice" />
-          {!shell ? <AttachButton onFiles={(files) => void attach.add(files)} /> : null}
+          {!shell ? <AttachButton imagesOnly={!task} onFiles={(files) => void attach.add(files)} /> : null}
           {footerControls ? <span className="composer-controls" data-testid="composer-controls">{footerControls}</span> : null}
           {!shell && activeCommand ? (
             <span
@@ -2012,7 +2008,7 @@ export function Composer({
             ) : null}
           </span>
           {working && !shell ? (
-            <button className="btn btn-sm" disabled={(!draft.trim() && !attach.items.length) || sending || attach.busy} onClick={() => void send(true)} title={t('Stop the current turn and start over with this message')} data-testid="send-interrupt">
+            <button className="btn btn-sm" disabled={(!draft.trim() && !attach.items.length && !attach.files.length) || sending || attach.busy} onClick={() => void send(true)} title={t('Stop the current turn and start over with this message')} data-testid="send-interrupt">
               {t('Stop & send')}
             </button>
           ) : null}
@@ -2021,7 +2017,7 @@ export function Composer({
               <Icon name="btw" />
             </button>
           ) : null}
-          <button className="send-btn" aria-label={t('Send')} disabled={(!draft.trim() && !(attach.items.length && !shell)) || sending || attach.busy || !!target?.disabled} onClick={() => void send()} data-testid="composer-send">
+          <button className="send-btn" aria-label={t('Send')} disabled={(!draft.trim() && !((attach.items.length || attach.files.length) && !shell)) || sending || attach.busy || !!target?.disabled} onClick={() => void send()} data-testid="composer-send">
             <Icon name="send" />
           </button>
         </div>

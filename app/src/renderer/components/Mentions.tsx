@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { agentMentionText, browsePath, mentionAt, mentionBefore, mentionText, splitMentions, type FileMatch } from '../../shared/file-match';
-import { call } from '../api';
+import { call, errorText } from '../api';
+import { maxChatUploadBytes, maxChatUploadCount, type FileCard } from '../../shared/chat-uploads';
 import { t } from '../i18n';
 import { Icon } from './bits';
 
@@ -247,3 +248,46 @@ export async function agentMention(taskId: string, otherTaskId: string): Promise
   const m = await call('files:agent', { taskId, otherTaskId });
   return agentMentionText(m.name);
 }
+
+/**
+ * Files added to a message box, as cards (one at a time, as each is ready): an agent on this computer
+ * reads them where they are; for one on an SSH host each is copied there first (chat-uploads).
+ */
+export async function fileCards(taskId: string, host: string | undefined, files: File[], add: (card: FileCard) => void): Promise<void> {
+  if (files.length > maxChatUploadCount) throw new Error(t('Add at most {n} files at a time.', { n: maxChatUploadCount }));
+  if (!host) {
+    const paths = files.map((f) => window.amw.pathForFile(f)).filter(Boolean);
+    if (!paths.length) throw new Error(t('This file is not saved on this computer; save it, then add it.'));
+    for (const m of await call('files:dropped', { taskId, paths })) add({ path: m.path, name: baseName(m.path), ...(m.dir ? { dir: true } : {}) });
+    return;
+  }
+  for (const file of files) {
+    const path = window.amw.pathForFile(file);
+    let bytes: Uint8Array<ArrayBuffer> | undefined;
+    if (!path) {
+      if (file.size > maxChatUploadBytes) throw new Error(t('{name} is larger than {n} MB.', { name: file.name, n: maxChatUploadBytes / 1_000_000 }));
+      bytes = await file.arrayBuffer().then(
+        (b) => new Uint8Array(b),
+        () => {
+          throw new Error(t('{name} is a folder; add the files in it instead.', { name: file.name }));
+        },
+      );
+    }
+    const remote = await call('files:upload', { taskId, name: file.name, ...(path ? { path } : { bytes }) }).catch((e) => {
+      throw new Error(uploadError(errorText(e), file.name));
+    });
+    add({ path: remote, name: baseName(remote), uploaded: true });
+  }
+}
+
+/** The main process's reasons, in the user's language. */
+function uploadError(message: string, name: string): string {
+  if (/ is a folder;/.test(message)) return t('{name} is a folder; add the files in it instead.', { name });
+  const big = message.match(/ is larger than (\d+) MB\./);
+  if (big) return t('{name} is larger than {n} MB.', { name, n: Number(big[1]) });
+  if (/ is not there any more\./.test(message)) return t('{name} is not there any more.', { name });
+  if (/file name cannot be used/.test(message)) return t('{name}: this file name cannot be used on the host.', { name });
+  return message;
+}
+
+const baseName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path;

@@ -84,10 +84,14 @@ it('@ lists the agent’s files, filters as you type, and inserts the chosen pat
   await box.press('Enter');
   await expect.poll(() => box.inputValue()).toBe('Fix @src/checkout/Button.tsx and @../shared/tokens.css ');
 
-  // A file (not an image) given to the box, as when dropped or picked: its @path goes in at the caret.
+  // Files (not images) given to the box, as when dropped or picked: cards above the text, each removable;
+  // the text stays as typed (they go as @paths after it when sent).
   await page.locator('.composer input[type="file"]').setInputFiles([join(dir, 'src', 'checkout', 'Cart.tsx'), join(home, 'shared', 'tokens.css')]);
-  await expect.poll(() => box.inputValue(), { timeout: 5000 }).toBe('Fix @src/checkout/Button.tsx and @../shared/tokens.css @src/checkout/Cart.tsx @~/shared/tokens.css ');
-  await box.fill('Fix @src/checkout/Button.tsx and @../shared/tokens.css ');
+  await expect.poll(() => page.getByTestId('attach-file').allInnerTexts(), { timeout: 5000 }).toEqual(['Cart.tsx', 'tokens.css']);
+  expect(await page.getByTestId('attach-file').first().getAttribute('title')).toBe('src/checkout/Cart.tsx');
+  expect(await box.inputValue()).toBe('Fix @src/checkout/Button.tsx and @../shared/tokens.css ');
+  for (const name of ['Cart.tsx', 'tokens.css']) await page.getByRole('button', { name: `Remove ${name}` }).click({ force: true });
+  await expect.poll(() => page.getByTestId('attach-file').count()).toBe(0);
 
   // Sent: the path goes as written, and shows as chips in the conversation.
   await box.press('Enter');

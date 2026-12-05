@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { maxChatUploadBytes } from './chat-uploads';
 import { CODING_PROVIDERS, type AgentProvider, type CodingProvider } from './types';
 import { ACP_IDS, type AcpProvider } from './acp-agents';
 import { BUILTIN_THEMES, MAX_THEME_BYTES, THEME_SHELLS } from './themes';
@@ -186,6 +187,17 @@ export const ipcSchemas = {
   /** Another agent dropped on an agent's message box: the file holding its conversation. */
   'files:agent': z.object({ taskId: id, otherTaskId: id }),
   'files:dropped': z.object({ taskId: id, paths: z.array(z.string().min(1).max(4096)).max(20) }),
+  /** A file attached for an agent on an SSH host, copied there: from a file on this computer, or bytes (pasted). */
+  'files:upload': z
+    .object({
+      taskId: id,
+      name: z.string().min(1).max(255),
+      path: z.string().min(1).max(4096).optional(),
+      bytes: z.instanceof(Uint8Array).refine((bytes) => bytes.length <= maxChatUploadBytes, 'The file is too large.').optional(),
+    })
+    .refine((v) => !!v.path !== !!v.bytes, { message: 'A file path or its bytes.' }),
+  /** An uploaded file taken off a message before it was sent. */
+  'files:removeUpload': z.object({ taskId: id, path: z.string().min(1).max(4096) }),
   'fs:listDirs': z.object({ dir: z.string().min(1).max(2000), host: z.string().max(200).optional() }),
   'sessions:discoverHost': z.object({ host }),
   'task:importSession': z.object({
