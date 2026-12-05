@@ -4,6 +4,7 @@ const zh: Record<string, string> = {
   'Your computer is offline. Agents on {hosts} still answer.': '电脑不在线，{hosts} 上的 agent 仍可操作。',
   all: '全部',
   'Show {n} more': '显示其余 {n} 个',
+  'Show the team’s other {n} agents': '显示团队其他 {n} 个 agent',
   'None right now.': '目前没有。',
   Agents: 'Agent',
   'need you': '等你',

@@ -274,7 +274,9 @@ function Home({ state, status, link, router, readOnly, relay }: { state: RemoteS
         {shownGroups.map((g) => {
           const isCollapsed = collapsed.has(g.key) && filter === 'all';
           const open = expanded.has(g.key) || filter !== 'all';
-          const rows = open ? g.tasks : g.tasks.slice(0, FOLD_AT);
+          // A team shows its lead; its other agents fold under it (what they ask is in "Waiting on you").
+          const lead = g.team ? g.tasks.find((x) => x.team?.role === 'lead') : undefined;
+          const rows = open ? g.tasks : g.team && lead ? [lead] : g.tasks.slice(0, FOLD_AT);
           const tally = (['waiting', 'working', 'failed', 'done'] as const).map((st) => [st, g.tasks.filter((x) => x.status === st).length] as const).filter(([, n]) => n);
           return (
             <div key={g.key} className="group">
@@ -303,7 +305,7 @@ function Home({ state, status, link, router, readOnly, relay }: { state: RemoteS
                   ))}
                   {g.tasks.length > rows.length ? (
                     <button className="more" onClick={() => setExpanded((e) => new Set([...e, g.key]))}>
-                      {t('Show {n} more', { n: g.tasks.length - rows.length })}
+                      {g.team && lead ? t('Show the team’s other {n} agents', { n: g.tasks.length - rows.length }) : t('Show {n} more', { n: g.tasks.length - rows.length })}
                     </button>
                   ) : null}
                 </div>
