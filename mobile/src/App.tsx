@@ -154,6 +154,14 @@ export function App() {
     return { ...state, tasks: [...tasks.values()], attention };
   }, [state, serverStates, away]);
 
+  // The Home Screen icon's badge: how many things wait on you (where the phone supports it).
+  const waitingCount = shown?.attention.length ?? 0;
+  useEffect(() => {
+    const nav = navigator as Navigator & { setAppBadge?: (n?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
+    if (waitingCount) void nav.setAppBadge?.(waitingCount).catch(() => {});
+    else void nav.clearAppBadge?.().catch(() => {});
+  }, [waitingCount]);
+
   const router: Router = {
     caller: (taskId) => {
       const l = link.current;
@@ -495,13 +503,65 @@ function Home({ state, status, link, router, readOnly, relay, onMenu }: { state:
           const lead = g.team ? g.tasks.find((x) => x.team?.role === 'lead') : undefined;
           const rows = open ? g.tasks : g.team && lead ? [lead] : g.tasks.slice(0, FOLD_AT);
           const tally = (['waiting', 'working', 'failed', 'done'] as const).map((st) => [st, g.tasks.filter((x) => x.status === st).length] as const).filter(([, n]) => n);
+          const counts = (['waiting', 'working', 'failed', 'done'] as const).map((st) => [st, g.tasks.filter((x) => (st === 'waiting' ? x.status === 'waiting' || waitingIds.has(x.id) : x.status === st)).length] as const).filter(([, n]) => n);
+          const others = g.tasks.length - rows.length;
+          const fold = (
+            <>
+              {expanded.has(g.key) && filter === 'all' && g.tasks.length > (g.team && lead ? 1 : FOLD_AT) ? (
+                <button className="more" onClick={() => setExpanded((e) => new Set([...e].filter((k) => k !== g.key)))}>
+                  {t('Show less')}
+                </button>
+              ) : null}
+              {others > 0 ? (
+                <button className="more" onClick={() => setExpanded((e) => new Set([...e, g.key]))}>
+                  {g.team && lead ? t('Show the team’s other {n} agents', { n: others }) : t('Show {n} more', { n: others })}
+                </button>
+              ) : null}
+            </>
+          );
+          // A team is one card: how it is doing at a glance, its lead (whom one talks to), its agents folded.
+          if (g.team)
+            return (
+              <div key={g.key} className="group">
+                <div className="list team-card">
+                  <button className="team-head" onClick={() => toggle(g.key)} aria-expanded={!isCollapsed}>
+                    <span className="team-icon">
+                      <Icon name="team" size={16} />
+                    </span>
+                    <span className="team-text">
+                      <b className="truncate">{g.title}</b>
+                      <span className="team-progress">
+                        {counts.length
+                          ? counts.map(([st, n], i) => (
+                              <span key={st} className={`tp tp-${st}`}>
+                                {i ? ' · ' : ''}
+                                {t(`{n} ${st}`, { n })}
+                              </span>
+                            ))
+                          : t('{n} agents', { n: g.tasks.length })}
+                        {g.sub ? <span className="muted"> · {g.sub}</span> : null}
+                      </span>
+                    </span>
+                    <span className={`chev${isCollapsed ? '' : ' open'}`}>
+                      <Icon name="back" size={14} />
+                    </span>
+                  </button>
+                  {isCollapsed ? null : (
+                    <>
+                      {rows.map((x) => (x.team?.role === 'lead' ? <Row key={x.id} task={x} lead /> : <Row key={x.id} task={x} compact />))}
+                      {fold}
+                    </>
+                  )}
+                </div>
+              </div>
+            );
           return (
             <div key={g.key} className="group">
               <button className="group-head" onClick={() => toggle(g.key)} aria-expanded={!isCollapsed}>
                 <span className={`chev${isCollapsed ? '' : ' open'}`}>
                   <Icon name="back" size={14} />
                 </span>
-                <Icon name={g.team ? 'team' : 'folder'} size={15} />
+                <Icon name="folder" size={15} />
                 <span className="group-title truncate">
                   <b>{g.title}</b>
                   {g.sub ? <span className="muted"> · {g.sub}</span> : null}
@@ -520,16 +580,7 @@ function Home({ state, status, link, router, readOnly, relay, onMenu }: { state:
                   {rows.map((x) => (
                     <Row key={x.id} task={x} />
                   ))}
-                  {expanded.has(g.key) && filter === 'all' && g.tasks.length > (g.team && lead ? 1 : FOLD_AT) ? (
-                    <button className="more" onClick={() => setExpanded((e) => new Set([...e].filter((k) => k !== g.key)))}>
-                      {t('Show less')}
-                    </button>
-                  ) : null}
-                  {g.tasks.length > rows.length ? (
-                    <button className="more" onClick={() => setExpanded((e) => new Set([...e, g.key]))}>
-                      {g.team && lead ? t('Show the team’s other {n} agents', { n: g.tasks.length - rows.length }) : t('Show {n} more', { n: g.tasks.length - rows.length })}
-                    </button>
-                  ) : null}
+                  {fold}
                 </div>
               )}
             </div>
@@ -542,22 +593,37 @@ function Home({ state, status, link, router, readOnly, relay, onMenu }: { state:
   );
 }
 
-function Row({ task }: { task: RemoteTask }) {
+const KIND_ICON: Record<string, string> = { execute: 'terminal', edit: 'pencil', delete: 'pencil', move: 'pencil', read: 'file', search: 'search', fetch: 'globe', think: 'spark' };
+
+/**
+ * An agent in a list: while it works, what it is doing now (its latest step); otherwise its latest result.
+ * A team's lead shows more of it; the team's other agents are compact.
+ */
+function Row({ task, lead, compact }: { task: RemoteTask; lead?: boolean; compact?: boolean }) {
+  const working = task.status === 'working';
   return (
-    <a className="row" href={`#/task/${task.id}`}>
+    <a className={`row${lead ? ' row-lead' : ''}${compact ? ' row-compact' : ''}`} href={`#/task/${task.id}`}>
       <span className="row-avatar">
-        <Avatar alias={task.alias} size={40} />
+        <Avatar alias={task.alias} size={compact ? 32 : 40} />
         <Dot status={task.status} />
       </span>
       <span className="row-body">
         <span className="row-line">
           <b className="truncate">{task.alias}</b>
           {task.team?.role === 'lead' ? <span className="tag">{t('Lead')}</span> : null}
+          {compact && task.title ? <span className="muted truncate row-inline-title">{task.title}</span> : null}
           {task.unread ? <span className="unread" aria-label={t('New reply')} /> : null}
           <span className="row-time muted">{task.provider ? timeAgo(task.updatedAt) : ''}</span>
         </span>
-        {task.title ? <span className="row-title truncate">{task.title}</span> : null}
-        {task.last ? <span className="row-last muted">{task.last}</span> : null}
+        {!compact && task.title ? <span className="row-title truncate">{task.title}</span> : null}
+        {working ? (
+          <span className="row-activity truncate">
+            <Icon name={KIND_ICON[task.activity?.kind ?? ''] ?? 'tool'} size={13} />
+            {task.activity?.text ?? t('Working…')}
+          </span>
+        ) : task.last ? (
+          <span className={`row-last muted${lead ? ' lead' : compact ? ' one' : ''}`}>{task.last}</span>
+        ) : null}
       </span>
     </a>
   );
@@ -733,7 +799,9 @@ function TaskView({ state, taskId, items, live, router, onItems, onMenu }: { sta
     el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
   }, [text]);
   const pending = state.attention.filter((a) => a.taskId === taskId);
-  const lastReply = [...shown].reverse().find((i) => i.role === 'assistant')?.text;
+  const lastReplyItem = [...shown].reverse().find((i) => i.role === 'assistant');
+  const lastReply = lastReplyItem?.text;
+  const lastReplyId = lastReplyItem?.id;
   const awaitsReply = pending.some(textOnly);
   if (!task)
     return (
@@ -785,7 +853,7 @@ function TaskView({ state, taskId, items, live, router, onItems, onMenu }: { sta
             </div>
           ) : (
             <div key={i.id} className={`msg msg-${i.role}`}>
-              {i.role === 'user' ? <div className="pre">{i.text}</div> : <Md text={i.text} />}
+              {i.role === 'user' ? <div className="pre">{i.text}</div> : <Reply text={i.text} fold={i.id !== lastReplyId} />}
             </div>
           ),
         )}
@@ -817,6 +885,23 @@ function TaskView({ state, taskId, items, live, router, onItems, onMenu }: { sta
           </button>
         </div>
       </footer>
+    </div>
+  );
+}
+
+/** A reply: the latest in full; an earlier long one folded to its first lines, opened with a tap. */
+function Reply({ text, fold }: { text: string; fold: boolean }) {
+  const long = text.length > 700 || text.split('\n').length > 14;
+  const [open, setOpen] = useState(false);
+  if (!fold || !long || open) return <Md text={text} />;
+  return (
+    <div className="reply-fold">
+      <div className="reply-clip">
+        <Md text={text} />
+      </div>
+      <button className="reply-more" onClick={() => setOpen(true)}>
+        {t('Show more')}
+      </button>
     </div>
   );
 }

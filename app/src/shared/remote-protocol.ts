@@ -70,6 +70,8 @@ export interface RemoteTask {
   updatedAt: string;
   /** Its latest reply, shortened. */
   last?: string;
+  /** While it works: what it is doing now (its latest tool call), and of what kind (for an icon). */
+  activity?: { text: string; kind?: string };
   team?: { id: string; role: 'lead' | 'aspect' | 'experiment' | 'agent' };
   host?: string;
   /** Its host's runtime, as a server of the room: a phone asks it about this agent while the computer is away. */

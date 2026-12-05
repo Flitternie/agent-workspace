@@ -61,6 +61,19 @@ function remoteAttention(a: AttentionItem): RemoteAttention {
 }
 
 /** The workspace as a phone sees it. `last` gives an agent's latest reply (from its conversation). */
+/** What a working agent is doing now: its latest tool call (until it writes again). */
+export function activityOf(items: TranscriptItem[]): RemoteTask['activity'] {
+  for (let i = items.length - 1; i >= 0 && i >= items.length - 40; i--) {
+    const it = items[i];
+    if (it.role === 'assistant' && it.text?.trim()) return undefined;
+    if (it.role === 'tool') {
+      const text = (it.toolLabel || it.tool?.title || it.text || '').replace(/\s+/g, ' ').trim();
+      if (text) return { text: clip(text, 90), ...(it.tool?.kind ? { kind: it.tool.kind } : {}) };
+    }
+  }
+  return undefined;
+}
+
 export function remoteState(ws: RemoteWorkspace, host: string, version: string, last: (taskId: string) => string | undefined): RemoteState {
   const snap = ws.snapshot();
   const roles = new Map<string, NonNullable<RemoteTask['team']>>();
@@ -76,6 +89,8 @@ export function remoteState(ws: RemoteWorkspace, host: string, version: string, 
   const task = (t: Task): RemoteTask => {
     const text = last(t.taskId);
     const team = roles.get(t.taskId);
+    const working = remoteStatus(t.status) === 'working';
+    const activity = working ? activityOf(ws.transcript(t.taskId)) : undefined;
     return {
       id: t.taskId,
       alias: t.alias,
@@ -86,6 +101,7 @@ export function remoteState(ws: RemoteWorkspace, host: string, version: string, 
       ...(t.unread ? { unread: true } : {}),
       updatedAt: t.updatedAt,
       ...(text ? { last: clip(text, 200) } : {}),
+      ...(activity ? { activity } : {}),
       ...(team ? { team } : {}),
       ...(t.host ? { host: t.host } : {}),
     };

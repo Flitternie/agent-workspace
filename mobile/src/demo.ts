@@ -16,11 +16,11 @@ export const demoState: RemoteState = {
     { id: 'r2', title: '长上下文压缩', projectId: 'p2', leadTaskId: 't10' },
   ],
   tasks: [
-    { id: 't1', alias: '小周', title: '修复订单分页', projectId: 'p1', provider: 'claude', status: 'working', updatedAt: ago(2), last: '正在跑测试，分页的边界条件已经改好，还剩退款列表。' },
+    { id: 't1', alias: '小周', title: '修复订单分页', projectId: 'p1', provider: 'claude', status: 'working', updatedAt: ago(2), activity: { text: 'Bash: npm run test -- orders', kind: 'execute' }, last: '正在跑测试，分页的边界条件已经改好，还剩退款列表。' },
     { id: 't2', alias: '小徐', title: '退款页面', projectId: 'p1', provider: 'codex', status: 'waiting', updatedAt: ago(5), unread: true, last: '要不要把旧的退款接口一起删掉？' },
     { id: 't3', alias: '小高', title: '研究负责人', projectId: 'p2', provider: 'claude', status: 'done', updatedAt: ago(40), team: { id: 'r1', role: 'lead' }, last: '三组检索设置的结果都出来了，BM25+重排最好，召回提升 12%。', host: 'gpu-01' },
     { id: 't4', alias: '小李', title: '数据清洗', projectId: 'p2', provider: 'antigravity', status: 'failed', updatedAt: ago(90), team: { id: 'r1', role: 'aspect' }, last: 'CUDA out of memory，batch size 需要调小。', host: 'gpu-01' },
-    { id: 't5', alias: '小王', title: 'BM25 基线', projectId: 'p2', provider: 'codex', status: 'working', updatedAt: ago(3), team: { id: 'r1', role: 'experiment' }, last: '第 3 组参数跑到 60%。', host: 'gpu-01' },
+    { id: 't5', alias: '小王', title: 'BM25 基线', projectId: 'p2', provider: 'codex', status: 'working', updatedAt: ago(3), activity: { text: 'Edit eval/bm25.py', kind: 'edit' }, team: { id: 'r1', role: 'experiment' }, last: '第 3 组参数跑到 60%。', host: 'gpu-01' },
     { id: 't6', alias: '小赵', title: '重排模型', projectId: 'p2', provider: 'claude', status: 'done', updatedAt: ago(120), team: { id: 'r1', role: 'experiment' }, last: '重排后 nDCG@10 从 0.41 到 0.47。', host: 'gpu-01' },
     { id: 't7', alias: '小钱', title: '向量检索', projectId: 'p2', provider: 'codex', status: 'idle', updatedAt: ago(300), team: { id: 'r1', role: 'experiment' }, host: 'gpu-01' },
     { id: 't8', alias: '小孙', title: '混合检索', projectId: 'p2', provider: 'claude', status: 'done', updatedAt: ago(200), team: { id: 'r1', role: 'experiment' }, last: '混合检索比单路高 3 个点。', host: 'gpu-01' },
