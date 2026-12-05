@@ -2,6 +2,17 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.24.0](https://github.com/Flitternie/agent-workspace/compare/v0.23.0...v0.24.0) (2026-12-05)
+
+
+### Features
+
+* **composer:** attach files as cards; files for agents on SSH hosts are uploaded there ([#165](https://github.com/Flitternie/agent-workspace/issues/165)) ([1a6e38c](https://github.com/Flitternie/agent-workspace/commit/1a6e38cb937eb68d039cc708b345c07a9823ff9a))
+* Coordinator and team lead named apart; teams reached via their lead; new agents' CLI ([#163](https://github.com/Flitternie/agent-workspace/issues/163)) ([cff7a91](https://github.com/Flitternie/agent-workspace/commit/cff7a9147562b8e6155d1e9cf5e668d0a5624edc))
+* **files:** file tree uploads, downloads from SSH hosts, move, rename, new folders and delete ([#166](https://github.com/Flitternie/agent-workspace/issues/166)) ([0ecfb66](https://github.com/Flitternie/agent-workspace/commit/0ecfb669994dc9afdedb4c1a10c2c025e7700aa7))
+* **model:** add stepped pill thinking-effort slider in ModelPicker ([#158](https://github.com/Flitternie/agent-workspace/issues/158)) ([a69f9bb](https://github.com/Flitternie/agent-workspace/commit/a69f9bb976c4127352c4ab49e6f1ec227a85048d))
+* **settings,updater:** 8-tab paged Settings & skip older downloaded updates ([#160](https://github.com/Flitternie/agent-workspace/issues/160)) ([6a833da](https://github.com/Flitternie/agent-workspace/commit/6a833daedcbdbdfed1f7bda71e21543b3b9a0887))
+
 ## [0.23.0](https://github.com/Flitternie/agent-workspace/compare/v0.22.1...v0.23.0) (2026-12-04)
 
 ### Features
