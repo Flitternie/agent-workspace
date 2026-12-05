@@ -2,6 +2,23 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.24.0](https://github.com/Flitternie/agent-workspace/compare/v0.23.0...v0.24.0) (2026-12-05)
+
+### Features
+- **Attach files to a message.** The paperclip button (or paste, or drop) adds any file. Images go with the message as before; other files show as cards above the text, each removable, and the agent reads them where it runs. For an agent on an SSH host, the file is copied there first, into one folder every agent there can read without asking. ([#165](https://github.com/Flitternie/agent-workspace/pull/165), building on [#162](https://github.com/Flitternie/agent-workspace/pull/162) by @sangyx)
+- **Work with files in the file tree.** Right-click a file or folder, or drag:
+  - **Upload into a folder.** Drop files from Finder on a folder, or choose *Upload files here…*. A name already there asks you to replace it or keep both.
+  - **Download from SSH hosts.** Download a file, or a folder as a .zip.
+  - **Move, rename, new folder, delete.** Drag a row onto another folder to move it; rename in place (F2). Moves and renames can be undone. Deleted files go to the Trash, or on a host to a trash folder there that Undo restores from.
+  - **Mention a file.** Drag a file or folder into the message box to mention it.
+  ([#166](https://github.com/Flitternie/agent-workspace/pull/166))
+- **Thinking effort.** The model menu has a slider for how hard the model thinks, for models that offer it. ([#158](https://github.com/Flitternie/agent-workspace/pull/158))
+- **New agents' CLI, and the Coordinator.** Settings › New agents start on picks the CLI for new agents, team agents included; by default it is the one you used last. The workspace's own agent is now called the Coordinator, and it reaches a team's agents through the team lead. ([#163](https://github.com/Flitternie/agent-workspace/pull/163))
+
+### Improvements
+- **Settings in eight tabs.** General, Appearance, Agents, Remote machines, Memory, Skills, Voice and Advanced, in the sidebar. Search still finds any setting. ([#160](https://github.com/Flitternie/agent-workspace/pull/160))
+- **Only the newest update.** If a newer release comes out after an update has downloaded, the app gets the newer one, so you restart once. ([#160](https://github.com/Flitternie/agent-workspace/pull/160))
+
 ## [0.23.0](https://github.com/Flitternie/agent-workspace/compare/v0.22.1...v0.23.0) (2026-12-04)
 
 ### Features
