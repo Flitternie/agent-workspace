@@ -90,6 +90,14 @@ const acpOf = (provider: string): AcpAdapter => {
 };
 const workspace = new Workspace({
   dataDir,
+  // Tests send deleted files to a folder of their own (AMW_TEST_TRASH), not the user's Trash.
+  trashItem: async (path) => {
+    const testTrash = allowTestEnv ? process.env.AMW_TEST_TRASH : undefined;
+    if (!testTrash) return shell.trashItem(path);
+    const { mkdirSync, renameSync } = await import('node:fs');
+    mkdirSync(testTrash, { recursive: true });
+    renameSync(path, join(testTrash, `${Date.now()}-${path.split(/[\\/]/).pop()}`));
+  },
   adapters: {
     claude: new ClaudeAdapter(),
     codex: new CodexAdapter(),
@@ -430,6 +438,23 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'files:dropped': (i: { taskId: string; paths: string[] }) => workspace.droppedFiles(i.taskId, i.paths),
   'files:upload': (i: { taskId: string; name: string; path?: string; bytes?: Uint8Array }) => workspace.uploadFile(i.taskId, i),
   'files:removeUpload': (i: { taskId: string; path: string }) => workspace.removeUpload(i.taskId, i.path),
+  'files:existing': (i: { taskId: string; dir: string; names: string[] }) => workspace.existingNames(i.taskId, i.dir, i.names),
+  'files:uploadTo': (i: { taskId: string; dir: string; name: string; path?: string; bytes?: Uint8Array; replace: boolean }) => workspace.uploadToFolder(i.taskId, i.dir, i, i.replace),
+  /** A file or folder of an agent on a host, saved where the user picks (a folder as .zip); false when they cancel. */
+  'files:download': async (i: { taskId: string; path: string; dir: boolean }) => {
+    const name = i.path.replace(/\/+$/, '').split('/').pop() || 'download';
+    const r = await dialog.showSaveDialog(win!, { defaultPath: join(app.getPath('downloads'), i.dir ? `${name}.zip` : name) });
+    if (r.canceled || !r.filePath) return false;
+    await workspace.downloadFromHost(i.taskId, i.path, i.dir, r.filePath);
+    shell.showItemInFolder(r.filePath);
+    return true;
+  },
+  'files:move': (i: { taskId: string; from: string; toDir: string; name: string; onConflict: 'fail' | 'replace' | 'keep' }) => workspace.moveEntry(i.taskId, i.from, i.toDir, i.name, i.onConflict),
+  'files:mkdir': (i: { taskId: string; dir: string; name: string }) => workspace.makeFolder(i.taskId, i.dir, i.name),
+  'files:delete': (i: { taskId: string; path: string }) => workspace.deleteEntry(i.taskId, i.path),
+  'files:restore': (i: { taskId: string; trashed: string; path: string }) => workspace.restoreEntry(i.taskId, i.trashed, i.path),
+  /** A file or folder of an agent on this computer, shown in Finder. */
+  'files:reveal': (i: { taskId: string; path: string }) => shell.showItemInFolder(workspace.previewLocalPath(i.taskId, i.path)),
   'fs:listDirs': (i: { dir: string; host?: string }) => workspace.listDirs(i.dir, i.host),
   'sessions:discoverHost': (i: { host: string }) => workspace.discoverHostSessions(i.host),
   'task:importSession': (i: Parameters<Workspace['importSession']>[0]) => workspace.importSession(i),

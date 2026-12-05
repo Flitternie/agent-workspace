@@ -61,6 +61,7 @@ export function ConfirmDialog({
   onConfirm,
   onClose,
   children,
+  extra,
 }: {
   title: string;
   message?: ReactNode;
@@ -70,6 +71,8 @@ export function ConfirmDialog({
   children?: ReactNode;
   onConfirm: () => void;
   onClose: () => void;
+  /** A third choice, between Cancel and the confirm button (such as "Keep both"). */
+  extra?: { label: string; onSelect: () => void; testId?: string };
 }) {
   return (
     <Modal title={title} onClose={onClose}>
@@ -80,6 +83,18 @@ export function ConfirmDialog({
           <button className="btn" onClick={onClose} data-testid="confirm-cancel">
             {t('Cancel')}
           </button>
+          {extra ? (
+            <button
+              className="btn"
+              onClick={() => {
+                onClose();
+                extra.onSelect();
+              }}
+              data-testid={extra.testId ?? 'confirm-extra'}
+            >
+              {extra.label}
+            </button>
+          ) : null}
           <button
             className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`}
             autoFocus

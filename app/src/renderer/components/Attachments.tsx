@@ -65,8 +65,16 @@ export interface Attachment {
  */
 /** What a dragged agent row carries (Sidebar): its task id. */
 export const AGENT_DRAG = 'application/x-amw-agent';
+/** What a dragged file tree row carries (FileTree): its full path, and whether it is a folder. */
+export const PATH_DRAG = 'application/x-amw-path';
 
-export function useAttachments(onOtherFiles?: (files: File[], add: (card: FileCard) => void) => Promise<void>, taskId?: string, onAgent?: (otherTaskId: string) => Promise<void>) {
+export function useAttachments(
+  onOtherFiles?: (files: File[], add: (card: FileCard) => void) => Promise<void>,
+  taskId?: string,
+  onAgent?: (otherTaskId: string) => Promise<void>,
+  /** A file or folder dragged from the file tree: mentioned at the caret. */
+  onPath?: (path: string, dir: boolean) => void,
+) {
   // With an agent given, the images wait with its unsent message: leaving the page and coming back
   // (or going to its Overview tile) finds them still there. Kept through a ref as well as state so an
   // image finishing after the box is gone, or a send clearing it, still updates what is kept.
@@ -164,7 +172,7 @@ export function useAttachments(onOtherFiles?: (files: File[], add: (card: FileCa
   };
   const [dragging, setDragging] = useState(false);
   // Files, or (when the box takes them) an agent dragged from the sidebar.
-  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).some((x) => x === 'Files' || (onAgent && x === AGENT_DRAG));
+  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).some((x) => x === 'Files' || (onAgent && x === AGENT_DRAG) || (onPath && x === PATH_DRAG));
   const dropProps = {
     onDragOver: (e: DragEvent) => {
       if (!hasFiles(e)) return;
@@ -178,6 +186,16 @@ export function useAttachments(onOtherFiles?: (files: File[], add: (card: FileCa
       if (!hasFiles(e)) return;
       e.preventDefault();
       setDragging(false);
+      const dragged = onPath ? e.dataTransfer.getData(PATH_DRAG) : '';
+      if (dragged) {
+        try {
+          const { path, dir } = JSON.parse(dragged) as { path: string; dir: boolean };
+          if (path) onPath!(path, !!dir);
+        } catch {
+          /* not one of ours */
+        }
+        return;
+      }
       const agent = onAgent ? e.dataTransfer.getData(AGENT_DRAG) : '';
       if (agent) {
         setError('');
@@ -276,6 +294,13 @@ export function AttachButton({ onFiles, disabled, imagesOnly }: { onFiles: (file
 /** A file card taken off a message: the copy made for it on the agent's host goes too (a file of the user's own stays). */
 export function removeFileCard(taskId: string | undefined, card: FileCard | undefined): void {
   if (taskId && card?.uploaded) void call('files:removeUpload', { taskId, path: card.path }).catch(() => {});
+}
+
+/** A path as an agent in `cwd` reads it in a mention: relative inside its folder, else full; a folder ends in /. */
+export function mentionPath(path: string, cwd: string, dir = false): string {
+  const root = cwd.replace(/\/+$/, '');
+  const p = path === root ? '.' : path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+  return dir && !p.endsWith('/') ? `${p}/` : p;
 }
 
 /** A message's text with its file cards, as @-mentions after it. */

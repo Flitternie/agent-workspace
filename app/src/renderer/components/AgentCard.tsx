@@ -9,8 +9,9 @@ import { CardMonitors } from './Monitors';
 import { Alias, Icon, labelOf, liveSubtasks, ProviderTag, StatusDot, SubtaskDots, SubtaskThread, warningText } from './bits';
 import { RetryNotice } from './Retry';
 import { t } from '../i18n';
-import { AttachmentStrip, removeFileCard, useAttachments, withFiles } from './Attachments';
+import { AttachmentStrip, mentionPath, removeFileCard, useAttachments, withFiles } from './Attachments';
 import { agentMention, fileCards } from './Mentions';
+import { mentionText } from '../../shared/file-match';
 import { useDraft } from '../drafts';
 import { menuAt, useContextMenu } from './ContextMenu';
 import { agentMenuItems, EditableAgentName, type AgentField, RemoveAgentDialog } from './AgentMenu';
@@ -69,6 +70,10 @@ export function AgentCard({
   // Other files, as cards (copied to the agent's host first when it runs on one).
   const attach = useAttachments((files, add) => fileCards(task.taskId, task.host, files, add), task.taskId, async (other) => {
     const text = await agentMention(task.taskId, other);
+    setDraft((d) => (d && !/\s$/.test(d) ? `${d} ` : d) + text);
+  }, (path, dir) => {
+    // A file or folder dragged from a file tree: its @path.
+    const text = mentionText({ path: mentionPath(path, task.cwd, dir), dir });
     setDraft((d) => (d && !/\s$/.test(d) ? `${d} ` : d) + text);
   });
   const send = async (interrupt = false) => {
