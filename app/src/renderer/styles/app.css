@@ -11315,6 +11315,29 @@ code.nowrap {
   background: color-mix(in srgb, var(--accent) 10%, transparent);
   border-radius: 6px;
 }
+/* A row's name being edited in place. */
+.tree-rename {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--accent);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+.tree-status-line .link-btn {
+  flex: none;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
 /* What an upload or download is doing, above the tree. */
 .tree-status-line {
   display: flex;

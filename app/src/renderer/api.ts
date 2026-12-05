@@ -133,6 +133,8 @@ export interface Outputs {
   'files:uploadTo': string;
   'files:download': boolean;
   'files:reveal': void;
+  'files:move': string;
+  'files:mkdir': string;
   'files:agent': FileMatch & { name: string };
   'fs:listDirs': { dir: string; names: string[] };
   'sessions:discoverHost': NativeSessionInfo[];

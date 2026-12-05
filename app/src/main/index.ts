@@ -441,6 +441,8 @@ const handlers: { [C in IpcChannel]: Handler } = {
     shell.showItemInFolder(r.filePath);
     return true;
   },
+  'files:move': (i: { taskId: string; from: string; toDir: string; name: string; onConflict: 'fail' | 'replace' | 'keep' }) => workspace.moveEntry(i.taskId, i.from, i.toDir, i.name, i.onConflict),
+  'files:mkdir': (i: { taskId: string; dir: string; name: string }) => workspace.makeFolder(i.taskId, i.dir, i.name),
   /** A file or folder of an agent on this computer, shown in Finder. */
   'files:reveal': (i: { taskId: string; path: string }) => shell.showItemInFolder(workspace.previewLocalPath(i.taskId, i.path)),
   'fs:listDirs': (i: { dir: string; host?: string }) => workspace.listDirs(i.dir, i.host),

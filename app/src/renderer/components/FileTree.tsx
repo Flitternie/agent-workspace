@@ -110,7 +110,11 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
   const picker = useRef<HTMLInputElement>(null);
   const pickFor = useRef(root);
   const [dropOn, setDropOn] = useState<string | null>(null);
-  const [status, setStatus] = useState<{ text: string; error?: boolean } | null>(null);
+  const [status, setStatus] = useState<{ text: string; error?: boolean; undo?: () => void } | null>(null);
+  /** The row being renamed in place. */
+  const [renaming, setRenaming] = useState<string | null>(null);
+  /** The row being dragged (to move it within the tree). */
+  const dragging = useRef<{ path: string; dir: boolean } | null>(null);
   const [conflict, setConflict] = useState<{ names: string[]; decide: (choice: 'replace' | 'keep' | null) => void } | null>(null);
   const showFolder = (dir: string) => {
     if (dir !== root && !open.has(dir)) toggle(dir);
@@ -140,7 +144,7 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
       }
       setStatus({ text: files.length > 1 ? t('Uploaded {n} files.', { n: files.length }) : t('Uploaded {name}.', { name: files[0].name }) });
     } catch (e) {
-      setStatus({ text: errorText(e), error: true });
+      setStatus({ text: t(errorText(e)), error: true });
     } finally {
       showFolder(dir);
     }
@@ -151,7 +155,54 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
       const saved = await call('files:download', { taskId: task.taskId, path, dir });
       setStatus(saved ? { text: t('Downloaded {name}.', { name: path.split('/').pop() ?? path }) } : null);
     } catch (e) {
-      setStatus({ text: errorText(e), error: true });
+      setStatus({ text: t(errorText(e)), error: true });
+    }
+  };
+  const parentOf = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/';
+  const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+  /** Asks, when `names` are taken in `dir`, whether to replace them or keep both; null: cancelled. */
+  const askConflict = async (dir: string, names: string[]): Promise<'replace' | 'keep' | 'fail' | null> => {
+    const taken = await call('files:existing', { taskId: task.taskId, dir, names });
+    if (!taken.length) return 'fail';
+    const choice = await new Promise<'replace' | 'keep' | null>((decide) => setConflict({ names: taken, decide }));
+    setConflict(null);
+    return choice;
+  };
+  /** Moves (or renames) a file or folder of the agent's, then offers to put it back. */
+  const move = async (from: string, toDir: string, name: string, onConflict: 'fail' | 'replace' | 'keep', verb: 'move' | 'rename') => {
+    try {
+      const to = await call('files:move', { taskId: task.taskId, from, toDir, name, onConflict });
+      load(parentOf(from));
+      showFolder(toDir);
+      if (to === from) return setStatus(null);
+      const back = () => void move(to, parentOf(from), nameOf(from), 'fail', verb).then(() => setStatus(null));
+      setStatus({
+        text: verb === 'rename' ? t('Renamed to {name}.', { name: nameOf(to) }) : t('Moved {name} to {dir}.', { name: nameOf(to), dir: nameOf(toDir) || toDir }),
+        // A replaced file is gone: nothing to put back then.
+        ...(onConflict === 'replace' ? {} : { undo: back }),
+      });
+    } catch (e) {
+      setStatus({ text: t(errorText(e)), error: true });
+    }
+  };
+  const moveInto = async (dir: string, from: string) => {
+    if (dir === parentOf(from) || dir === from || dir.startsWith(`${from}/`)) return;
+    const choice = await askConflict(dir, [nameOf(from)]).catch((e) => (setStatus({ text: t(errorText(e)), error: true }), null));
+    if (choice) await move(from, dir, nameOf(from), choice, 'move');
+  };
+  const rename = async (from: string, name: string) => {
+    setRenaming(null);
+    const next = name.trim();
+    if (!next || next === nameOf(from)) return;
+    await move(from, parentOf(from), next, 'fail', 'rename');
+  };
+  const newFolder = async (dir: string) => {
+    try {
+      const made = await call('files:mkdir', { taskId: task.taskId, dir, name: t('New folder') });
+      showFolder(dir);
+      setRenaming(made);
+    } catch (e) {
+      setStatus({ text: t(errorText(e)), error: true });
     }
   };
   const rowMenu = (e: ReactMouseEvent, path: string, dir: boolean) => {
@@ -163,6 +214,8 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
         e,
         [
           { id: 'upload', label: t('Upload files here…'), icon: 'attach', onSelect: () => ((pickFor.current = folder), picker.current?.click()) },
+          { id: 'new-folder', label: t('New folder'), icon: 'folder', onSelect: () => void newFolder(folder) },
+          path !== root ? { id: 'rename', label: t('Rename'), onSelect: () => setRenaming(path) } : null,
           task.host ? { id: 'download', label: dir ? t('Download (as .zip)') : t('Download'), icon: 'download', onSelect: () => void download(path, dir) } : null,
           '-',
           { id: 'copy-path', label: t('Copy path'), onSelect: () => void navigator.clipboard.writeText(path) },
@@ -172,11 +225,17 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
       ),
     );
   };
-  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes('Files');
-  /** Files dropped on a folder row go into it; on a file row, into its folder; elsewhere in the tree, into the agent's folder. */
+  // Files from Finder, or a row of this tree being moved.
+  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes('Files') || (!!dragging.current && Array.from(e.dataTransfer.types).includes(PATH_DRAG));
+  /**
+   * Dropped on a folder row: into it; on a file row: into its folder; elsewhere in the tree: into the agent's
+   * folder. Files from Finder are uploaded there; a row of this tree is moved there.
+   */
   const dropProps = (target: string) => ({
     onDragOver: (e: DragEvent) => {
       if (!hasFiles(e) || only) return;
+      const moving = dragging.current;
+      if (moving && (target === parentOf(moving.path) || target === moving.path || target.startsWith(`${moving.path}/`))) return;
       e.preventDefault();
       e.stopPropagation();
       setDropOn(target);
@@ -189,7 +248,10 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
       e.preventDefault();
       e.stopPropagation();
       setDropOn(null);
-      void uploadTo(target, Array.from(e.dataTransfer.files));
+      const moving = dragging.current;
+      dragging.current = null;
+      if (moving) void moveInto(target, moving.path);
+      else void uploadTo(target, Array.from(e.dataTransfer.files));
     },
   });
 
@@ -214,17 +276,31 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
       const isOpen = e.dir && (filtered ? !folded.has(full) : open.has(full));
       const deco = e.dir ? undefined : marks.get(full);
       const inside = e.dir && holdsChange(full);
+      // A row being renamed holds a text box: not a button then (a box inside a button does not take typing everywhere).
+      const Row = renaming === full ? 'div' : 'button';
       return (
         <div key={full}>
-          <button
+          <Row
             className={`tree-row${current === full ? ' current' : ''}${e.ignored ? ' ignored' : ''}${deco ? ` st-${deco.status}` : inside ? ' st-inside' : ''}${dropOn === (e.dir ? full : dir) ? ' drop-target' : ''}`}
             onContextMenu={(ev) => rowMenu(ev, full, e.dir)}
-            draggable
+            draggable={renaming !== full}
             onDragStart={(ev) => {
               // Into a message box: its @path at the caret.
+              // Into a message box: its @path; onto a folder of this tree: moved there.
               ev.dataTransfer.setData(PATH_DRAG, JSON.stringify({ path: full, dir: e.dir }));
               ev.dataTransfer.setData('text/plain', full);
-              ev.dataTransfer.effectAllowed = 'copy';
+              ev.dataTransfer.effectAllowed = 'copyMove';
+              dragging.current = { path: full, dir: e.dir };
+            }}
+            onDragEnd={() => {
+              dragging.current = null;
+              setDropOn(null);
+            }}
+            onKeyDown={(ev) => {
+              if (ev.key === 'F2' && !only) {
+                ev.preventDefault();
+                setRenaming(full);
+              }
             }}
             {...dropProps(e.dir ? full : dir)}
             style={{ paddingLeft: 8 + depth * 14 }}
@@ -242,7 +318,11 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
               <span className="tree-chevron" aria-hidden />
             )}
             <Icon name={e.dir ? 'folder' : 'file'} size={13} />
-            <span className="tree-name truncate">{e.name}</span>
+            {renaming === full ? (
+              <RenameInput name={e.name} dir={e.dir} onDone={(name) => void (name === null ? setRenaming(null) : rename(full, name))} />
+            ) : (
+              <span className="tree-name truncate">{e.name}</span>
+            )}
             {deco ? (
               <>
                 <DiffStat added={deco.added ?? 0} removed={deco.removed ?? 0} />
@@ -251,7 +331,7 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
             ) : inside ? (
               <span className="tree-mark" aria-label={t('Holds changed files')} />
             ) : null}
-          </button>
+          </Row>
           {isOpen ? rows(full, depth + 1) : null}
         </div>
       );
@@ -274,6 +354,11 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
       {status ? (
         <div className={`tree-status-line${status.error ? ' error' : ''}`} role={status.error ? 'alert' : 'status'} data-testid="tree-status">
           <span className="truncate">{status.text}</span>
+          {status.undo ? (
+            <button className="link-btn" onClick={status.undo} data-testid="tree-undo">
+              {t('Undo')}
+            </button>
+          ) : null}
           <button className="icon-btn" aria-label={t('Dismiss')} onClick={() => setStatus(null)}>
             <Icon name="x" size={10} />
           </button>
@@ -317,5 +402,44 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
       )}
       {rows(root, 0)}
     </div>
+  );
+}
+
+/** A row's name being edited in place: Enter (or leaving it) keeps the new name, Esc goes back. A file's extension starts unselected. */
+function RenameInput({ name, dir, onDone }: { name: string; dir: boolean; onDone: (name: string | null) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const done = useRef(false);
+  useEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    el.focus();
+    const dot = dir ? -1 : name.lastIndexOf('.');
+    el.setSelectionRange(0, dot > 0 ? dot : name.length);
+  }, [name, dir]);
+  const finish = (value: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(value);
+  };
+  return (
+    <input
+      ref={input}
+      className="tree-rename"
+      defaultValue={name}
+      aria-label={t('New name')}
+      data-testid="tree-rename"
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          finish(e.currentTarget.value);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          finish(null);
+        }
+      }}
+      onBlur={(e) => finish(e.currentTarget.value)}
+    />
   );
 }

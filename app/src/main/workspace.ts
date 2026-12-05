@@ -57,7 +57,7 @@ import { STT_MODEL, ROUTER_MODEL } from './openai';
 import type { Delivery, HistoryImage, ProviderAdapter, ProviderEvent, ProviderSession } from './providers/types';
 import { AttachmentStore, MAX_IMAGES } from './attachments';
 import { removeChatDocument, uploadChatDocument, uploadsFolder } from './chat-uploads';
-import { downloadCommand, existingNames, uploadToFolder } from './folder-upload';
+import { downloadCommand, existingNames, makeFolder, moveEntry, uploadToFolder, type OnConflict } from './folder-upload';
 import { planLimited, transientKind } from './retry';
 import { AWAY_PROMPT, CONTINUE_PROMPT, DEFAULT_RETRY, RECONNECT_PROMPT, RETRY_LABEL, RETRY_PROMPT, retryDelayMs, type RetryPolicy } from './retry';
 import { decideDeterministic, decideRoute, type RouteContext } from './router';
@@ -3261,6 +3261,22 @@ export class Workspace {
     const t = this.previewTarget(taskId);
     if (t.host) this.requireHost(t.host);
     return uploadToFolder(this.ownFolderPath(t, dir), file, { replace, host: t.host });
+  }
+
+  /** A file or folder of the agent's moved into another of its folders, or renamed (the file tree); its new path. */
+  async moveEntry(taskId: string, from: string, toDir: string, name: string, onConflict: OnConflict): Promise<string> {
+    const t = this.previewTarget(taskId);
+    if (t.host) this.requireHost(t.host);
+    const src = this.ownFolderPath(t, from);
+    if (this.previewRoots(t).includes(src)) throw new Error('The agent’s own folder stays where it is.');
+    return moveEntry(src, this.ownFolderPath(t, toDir), name, onConflict, t.host);
+  }
+
+  /** A new folder in one of the agent's (the file tree); its path. */
+  async makeFolder(taskId: string, dir: string, name: string): Promise<string> {
+    const t = this.previewTarget(taskId);
+    if (t.host) this.requireHost(t.host);
+    return makeFolder(this.ownFolderPath(t, dir), name, t.host);
   }
 
   /**

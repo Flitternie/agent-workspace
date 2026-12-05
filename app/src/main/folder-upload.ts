@@ -141,3 +141,112 @@ export function downloadCommand(path: string, dir: boolean): string {
     `else echo 'Neither zip nor python3 is installed there, so the folder cannot be packed.' >&2; exit 5; fi`,
   ].join('\n');
 }
+
+// ---- moving, renaming and new folders in the agent's folder (the file tree)
+
+export type OnConflict = 'fail' | 'replace' | 'keep';
+
+const MOVE_ERRORS: Record<number, string> = {
+  4: 'That file is not there any more.',
+  5: 'That folder is not there any more.',
+  6: 'A folder cannot go inside itself.',
+  7: 'There is already a file with that name.',
+  8: 'A folder cannot be replaced; keep both instead.',
+};
+
+/** The first "name (n).ext" not taken in `dir`, by a test of existence. */
+function freeName(name: string, taken: (n: string) => boolean): string {
+  if (!taken(name)) return name;
+  const [base, ext] = splitName(name);
+  for (let i = 2; i < 1000; i++) if (!taken(`${base} (${i})${ext}`)) return `${base} (${i})${ext}`;
+  throw new Error(`Too many files named ${name}.`);
+}
+
+/**
+ * Moves `from` into folder `dir` as `name` (a rename when `dir` is its own folder); a name already there
+ * fails, is replaced (files only) or kept beside. Returns its new path.
+ */
+export async function moveEntry(from: string, dir: string, name: string, onConflict: OnConflict, host?: string): Promise<string> {
+  const safe = uploadName(name);
+  if (host) return moveOnHost(host, from, dir, safe, onConflict);
+  const { lstat, rename } = await import('node:fs/promises');
+  const src = await lstat(from).catch(() => undefined);
+  if (!src) throw new Error(MOVE_ERRORS[4]);
+  const st = await stat(dir).catch(() => undefined);
+  if (!st?.isDirectory()) throw new Error(MOVE_ERRORS[5]);
+  if (`${dir}/`.startsWith(`${from}/`)) throw new Error(MOVE_ERRORS[6]);
+  let target = join(dir, safe);
+  if (target === from) return from;
+  const there = await lstat(target).catch(() => undefined);
+  if (there) {
+    if (onConflict === 'fail') throw new Error(MOVE_ERRORS[7]);
+    if (onConflict === 'replace') {
+      if (there.isDirectory() || src.isDirectory()) throw new Error(MOVE_ERRORS[8]);
+    } else target = join(dir, freeName(safe, (n) => existsSync(join(dir, n))));
+  }
+  await rename(from, target);
+  return target;
+}
+
+async function moveOnHost(host: string, from: string, dir: string, name: string, onConflict: OnConflict): Promise<string> {
+  const [base, ext] = splitName(name);
+  const MARK = 'AMW_MOVED=';
+  const script = [
+    `from=${shq(from)}; dir=${shq(dir)}`,
+    '[ -e "$from" ] || [ -L "$from" ] || exit 4',
+    '[ -d "$dir" ] || exit 5',
+    'case "$dir/" in "$from"/*) exit 6;; esac',
+    `t="$dir"/${shq(name)}`,
+    `[ "$t" = "$from" ] && { printf '${MARK}%s\\n' "$t"; exit 0; }`,
+    'if [ -e "$t" ] || [ -L "$t" ]; then',
+    onConflict === 'fail'
+      ? '  exit 7'
+      : onConflict === 'replace'
+        ? '  { [ -d "$t" ] || [ -d "$from" ]; } && exit 8\n  mv -f -- "$from" "$t" || exit 1'
+        : `  i=2\n  while t="$dir"/${shq(base)}" ($i)"${shq(ext)}; [ -e "$t" ] || [ -L "$t" ]; do i=$((i + 1)); [ "$i" -gt 999 ] && exit 1; done\n  mv -- "$from" "$t" || exit 1`,
+    'else',
+    '  mv -- "$from" "$t" || exit 1',
+    'fi',
+    `printf '${MARK}%s\\n' "$t"`,
+  ].join('\n');
+  const r = await sshRun(host, `sh -c ${shq(script)}`, 30_000);
+  if (MOVE_ERRORS[r.code]) throw new Error(MOVE_ERRORS[r.code]);
+  if (r.code !== 0) throw new Error(sshError(host, r.stderr) || 'Could not move it.');
+  const path = r.stdout
+    .split('\n')
+    .findLast((l) => l.startsWith(MARK))
+    ?.slice(MARK.length);
+  if (!path?.startsWith('/')) throw new Error('The move did not return a usable path.');
+  return path;
+}
+
+/** A new, empty folder in `dir` named `name` (or "name 2"… when taken); its path. */
+export async function makeFolder(dir: string, name: string, host?: string): Promise<string> {
+  const safe = uploadName(name);
+  if (host) {
+    const MARK = 'AMW_MADE=';
+    const script = [`dir=${shq(dir)}`, '[ -d "$dir" ] || exit 5', `n=${shq(safe)}; t="$dir/$n"; i=2`, 'while ! mkdir -- "$t" 2>/dev/null; do [ -e "$t" ] || exit 1; t="$dir/$n $i"; i=$((i + 1)); [ "$i" -gt 999 ] && exit 1; done', `printf '${MARK}%s\\n' "$t"`].join('\n');
+    const r = await sshRun(host, `sh -c ${shq(script)}`, 20_000);
+    if (MOVE_ERRORS[r.code]) throw new Error(MOVE_ERRORS[r.code]);
+    if (r.code !== 0) throw new Error(sshError(host, r.stderr) || 'Could not make the folder.');
+    const path = r.stdout
+      .split('\n')
+      .findLast((l) => l.startsWith(MARK))
+      ?.slice(MARK.length);
+    if (!path?.startsWith('/')) throw new Error('The new folder did not return a usable path.');
+    return path;
+  }
+  const { mkdir } = await import('node:fs/promises');
+  const st = await stat(dir).catch(() => undefined);
+  if (!st?.isDirectory()) throw new Error(MOVE_ERRORS[5]);
+  for (let i = 1; i < 1000; i++) {
+    const target = join(dir, i === 1 ? safe : `${safe} ${i}`);
+    try {
+      await mkdir(target);
+      return target;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    }
+  }
+  throw new Error(`Too many folders named ${safe}.`);
+}

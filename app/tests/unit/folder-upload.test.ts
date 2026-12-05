@@ -1,11 +1,11 @@
 // Files put in a folder of an agent's project from the file tree: on this computer, and on a host (a
 // local shell with its own HOME stands in for it); kept beside or replacing a file of the same name.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { downloadCommand, existingNames, uploadToFolder } from '../../src/main/folder-upload';
+import { downloadCommand, existingNames, makeFolder, moveEntry, uploadToFolder } from '../../src/main/folder-upload';
 import { sshRun, sshRunInput } from '../../src/main/util/ssh';
 import { MockAdapter } from '../../src/main/providers/mock';
 import { Workspace } from '../../src/main/workspace';
@@ -120,5 +120,51 @@ describe.skipIf(process.platform === 'win32')('a folder downloaded from a host',
     const names = zipNames(zip).map((n) => n.replace(/\/$/, ''));
     expect(names).toEqual(expect.arrayContaining(['results/metrics.csv', 'results/plots/loss.svg']));
     expect(names.every((n) => n.startsWith('results'))).toBe(true);
+  });
+});
+
+describe.skipIf(process.platform === 'win32').each([
+  ['on this computer', undefined],
+  ['on an SSH host', 'h'],
+] as const)('moving and renaming in a project %s', (_where, host) => {
+  const setup = () => {
+    if (host) fakeHost();
+    const dir = mkdtempSync(join(tmpdir(), 'amw-move-'));
+    mkdirSync(join(dir, 'src'));
+    mkdirSync(join(dir, 'data'));
+    writeFileSync(join(dir, 'a.csv'), 'a');
+    writeFileSync(join(dir, 'data', 'a.csv'), 'old');
+    return dir;
+  };
+
+  it('moves into a folder, renames, and treats a taken name as asked', async () => {
+    const dir = setup();
+    // Taken there: fails unless kept beside or replaced.
+    await expect(moveEntry(join(dir, 'a.csv'), join(dir, 'data'), 'a.csv', 'fail', host)).rejects.toThrow('already a file');
+    const beside = await moveEntry(join(dir, 'a.csv'), join(dir, 'data'), 'a.csv', 'keep', host);
+    expect(beside).toBe(join(dir, 'data', 'a (2).csv'));
+    expect(readFileSync(join(dir, 'data', 'a.csv'), 'utf8')).toBe('old');
+    const replaced = await moveEntry(beside, join(dir, 'data'), 'a.csv', 'replace', host);
+    expect(replaced).toBe(join(dir, 'data', 'a.csv'));
+    expect(readFileSync(replaced, 'utf8')).toBe('a');
+    // A rename is a move within its own folder.
+    const renamed = await moveEntry(replaced, join(dir, 'data'), 'b.csv', 'fail', host);
+    expect(readdirSync(join(dir, 'data'))).toEqual(['b.csv']);
+    // And back again (what Undo does).
+    expect(await moveEntry(renamed, dir, 'a.csv', 'fail', host)).toBe(join(dir, 'a.csv'));
+  });
+
+  it('never puts a folder inside itself, never replaces a folder, and numbers new folders', async () => {
+    const dir = setup();
+    await expect(moveEntry(join(dir, 'src'), join(dir, 'src'), 'src', 'fail', host)).rejects.toThrow('inside itself');
+    mkdirSync(join(dir, 'src', 'deep'));
+    await expect(moveEntry(join(dir, 'src'), join(dir, 'src', 'deep'), 'src', 'fail', host)).rejects.toThrow('inside itself');
+    mkdirSync(join(dir, 'data', 'src'));
+    await expect(moveEntry(join(dir, 'src'), join(dir, 'data'), 'src', 'replace', host)).rejects.toThrow('cannot be replaced');
+    expect(await moveEntry(join(dir, 'src'), join(dir, 'data'), 'src', 'keep', host)).toBe(join(dir, 'data', 'src (2)'));
+    expect(existsSync(join(dir, 'data', 'src (2)', 'deep'))).toBe(true);
+    expect(await makeFolder(dir, 'New folder', host)).toBe(join(dir, 'New folder'));
+    expect(await makeFolder(dir, 'New folder', host)).toBe(join(dir, 'New folder 2'));
+    await expect(moveEntry(join(dir, 'gone.txt'), dir, 'x.txt', 'fail', host)).rejects.toThrow('not there any more');
   });
 });

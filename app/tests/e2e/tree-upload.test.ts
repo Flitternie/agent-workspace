@@ -21,6 +21,8 @@ const invoke = <T,>(page: Page, channel: string, payload: unknown) =>
 it('uploads files into a folder from the tree, keeping or replacing a file of the same name', async () => {
   const dir = join(realpathSync(mkdtempSync(join(tmpdir(), 'amw-tree-up-'))), 'shop');
   mkdirSync(join(dir, 'src'), { recursive: true });
+  mkdirSync(join(dir, 'docs'), { recursive: true });
+  writeFileSync(join(dir, 'docs', 'README.md'), '# docs\n');
   writeFileSync(join(dir, 'src', 'a.ts'), 'export {};\n');
   execFileSync('git', ['init', '-q'], { cwd: dir });
   const from = realpathSync(mkdtempSync(join(tmpdir(), 'amw-tree-from-')));
@@ -78,6 +80,36 @@ it('uploads files into a folder from the tree, keeping or replacing a file of th
   await src.dragTo(box);
   await expect.poll(() => box.inputValue()).toBe('Look at @src/a.ts @src/');
   await box.fill('');
+
+  // A row dragged onto another folder moves there; Undo puts it back.
+  const notes = page.locator(`[data-testid="tree-row"][data-path="${join(a.cwd, 'src', 'notes.txt')}"]`);
+  await notes.dragTo(page.locator(`[data-testid="tree-row"][data-path="${join(a.cwd, 'docs')}"]`));
+  await expect.poll(() => existsSync(join(a.cwd, 'docs', 'notes.txt')), { timeout: 10_000 }).toBe(true);
+  expect(existsSync(join(a.cwd, 'src', 'notes.txt'))).toBe(false);
+  await page.getByTestId('tree-undo').click();
+  await expect.poll(() => existsSync(join(a.cwd, 'src', 'notes.txt')), { timeout: 10_000 }).toBe(true);
+  expect(existsSync(join(a.cwd, 'docs', 'notes.txt'))).toBe(false);
+
+  // Rename in place: Enter keeps the new name; a name already there is refused.
+  await notes.click({ button: 'right' });
+  await page.getByTestId('menu-rename').click();
+  const field = page.getByTestId('tree-rename');
+  await field.fill('todo.txt');
+  await field.press('Enter');
+  await expect.poll(() => existsSync(join(a.cwd, 'src', 'todo.txt')), { timeout: 10_000 }).toBe(true);
+  await page.locator(`[data-testid="tree-row"][data-path="${join(a.cwd, 'src', 'todo.txt')}"]`).click({ button: 'right' });
+  await page.getByTestId('menu-rename').click();
+  await page.getByTestId('tree-rename').fill('data.csv');
+  await page.getByTestId('tree-rename').press('Enter');
+  await expect.poll(() => page.getByTestId('tree-status').innerText()).toContain('already');
+  expect(readFileSync(join(a.cwd, 'src', 'data.csv'), 'utf8')).toBe('a,b\n');
+
+  // A new folder, named in place.
+  await src.click({ button: 'right' });
+  await page.getByTestId('menu-new-folder').click();
+  await page.getByTestId('tree-rename').fill('plots');
+  await page.getByTestId('tree-rename').press('Enter');
+  await expect.poll(() => existsSync(join(a.cwd, 'src', 'plots')), { timeout: 10_000 }).toBe(true);
 
   // Cancel leaves everything as it was.
   await src.click({ button: 'right' });
