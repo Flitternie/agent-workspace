@@ -555,11 +555,8 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
               <PinChip task={task} open={sideKind === 'pins'} onToggle={() => toggleTool('pins')} />
               <UsageChips task={task} limits={snapshot.limits?.[accountKey(task)]} now={now} only={['tokens']} />
               {/* Its folder: a click opens it as a tree in the side column (under the composer instead, in skins that put it there). */}
-              {placeInFooter ? null : main ? (
-                <span title={task.cwd}>
-                  <Icon name="folder" size={12} /> {project?.name}
-                </span>
-              ) : (
+              {/* (Not the coordinator's: it belongs to no project, and its folder is the app's own.) */}
+              {placeInFooter || main ? null : (
                 <button className="meta-link" title={`${task.host ? `${task.host}:${task.cwd}` : task.cwd}\n${t('Show its files')}`} onClick={() => openTool('files')} data-testid="open-files">
                   <Icon name="folder" size={12} /> {task.host ? `${task.host}:` : ''}
                   {project?.name}
@@ -701,8 +698,9 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 <PlanChecklist plan={task.plan} />
               </div>
             ) : null}
-            {/* What the agents wait on: one line right above the reply box, unfolding to answer them here. */}
-            {isMainAgent(task) ? <WaitingOnYou snapshot={snapshot} now={now} onOpen={onOpen} bar onPick={setAboutId} /> : null}
+            {/* What the agents wait on: one line right above the reply box, unfolding to answer them here (below a
+                skin's empty-conversation title, when it shows one). */}
+            {isMainAgent(task) && !(centeredEmpty && EmptyStageSlot) ? <WaitingOnYou snapshot={snapshot} now={now} onOpen={onOpen} bar onPick={setAboutId} /> : null}
             {(() => {
               const contextUsage = <UsageChips task={task} limits={snapshot.limits?.[accountKey(task)]} now={now} only={['context']} />;
               const limitsUsage = <UsageChips task={task} limits={snapshot.limits?.[accountKey(task)]} now={now} only={['limits-if-hot']} />;
@@ -724,6 +722,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
               return (
                 <>
                   {centeredEmpty && EmptyStageSlot ? <EmptyStageSlot {...slotProps} /> : null}
+                  {centeredEmpty && EmptyStageSlot && isMainAgent(task) ? <WaitingOnYou snapshot={snapshot} now={now} onOpen={onOpen} bar onPick={setAboutId} /> : null}
                   <Composer
                     key={task.taskId}
                     task={task}
