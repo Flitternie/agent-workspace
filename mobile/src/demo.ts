@@ -48,5 +48,7 @@ export const demoChat: RemoteChatItem[] = [
   { id: 'm2', role: 'assistant', text: '找到原因了：`offset` 在过滤之后才计算。\n\n我会：\n1. 先排序再分页\n2. 补上边界测试', at: ago(28) },
   { id: 'n1', role: 'note', text: '来自 小徐：退款页面也用到了这个分页组件', at: ago(20) },
   { id: 'm4', role: 'assistant', text: '结果对比：\n\n| 方法 | nDCG@10 | 召回 |\n|---|---|---|\n| BM25 | 0.41 | 0.62 |\n| 重排 | **0.47** | 0.66 |\n\n损失函数是 $L = -\\sum_i y_i \\log p_i$，归一化为\n\n$$\\hat{x} = \\frac{x - \\mu}{\\sigma}$$\n\n- [x] 基线\n- [ ] ~~向量检索~~', at: ago(3) },
+  { id: 'm5', role: 'user', text: '把日志贴一下，顺便看看 https://example.com/a/very/long/path/that/does/not/break/anywhere/at/all/because/it/has/no/spaces', at: ago(2) },
+  { id: 'm6', role: 'assistant', text: '路径是 `/mnt/sdd2/lynie/projects/trace/.amw-worktrees/trace-task-5936c3d2/results/metrics_final_v2.csv`，误差项为 $\\mathcal{L}_{total} = \\lambda_1 \\mathcal{L}_{rank} + \\lambda_2 \\mathcal{L}_{contrastive} + \\lambda_3 \\lVert \\theta \\rVert_2^2 + \\lambda_4 \\mathrm{KL}(p \\Vert q)$。\n\n```\n2026-12-05 09:30:45 INFO  epoch=3 step=1200 loss=0.4123 lr=0.0003 grad_norm=1.2 throughput=1832 tok/s gpu_mem=38.2GB\n```', at: ago(2) },
   { id: 'm3', role: 'assistant', text: '分页的边界条件已经改好。分页用游标还是页码？', at: ago(2) },
 ];

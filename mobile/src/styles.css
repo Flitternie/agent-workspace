@@ -1099,3 +1099,97 @@ h2 {
 .msg-assistant .task-list-item {
   list-style: none;
 }
+
+/* ---- conversation, as ChatGPT and Codex show it: the agent's replies as page text, full width; the user's
+   words in a quiet bubble on the right. Anything wide (code, tables, maths, links) stays inside. */
+.chat {
+  gap: 18px;
+  padding: 18px 18px 14px;
+}
+.msg {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.msg-user {
+  max-width: 82%;
+  padding: 9px 14px;
+  border-radius: 20px;
+  border-bottom-right-radius: 20px;
+  background: #ececee;
+  color: var(--text);
+  font-size: 15.5px;
+}
+@media (prefers-color-scheme: dark) {
+  .msg-user {
+    background: #2c2c30;
+  }
+}
+.msg-assistant {
+  align-self: stretch;
+  max-width: 100%;
+  padding: 0 2px;
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+  font-size: 16px;
+  line-height: 1.62;
+}
+.msg-assistant p {
+  margin: 0 0 10px;
+}
+.msg-assistant h1,
+.msg-assistant h2,
+.msg-assistant h3 {
+  margin: 14px 0 6px;
+  font-size: 17px;
+  line-height: 1.35;
+}
+.msg-assistant img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 10px;
+}
+.msg-assistant pre {
+  max-width: 100%;
+  margin: 8px 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #f1f1f3;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+@media (prefers-color-scheme: dark) {
+  .msg-assistant pre {
+    background: #1e1e22;
+  }
+}
+.msg-assistant pre code {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.msg-assistant :not(pre) > code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+/* Inline maths too wide for the line scrolls by itself instead of pushing out of the page. */
+.msg-assistant .katex {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  vertical-align: middle;
+  padding: 2px 0;
+}
+.msg-assistant .katex-display > .katex {
+  display: block;
+}
+.typing {
+  padding: 4px 2px;
+  background: transparent;
+  box-shadow: none;
+}
+.note {
+  font-size: 12px;
+}

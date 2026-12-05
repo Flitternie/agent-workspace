@@ -323,6 +323,11 @@ function Home({ state, status, link, router, readOnly, relay }: { state: RemoteS
                   {rows.map((x) => (
                     <Row key={x.id} task={x} />
                   ))}
+                  {expanded.has(g.key) && filter === 'all' && g.tasks.length > (g.team && lead ? 1 : FOLD_AT) ? (
+                    <button className="more" onClick={() => setExpanded((e) => new Set([...e].filter((k) => k !== g.key)))}>
+                      {t('Show less')}
+                    </button>
+                  ) : null}
                   {g.tasks.length > rows.length ? (
                     <button className="more" onClick={() => setExpanded((e) => new Set([...e, g.key]))}>
                       {g.team && lead ? t('Show the team’s other {n} agents', { n: g.tasks.length - rows.length }) : t('Show {n} more', { n: g.tasks.length - rows.length })}
