@@ -71,7 +71,7 @@ it('uploads files into a folder from the tree, keeping or replacing a file of th
   expect(readFileSync(join(a.cwd, 'src', 'notes.txt'), 'utf8')).toBe('first\n');
   await src.click({ button: 'right' });
   await pick([join(from, 'notes.txt')]);
-  await page.getByTestId('conflict-replace').click();
+  await page.getByTestId('confirm-ok').click();
   await expect.poll(() => readFileSync(join(a.cwd, 'src', 'notes.txt'), 'utf8'), { timeout: 10_000 }).toBe('second\n');
   // A file or folder dragged from the tree into the message box: its @path at the caret.
   const box = page.getByTestId('composer-input');
@@ -131,7 +131,7 @@ it('uploads files into a folder from the tree, keeping or replacing a file of th
   // Cancel leaves everything as it was.
   await src.click({ button: 'right' });
   await pick([join(from, 'data.csv')]);
-  await page.getByTestId('conflict-cancel').click();
-  await expect.poll(() => page.getByTestId('upload-conflict').count()).toBe(0);
+  await page.getByTestId('confirm-cancel').click();
+  await expect.poll(() => page.getByTestId('confirm-dialog').count()).toBe(0);
   expect(existsSync(join(a.cwd, 'src', 'data (2).csv'))).toBe(false);
 }, 120_000);

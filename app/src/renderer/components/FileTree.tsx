@@ -5,7 +5,7 @@ import { t } from '../i18n';
 import { Icon } from './bits';
 import { DiffStat } from './Content';
 import { menuAt, useContextMenu } from './ContextMenu';
-import { ConfirmDialog, Modal } from './Dialogs';
+import { ConfirmDialog } from './Dialogs';
 import { PATH_DRAG } from './Attachments';
 import { maxChatUploadBytes, maxChatUploadCount } from '../../shared/chat-uploads';
 
@@ -408,24 +408,15 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
         />
       ) : null}
       {conflict ? (
-        <Modal title={t('Replace existing files?')} onClose={() => conflict.decide(null)}>
-          <div className="confirm" data-testid="upload-conflict">
-            <p className="confirm-message">
-              {conflict.names.length === 1 ? t('{name} is already in this folder.', { name: conflict.names[0] }) : t('{n} of these files are already in this folder: {names}', { n: conflict.names.length, names: conflict.names.join(', ') })}
-            </p>
-            <div className="modal-foot">
-              <button className="btn" onClick={() => conflict.decide(null)} data-testid="conflict-cancel">
-                {t('Cancel')}
-              </button>
-              <button className="btn" onClick={() => conflict.decide('keep')} data-testid="conflict-keep">
-                {t('Keep both')}
-              </button>
-              <button className="btn btn-primary" autoFocus onClick={() => conflict.decide('replace')} data-testid="conflict-replace">
-                {t('Replace')}
-              </button>
-            </div>
-          </div>
-        </Modal>
+        <ConfirmDialog
+          title={t('Replace existing files?')}
+          message={conflict.names.length === 1 ? t('{name} is already in this folder.', { name: conflict.names[0] }) : t('{n} of these files are already in this folder: {names}', { n: conflict.names.length, names: conflict.names.join(', ') })}
+          confirmLabel={t('Replace')}
+          extra={{ label: t('Keep both'), onSelect: () => conflict.decide('keep'), testId: 'conflict-keep' }}
+          onConfirm={() => conflict.decide('replace')}
+          // The dialog closes before it runs a choice: the choice comes first, closing alone cancels.
+          onClose={() => queueMicrotask(() => conflict.decide(null))}
+        />
       ) : null}
       {only ? null : (
       <label className="tree-ignored">
