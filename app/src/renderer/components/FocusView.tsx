@@ -40,8 +40,9 @@ import { QuickOpen } from './QuickOpen';
 import { resolvePosix } from '../../shared/preview';
 import { t, language } from '../i18n';
 import { OpenInApp } from './OpenInApp';
-import { AttachButton, AttachmentStrip, MessageImages, removeFileCard, useAttachments, withFiles } from './Attachments';
+import { AttachButton, AttachmentStrip, mentionPath, MessageImages, removeFileCard, useAttachments, withFiles } from './Attachments';
 import { findAgentIn } from '../../shared/agent-ref';
+import { mentionText } from '../../shared/file-match';
 import { agentMention, fileCards, MentionHighlight, MentionMenu, useMentions } from './Mentions';
 import { CommandMenu, CommandOutputView, splitUserCommand, useCommandMenu } from './CommandMenu';
 import { activeSlashCommand, composerMenu } from '../../shared/commandMenu';
@@ -1805,6 +1806,10 @@ export function Composer({
   const attach = useAttachments(task ? (files, add) => fileCards(task.taskId, task.host, files, add).finally(() => box.current?.focus()) : undefined, draftKey, task ? async (other) => {
     // Another agent dragged from the sidebar: the file its conversation is in, for this agent to read.
     mention.insert(await agentMention(task.taskId, other));
+    box.current?.focus();
+  } : undefined, task ? (path, dir) => {
+    // A file or folder dragged from the file tree: its @path at the caret, as if picked from the list.
+    mention.insert(mentionText({ path: mentionPath(path, task.cwd, dir), dir }));
     box.current?.focus();
   } : undefined);
   // While the agent works, Enter adds to what it is doing (read at its next step);

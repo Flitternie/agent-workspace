@@ -70,6 +70,15 @@ it('uploads files into a folder from the tree, keeping or replacing a file of th
   await pick([join(from, 'notes.txt')]);
   await page.getByTestId('conflict-replace').click();
   await expect.poll(() => readFileSync(join(a.cwd, 'src', 'notes.txt'), 'utf8'), { timeout: 10_000 }).toBe('second\n');
+  // A file or folder dragged from the tree into the message box: its @path at the caret.
+  const box = page.getByTestId('composer-input');
+  await box.fill('Look at ');
+  await page.locator(`[data-testid="tree-row"][data-path="${join(a.cwd, 'src', 'a.ts')}"]`).dragTo(box);
+  await expect.poll(() => box.inputValue()).toBe('Look at @src/a.ts ');
+  await src.dragTo(box);
+  await expect.poll(() => box.inputValue()).toBe('Look at @src/a.ts @src/');
+  await box.fill('');
+
   // Cancel leaves everything as it was.
   await src.click({ button: 'right' });
   await pick([join(from, 'data.csv')]);

@@ -6,6 +6,7 @@ import { Icon } from './bits';
 import { DiffStat } from './Content';
 import { menuAt, useContextMenu } from './ContextMenu';
 import { Modal } from './Dialogs';
+import { PATH_DRAG } from './Attachments';
 import { maxChatUploadBytes, maxChatUploadCount } from '../../shared/chat-uploads';
 
 type Entry = { name: string; dir: boolean; ignored?: boolean };
@@ -218,6 +219,13 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
           <button
             className={`tree-row${current === full ? ' current' : ''}${e.ignored ? ' ignored' : ''}${deco ? ` st-${deco.status}` : inside ? ' st-inside' : ''}${dropOn === (e.dir ? full : dir) ? ' drop-target' : ''}`}
             onContextMenu={(ev) => rowMenu(ev, full, e.dir)}
+            draggable
+            onDragStart={(ev) => {
+              // Into a message box: its @path at the caret.
+              ev.dataTransfer.setData(PATH_DRAG, JSON.stringify({ path: full, dir: e.dir }));
+              ev.dataTransfer.setData('text/plain', full);
+              ev.dataTransfer.effectAllowed = 'copy';
+            }}
             {...dropProps(e.dir ? full : dir)}
             style={{ paddingLeft: 8 + depth * 14 }}
             onClick={() => (e.dir ? (filtered ? setFolded((f) => (f.has(full) ? new Set([...f].filter((x) => x !== full)) : new Set([...f, full]))) : toggle(full)) : onOpen(full))}
