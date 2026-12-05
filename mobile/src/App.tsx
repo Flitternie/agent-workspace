@@ -1,7 +1,7 @@
 // The phone page: what waits on you, how the agents are doing, one agent's conversation (what was said, not
 // the tools used), and a new task. Light on purpose: for checking in and deciding, not for working.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import Markdown from 'react-markdown';
+import { Md } from './Md';
 import type { RemoteAttention, RemoteChatItem, RemoteState, RemoteTask } from '../../app/src/shared/remote-protocol';
 import { enablePush, forgetPairing, Link, pairFromAddress, savedPairing, standalone, type LinkStatus, type ServerInfo } from './link';
 import { PairingScreen } from './Pairing';
@@ -531,7 +531,25 @@ function TaskView({ state, taskId, items, live, router, onItems }: { state: Remo
     const known = new Set(kept.map((i) => `${i.role}:${i.text}`));
     return [...kept, ...first.filter((i) => !known.has(`${i.role}:${i.text}`))];
   }, [items, first, live, viaServer]);
-  useEffect(() => end.current?.scrollIntoView({ block: 'end' }), [shown.length]);
+  // To the end when the conversation opens (once laid out: replies, maths), and with each new message while
+  // the reader is already there; reading further up is left alone.
+  const atEnd = useRef(true);
+  useEffect(() => {
+    const onScroll = () => (atEnd.current = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 120);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+  const toEnd = () => requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo({ top: document.documentElement.scrollHeight })));
+  useEffect(() => {
+    atEnd.current = true;
+    toEnd();
+    // Late layout (fonts, KaTeX) on a first open.
+    const late = setTimeout(toEnd, 350);
+    return () => clearTimeout(late);
+  }, [taskId]);
+  useEffect(() => {
+    if (atEnd.current) toEnd();
+  }, [shown.length, shown.at(-1)?.text.length, state.attention.filter((a) => a.taskId === taskId).length]);
   // The box grows with what is typed, up to a few lines.
   useEffect(() => {
     const el = box.current;
@@ -592,7 +610,7 @@ function TaskView({ state, taskId, items, live, router, onItems }: { state: Remo
             </div>
           ) : (
             <div key={i.id} className={`msg msg-${i.role}`}>
-              {i.role === 'user' ? <div className="pre">{i.text}</div> : <Markdown>{i.text}</Markdown>}
+              {i.role === 'user' ? <div className="pre">{i.text}</div> : <Md text={i.text} />}
             </div>
           ),
         )}

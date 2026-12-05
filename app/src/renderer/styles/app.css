@@ -12633,16 +12633,98 @@ body.mon-sorting * {
   padding: 2px 4px;
 }
 
-/* Settings › Phone access (beta): the pairing QR code. */
+/* Settings › Phone access (beta): one card, like a remote machine's. */
+.phone-card {
+  gap: 8px;
+  padding: 12px 14px;
+}
+.phone-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+.phone-card .switch {
+  margin-left: 4px;
+}
+.phone-lede {
+  margin: 0;
+}
+.phone-invite {
+  display: flex;
+  gap: 8px;
+  max-width: 420px;
+}
+.phone-invite .input {
+  flex: 1;
+  letter-spacing: 0.08em;
+}
+.phone-devices {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  border-top: 1px solid var(--settings-card-border);
+}
+.phone-devices li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--settings-card-border);
+}
+.phone-devices .btn {
+  margin-left: auto;
+}
+.phone-name {
+  font-weight: 600;
+}
+.phone-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-3, #bbb);
+}
+.phone-dot.on {
+  background: var(--ok, #16a34a);
+}
+.phone-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 2px;
+}
+.phone-leave {
+  margin-left: auto;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.phone-leave:hover {
+  color: var(--danger, #dc2626);
+}
 .phone-qr {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  margin: 8px 0;
+  align-items: center;
+  gap: 18px;
+  margin-top: 4px;
+  padding: 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
 }
 .phone-qr img {
+  flex: none;
   border-radius: 10px;
   background: #fff;
   padding: 8px;
+}
+.phone-qr-text ol {
+  margin: 6px 0 10px;
+  padding-left: 18px;
+}
+.phone-qr-actions {
+  display: flex;
+  gap: 8px;
 }

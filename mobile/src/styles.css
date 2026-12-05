@@ -1057,3 +1057,45 @@ h2 {
   color: var(--accent);
   font-weight: 600;
 }
+
+/* Replies: tables and maths that are wider than the screen scroll sideways. */
+.md-scroll {
+  overflow-x: auto;
+  margin: 6px 0;
+  -webkit-overflow-scrolling: touch;
+}
+.msg-assistant table {
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.msg-assistant th,
+.msg-assistant td {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  text-align: left;
+  white-space: nowrap;
+}
+.msg-assistant th {
+  background: var(--surface-2);
+  font-weight: 600;
+}
+.msg-assistant .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 0;
+}
+.msg-assistant blockquote {
+  margin: 6px 0;
+  padding-left: 10px;
+  border-left: 3px solid var(--line);
+  color: var(--text-2);
+}
+.msg-assistant input[type='checkbox'] {
+  margin-right: 6px;
+}
+.msg-assistant .contains-task-list {
+  padding-left: 2px;
+}
+.msg-assistant .task-list-item {
+  list-style: none;
+}
