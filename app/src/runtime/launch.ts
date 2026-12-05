@@ -19,6 +19,7 @@ import type { RunProtocol } from '../main/away-run';
 import { protocolOf } from '../main/away-run';
 import type { RunFollower } from './follow';
 import { turnLine, writeToRun } from './look';
+import { runtimeToolsEnv } from './tools-env';
 
 /** Commands run on this machine itself (the runtime is on the host). */
 export const localRunner: RemoteRunner = {
@@ -72,7 +73,7 @@ function commandFor(spec: LaunchSpec): string {
   if (spec.command) return `cd ${shq(spec.cwd)} || exit 3; exec ${spec.command}`;
   const cd = `cd ${shq(spec.cwd)} || exit 3; `;
   if (spec.provider === 'claude') {
-    const mcp = { mcpServers: { research: { type: 'stdio', command: 'python3', args: [bridgePath()], env: { AMW_TASK_ID: spec.taskId } } } };
+    const mcp = { mcpServers: { research: { type: 'stdio', command: 'python3', args: [bridgePath()], env: { AMW_TASK_ID: spec.taskId, ...runtimeToolsEnv() } } } };
     const args = ['--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json', '--permission-prompt-tool', 'stdio', '--permission-mode', CLAUDE_MODE[spec.permissionMode ?? 'auto'], '--mcp-config', JSON.stringify(mcp), '--allowedTools', spec.tools.map((t) => `mcp__research__${t.name}`).join(','), ...(spec.model ? ['--model', spec.model] : []), ...(spec.resume ? ['--resume', spec.resume] : [])];
     return `${cd}exec claude ${args.map(shq).join(' ')}`;
   }
@@ -130,7 +131,7 @@ export async function launch(spec: LaunchSpec, runsDir: string, follow: (runId: 
   // ACP: the research tools through the bridge (to our tool server, by the agent's id); its role with the brief.
   write({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } });
   await response(f, '1');
-  const mcpServers = [{ name: 'research', command: 'python3', args: [bridgePath()], env: [{ name: 'AMW_TASK_ID', value: spec.taskId }] }];
+  const mcpServers = [{ name: 'research', command: 'python3', args: [bridgePath()], env: [{ name: 'AMW_TASK_ID', value: spec.taskId }, ...Object.entries(runtimeToolsEnv()).map(([name, value]) => ({ name, value }))] }];
   write({ jsonrpc: '2.0', id: 2, method: spec.resume ? 'session/load' : 'session/new', params: spec.resume ? { sessionId: spec.resume, cwd: spec.cwd, mcpServers } : { cwd: spec.cwd, mcpServers } });
   const got = await response(f, '2', 180_000);
   const sessionId = spec.resume ?? String(got.sessionId ?? '');

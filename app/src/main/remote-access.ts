@@ -193,6 +193,12 @@ export class RemoteAccess {
     this.save();
   }
 
+  /** The latest state and conversations left for phones (the app is quitting: they show it while it is away). */
+  async flush(): Promise<void> {
+    clearTimeout(this.cacheTimer);
+    await this.cache().catch(() => {});
+  }
+
   stop(): void {
     this.stopped = true;
     for (const u of this.unsubscribe) u();
@@ -219,6 +225,9 @@ export class RemoteAccess {
       this.problem = undefined;
       this.opts.onStatus?.();
       this.syncServers();
+      // Something to show phones while this computer is away, from the start.
+      clearTimeout(this.cacheTimer);
+      this.cacheTimer = setTimeout(() => void this.cache(), 3000);
     });
     ws.addEventListener('message', (e) => void this.fromRelay(String(e.data)).catch((err) => this.opts.log?.('remote access: message', err)));
     ws.addEventListener('close', () => {
@@ -429,9 +438,13 @@ export class RemoteAccess {
   private async cache(): Promise<void> {
     if (!this.ws || !this.connected) return;
     const state = this.state();
+    // The conversations a phone may want while this computer is away: the most recently active ones, their latest.
+    const recent = [...state.tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 20);
+    if (state.coordinator) recent.push({ id: state.coordinator.taskId } as (typeof recent)[number]);
+    const chats = Object.fromEntries(recent.map((t) => [t.id, remoteChat(this.opts.workspace.transcript(t.id), 30).map((i) => (i.text.length > 3000 ? { ...i, text: `${i.text.slice(0, 2999)}…` } : i))]));
     for (const id of Object.keys(this.saved.phones)) {
       const key = await this.keyOf(id);
-      if (key) this.ws?.send(JSON.stringify({ t: 'cache', device: id, data: await seal(key, 'to-phone', { ev: 'state', state } satisfies RemoteReply) }));
+      if (key) this.ws?.send(JSON.stringify({ t: 'cache', device: id, data: await seal(key, 'to-phone', { ev: 'snapshot', state, chats } satisfies RemoteReply) }));
     }
   }
 

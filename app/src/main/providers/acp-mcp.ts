@@ -162,7 +162,8 @@ export async function startMcpBridge(tools: WorkspaceTool[], opts: { node?: stri
 /**
  * The same bridge in Python, for a CLI on an SSH host (where python3 is more often there than node). It calls the
  * app (through a tunnel) and, when the app cannot be reached, the research runtime on the host (by the agent's id,
- * with the port and token the runtime keeps in ~/.agent-workspace/runtime/tools.json).
+ * with the port and token the runtime keeps in ~/.agent-workspace/runtime/tools.json, or AMW_RUNTIME_TOOLS for a test
+ * app's own runtime).
  */
 export const PY_BRIDGE = String.raw`import json, os, sys, urllib.request, urllib.error
 URL = os.environ.get('AMW_MCP_URL') or ''
@@ -173,7 +174,7 @@ def out(m):
     sys.stdout.write(json.dumps(m) + '\n')
     sys.stdout.flush()
 def runtime():
-    with open(os.path.expanduser('~/.agent-workspace/runtime/tools.json')) as f:
+    with open(os.path.expanduser(os.environ.get('AMW_RUNTIME_TOOLS') or '~/.agent-workspace/runtime/tools.json')) as f:
         t = json.load(f)
     return 'http://127.0.0.1:%d' % int(t['port']), t['token']
 def call(path, body=None):

@@ -80,7 +80,7 @@ import { peekRun, runAnswered, stopRun, writeRun, type RemoteRunner } from './ut
 import { protocolOf, readLine, readOutput } from './away-run';
 import { HEALTH_DEFAULTS, judgeAgent, leadReport, type AgentLook, type HealthConfig, type HealthFinding, type HealthKind } from '../shared/research-health';
 import type { WatchFile } from '../runtime/research-runtime';
-import { clearRuntimeState, ensureBridge, hostRuntimeDir, ensureRuntimeAt, linkRuntime, readHealth, runtimeBundle, takeRuntimeState, writeWatch, type RuntimeLink } from './research-watch';
+import { clearRuntimeState, ensureBridge, hostRuntimeDir, hostRuntimeTools, ensureRuntimeAt, linkRuntime, readHealth, runtimeBundle, takeRuntimeState, writeWatch, type RuntimeLink } from './research-watch';
 import { MemoryWriteback, notesFor, ownerOf, plan as planWriteback, renderNotes, type BackupEntry, type TargetKind, type TargetState, type WriteResult } from './memory-writeback';
 import { parseRemoteScan, remoteScanScript, scanLocal, SkillLibrary, type FoundSkill } from './skills';
 import { readResearch, sampleResearch, writeResearch, writeSampleNotes } from './research';
@@ -2997,7 +2997,8 @@ export class Workspace {
     const inResearch = !isMain && this.researchSummaries().some((r) => r.projectId === task.projectId);
     // On a host: the research tools are an MCP server there, through the research runtime (on that machine, with
     // the app or without it). Without the runtime there (it could not start), they are served from here as before.
-    const researchMcp = inResearch && task.host ? await this.hostResearch(task.host).then((r) => ({ command: 'python3', args: [r.bridge], env: { AMW_TASK_ID: task.taskId } }), (error) => (this.log('research tools served from the app', task.host, error), undefined)) : undefined;
+    const runtimeTools = hostRuntimeTools();
+    const researchMcp = inResearch && task.host ? await this.hostResearch(task.host).then((r) => ({ command: 'python3', args: [r.bridge], env: { AMW_TASK_ID: task.taskId, ...(runtimeTools ? { AMW_RUNTIME_TOOLS: runtimeTools } : {}) } }), (error) => (this.log('research tools served from the app', task.host, error), undefined)) : undefined;
     // A research's lead and aspect agents hand work out through the research (research_try: agents the page shows
     // and the user can talk to), so they go without the CLI's own hidden sub-agents.
     // (Known from how it was started, or, for a conversation attached later, from its place in the tree.)

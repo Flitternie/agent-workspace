@@ -11,6 +11,7 @@ import { importKey, open, REMOTE_PROTOCOL, seal, type RemoteAttention, type Remo
 import type { RunPhase } from '../shared/research-health';
 import type { HostResearch } from './host';
 import type { Paths } from './research-runtime';
+import { sessionChat } from './session-history';
 
 export interface RemoteConfig {
   relay: string;
@@ -214,8 +215,14 @@ export class RemoteServer {
     return { at: new Date().toISOString(), host: this.config?.host ?? '', version: this.config?.version ?? '', projects: [...projects.values()], tasks, attention, teams: [...teams.values()], providers: [] };
   }
 
-  /** An agent's conversation here: its replies, and what phones sent it meanwhile. */
+  /**
+   * An agent's conversation here: read from its CLI's own session file (all of it as the CLI kept it, with what
+   * phones sent); else what the runtime saw it say, and what phones sent meanwhile.
+   */
   private chat(taskId: string): RemoteChatItem[] {
+    const a = this.known(taskId);
+    const fromFile = sessionChat(a.protocol, a.sessionId);
+    if (fromFile?.length) return fromFile;
     const said = this.host.lookAt(taskId)?.said ?? [];
     const sent = this.sent.get(taskId) ?? [];
     const out: RemoteChatItem[] = [];

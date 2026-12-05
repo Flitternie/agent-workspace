@@ -32,6 +32,7 @@ export const demoState: RemoteState = {
     { id: 't14', alias: '小卫', title: '升级依赖', projectId: 'p1', provider: 'codex', status: 'idle', updatedAt: ago(1400) },
   ],
   attention: [
+    { id: 'a0', taskId: 't1', kind: 'approval', headline: 'Bash: npm run test -- --watch=false', details: 'npm run test -- --watch=false\nin ~/shop', options: [{ id: 'yes', label: '允许', kind: 'allow_once' }, { id: 'no', label: '拒绝', kind: 'reject_once' }], createdAt: ago(1) },
     { id: 'a1', taskId: 't2', kind: 'approval', headline: 'Run command: git push origin refunds', details: 'git push origin refunds\nin ~/shop', options: [{ id: 'yes', label: '允许', kind: 'allow_once' }, { id: 'no', label: '拒绝', kind: 'reject_once' }], createdAt: ago(5) },
     { id: 'a2', taskId: 't1', kind: 'question', headline: '分页用游标还是页码？', questions: [{ id: 'q', question: '分页用游标还是页码？', options: [{ id: 'c', label: '游标' }, { id: 'p', label: '页码' }] }], createdAt: ago(1) },
   ],
@@ -46,5 +47,5 @@ export const demoChat: RemoteChatItem[] = [
   { id: 'm1', role: 'user', text: '订单列表翻到第 2 页会重复，帮我修一下', at: ago(30) },
   { id: 'm2', role: 'assistant', text: '找到原因了：`offset` 在过滤之后才计算。\n\n我会：\n1. 先排序再分页\n2. 补上边界测试', at: ago(28) },
   { id: 'n1', role: 'note', text: '来自 小徐：退款页面也用到了这个分页组件', at: ago(20) },
-  { id: 'm3', role: 'assistant', text: '正在跑测试，分页的边界条件已经改好，还剩退款列表。', at: ago(2) },
+  { id: 'm3', role: 'assistant', text: '分页的边界条件已经改好。分页用游标还是页码？', at: ago(2) },
 ];

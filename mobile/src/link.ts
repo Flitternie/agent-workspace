@@ -74,6 +74,8 @@ export interface LinkEvents {
   servers?(list: ServerInfo[]): void;
   state(s: RemoteState, cachedAt?: number): void;
   chat(taskId: string, items: RemoteChatItem[]): void;
+  /** The latest of the busiest conversations, as the computer left them (shown while it is away). */
+  chats?(chats: Record<string, RemoteChatItem[]>): void;
 }
 
 export class Link {
@@ -146,6 +148,10 @@ export class Link {
         if (reply.ok) w?.ok(reply.result);
         else w?.fail(new Error(reply.error));
       } else if (reply.ev === 'state') this.on.state(reply.state, m.t === 'cache' ? m.at : undefined);
+      else if (reply.ev === 'snapshot') {
+        this.on.state(reply.state, m.t === 'cache' ? m.at : undefined);
+        this.on.chats?.(reply.chats);
+      }
       else if (reply.ev === 'chat') this.on.chat(reply.taskId, reply.items);
     }
   }

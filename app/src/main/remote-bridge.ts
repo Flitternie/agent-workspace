@@ -32,10 +32,16 @@ export function remoteStatus(s: AgentStatus): RemoteTaskStatus {
 
 /** A conversation as a phone shows it: the user's and the agent's words; tool calls, thoughts and system lines left out. */
 export function remoteChat(items: TranscriptItem[], limit = 80): RemoteChatItem[] {
-  return items
-    .filter((i) => (i.role === 'user' || i.role === 'assistant') && i.text?.trim() && !i.streaming)
-    .slice(-limit)
-    .map((i) => ({ id: i.id, role: i.role === 'user' && i.via === 'agent' ? 'note' : (i.role as 'user' | 'assistant'), text: i.text.length > 20_000 ? `${i.text.slice(0, 20_000)}…` : i.text, at: i.createdAt }));
+  const out: RemoteChatItem[] = [];
+  for (const i of items) {
+    if ((i.role !== 'user' && i.role !== 'assistant') || !i.text?.trim() || i.streaming) continue;
+    const role = i.role === 'user' && i.via === 'agent' ? 'note' : (i.role as 'user' | 'assistant');
+    const prev = out.at(-1);
+    // One bubble per turn: what the agent said between tool calls, together.
+    if (role === 'assistant' && prev?.role === 'assistant') prev.text += `\n\n${i.text}`;
+    else out.push({ id: i.id, role, text: i.text, at: i.createdAt });
+  }
+  return out.slice(-limit).map((i) => (i.text.length > 20_000 ? { ...i, text: `${i.text.slice(0, 20_000)}…` } : i));
 }
 
 function remoteAttention(a: AttentionItem): RemoteAttention {

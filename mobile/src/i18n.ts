@@ -1,6 +1,10 @@
 // The phone page's words, in the phone's language (Chinese or English).
 const zh: Record<string, string> = {
   'Waiting on you': '等你处理',
+  'Needs your approval': '需要你授权',
+  Details: '详情',
+  '{alias} is waiting for your reply': '{alias} 在等你回复',
+  'Reply to {alias}…': '回复 {alias}…',
   'Your computer is offline. Agents on {hosts} still answer.': '电脑不在线，{hosts} 上的 agent 仍可操作。',
   all: '全部',
   'Show {n} more': '显示其余 {n} 个',

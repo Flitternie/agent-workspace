@@ -20,6 +20,8 @@ const RUNTIME_NAME = /^[\w-]{1,40}$/.test(process.env.AMW_HOST_RUNTIME ?? '') ? 
 const DIR = `"$HOME/.agent-workspace/${RUNTIME_NAME}"`;
 /** That folder, as a shell word (quoted, $HOME expanded there). */
 export const hostRuntimeDir = () => DIR;
+/** Where the runtime's tool port and token are, for the agents' MCP bridge (unset: the default runtime's). */
+export const hostRuntimeTools = () => (RUNTIME_NAME === 'runtime' ? undefined : `~/.agent-workspace/${RUNTIME_NAME}/tools.json`);
 /** The runtime is told its folder (it would take the default otherwise). */
 const BASE_ENV = RUNTIME_NAME === 'runtime' ? '' : `AMW_RUNTIME_BASE=${DIR} `;
 /** The node fetched for the runtime when the host has none (18 or later) of its own. */

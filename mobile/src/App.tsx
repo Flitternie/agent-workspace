@@ -30,12 +30,31 @@ export function App() {
     if (!demo) return;
     void import('./demo').then((d) => {
       setState(d.demoState);
-      setChats({ t1: d.demoChat });
+      setChats(() => ({ t1: d.demoChat }));
       setStatus('online');
     });
   }, [demo]);
   const [cachedAt, setCachedAt] = useState<number | undefined>();
-  const [chats, setChats] = useState<Record<string, RemoteChatItem[]>>({});
+  // Conversations seen here (and left by the computer), kept on the phone: there while the computer is away.
+  const [chats, setChatsState] = useState<Record<string, RemoteChatItem[]>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('amw.phone.chats') ?? '{}') as Record<string, RemoteChatItem[]>;
+    } catch {
+      return {};
+    }
+  });
+  const setChats = (update: (c: Record<string, RemoteChatItem[]>) => Record<string, RemoteChatItem[]>) =>
+    setChatsState((c) => {
+      const next = update(c);
+      try {
+        // The 30 most recently added, their latest 40 each.
+        const keep = Object.fromEntries(Object.entries(next).slice(-30).map(([k, v]) => [k, v.slice(-40)]));
+        localStorage.setItem('amw.phone.chats', JSON.stringify(keep));
+      } catch {
+        /* storage full or private */
+      }
+      return next;
+    });
   const [servers, setServers] = useState<ServerInfo[]>([]);
   const [serverStates, setServerStates] = useState<Record<string, RemoteState>>({});
   const [where, setWhere] = useState(route);
@@ -69,6 +88,7 @@ export function App() {
         setCachedAt(at);
       },
       chat: (taskId, items) => setChats((c) => ({ ...c, [taskId]: items })),
+      chats: (left) => setChats((c) => ({ ...c, ...left })),
       servers: setServers,
     });
     link.current = l;
@@ -151,7 +171,7 @@ export function App() {
           <p className="muted">{t('Connecting…')}</p>
         </div>
       ) : where.view === 'task' ? (
-        <TaskView state={shown} taskId={where.taskId} items={status === 'online' ? chats[where.taskId] : undefined} router={router} />
+        <TaskView state={shown} taskId={where.taskId} items={chats[where.taskId]} live={status === 'online'} router={router} onItems={(items) => setChats((c) => ({ ...c, [where.taskId]: items }))} />
       ) : where.view === 'new' ? (
         <NewTask state={shown} link={link.current} readOnly={readOnly} />
       ) : (
@@ -369,7 +389,16 @@ function Row({ task }: { task: RemoteTask }) {
 }
 
 /** A question or a permission request: answered right here. */
-function Decision({ a, task, caller }: { a: RemoteAttention; task?: RemoteTask; caller: Caller | null }) {
+/** Same words, give or take spacing and punctuation (a question the reply above already asks). */
+const said = (text: string | undefined, headline: string) => {
+  const norm = (x: string) => x.replace(/[\s"“”'‘’`*_]+/g, '').replace(/[?？。.!！]+$/, '');
+  return !!text && !!headline && norm(text).includes(norm(headline));
+};
+
+/** A question with nothing to pick: the agent's reply asks it, and the message box answers it. */
+export const textOnly = (a: RemoteAttention) => a.kind === 'question' && !a.options?.length && !a.questions?.length;
+
+function Decision({ a, task, caller, inChat, lastReply }: { a: RemoteAttention; task?: RemoteTask; caller: Caller | null; inChat?: boolean; lastReply?: string }) {
   const link = caller;
   const readOnly = !caller;
   const [busy, setBusy] = useState(false);
@@ -385,35 +414,64 @@ function Decision({ a, task, caller }: { a: RemoteAttention; task?: RemoteTask; 
       .finally(() => setBusy(false));
   };
   const approval = a.kind === 'approval';
+  const oneTap = a.questions?.length === 1 && !a.questions[0].multiSelect;
+  // In a conversation the agent is the one above: no name or time again, nor a question its reply just asked.
+  const repeat = inChat && !approval && said(lastReply, a.headline);
   return (
-    <div className={`card decision${a.highRisk ? ' risk' : ''}`}>
-      <a className="card-head" href={`#/task/${a.taskId}`}>
-        {task ? <Avatar alias={task.alias} size={28} /> : null}
-        <b>{task?.alias ?? ''}</b>
-        <span className={`kind kind-${approval ? 'approval' : 'question'}`}>
-          <Icon name={approval ? 'shield' : 'question'} size={12} /> {approval ? t('Approval') : t('Question')}
-        </span>
-        <small className="muted card-time">{timeAgo(a.createdAt)}</small>
-      </a>
-      <p className="card-title">{a.headline}</p>
-      {a.details ? <p className="card-details">{a.details}</p> : null}
+    <div className={`card decision${a.highRisk ? ' risk' : ''}${inChat ? ' inline' : ''}${inChat && oneTap && repeat ? ' quick' : ''}`}>
+      {inChat ? (
+        approval ? (
+          <span className="kind kind-approval">
+            <Icon name="shield" size={12} /> {t('Needs your approval')}
+          </span>
+        ) : null
+      ) : (
+        <a className="card-head" href={`#/task/${a.taskId}`}>
+          {task ? <Avatar alias={task.alias} size={28} /> : null}
+          <b>{task?.alias ?? ''}</b>
+          <span className={`kind kind-${approval ? 'approval' : 'question'}`}>
+            <Icon name={approval ? 'shield' : 'question'} size={12} /> {approval ? t('Approval') : t('Question')}
+          </span>
+          <small className="muted card-time">{timeAgo(a.createdAt)}</small>
+        </a>
+      )}
+      {repeat ? null : <p className="card-title">{a.headline}</p>}
+      {a.details ? (
+        inChat ? (
+          <details className="card-more">
+            <summary>{t('Details')}</summary>
+            <p className="card-details">{a.details}</p>
+          </details>
+        ) : (
+          <p className="card-details">{a.details}</p>
+        )
+      ) : null}
       {a.questions?.map((q) => (
         <div key={q.id} className="question">
-          {q.question.trim() !== a.headline.trim() ? <p>{q.question}</p> : null}
+          {q.question.trim() !== a.headline.trim() && !(inChat && said(lastReply, q.question)) ? <p>{q.question}</p> : null}
           <div className="choices">
             {q.options.map((o) => (
-              <button key={o.id} className={`chip${picked[q.id] === o.label ? ' on' : ''}`} disabled={busy || readOnly} onClick={() => setPicked((p) => ({ ...p, [q.id]: o.label }))}>
+              <button
+                key={o.id}
+                className={`chip${picked[q.id] === o.label ? ' on' : ''}`}
+                disabled={busy || readOnly}
+                // One question, one choice: picking it is the answer.
+                onClick={() => (oneTap ? respond(undefined, { [q.id]: o.label }) : setPicked((p) => ({ ...p, [q.id]: o.label })))}
+              >
                 {o.label}
               </button>
             ))}
           </div>
         </div>
       ))}
+      {a.questions?.length && oneTap ? null : (
       <div className="actions">
         {a.questions?.length ? (
-          <button className="btn btn-primary" disabled={busy || readOnly || a.questions.some((q) => !picked[q.id])} onClick={() => respond(undefined, picked)}>
-            {t('Answer')}
-          </button>
+          oneTap ? null : (
+            <button className="btn btn-primary" disabled={busy || readOnly || a.questions.some((q) => !picked[q.id])} onClick={() => respond(undefined, picked)}>
+              {t('Answer')}
+            </button>
+          )
         ) : a.options?.length ? (
           a.options.map((o) => (
             <button key={o.id} className={`btn ${o.kind?.startsWith('reject') ? 'btn-secondary' : 'btn-primary'}`} disabled={busy || readOnly} onClick={() => respond(o.id)}>
@@ -426,6 +484,7 @@ function Decision({ a, task, caller }: { a: RemoteAttention; task?: RemoteTask; 
           </a>
         )}
       </div>
+      )}
       {error ? <p className="error small">{error}</p> : null}
     </div>
   );
@@ -433,7 +492,7 @@ function Decision({ a, task, caller }: { a: RemoteAttention; task?: RemoteTask; 
 
 // ------------------------------------------------------------------ one agent: what was said
 
-function TaskView({ state, taskId, items, router }: { state: RemoteState; taskId: string; items?: RemoteChatItem[]; router: Router }) {
+function TaskView({ state, taskId, items, live, router, onItems }: { state: RemoteState; taskId: string; items?: RemoteChatItem[]; live: boolean; router: Router; onItems: (items: RemoteChatItem[]) => void }) {
   const link = router.caller(taskId);
   const readOnly = !link;
   const viaServer = !!link && !(link instanceof Link);
@@ -446,22 +505,32 @@ function TaskView({ state, taskId, items, router }: { state: RemoteState; taskId
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (!link) return;
-    let live = true;
+    let alive = true;
     void link.call({ op: 'viewed', taskId }).catch(() => {});
     const load = () =>
       link
         .call({ op: 'chat', taskId })
-        .then((r) => live && setFirst(r as RemoteChatItem[]))
+        .then((r) => {
+          if (!alive) return;
+          if (viaServer) setFirst(r as RemoteChatItem[]);
+          else onItems(r as RemoteChatItem[]);
+        })
         .catch(() => {});
     load();
     // A server does not push a conversation as it changes: read again every few seconds.
     const timer = viaServer ? setInterval(load, 5000) : undefined;
     return () => {
-      live = false;
+      alive = false;
       clearInterval(timer);
     };
   }, [!!link, viaServer, taskId]);
-  const shown = items ?? first ?? [];
+  // The computer away: what was kept, then what the agent's host adds (its replies, and what was sent from here).
+  const shown = useMemo(() => {
+    const kept = items ?? [];
+    if (live || !viaServer || !first) return kept;
+    const known = new Set(kept.map((i) => `${i.role}:${i.text}`));
+    return [...kept, ...first.filter((i) => !known.has(`${i.role}:${i.text}`))];
+  }, [items, first, live, viaServer]);
   useEffect(() => end.current?.scrollIntoView({ block: 'end' }), [shown.length]);
   // The box grows with what is typed, up to a few lines.
   useEffect(() => {
@@ -471,6 +540,8 @@ function TaskView({ state, taskId, items, router }: { state: RemoteState; taskId
     el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
   }, [text]);
   const pending = state.attention.filter((a) => a.taskId === taskId);
+  const lastReply = [...shown].reverse().find((i) => i.role === 'assistant')?.text;
+  const awaitsReply = pending.some(textOnly);
   if (!task)
     return (
       <div className="splash">
@@ -532,15 +603,22 @@ function TaskView({ state, taskId, items, router }: { state: RemoteState; taskId
             <span />
           </div>
         ) : null}
-        {pending.map((a) => (
-          <Decision key={a.id} a={a} task={task} caller={link} />
-        ))}
+        {pending
+          .filter((a) => !textOnly(a))
+          .map((a) => (
+            <Decision key={a.id} a={a} task={task} caller={link} inChat lastReply={lastReply} />
+          ))}
         <div ref={end} />
       </div>
       <footer className="composer">
         {error ? <p className="error small">{error}</p> : null}
+        {awaitsReply ? (
+          <p className="awaits">
+            <span className="dot dot-waiting" /> {t('{alias} is waiting for your reply', { alias: task.alias })}
+          </p>
+        ) : null}
         <div className="composer-box">
-          <textarea ref={box} value={text} onChange={(e) => setText(e.target.value)} placeholder={t('Message {alias}…', { alias: task.alias })} rows={1} disabled={readOnly} />
+          <textarea ref={box} value={text} onChange={(e) => setText(e.target.value)} placeholder={awaitsReply ? t('Reply to {alias}…', { alias: task.alias }) : t('Message {alias}…', { alias: task.alias })} rows={1} disabled={readOnly} />
           <button className="send" disabled={!text.trim() || sending || readOnly} onClick={send} aria-label={t('Send')}>
             <Icon name="send" size={18} />
           </button>

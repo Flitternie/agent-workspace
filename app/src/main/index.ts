@@ -898,7 +898,8 @@ app.on('before-quit', (e) => {
   quitting = true;
   stopEvents();
   themeService.close();
-  remote?.stop();
-  void Promise.race([workspace.shutdown(), new Promise<void>((r) => setTimeout(r, 5000))]).finally(() => app.quit());
+  // Phones keep what they last saw while the app is away: left with the relay before going.
+  const flushed = remote ? remote.flush().finally(() => remote?.stop()) : Promise.resolve();
+  void Promise.race([Promise.all([flushed, workspace.shutdown()]), new Promise<void>((r) => setTimeout(r, 5000))]).finally(() => app.quit());
 });
 app.on('window-all-closed', () => app.quit());

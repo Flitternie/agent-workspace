@@ -39,7 +39,9 @@ export type RemoteReply =
   | { re: number; ok: true; result?: unknown }
   | { re: number; ok: false; error: string }
   | { ev: 'state'; state: RemoteState }
-  | { ev: 'chat'; taskId: string; items: RemoteChatItem[] };
+  | { ev: 'chat'; taskId: string; items: RemoteChatItem[] }
+  /** What a phone shows while the computer is away: the state, and the latest of the busiest conversations. */
+  | { ev: 'snapshot'; state: RemoteState; chats: Record<string, RemoteChatItem[]> };
 
 export type RemoteTaskStatus = 'working' | 'waiting' | 'done' | 'failed' | 'idle';
 

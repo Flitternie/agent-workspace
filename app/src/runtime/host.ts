@@ -34,6 +34,7 @@ import { codexPolicy, workspaceSandbox } from '../main/providers/codex';
 import { PY_BRIDGE, PY_BRIDGE_FILE } from '../main/providers/acp-mcp';
 import { turnLine, writeToRun } from './look';
 import type { Paths, WatchFile, WatchResearch } from './research-runtime';
+import { runtimeToolsEnv } from './tools-env';
 
 /** The app touches a run's `alive` while connected to it: it answers the run itself then. */
 const APP_NEAR_MS = 30_000;
@@ -493,7 +494,7 @@ export class HostResearch implements ResearchHost {
           ...codexPolicy((this.watch()?.defaults?.permissionMode ?? 'auto') as PermissionMode),
           ...workspaceSandbox(cwd, 'host'),
           developerInstructions: roleInstructions(linked, role, taskId, lang, notes),
-          config: { mcp_servers: { research: { command: 'python3', args: [this.bridge()], env: { AMW_TASK_ID: taskId }, default_tools_approval_mode: 'approve' } } },
+          config: { mcp_servers: { research: { command: 'python3', args: [this.bridge()], env: { AMW_TASK_ID: taskId, ...runtimeToolsEnv() }, default_tools_approval_mode: 'approve' } } },
           ...(this.watch()?.defaults?.models?.codex ? { model: this.watch()!.defaults!.models!.codex } : {}),
         },
         researchBrief(linked, node, lang, opts.message, notes),
