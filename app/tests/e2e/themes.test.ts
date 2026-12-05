@@ -88,6 +88,7 @@ describe('hot-pluggable themes & optional slots (Electron E2E)', () => {
 
     // Open Settings › Appearance.
     await page.getByTestId('open-settings').click();
+    await page.getByTestId('settings-tab-appearance').click();
     await page.waitForSelector('[data-testid="appearance-settings"]');
 
     // 1. Built-in Studio preset applies inset rounded stage frame, sets data-layout=studio, and docks controls into composer.
@@ -102,7 +103,7 @@ describe('hot-pluggable themes & optional slots (Electron E2E)', () => {
     expect(studioMetrics.stageRadius).toBe('12px');
     expect(studioMetrics.tips).toBe('none');
 
-    // Open an agent view to verify Studio composer controls, composer-meta footer, and clean sidebar collapse!
+    // Clicking an agent in the live left sidebar returns directly to work with Studio composer controls!
     await page.locator('[data-testid="rail-item"]').first().click();
     await page.waitForSelector('[data-testid="composer-controls"]');
     await page.waitForSelector('[data-testid="composer-meta"]');
@@ -122,6 +123,7 @@ describe('hot-pluggable themes & optional slots (Electron E2E)', () => {
     // Switch to Editorial preset: unified editorial sidebar (no duplicate slim rail when expanded, floating right panel),
     // collapsing cleanly into flush left Icon Rail with all active Agents, hover-peek drawer beside rail, and zero duplicate toggles!
     await page.getByTestId('open-settings').click();
+    await page.getByTestId('settings-tab-appearance').click();
     await page.getByTestId('theme-editorial').click();
     await page.waitForFunction(() => document.documentElement.dataset.shell === 'rail' && document.documentElement.dataset.sidePanel === 'floating');
     expect(await page.locator('[data-testid="shell-rail"]').count()).toBe(0);
@@ -135,6 +137,7 @@ describe('hot-pluggable themes & optional slots (Electron E2E)', () => {
     await page.getByTestId('rail-toggle-drawer').click();
     await page.waitForFunction(() => !document.querySelector('.app')?.classList.contains('sidebar-collapsed'));
     await page.getByTestId('open-settings').click();
+    await page.getByTestId('settings-tab-appearance').click();
     await page.waitForSelector('[data-testid="appearance-settings"]');
 
     // 2. Switching to custom Slate Dark skin is mutually exclusive with built-ins (clears data-theme) and applies across sidebar AND Settings live.
@@ -179,6 +182,7 @@ describe('hot-pluggable themes & optional slots (Electron E2E)', () => {
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.querySelector('[data-testid="settings-page"]'));
     await page.getByTestId('open-settings').click();
+    await page.getByTestId('settings-tab-appearance').click();
     await page.waitForSelector('[data-testid="appearance-settings"]');
 
     // 5. Reset to Standard restores default palette, left sidebar shell, and brings optional slots back.

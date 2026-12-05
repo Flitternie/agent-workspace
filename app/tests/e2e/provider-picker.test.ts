@@ -162,10 +162,11 @@ describe('provider picker', () => {
     await invoke(page, 'project:add', { rootPath: repo, name: 'shop' });
     await eachLook(page, 4, { control: 'grid', columns: 2 }, { control: 'grid', columns: 2 });
 
-    // Settings › Coding agents: a row each; the main agent offers Claude Code, Codex or Off only.
+    // Settings › Agents: a row each; the main agent offers Claude Code, Codex or Off only.
     await page.keyboard.press('Meta+,');
+    if (!(await page.getByTestId('settings-page').count())) await page.getByRole('button', { name: 'Settings' }).first().click();
+    await page.getByTestId('settings-tab-agents').click();
     const row = page.getByTestId('provider-antigravity');
-    if (!(await row.count())) await page.getByRole('button', { name: 'Settings' }).first().click();
     await row.waitFor({ timeout: 10_000 });
     for (const language of ['en', 'zh'] as const) {
       await invoke(page, 'settings:update', { language });

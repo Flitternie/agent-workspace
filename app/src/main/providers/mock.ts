@@ -28,10 +28,21 @@ interface MockHistory {
   messages: Array<{ role: 'user' | 'assistant' | 'tool'; text: string; itemId: string }>;
 }
 
-/** The demo's model list (shaped like a real CLI's). */
+/** The demo's model list (shaped like a real CLI's, with varied effort counts and custom labels). */
 const MOCK_MODELS: ModelOption[] = [
-  { id: 'mock-large', label: 'Mock Large', description: 'Most capable, for complex work', isDefault: true },
-  { id: 'mock-fast', label: 'Mock Fast', description: 'Quick answers for everyday tasks' },
+  { id: 'mock-large', label: 'Mock Large', description: 'Most capable, for complex multi-file architecture and debugging work', isDefault: true, efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'high' },
+  { id: 'mock-pro', label: 'Mock Pro', description: 'Extended 5-step reasoning for deep analysis and planning', efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
+  {
+    id: 'mock-research',
+    label: 'Mock Research',
+    description: 'Custom thinking budgets tailored to exploration and synthesis',
+    efforts: ['quick', 'balanced', 'deep'],
+    effortLabels: { quick: 'Quick (2k)', balanced: 'Balanced', deep: 'Deep Think' },
+    defaultEffort: 'balanced',
+  },
+  { id: 'mock-fast', label: 'Mock Fast', description: 'Quick answers for everyday tasks', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+  { id: 'mock-coder', label: 'Mock Coder', description: 'Focused code generation with toggleable thinking', efforts: ['off', 'on'], defaultEffort: 'on' },
+  { id: 'mock-vision', label: 'Mock Vision', description: 'Multimodal UI and diagram inspection across screenshots and PDFs', efforts: ['low', 'high'], defaultEffort: 'low' },
   { id: 'mock-mini', label: 'Mock Mini', description: 'Cheapest, for simple edits' },
 ];
 
@@ -516,6 +527,10 @@ class MockSession implements ProviderSession {
   async setModel(model: string | undefined): Promise<void> {
     this.args.model = model;
     this.emit({ type: 'model', model: model ?? MOCK_MODELS[0].id });
+  }
+
+  async setEffort(effort: string | undefined): Promise<void> {
+    this.args.effort = effort;
   }
 
   async interrupt(): Promise<void> {
