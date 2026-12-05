@@ -2,6 +2,7 @@
 // the tools used), and a new task. Light on purpose: for checking in and deciding, not for working.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Md } from './Md';
+import { setTheme, themeChoice, type ThemeChoice } from './theme';
 import type { RemoteAttention, RemoteChatItem, RemoteState, RemoteTask } from '../../app/src/shared/remote-protocol';
 import { enablePush, forgetPairing, Link, pairFromAddress, savedPairing, standalone, type LinkStatus, type ServerInfo } from './link';
 import { PairingScreen } from './Pairing';
@@ -58,6 +59,28 @@ export function App() {
   const [servers, setServers] = useState<ServerInfo[]>([]);
   const [serverStates, setServerStates] = useState<Record<string, RemoteState>>({});
   const [where, setWhere] = useState(route);
+  const [drawer, setDrawer] = useState(false);
+  // From the left edge, a swipe to the right opens the drawer (as in the apps people use).
+  useEffect(() => {
+    let x0: number | null = null;
+    let y0 = 0;
+    const down = (e: TouchEvent) => {
+      const t0 = e.touches[0];
+      x0 = t0.clientX < 24 ? t0.clientX : null;
+      y0 = t0.clientY;
+    };
+    const up = (e: TouchEvent) => {
+      const t1 = e.changedTouches[0];
+      if (x0 !== null && t1.clientX - x0 > 60 && Math.abs(t1.clientY - y0) < 60) setDrawer(true);
+      x0 = null;
+    };
+    window.addEventListener('touchstart', down, { passive: true });
+    window.addEventListener('touchend', up, { passive: true });
+    return () => {
+      window.removeEventListener('touchstart', down);
+      window.removeEventListener('touchend', up);
+    };
+  }, []);
   const link = useRef<Link | null>(null);
 
   useEffect(() => {
@@ -165,17 +188,19 @@ export function App() {
   return (
     <div className="app">
       {banner ? <div className="banner">{banner}</div> : null}
+      {shown ? <Drawer state={shown} status={status} current={where.view === 'task' ? where.taskId : undefined} open={drawer} onClose={() => setDrawer(false)} link={link.current} relay={pairing?.relay ?? ''} /> : null}
+      <PullToRefresh disabled={drawer} />
       {!shown ? (
         <div className="splash">
           <div className="spinner" />
           <p className="muted">{t('Connecting…')}</p>
         </div>
       ) : where.view === 'task' ? (
-        <TaskView state={shown} taskId={where.taskId} items={chats[where.taskId]} live={status === 'online'} router={router} onItems={(items) => setChats((c) => ({ ...c, [where.taskId]: items }))} />
+        <TaskView onMenu={() => setDrawer(true)} state={shown} taskId={where.taskId} items={chats[where.taskId]} live={status === 'online'} router={router} onItems={(items) => setChats((c) => ({ ...c, [where.taskId]: items }))} />
       ) : where.view === 'new' ? (
-        <NewTask state={shown} link={link.current} readOnly={readOnly} />
+        <NewTask onMenu={() => setDrawer(true)} state={shown} link={link.current} readOnly={readOnly} />
       ) : (
-        <Home state={shown} status={status} link={link.current} router={router} readOnly={readOnly} relay={pairing?.relay ?? ''} />
+        <Home onMenu={() => setDrawer(true)} state={shown} status={status} link={link.current} router={router} readOnly={readOnly} relay={pairing?.relay ?? ''} />
       )}
     </div>
   );
@@ -189,6 +214,191 @@ const byUrgency = (a: RemoteTask, b: RemoteTask) => (RANK[a.status] ?? 5) - (RAN
 type Filter = 'all' | 'waiting' | 'working' | 'failed';
 const FOLD_AT = 4;
 
+type Group = { key: string; title: string; sub?: string; team: boolean; tasks: RemoteTask[] };
+
+/** Each team (its lead first), then each project's other agents; busiest groups first. Home and the drawer share it. */
+function groupAgents(state: RemoteState): Group[] {
+  const waitingIds = new Set(state.attention.map((a) => a.taskId));
+  const out: Group[] = [];
+  for (const team of state.teams) {
+    const members = state.tasks.filter((x) => x.team?.id === team.id).sort((a, b) => Number(b.team?.role === 'lead') - Number(a.team?.role === 'lead') || byUrgency(a, b));
+    const project = state.projects.find((p) => p.id === team.projectId);
+    if (members.length) out.push({ key: `team:${team.id}`, title: team.title, sub: project?.host ? `${project.name} · ${project.host}` : project?.name, team: true, tasks: members });
+  }
+  for (const p of state.projects) {
+    const rest = state.tasks.filter((x) => x.projectId === p.id && !x.team).sort(byUrgency);
+    if (rest.length) out.push({ key: `project:${p.id}`, title: p.name, sub: p.host, team: false, tasks: rest });
+  }
+  const score = (g: Group) => Math.min(...g.tasks.map((x) => (waitingIds.has(x.id) ? -1 : (RANK[x.status] ?? 5))));
+  const latest = (g: Group) => g.tasks.reduce((m, x) => (x.updatedAt > m ? x.updatedAt : m), '');
+  return out.sort((a, b) => score(a) - score(b) || latest(b).localeCompare(latest(a)));
+}
+
+/** The drawer (as in ChatGPT's and Codex's apps): the overview, a new task, and every agent, to go straight to one. */
+function Drawer({ state, status, current, open, onClose, link, relay }: { state: RemoteState; status: LinkStatus; current?: string; open: boolean; onClose: () => void; link: Link | null; relay: string }) {
+  const [theme, setThemeState] = useState<ThemeChoice>(themeChoice);
+  const [push, setPush] = useState('');
+  const groups = useMemo(() => groupAgents(state), [state]);
+  const waiting = new Set(state.attention.map((a) => a.taskId));
+  const go = (hash: string) => {
+    location.hash = hash;
+    onClose();
+  };
+  // Swiped to the left: closed.
+  const start = useRef<number | null>(null);
+  return (
+    <>
+      <div className={`drawer-scrim${open ? ' open' : ''}`} onClick={onClose} aria-hidden />
+      <nav
+        className={`drawer${open ? ' open' : ''}`}
+        aria-hidden={!open}
+        onTouchStart={(e) => (start.current = e.touches[0].clientX)}
+        onTouchEnd={(e) => {
+          if (start.current !== null && start.current - e.changedTouches[0].clientX > 60) onClose();
+          start.current = null;
+        }}
+      >
+        <div className="drawer-head">
+          <span className={`conn conn-${status}`} />
+          <b className="truncate">{state.host}</b>
+        </div>
+        <button className={`drawer-item${!current ? ' on' : ''}`} onClick={() => go('#/')}>
+          <Icon name="home" size={18} />
+          <span>{t('Overview')}</span>
+          {state.attention.length ? <span className="drawer-badge">{state.attention.length}</span> : null}
+        </button>
+        <button className="drawer-item" onClick={() => go('#/new')}>
+          <Icon name="plus" size={18} />
+          <span>{t('New task')}</span>
+        </button>
+        {state.coordinator ? (
+          <button className={`drawer-agent${current === state.coordinator.taskId ? ' on' : ''}`} onClick={() => go(`#/task/${state.coordinator!.taskId}`)}>
+            <Avatar alias={state.coordinator.alias} size={26} />
+            <span className="truncate">{state.coordinator.alias}</span>
+          </button>
+        ) : null}
+        <div className="drawer-list">
+          {groups.map((g) => (
+            <div key={g.key} className="drawer-group">
+              <p className="drawer-group-title">
+                <Icon name={g.team ? 'team' : 'folder'} size={13} /> <span className="truncate">{g.title}</span>
+              </p>
+              {g.tasks.map((x) => (
+                <button key={x.id} className={`drawer-agent${current === x.id ? ' on' : ''}${g.team && x.team?.role !== 'lead' ? ' member' : ''}`} onClick={() => go(`#/task/${x.id}`)}>
+                  <span className="row-avatar">
+                    <Avatar alias={x.alias} size={26} />
+                    <Dot status={x.status} />
+                  </span>
+                  <span className="truncate">
+                    {x.alias}
+                    {x.title ? <span className="muted"> · {x.title}</span> : null}
+                  </span>
+                  {waiting.has(x.id) ? <span className="drawer-badge small">!</span> : x.unread ? <span className="unread" /> : null}
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+        <div className="drawer-foot">
+          <div className="segmented small" role="radiogroup" aria-label={t('Appearance')}>
+            {(['system', 'light', 'dark'] as const).map((c) => (
+              <button
+                key={c}
+                role="radio"
+                aria-checked={theme === c}
+                className={theme === c ? 'on' : ''}
+                onClick={() => {
+                  setTheme(c);
+                  setThemeState(c);
+                }}
+              >
+                <Icon name={c === 'system' ? 'auto' : c === 'light' ? 'sun' : 'moon'} size={14} /> {t(c === 'system' ? 'Auto' : c === 'light' ? 'Light' : 'Dark')}
+              </button>
+            ))}
+          </div>
+          <div className="drawer-actions">
+            <button className="drawer-item" onClick={() => location.reload()}>
+              <Icon name="refresh" size={18} />
+              <span>{t('Refresh')}</span>
+            </button>
+            {link ? (
+              <button
+                className="drawer-item"
+                onClick={() =>
+                  void enablePush(link, relay).then(
+                    () => setPush(t('Notifications are on.')),
+                    (e) => setPush((e as Error).message === 'push-denied' ? t('Notifications were not allowed.') : t('Add this page to your Home Screen first, then turn notifications on from there.')),
+                  )
+                }
+              >
+                <Icon name="bell" size={18} />
+                <span>{t('Turn on notifications')}</span>
+              </button>
+            ) : null}
+            {push ? <p className="muted small drawer-note">{push}</p> : null}
+            <button
+              className="drawer-item danger"
+              onClick={() => {
+                if (!confirm(t('Unpair this phone?'))) return;
+                forgetPairing();
+                location.reload();
+              }}
+            >
+              <Icon name="x" size={18} />
+              <span>{t('Unpair')}</span>
+            </button>
+          </div>
+        </div>
+      </nav>
+    </>
+  );
+}
+
+/** Pulled down at the top of the page: reloaded (the latest state, and the latest version of this page). */
+function PullToRefresh({ disabled }: { disabled: boolean }) {
+  const [pull, setPull] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const THRESHOLD = 70;
+  useEffect(() => {
+    let y0: number | null = null;
+    let dist = 0;
+    const down = (e: TouchEvent) => {
+      y0 = !disabled && window.scrollY <= 0 && e.touches.length === 1 ? e.touches[0].clientY : null;
+      dist = 0;
+    };
+    const move = (e: TouchEvent) => {
+      if (y0 === null) return;
+      dist = Math.max(0, e.touches[0].clientY - y0);
+      // Resistance: the indicator follows, more slowly the further it goes.
+      setPull(Math.min(110, dist * 0.55));
+    };
+    const up = () => {
+      if (y0 !== null && dist * 0.55 >= THRESHOLD) {
+        setBusy(true);
+        setTimeout(() => location.reload(), 150);
+      } else setPull(0);
+      y0 = null;
+    };
+    window.addEventListener('touchstart', down, { passive: true });
+    window.addEventListener('touchmove', move, { passive: true });
+    window.addEventListener('touchend', up, { passive: true });
+    return () => {
+      window.removeEventListener('touchstart', down);
+      window.removeEventListener('touchmove', move);
+      window.removeEventListener('touchend', up);
+    };
+  }, [disabled]);
+  if (!pull && !busy) return null;
+  const ready = pull >= THRESHOLD;
+  return (
+    <div className="ptr" style={{ transform: `translate(-50%, ${busy ? 64 : pull - 12}px)` }} aria-hidden>
+      <span className={`ptr-icon${busy ? ' spin' : ''}${ready ? ' ready' : ''}`} style={busy ? undefined : { transform: `rotate(${pull * 3}deg)` }}>
+        <Icon name="refresh" size={18} />
+      </span>
+    </div>
+  );
+}
+
 function readCollapsed(): Set<string> {
   try {
     return new Set(JSON.parse(localStorage.getItem('amw.phone.collapsed') ?? '[]') as string[]);
@@ -197,8 +407,7 @@ function readCollapsed(): Set<string> {
   }
 }
 
-function Home({ state, status, link, router, readOnly, relay }: { state: RemoteState; status: LinkStatus; link: Link | null; router: Router; readOnly: boolean; relay: string }) {
-  const [push, setPush] = useState('');
+function Home({ state, status, link, router, readOnly, relay, onMenu }: { state: RemoteState; status: LinkStatus; link: Link | null; router: Router; readOnly: boolean; relay: string; onMenu: () => void }) {
   const [filter, setFilter] = useState<Filter>('all');
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -211,22 +420,7 @@ function Home({ state, status, link, router, readOnly, relay }: { state: RemoteS
     return c;
   }, [state]);
   const matches = (x: RemoteTask) => filter === 'all' || (filter === 'waiting' ? x.status === 'waiting' || waitingIds.has(x.id) : x.status === filter);
-  const groups = useMemo(() => {
-    // Each team (its lead first), then each project's other agents; busiest groups first.
-    const out: Array<{ key: string; title: string; sub?: string; team: boolean; tasks: RemoteTask[] }> = [];
-    for (const team of state.teams) {
-      const members = state.tasks.filter((x) => x.team?.id === team.id).sort((a, b) => Number(b.team?.role === 'lead') - Number(a.team?.role === 'lead') || byUrgency(a, b));
-      const project = state.projects.find((p) => p.id === team.projectId);
-      if (members.length) out.push({ key: `team:${team.id}`, title: team.title, sub: project?.host ? `${project.name} · ${project.host}` : project?.name, team: true, tasks: members });
-    }
-    for (const p of state.projects) {
-      const rest = state.tasks.filter((x) => x.projectId === p.id && !x.team).sort(byUrgency);
-      if (rest.length) out.push({ key: `project:${p.id}`, title: p.name, sub: p.host, team: false, tasks: rest });
-    }
-    const score = (g: (typeof out)[number]) => Math.min(...g.tasks.map((x) => (waitingIds.has(x.id) ? -1 : (RANK[x.status] ?? 5))));
-    const latest = (g: (typeof out)[number]) => g.tasks.reduce((m, x) => (x.updatedAt > m ? x.updatedAt : m), '');
-    return out.sort((a, b) => score(a) - score(b) || latest(b).localeCompare(latest(a)));
-  }, [state]);
+  const groups = useMemo(() => groupAgents(state), [state]);
   const toggle = (key: string) => {
     const next = new Set(collapsed);
     if (next.has(key)) next.delete(key);
@@ -247,15 +441,18 @@ function Home({ state, status, link, router, readOnly, relay }: { state: RemoteS
   return (
     <div className="home">
       <header className="home-head">
-        <div>
-          <p className="eyebrow">
-            <span className={`conn conn-${status}`} /> {state.host}
-          </p>
-          <h1>{t('Agents')}</h1>
+        <div className="home-top">
+          <button className="icon-btn menu-btn" onClick={onMenu} aria-label={t('Menu')}>
+            <Icon name="menu" size={22} />
+          </button>
+          <a className="fab" href="#/new" aria-label={t('New task')} aria-disabled={readOnly}>
+            <Icon name="plus" size={22} />
+          </a>
         </div>
-        <a className="fab" href="#/new" aria-label={t('New task')} aria-disabled={readOnly}>
-          <Icon name="plus" size={22} />
-        </a>
+        <p className="eyebrow">
+          <span className={`conn conn-${status}`} /> {state.host}
+        </p>
+        <h1>{t('Agents')}</h1>
       </header>
       <div className="summary" role="tablist">
         <button role="tab" aria-selected={filter === 'all'} className={`sum${filter === 'all' ? ' on' : ''}`} onClick={() => setFilter('all')}>
@@ -341,33 +538,6 @@ function Home({ state, status, link, router, readOnly, relay }: { state: RemoteS
         {!shownGroups.length ? <p className="muted small">{filter === 'all' ? t('No agents yet.') : t('None right now.')}</p> : null}
       </section>
 
-      <footer className="foot">
-        {link ? (
-          <button
-            className="btn btn-ghost"
-            onClick={() =>
-              void enablePush(link, relay).then(
-                () => setPush(t('Notifications are on.')),
-                (e) => setPush((e as Error).message === 'push-denied' ? t('Notifications were not allowed.') : t('Add this page to your Home Screen first, then turn notifications on from there.')),
-              )
-            }
-          >
-            <Icon name="bell" size={16} /> {t('Turn on notifications')}
-          </button>
-        ) : null}
-        {push ? <p className="muted small center">{push}</p> : null}
-        {!standalone() && /iPhone|iPad/.test(navigator.userAgent) ? <p className="muted small center">{t('Tip: add this page to your Home Screen to get notifications.')}</p> : null}
-        <button
-          className="btn btn-text muted"
-          onClick={() => {
-            if (!confirm(t('Unpair this phone?'))) return;
-            forgetPairing();
-            location.reload();
-          }}
-        >
-          {t('Unpair')}
-        </button>
-      </footer>
     </div>
   );
 }
@@ -497,7 +667,7 @@ function Decision({ a, task, caller, inChat, lastReply }: { a: RemoteAttention; 
 
 // ------------------------------------------------------------------ one agent: what was said
 
-function TaskView({ state, taskId, items, live, router, onItems }: { state: RemoteState; taskId: string; items?: RemoteChatItem[]; live: boolean; router: Router; onItems: (items: RemoteChatItem[]) => void }) {
+function TaskView({ state, taskId, items, live, router, onItems, onMenu }: { state: RemoteState; taskId: string; items?: RemoteChatItem[]; live: boolean; router: Router; onItems: (items: RemoteChatItem[]) => void; onMenu: () => void }) {
   const link = router.caller(taskId);
   const readOnly = !link;
   const viaServer = !!link && !(link instanceof Link);
@@ -588,9 +758,9 @@ function TaskView({ state, taskId, items, live, router, onItems }: { state: Remo
   return (
     <div className="task">
       <header className="bar">
-        <a className="icon-btn" href="#/" aria-label={t('Back')}>
-          <Icon name="back" size={22} />
-        </a>
+        <button className="icon-btn" onClick={onMenu} aria-label={t('Menu')}>
+          <Icon name="menu" size={22} />
+        </button>
         <div className="bar-title">
           <Avatar alias={task.alias} size={30} />
           <div>
@@ -653,7 +823,7 @@ function TaskView({ state, taskId, items, live, router, onItems }: { state: Remo
 
 // ------------------------------------------------------------------ a new task
 
-function NewTask({ state, link, readOnly }: { state: RemoteState; link: Link | null; readOnly: boolean }) {
+function NewTask({ state, link, readOnly, onMenu }: { state: RemoteState; link: Link | null; readOnly: boolean; onMenu: () => void }) {
   const [text, setText] = useState('');
   const [target, setTarget] = useState<'coordinator' | 'agent'>(state.coordinator ? 'coordinator' : 'agent');
   const [projectId, setProjectId] = useState(state.projects[0]?.id ?? '');
@@ -678,9 +848,9 @@ function NewTask({ state, link, readOnly }: { state: RemoteState; link: Link | n
   return (
     <div className="new">
       <header className="bar">
-        <a className="icon-btn" href="#/" aria-label={t('Back')}>
-          <Icon name="back" size={22} />
-        </a>
+        <button className="icon-btn" onClick={onMenu} aria-label={t('Menu')}>
+          <Icon name="menu" size={22} />
+        </button>
         <div className="bar-title">
           <b>{t('New task')}</b>
         </div>
