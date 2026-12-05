@@ -24,6 +24,8 @@ interface Saved {
   phones: Record<string, PairedPhone>;
   /** Pairing codes shown and not yet used: by the code's hash, the key that goes with it. */
   pending: Record<string, { key: string; until: number }>;
+  /** Each SSH host's runtime as a server of this computer's room (it answers phones while the computer is away). */
+  servers?: Record<string, { id: string; token: string }>;
 }
 
 export interface RemoteStatus {
@@ -40,6 +42,10 @@ export interface RemoteAccessOptions {
   workspace: RemoteWorkspace & {
     onChange(cb: () => void): () => void;
     onTranscript(cb: (taskId: string, item: TranscriptItem | null) => void): () => void;
+    /** SSH hosts with agents, their runtimes looking after all of them, and remote access's settings there. */
+    remoteAgentHosts?(): string[];
+    setRemoteHosts?(on: boolean): Promise<void>;
+    writeRemoteConfig?(host: string, config: unknown | null): Promise<void>;
   };
   host: string;
   version: string;
@@ -74,6 +80,9 @@ export class RemoteAccess {
   private wasWorking = new Set<string>();
   private unsubscribe: Array<() => void> = [];
   private stopped = false;
+  private serverWaits = new Map<string, (s: { id: string; token: string }) => void>();
+  private serversTimer?: NodeJS.Timeout;
+  private hostsSeen = '';
 
   constructor(private opts: RemoteAccessOptions) {
     this.saved = this.load();
@@ -138,7 +147,12 @@ export class RemoteAccess {
     this.saved.enabled = on;
     this.save();
     if (on) this.connect();
-    else this.disconnect();
+    else {
+      this.disconnect();
+      // Off: the hosts' runtimes stop answering phones too.
+      for (const host of Object.keys(this.saved.servers ?? {})) void this.opts.workspace.writeRemoteConfig?.(host, null).catch(() => {});
+      void this.opts.workspace.setRemoteHosts?.(false);
+    }
   }
 
   /** A one-time code for a new phone (valid ten minutes), as the address its QR code opens. */
@@ -162,11 +176,17 @@ export class RemoteAccess {
     this.online.delete(phoneId);
     this.save();
     this.ws?.send(JSON.stringify({ t: 'revoke', device: phoneId }));
+    this.syncServers();
   }
 
   /** Leaves remote access: this computer's registration and its phones are forgotten here. */
   forget(): void {
     for (const id of Object.keys(this.saved.phones)) this.ws?.send(JSON.stringify({ t: 'revoke', device: id }));
+    for (const [host, srv] of Object.entries(this.saved.servers ?? {})) {
+      this.ws?.send(JSON.stringify({ t: 'server-remove', id: srv.id }));
+      void this.opts.workspace.writeRemoteConfig?.(host, null).catch(() => {});
+    }
+    void this.opts.workspace.setRemoteHosts?.(false);
     this.disconnect();
     this.saved = { relay: this.saved.relay, enabled: false, phones: {}, pending: {} };
     this.keys.clear();
@@ -198,6 +218,7 @@ export class RemoteAccess {
       this.retry = 0;
       this.problem = undefined;
       this.opts.onStatus?.();
+      this.syncServers();
     });
     ws.addEventListener('message', (e) => void this.fromRelay(String(e.data)).catch((err) => this.opts.log?.('remote access: message', err)));
     ws.addEventListener('close', () => {
@@ -262,6 +283,7 @@ export class RemoteAccess {
         delete this.saved.pending[String(m.pairing)];
         this.saved.phones[device] = { name: String(m.name ?? 'Phone').slice(0, 80), key: pending.key, pairedAt: Date.now() };
         this.save();
+        this.syncServers();
         return;
       }
       case 'joined':
@@ -274,6 +296,12 @@ export class RemoteAccess {
         this.watching.delete(device);
         this.opts.onStatus?.();
         return;
+      case 'server-added': {
+        const wait = this.serverWaits.get(String(m.ref));
+        this.serverWaits.delete(String(m.ref));
+        wait?.({ id: String(m.id), token: String(m.token) });
+        return;
+      }
       case 'push-failed':
         // Gone or expired at the push service: forget it (the phone subscribes again when opened).
         if ([404, 410].includes(Number(m.status)) && this.saved.phones[device]) {
@@ -311,16 +339,58 @@ export class RemoteAccess {
       if (sub) this.saved.phones[device].push = { endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } };
       else delete this.saved.phones[device].push;
       this.save();
+      this.syncServers();
       return null;
     }
     if (req.op === 'chat') this.watching.set(device, req.taskId);
     return runRemote(this.opts.workspace, req, this.known);
   }
 
+  // ---------------------------------------------------------------- the hosts' runtimes
+
+  /**
+   * Every SSH host with agents gets its runtime set up as a server of this computer's room (registered once),
+   * with the phones' keys: while this computer is away, phones reach the agents there through it. Debounced.
+   */
+  private syncServers(): void {
+    const ws = this.opts.workspace;
+    if (!ws.remoteAgentHosts || !ws.writeRemoteConfig || !ws.setRemoteHosts) return;
+    clearTimeout(this.serversTimer);
+    this.serversTimer = setTimeout(() => void this.doSyncServers().catch((e) => this.opts.log?.('remote access: servers', e)), 1500);
+  }
+
+  private async doSyncServers(): Promise<void> {
+    const ws = this.opts.workspace;
+    if (!this.connected || !this.ws || !this.saved.enabled || !this.saved.hostId) return;
+    const hosts = ws.remoteAgentHosts!();
+    this.hostsSeen = [...hosts].sort().join(',');
+    await ws.setRemoteHosts!(true);
+    const servers = (this.saved.servers ??= {});
+    for (const host of hosts) {
+      if (!servers[host]) {
+        const added = await new Promise<{ id: string; token: string } | null>((resolve) => {
+          this.serverWaits.set(host, resolve);
+          this.ws?.send(JSON.stringify({ t: 'server-add', name: host, ref: host }));
+          setTimeout(() => this.serverWaits.delete(host) && resolve(null), 15_000);
+        });
+        if (!added) continue;
+        servers[host] = added;
+        this.save();
+      }
+      const phones = Object.fromEntries(Object.entries(this.saved.phones).map(([id, p]) => [id, { key: p.key, ...(p.push ? { push: p.push } : {}) }]));
+      await ws
+        .writeRemoteConfig!(host, { relay: this.saved.relay, hostId: this.saved.hostId, serverId: servers[host].id, token: servers[host].token, host, version: this.opts.version, phones })
+        .catch((e) => this.opts.log?.('remote access: could not set up', host, e));
+    }
+  }
+
   // ---------------------------------------------------------------- what phones are told
 
   private state() {
-    return remoteState(this.opts.workspace, this.opts.host, this.opts.version, (taskId) => this.latestReply(taskId));
+    const state = remoteState(this.opts.workspace, this.opts.host, this.opts.version, (taskId) => this.latestReply(taskId));
+    // An agent on a host: the server a phone asks about it while this computer is away.
+    for (const t of state.tasks) if (t.host && this.saved.servers?.[t.host]) t.server = this.saved.servers[t.host].id;
+    return state;
   }
 
   private latestReply(taskId: string): string | undefined {
@@ -341,6 +411,8 @@ export class RemoteAccess {
 
   private changed(): void {
     if (!this.saved.hostId) return;
+    const hosts = (this.opts.workspace.remoteAgentHosts?.() ?? []).sort().join(',');
+    if (hosts !== this.hostsSeen) this.syncServers();
     this.notify(this.opts.workspace.snapshot());
     if (!this.connected) return;
     clearTimeout(this.stateTimer);

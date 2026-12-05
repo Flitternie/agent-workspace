@@ -6,6 +6,7 @@
 //   GET  /v1/hosts/:id/ws          Upgrade, "amw-host", token  → the computer's link
 //   POST /v1/hosts/:id/pair        {secret, name}            → {deviceId, token}       (a phone, once, from the QR)
 //   GET  /v1/hosts/:id/ws?device=  Upgrade, "amw", token       → a phone's link
+//   GET  /v1/hosts/:id/ws?server=  Upgrade, "amw-server", token → the runtime on one of the computer's SSH hosts
 //   GET  /v1/vapid                                            → {publicKey}             (for push subscriptions)
 import { HostRoom } from './room';
 import { b64url, randomId, sha256 } from './util';
@@ -31,7 +32,7 @@ const json = (body: unknown, status = 200, origin = '*') =>
 /** The token a link carries: as a WebSocket subprotocol ("amw", token) since browsers cannot set headers there. */
 function linkToken(req: Request): { protocol?: string; token?: string } {
   const offered = (req.headers.get('sec-websocket-protocol') ?? '').split(',').map((s) => s.trim());
-  const protocol = offered.find((p) => p === 'amw' || p === 'amw-host');
+  const protocol = offered.find((p) => p === 'amw' || p === 'amw-host' || p === 'amw-server');
   return { protocol, token: offered.find((p) => p !== protocol && p.length >= 20) };
 }
 
@@ -92,6 +93,13 @@ export default {
     if (protocol === 'amw-host') {
       if ((await sha256(token)) !== host.token_hash) return json({ error: 'Not signed in.' }, 401);
       headers.set('x-amw-role', 'host');
+    } else if (protocol === 'amw-server') {
+      // The computer's runtime on one of its SSH hosts (answers for the agents there while the computer is away).
+      const sid = url.searchParams.get('server') ?? '';
+      if (!/^[a-f0-9]{16}$/.test(sid)) return json({ error: 'Not signed in.' }, 401);
+      headers.set('x-amw-role', 'server');
+      headers.set('x-amw-server', sid);
+      headers.set('x-amw-token-hash', await sha256(token));
     } else {
       const device = url.searchParams.get('device') ?? '';
       if (!/^[a-f0-9]{16}$/.test(device)) return json({ error: 'Not signed in.' }, 401, origin);

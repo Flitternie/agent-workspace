@@ -87,11 +87,31 @@ test('register, pair, relay both ways, offline cache, revoke', async () => {
   host.ws.send(JSON.stringify({ t: 'to', device: pair.deviceId, data: 'ciphertext-from-mac' }));
   assert.equal((await phone.waitFor((m) => m.t === 'msg')).data, 'ciphertext-from-mac');
 
+  // A server of the computer's (its runtime on an SSH host): added by the computer, linked with its own token.
+  host.ws.send(JSON.stringify({ t: 'server-add', name: 'gpu-01' }));
+  const added = await host.waitFor((m) => m.t === 'server-added', 'server-added');
+  const badServer = link(`${wsBase}/v1/hosts/${reg.hostId}/ws?server=${added.id}`, ['amw-server', 'y'.repeat(43)]);
+  await assert.rejects(badServer.opened);
+  const srv = link(`${wsBase}/v1/hosts/${reg.hostId}/ws?server=${added.id}`, ['amw-server', added.token]);
+  await srv.opened;
+  await phone.waitFor((m) => m.t === 'servers' && m.list.some((x) => x.id === added.id && x.online), 'server online');
+  // The phone talks to the server directly, and hears back from it.
+  phone.ws.send(JSON.stringify({ t: 'msg', data: 'to-the-server', to: added.id }));
+  assert.equal((await srv.waitFor((m) => m.t === 'from')).data, 'to-the-server');
+  srv.ws.send(JSON.stringify({ t: 'to', device: pair.deviceId, data: 'from-the-server' }));
+  const fromServer = await phone.waitFor((m) => m.t === 'msg' && m.from === added.id, 'a message from the server');
+  assert.equal(fromServer.data, 'from-the-server');
+
   // The computer leaves a state for the phone and goes offline: the phone is told, and sees it on its next visit.
   host.ws.send(JSON.stringify({ t: 'cache', device: pair.deviceId, data: 'cached-state' }));
   await new Promise((r) => setTimeout(r, 200));
   host.ws.close();
-  await phone.waitFor((m) => m.t === 'host' && m.online === false, 'host offline');
+  const offline = await phone.waitFor((m) => m.t === 'host' && m.online === false, 'host offline');
+  assert.ok(offline);
+  // While the computer is away the server still answers.
+  phone.ws.send(JSON.stringify({ t: 'msg', data: 'still-there?', to: added.id }));
+  await srv.waitFor((m) => m.t === 'from' && m.data === 'still-there?', 'the server, with the computer away');
+  srv.ws.close();
   phone.ws.close();
   const again = link(`${wsBase}/v1/hosts/${reg.hostId}/ws?device=${pair.deviceId}`, ['amw', pair.token]);
   await again.opened;

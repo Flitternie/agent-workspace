@@ -130,6 +130,11 @@ export class DaemonThread {
     return (this.phase === 'idle' || this.phase === 'failed') && !this.requests.size;
   }
 
+  /** Stops the turn under way, if any. */
+  async interrupt(): Promise<void> {
+    if (this.turnId) await this.conn.rpc('turn/interrupt', { threadId: this.threadId, turnId: this.turnId });
+  }
+
   /** A new turn (a message for it). */
   async give(text: string): Promise<void> {
     this.phase = 'working';

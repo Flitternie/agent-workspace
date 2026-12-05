@@ -190,6 +190,65 @@ export class HostResearch implements ResearchHost {
     return a.protocol === 'codex' && !a.runId && !!a.sessionId;
   }
 
+  // ------------------------------------------------------------------ for remote access (a phone, while the app is away)
+
+  /** An agent here as a phone sees it: the phase of its turn, what it said, and what it waits on. */
+  lookAt(taskId: string): { phase: import('../shared/research-health').RunPhase; said: string[]; requests: Array<{ key: string; headline: string; details?: string; options: Array<{ id: string; label: string; kind?: string }> }> } | undefined {
+    const a = this.agent(taskId);
+    if (!a) return undefined;
+    if (this.onDaemon(a)) {
+      const t = this.daemon.threads.get(a.sessionId!);
+      if (!t) void this.daemon.follow(a.sessionId!).catch(() => {});
+      return {
+        phase: t?.phase ?? 'idle',
+        said: t?.said ?? [],
+        requests: [...(t?.requests.values() ?? [])].map((r) => ({ key: r.key, headline: r.headline, options: [{ id: 'accept', label: 'Allow', kind: 'allow_once' }, { id: 'decline', label: 'Deny', kind: 'reject_once' }] })),
+      };
+    }
+    if (!a.runId) return { phase: 'idle', said: [], requests: [] };
+    const f = this.follower(a.runId, a.protocol);
+    f.poll();
+    return {
+      phase: f.phase,
+      said: f.said,
+      requests: [...f.requests.values()].map((r) => ({ key: r.key, headline: r.request.headline, ...(r.request.details ? { details: r.request.details } : {}), options: r.request.options.map((o) => ({ id: o.id, label: o.label, kind: o.kind })) })),
+    };
+  }
+
+  /** Answers a request an agent here waits on, with one of its options. */
+  answerRequest(taskId: string, key: string, optionId: string): void {
+    const a = this.agent(taskId);
+    if (!a) throw new Error('That agent is not on this machine.');
+    if (this.onDaemon(a)) {
+      const r = this.daemon.threads.get(a.sessionId!)?.requests.get(key);
+      if (!r) throw new Error('That request is no longer waiting.');
+      return r.answer(optionId === 'accept' || optionId === 'acceptForSession');
+    }
+    if (!a.runId) throw new Error('That request is no longer waiting.');
+    const f = this.follower(a.runId, a.protocol);
+    f.poll();
+    const r = f.requests.get(key);
+    if (!r) throw new Error('That request is no longer waiting.');
+    writeToRun(join(this.paths.runs, a.runId), r.request.answer(optionId));
+    f.markAnswered(key);
+  }
+
+  /** Stops an agent's turn here (Claude Code, Codex, ACP CLIs, each in its own protocol). */
+  interrupt(taskId: string): void {
+    const a = this.agent(taskId);
+    if (!a) throw new Error('That agent is not on this machine.');
+    if (this.onDaemon(a)) return void this.daemon.threads.get(a.sessionId!)?.interrupt().catch(() => {});
+    if (!a.runId || !a.sessionId) throw new Error('Nothing to stop.');
+    const line =
+      a.protocol === 'claude'
+        ? JSON.stringify({ type: 'control_request', request_id: `amw-stop-${Date.now()}`, request: { subtype: 'interrupt' } })
+        : a.protocol === 'acp'
+          ? JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: a.sessionId } })
+          : '';
+    if (!line) throw new Error('Nothing to stop.');
+    writeToRun(join(this.paths.runs, a.runId), line);
+  }
+
   /** What a Codex agent's thread shows now (for the health checks), while the runtime follows it. */
   daemonLook(taskId: string): { phase: import('../shared/research-health').RunPhase; lastOutputAt: number; text?: string } | undefined {
     const a = this.agent(taskId);
@@ -215,7 +274,8 @@ export class HostResearch implements ResearchHost {
   /** A permission request of an agent here, passed to the research's lead (once) unless the research keeps them for the user. */
   private passOn(a: ReturnType<HostResearch['agents']>[number], key: string, headline: string): void {
     const id = `run:${a.task.taskId}:${key}`;
-    if (this.routed.has(id) || a.lead) return;
+    // A plain agent (not in a team) has no lead: its requests wait for the user (the phone, or the app).
+    if (this.routed.has(id) || a.lead || a.research.plain) return;
     const doc = this.researchGet(a.research.id);
     const node = doc?.nodes.find((n) => n.taskId === a.task.taskId);
     this.routed.add(id);
@@ -345,7 +405,8 @@ export class HostResearch implements ResearchHost {
 
   researchList(): ReturnType<ResearchHost['researchList']> {
     const agents = this.agents();
-    return (this.watch()?.researches ?? []).map((r) => ({
+    // Teams only: a project's plain agents are here for remote access, not as a research.
+    return (this.watch()?.researches ?? []).filter((r) => !r.plain).map((r) => ({
       id: r.id,
       projectId: r.projectId ?? r.id,
       project: r.project ?? r.id,

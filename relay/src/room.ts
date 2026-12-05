@@ -6,10 +6,21 @@
 //                   {t:'cache', device, data} | {t:'push', device, endpoint, body, ttl, urgency}
 // Room → computer:  {t:'from', device, data} | {t:'joined', device, name} | {t:'left', device} | {t:'devices', list}
 //                   {t:'paired', device, name, pairing} | {t:'push-failed', device, status}
-// Phone → room:     {t:'msg', data}
-// Room → phone:     {t:'msg', data} | {t:'host', online} | {t:'cache', data, at} | {t:'revoked'}
+//                   {t:'server-add', name} → {t:'server-added', id, name, token} | {t:'server-remove', id} | {t:'servers'}
+// Server → room:    {t:'to', device, data} | {t:'push', ...}          (the runtime on one of the computer's SSH hosts)
+// Room → server:    {t:'from', device, data}
+// Phone → room:     {t:'msg', data, to?}                              (to: 'computer' (default) or a server's id)
+// Room → phone:     {t:'msg', data, from?} | {t:'host', online, servers} | {t:'servers', list} | {t:'cache', data, at} | {t:'revoked'}
+//
+// While the computer is online the phone talks to it; while it is away, to each server for the agents there.
 import type { Env } from './index';
 import { b64url, fromB64url, randomId, sha256 } from './util';
+
+interface Server {
+  name: string;
+  tokenHash: string;
+  addedAt: number;
+}
 
 interface Device {
   tokenHash: string;
@@ -31,6 +42,21 @@ export class HostRoom implements DurableObject {
 
   private async devices(): Promise<Record<string, Device>> {
     return (await this.ctx.storage.get<Record<string, Device>>('devices')) ?? {};
+  }
+
+  private async servers(): Promise<Record<string, Server>> {
+    return (await this.ctx.storage.get<Record<string, Server>>('servers')) ?? {};
+  }
+
+  /** The computer's servers and which are linked (`closing`: a link on its way out, not counted). */
+  private async serverList(closing?: WebSocket): Promise<Array<{ id: string; name: string; online: boolean }>> {
+    return Object.entries(await this.servers()).map(([id, s]) => ({ id, name: s.name, online: this.ctx.getWebSockets(`server:${id}`).some((w) => w !== closing) }));
+  }
+
+  private async tellServers(closing?: WebSocket): Promise<void> {
+    const list = await this.serverList(closing);
+    for (const ws of this.ctx.getWebSockets('device')) this.send(ws, { t: 'servers', list });
+    this.send(this.host(), { t: 'servers', list });
   }
 
   private host(): WebSocket | undefined {
@@ -58,6 +84,14 @@ export class HostRoom implements DurableObject {
       this.ctx.acceptWebSocket(server, ['host']);
       for (const ws of this.ctx.getWebSockets('device')) this.send(ws, { t: 'host', online: true });
       this.send(server, { t: 'devices', list: await this.deviceList() });
+      this.send(server, { t: 'servers', list: await this.serverList() });
+    } else if (role === 'server') {
+      const id = req.headers.get('x-amw-server') ?? '';
+      const known = (await this.servers())[id];
+      if (!known || known.tokenHash !== req.headers.get('x-amw-token-hash')) return new Response('Not a server of this computer.', { status: 401 });
+      for (const old of this.ctx.getWebSockets(`server:${id}`)) old.close(4000, 'Replaced by a new connection.');
+      this.ctx.acceptWebSocket(server, ['server', `server:${id}`]);
+      await this.tellServers();
     } else {
       const id = req.headers.get('x-amw-device') ?? '';
       const devices = await this.devices();
@@ -67,7 +101,7 @@ export class HostRoom implements DurableObject {
       await this.ctx.storage.put('devices', devices);
       this.ctx.acceptWebSocket(server, ['device', `device:${id}`]);
       const online = !!this.host();
-      this.send(server, { t: 'host', online });
+      this.send(server, { t: 'host', online, servers: await this.serverList() });
       if (!online) {
         const cached = await this.ctx.storage.get<{ data: string; at: number }>(`cache:${id}`);
         if (cached) this.send(server, { t: 'cache', ...cached });
@@ -117,10 +151,17 @@ export class HostRoom implements DurableObject {
     }
     const tags = this.ctx.getTags(ws);
     if (tags.includes('host')) return this.fromHost(msg);
+    const serverId = tags.find((t) => t.startsWith('server:'))?.slice(7);
+    if (serverId) return this.fromServer(serverId, msg);
     const id = tags.find((t) => t.startsWith('device:'))?.slice(7);
     if (!id || msg.t !== 'msg' || typeof msg.data !== 'string') return;
+    if (typeof msg.to === 'string' && msg.to !== 'computer') {
+      const target = this.ctx.getWebSockets(`server:${msg.to}`)[0];
+      if (!target) return this.send(ws, { t: 'servers', list: await this.serverList() });
+      return this.send(target, { t: 'from', device: id, data: msg.data });
+    }
     const host = this.host();
-    if (!host) return this.send(ws, { t: 'host', online: false });
+    if (!host) return this.send(ws, { t: 'host', online: false, servers: await this.serverList() });
     this.send(host, { t: 'from', device: id, data: msg.data });
   }
 
@@ -153,6 +194,30 @@ export class HostRoom implements DurableObject {
       case 'devices':
         this.send(this.host(), { t: 'devices', list: await this.deviceList() });
         return;
+      case 'server-add': {
+        const servers = await this.servers();
+        if (Object.keys(servers).length >= 20) return;
+        const id = randomId(8);
+        const token = b64url(crypto.getRandomValues(new Uint8Array(32)));
+        const name = String(msg.name ?? '').slice(0, 100) || 'server';
+        servers[id] = { name, tokenHash: await sha256(token), addedAt: Date.now() };
+        await this.ctx.storage.put('servers', servers);
+        this.send(this.host(), { t: 'server-added', id, name, token, ref: msg.ref });
+        await this.tellServers();
+        return;
+      }
+      case 'server-remove': {
+        const id = typeof msg.id === 'string' ? msg.id : '';
+        const servers = await this.servers();
+        delete servers[id];
+        await this.ctx.storage.put('servers', servers);
+        for (const ws of this.ctx.getWebSockets(`server:${id}`)) ws.close(4001, 'Removed on the computer.');
+        await this.tellServers();
+        return;
+      }
+      case 'servers':
+        this.send(this.host(), { t: 'servers', list: await this.serverList() });
+        return;
       case 'cache':
         if (typeof msg.data !== 'string' || !(device in (await this.devices()))) return;
         await this.ctx.storage.put(`cache:${device}`, { data: msg.data, at: Date.now() });
@@ -160,6 +225,14 @@ export class HostRoom implements DurableObject {
       case 'push':
         return this.push(device, msg);
     }
+  }
+
+  /** A server answers a phone (only phones paired with this computer), or pushes a notification to one. */
+  private async fromServer(serverId: string, msg: Record<string, unknown>): Promise<void> {
+    const device = typeof msg.device === 'string' ? msg.device : '';
+    if (msg.t === 'to' && typeof msg.data === 'string') {
+      for (const ws of device === '*' ? this.ctx.getWebSockets('device') : this.ctx.getWebSockets(`device:${device}`)) this.send(ws, { t: 'msg', data: msg.data, from: serverId });
+    } else if (msg.t === 'push') return this.push(device, msg);
   }
 
   /** Delivers a Web Push the computer encrypted for a phone (RFC 8291): the room only signs it (VAPID) and posts it. */
@@ -195,6 +268,7 @@ export class HostRoom implements DurableObject {
       if (!this.ctx.getWebSockets('host').some((w) => w !== ws)) for (const d of this.ctx.getWebSockets('device')) this.send(d, { t: 'host', online: false });
       return;
     }
+    if (tags.includes('server')) return void (await this.tellServers(ws));
     const id = tags.find((t) => t.startsWith('device:'))?.slice(7);
     if (id) this.send(this.host(), { t: 'left', device: id });
   }

@@ -3,10 +3,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import type { RemoteAttention, RemoteChatItem, RemoteState, RemoteTask } from '../../app/src/shared/remote-protocol';
-import { enablePush, forgetPairing, Link, pairFromAddress, savedPairing, standalone, type LinkStatus } from './link';
+import { enablePush, forgetPairing, Link, pairFromAddress, savedPairing, standalone, type LinkStatus, type ServerInfo } from './link';
 import { PairingScreen } from './Pairing';
 import { t, timeAgo } from './i18n';
 import { Avatar, Dot, Icon, StatusPill } from './ui';
+
+/** Asks for something, on behalf of one agent: the computer, or its host's server while the computer is away. */
+type Caller = { call: Link['call'] };
+/** For an agent: whom to ask (null: nobody can act on it now) . */
+type Router = { caller(taskId?: string): Caller | null };
 
 const route = () => {
   const m = location.hash.match(/^#\/task\/([\w-]+)/);
@@ -31,6 +36,8 @@ export function App() {
   }, [demo]);
   const [cachedAt, setCachedAt] = useState<number | undefined>();
   const [chats, setChats] = useState<Record<string, RemoteChatItem[]>>({});
+  const [servers, setServers] = useState<ServerInfo[]>([]);
+  const [serverStates, setServerStates] = useState<Record<string, RemoteState>>({});
   const [where, setWhere] = useState(route);
   const link = useRef<Link | null>(null);
 
@@ -62,10 +69,59 @@ export function App() {
         setCachedAt(at);
       },
       chat: (taskId, items) => setChats((c) => ({ ...c, [taskId]: items })),
+      servers: setServers,
     });
     link.current = l;
     return () => l.close();
   }, [pairing]);
+
+  // The computer away: each of its servers that is online answers for the agents on its host.
+  const away = status === 'computer-offline';
+  const liveServers = servers.filter((x) => x.online);
+  useEffect(() => {
+    if (!away || !liveServers.length || !link.current) {
+      setServerStates({});
+      return;
+    }
+    let live = true;
+    const poll = () => {
+      for (const srv of liveServers)
+        void link.current
+          ?.call({ op: 'state' }, srv.id)
+          .then((st) => live && setServerStates((m) => ({ ...m, [srv.id]: st as RemoteState })))
+          .catch(() => {});
+    };
+    poll();
+    const timer = setInterval(poll, 8000);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [away, liveServers.map((x) => x.id).join(',')]);
+
+  // What the phone shows: the computer's view, and while it is away, its servers' live view of their agents.
+  const shown = useMemo(() => {
+    if (!state || !away || !Object.keys(serverStates).length) return state;
+    const tasks = new Map(state.tasks.map((x) => [x.id, x]));
+    const attention = state.attention.filter((a) => !tasks.get(a.taskId)?.server || !serverStates[tasks.get(a.taskId)!.server!]);
+    for (const [sid, st] of Object.entries(serverStates)) {
+      for (const x of st.tasks) tasks.set(x.id, { ...tasks.get(x.id), ...x, server: sid, team: tasks.get(x.id)?.team ?? x.team });
+      attention.push(...st.attention);
+    }
+    return { ...state, tasks: [...tasks.values()], attention };
+  }, [state, serverStates, away]);
+
+  const router: Router = {
+    caller: (taskId) => {
+      const l = link.current;
+      if (!l) return null;
+      if (status === 'online') return l;
+      const task = taskId ? shown?.tasks.find((x) => x.id === taskId) : undefined;
+      const sid = task?.server;
+      if (away && sid && liveServers.some((x) => x.id === sid)) return { call: (req) => l.call(req, sid) };
+      return null;
+    },
+  };
 
   if (pairingNow)
     return (
@@ -79,7 +135,9 @@ export function App() {
   const readOnly = status !== 'online';
   const banner =
     status === 'computer-offline'
-      ? `${t('Your computer is offline.')}${cachedAt || state ? ` ${t('Last updated {time}', { time: timeAgo(cachedAt ?? state!.at) })}` : ''}`
+      ? liveServers.length
+        ? t('Your computer is offline. Agents on {hosts} still answer.', { hosts: liveServers.map((x) => x.name).join(', ') })
+        : `${t('Your computer is offline.')}${cachedAt || state ? ` ${t('Last updated {time}', { time: timeAgo(cachedAt ?? state!.at) })}` : ''}`
       : status === 'offline'
         ? t('Not connected. Retrying…')
         : '';
@@ -87,17 +145,17 @@ export function App() {
   return (
     <div className="app">
       {banner ? <div className="banner">{banner}</div> : null}
-      {!state ? (
+      {!shown ? (
         <div className="splash">
           <div className="spinner" />
           <p className="muted">{t('Connecting…')}</p>
         </div>
       ) : where.view === 'task' ? (
-        <TaskView state={state} taskId={where.taskId} items={chats[where.taskId]} link={link.current} readOnly={readOnly} />
+        <TaskView state={shown} taskId={where.taskId} items={status === 'online' ? chats[where.taskId] : undefined} router={router} />
       ) : where.view === 'new' ? (
-        <NewTask state={state} link={link.current} readOnly={readOnly} />
+        <NewTask state={shown} link={link.current} readOnly={readOnly} />
       ) : (
-        <Home state={state} status={status} link={link.current} readOnly={readOnly} relay={pairing?.relay ?? ''} />
+        <Home state={shown} status={status} link={link.current} router={router} readOnly={readOnly} relay={pairing?.relay ?? ''} />
       )}
     </div>
   );
@@ -119,7 +177,7 @@ function readCollapsed(): Set<string> {
   }
 }
 
-function Home({ state, status, link, readOnly, relay }: { state: RemoteState; status: LinkStatus; link: Link | null; readOnly: boolean; relay: string }) {
+function Home({ state, status, link, router, readOnly, relay }: { state: RemoteState; status: LinkStatus; link: Link | null; router: Router; readOnly: boolean; relay: string }) {
   const [push, setPush] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [collapsed, setCollapsed] = useState(readCollapsed);
@@ -196,7 +254,7 @@ function Home({ state, status, link, readOnly, relay }: { state: RemoteState; st
         <section>
           <h2>{t('Waiting on you')}</h2>
           {state.attention.length ? (
-            state.attention.map((a) => <Decision key={a.id} a={a} task={byId.get(a.taskId)} link={link} readOnly={readOnly} />)
+            state.attention.map((a) => <Decision key={a.id} a={a} task={byId.get(a.taskId)} caller={router.caller(a.taskId)} />)
           ) : (
             <div className="empty">
               <Icon name="check" size={18} />
@@ -309,7 +367,9 @@ function Row({ task }: { task: RemoteTask }) {
 }
 
 /** A question or a permission request: answered right here. */
-function Decision({ a, task, link, readOnly }: { a: RemoteAttention; task?: RemoteTask; link: Link | null; readOnly: boolean }) {
+function Decision({ a, task, caller }: { a: RemoteAttention; task?: RemoteTask; caller: Caller | null }) {
+  const link = caller;
+  const readOnly = !caller;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [picked, setPicked] = useState<Record<string, string>>({});
@@ -371,7 +431,10 @@ function Decision({ a, task, link, readOnly }: { a: RemoteAttention; task?: Remo
 
 // ------------------------------------------------------------------ one agent: what was said
 
-function TaskView({ state, taskId, items, link, readOnly }: { state: RemoteState; taskId: string; items?: RemoteChatItem[]; link: Link | null; readOnly: boolean }) {
+function TaskView({ state, taskId, items, router }: { state: RemoteState; taskId: string; items?: RemoteChatItem[]; router: Router }) {
+  const link = router.caller(taskId);
+  const readOnly = !link;
+  const viaServer = !!link && !(link instanceof Link);
   const task = state.tasks.find((x) => x.id === taskId) ?? (state.coordinator?.taskId === taskId ? ({ id: taskId, alias: state.coordinator.alias, status: 'idle', title: t('Coordinator') } as RemoteTask) : undefined);
   const [text, setText] = useState('');
   const [error, setError] = useState('');
@@ -380,17 +443,22 @@ function TaskView({ state, taskId, items, link, readOnly }: { state: RemoteState
   const end = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
-    if (!link || readOnly) return;
+    if (!link) return;
     let live = true;
     void link.call({ op: 'viewed', taskId }).catch(() => {});
-    link
-      .call({ op: 'chat', taskId })
-      .then((r) => live && setFirst(r as RemoteChatItem[]))
-      .catch(() => {});
+    const load = () =>
+      link
+        .call({ op: 'chat', taskId })
+        .then((r) => live && setFirst(r as RemoteChatItem[]))
+        .catch(() => {});
+    load();
+    // A server does not push a conversation as it changes: read again every few seconds.
+    const timer = viaServer ? setInterval(load, 5000) : undefined;
     return () => {
       live = false;
+      clearInterval(timer);
     };
-  }, [link, taskId, readOnly]);
+  }, [!!link, viaServer, taskId]);
   const shown = items ?? first ?? [];
   useEffect(() => end.current?.scrollIntoView({ block: 'end' }), [shown.length]);
   // The box grows with what is typed, up to a few lines.
@@ -463,7 +531,7 @@ function TaskView({ state, taskId, items, link, readOnly }: { state: RemoteState
           </div>
         ) : null}
         {pending.map((a) => (
-          <Decision key={a.id} a={a} task={task} link={link} readOnly={readOnly} />
+          <Decision key={a.id} a={a} task={task} caller={link} />
         ))}
         <div ref={end} />
       </div>

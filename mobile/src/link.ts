@@ -62,8 +62,16 @@ export const standalone = () => window.matchMedia('(display-mode: standalone)').
 
 export type LinkStatus = 'connecting' | 'online' | 'computer-offline' | 'revoked' | 'offline';
 
+export interface ServerInfo {
+  id: string;
+  name: string;
+  online: boolean;
+}
+
 export interface LinkEvents {
   status(s: LinkStatus): void;
+  /** The computer's SSH hosts that answer for their agents while the computer is away. */
+  servers?(list: ServerInfo[]): void;
   state(s: RemoteState, cachedAt?: number): void;
   chat(taskId: string, items: RemoteChatItem[]): void;
 }
@@ -109,7 +117,9 @@ export class Link {
   }
 
   private async received(raw: string): Promise<void> {
-    const m = JSON.parse(raw) as { t: string; online?: boolean; data?: string; at?: number };
+    const m = JSON.parse(raw) as { t: string; online?: boolean; data?: string; at?: number; servers?: ServerInfo[]; list?: ServerInfo[] };
+    if (m.servers) this.on.servers?.(m.servers);
+    if (m.t === 'servers' && m.list) return this.on.servers?.(m.list);
     if (m.t === 'revoked') {
       this.closed = true;
       forgetPairing();
@@ -140,14 +150,15 @@ export class Link {
     }
   }
 
-  async call(req: RemoteRequest): Promise<unknown> {
+  /** Asks the computer, or (`to`) one of its servers while it is away. */
+  async call(req: RemoteRequest, to?: string): Promise<unknown> {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) throw new Error('Not connected.');
     const id = this.next++;
     const msg: RemoteCall = { id, req };
     const data = await seal(await this.key, 'to-computer', msg);
     return new Promise((ok, fail) => {
       this.waiting.set(id, { ok, fail });
-      this.ws!.send(JSON.stringify({ t: 'msg', data }));
+      this.ws!.send(JSON.stringify({ t: 'msg', data, ...(to ? { to } : {}) }));
       setTimeout(() => {
         if (this.waiting.delete(id)) fail(new Error('The computer did not answer.'));
       }, 30_000);

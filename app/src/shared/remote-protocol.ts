@@ -70,6 +70,8 @@ export interface RemoteTask {
   last?: string;
   team?: { id: string; role: 'lead' | 'aspect' | 'experiment' | 'agent' };
   host?: string;
+  /** Its host's runtime, as a server of the room: a phone asks it about this agent while the computer is away. */
+  server?: string;
 }
 
 export interface RemoteAttention {
