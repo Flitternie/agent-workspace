@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import type { Task } from '../../shared/types';
 import { call, errorText } from '../api';
 import { t } from '../i18n';
 import { Icon } from './bits';
 import { DiffStat } from './Content';
+import { menuAt, useContextMenu } from './ContextMenu';
+import { Modal } from './Dialogs';
+import { maxChatUploadBytes, maxChatUploadCount } from '../../shared/chat-uploads';
 
 type Entry = { name: string; dir: boolean; ignored?: boolean };
 
@@ -101,6 +104,94 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
     setOpen(next);
     localStorage.setItem(openKey(task.taskId), JSON.stringify([...next].slice(-200)));
   };
+  // ---- files in and out: dropped on a folder or "Upload files here…"; downloads from a host; paths.
+  const menu = useContextMenu();
+  const picker = useRef<HTMLInputElement>(null);
+  const pickFor = useRef(root);
+  const [dropOn, setDropOn] = useState<string | null>(null);
+  const [status, setStatus] = useState<{ text: string; error?: boolean } | null>(null);
+  const [conflict, setConflict] = useState<{ names: string[]; decide: (choice: 'replace' | 'keep' | null) => void } | null>(null);
+  const showFolder = (dir: string) => {
+    if (dir !== root && !open.has(dir)) toggle(dir);
+    load(dir);
+  };
+  const uploadTo = async (dir: string, files: File[]) => {
+    if (!files.length) return;
+    if (files.length > maxChatUploadCount) return setStatus({ text: t('Add at most {n} files at a time.', { n: maxChatUploadCount }), error: true });
+    try {
+      const taken = await call('files:existing', { taskId: task.taskId, dir, names: files.map((f) => f.name) });
+      let replace = false;
+      if (taken.length) {
+        const choice = await new Promise<'replace' | 'keep' | null>((decide) => setConflict({ names: taken, decide }));
+        setConflict(null);
+        if (!choice) return;
+        replace = choice === 'replace';
+      }
+      for (const [i, file] of files.entries()) {
+        setStatus({ text: files.length > 1 ? t('Uploading {name} ({i} of {n})…', { name: file.name, i: i + 1, n: files.length }) : t('Uploading {name}…', { name: file.name }) });
+        const path = window.amw.pathForFile(file);
+        let bytes: Uint8Array<ArrayBuffer> | undefined;
+        if (!path) {
+          if (file.size > maxChatUploadBytes) throw new Error(t('{name} is larger than {n} MB.', { name: file.name, n: maxChatUploadBytes / 1_000_000 }));
+          bytes = new Uint8Array(await file.arrayBuffer());
+        }
+        await call('files:uploadTo', { taskId: task.taskId, dir, name: file.name, replace, ...(path ? { path } : { bytes }) });
+      }
+      setStatus({ text: files.length > 1 ? t('Uploaded {n} files.', { n: files.length }) : t('Uploaded {name}.', { name: files[0].name }) });
+    } catch (e) {
+      setStatus({ text: errorText(e), error: true });
+    } finally {
+      showFolder(dir);
+    }
+  };
+  const download = async (path: string, dir: boolean) => {
+    setStatus({ text: t('Downloading {name}…', { name: path.split('/').pop() ?? path }) });
+    try {
+      const saved = await call('files:download', { taskId: task.taskId, path, dir });
+      setStatus(saved ? { text: t('Downloaded {name}.', { name: path.split('/').pop() ?? path }) } : null);
+    } catch (e) {
+      setStatus({ text: errorText(e), error: true });
+    }
+  };
+  const rowMenu = (e: ReactMouseEvent, path: string, dir: boolean) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const folder = dir ? path : path.slice(0, path.lastIndexOf('/')) || root;
+    menu.open(
+      menuAt(
+        e,
+        [
+          { id: 'upload', label: t('Upload files here…'), icon: 'attach', onSelect: () => ((pickFor.current = folder), picker.current?.click()) },
+          task.host ? { id: 'download', label: dir ? t('Download (as .tar.gz)') : t('Download'), icon: 'download', onSelect: () => void download(path, dir) } : null,
+          '-',
+          { id: 'copy-path', label: t('Copy path'), onSelect: () => void navigator.clipboard.writeText(path) },
+          !task.host ? { id: 'reveal', label: t('Show in Finder'), onSelect: () => void call('files:reveal', { taskId: task.taskId, path }).catch((err) => setStatus({ text: errorText(err), error: true })) } : null,
+        ],
+        'tree-menu',
+      ),
+    );
+  };
+  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes('Files');
+  /** Files dropped on a folder row go into it; on a file row, into its folder; elsewhere in the tree, into the agent's folder. */
+  const dropProps = (target: string) => ({
+    onDragOver: (e: DragEvent) => {
+      if (!hasFiles(e) || only) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setDropOn(target);
+    },
+    onDragLeave: (e: DragEvent) => {
+      if (!(e.currentTarget as Node).contains(e.relatedTarget as Node)) setDropOn((d) => (d === target ? null : d));
+    },
+    onDrop: (e: DragEvent) => {
+      if (!hasFiles(e) || only) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setDropOn(null);
+      void uploadTo(target, Array.from(e.dataTransfer.files));
+    },
+  });
+
   const holdsChange = (dir: string) => {
     for (const c of marks.keys()) if (c.startsWith(`${dir}/`)) return true;
     return false;
@@ -125,7 +216,9 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
       return (
         <div key={full}>
           <button
-            className={`tree-row${current === full ? ' current' : ''}${e.ignored ? ' ignored' : ''}${deco ? ` st-${deco.status}` : inside ? ' st-inside' : ''}`}
+            className={`tree-row${current === full ? ' current' : ''}${e.ignored ? ' ignored' : ''}${deco ? ` st-${deco.status}` : inside ? ' st-inside' : ''}${dropOn === (e.dir ? full : dir) ? ' drop-target' : ''}`}
+            onContextMenu={(ev) => rowMenu(ev, full, e.dir)}
+            {...dropProps(e.dir ? full : dir)}
             style={{ paddingLeft: 8 + depth * 14 }}
             onClick={() => (e.dir ? (filtered ? setFolded((f) => (f.has(full) ? new Set([...f].filter((x) => x !== full)) : new Set([...f, full]))) : toggle(full)) : onOpen(full))}
             title={full}
@@ -157,7 +250,47 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
     });
   };
   return (
-    <div className="file-tree" data-testid="file-tree">
+    <div className={`file-tree${dropOn === root ? ' drop-target' : ''}`} data-testid="file-tree" {...dropProps(root)} onContextMenu={(e) => !only && rowMenu(e, root, true)}>
+      {menu.element}
+      <input
+        ref={picker}
+        type="file"
+        multiple
+        hidden
+        data-testid="tree-upload-input"
+        onChange={(e) => {
+          void uploadTo(pickFor.current, Array.from(e.target.files ?? []));
+          e.target.value = '';
+        }}
+      />
+      {status ? (
+        <div className={`tree-status-line${status.error ? ' error' : ''}`} role={status.error ? 'alert' : 'status'} data-testid="tree-status">
+          <span className="truncate">{status.text}</span>
+          <button className="icon-btn" aria-label={t('Dismiss')} onClick={() => setStatus(null)}>
+            <Icon name="x" size={10} />
+          </button>
+        </div>
+      ) : null}
+      {conflict ? (
+        <Modal title={t('Replace existing files?')} onClose={() => conflict.decide(null)}>
+          <div className="confirm" data-testid="upload-conflict">
+            <p className="confirm-message">
+              {conflict.names.length === 1 ? t('{name} is already in this folder.', { name: conflict.names[0] }) : t('{n} of these files are already in this folder: {names}', { n: conflict.names.length, names: conflict.names.join(', ') })}
+            </p>
+            <div className="modal-foot">
+              <button className="btn" onClick={() => conflict.decide(null)} data-testid="conflict-cancel">
+                {t('Cancel')}
+              </button>
+              <button className="btn" onClick={() => conflict.decide('keep')} data-testid="conflict-keep">
+                {t('Keep both')}
+              </button>
+              <button className="btn btn-primary" autoFocus onClick={() => conflict.decide('replace')} data-testid="conflict-replace">
+                {t('Replace')}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
       {only ? null : (
       <label className="tree-ignored">
         <span>{t('Show ignored files')}</span>

@@ -129,6 +129,10 @@ export interface Outputs {
   'files:dropped': FileMatch[];
   'files:upload': string;
   'files:removeUpload': void;
+  'files:existing': string[];
+  'files:uploadTo': string;
+  'files:download': boolean;
+  'files:reveal': void;
   'files:agent': FileMatch & { name: string };
   'fs:listDirs': { dir: string; names: string[] };
   'sessions:discoverHost': NativeSessionInfo[];

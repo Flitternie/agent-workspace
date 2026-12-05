@@ -21,7 +21,7 @@ export function uploadName(filename: string): string {
 }
 
 /** "report.pdf" → ["report", ".pdf"]: where " (2)" goes. */
-function splitName(name: string): [string, string] {
+export function splitName(name: string): [string, string] {
   const dot = name.lastIndexOf('.');
   return dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
 }

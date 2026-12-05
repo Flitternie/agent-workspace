@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join, posix, resolve, sep } from 'node:path';
+import nodePath, { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import type { ModelOption,
   AgentProvider,
   AttentionItem,
@@ -57,6 +57,7 @@ import { STT_MODEL, ROUTER_MODEL } from './openai';
 import type { Delivery, HistoryImage, ProviderAdapter, ProviderEvent, ProviderSession } from './providers/types';
 import { AttachmentStore, MAX_IMAGES } from './attachments';
 import { removeChatDocument, uploadChatDocument, uploadsFolder } from './chat-uploads';
+import { existingNames, uploadToFolder } from './folder-upload';
 import { planLimited, transientKind } from './retry';
 import { AWAY_PROMPT, CONTINUE_PROMPT, DEFAULT_RETRY, RECONNECT_PROMPT, RETRY_LABEL, RETRY_PROMPT, retryDelayMs, type RetryPolicy } from './retry';
 import { decideDeterministic, decideRoute, type RouteContext } from './router';
@@ -66,7 +67,7 @@ import { cleanLabel, labelLang, labelPrompt, labelRequest, labelRetry, needsNewL
 import { MAIN_AGENT_PROMPT, pickMainProvider, workspaceTools } from './main-agent';
 import { gitRoot, repoOf, WorktreeService } from './worktree';
 import { GROUPING_PROMPT, GROUPING_UPDATE_NOTE, GROUPING_VERSION, mergeGrouping, parseGrouping, turnsDigest, turnsOf, type MapGrouping } from '../shared/session-map';
-import { checkContained, isHardPrivate, localPath, readLocal, readLocalAssets, readRemote, readRemoteAssets, remoteHome, statRemote, workDirs, type PreviewWhere } from './preview';
+import { checkContained, isHardPrivate, isInside, localPath, readLocal, readLocalAssets, readRemote, readRemoteAssets, remoteHome, statRemote, workDirs, type PreviewWhere } from './preview';
 import { listDirScript, listLocalDir, parseListDir, type DirEntry } from './file-tree';
 import { ASSET_LIMITS, inlineAssets } from './html-assets';
 import { gitChangesScript, gitDiffScript, parseGitChanges, parseGitDiff } from './git-changes';
@@ -87,7 +88,7 @@ import { ResearchFiles } from './research-files';
 import { aboutPrefix, coordinatorTools, leadBrief, researchBrief, researchTools, roleInstructions } from './research-tools';
 import { moveClaudeSession } from './research-move';
 import { asksTo, aspectOf, childrenOf, formatValue, isResearchDir, nextResearchColor, parseResearchId, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, updateNode, type ResearchDoc, type ResearchNotes, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
-import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, sshRunner, unlockKeys, type SshHostEntry } from './util/ssh';
+import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, sshRunner, sshSpawn, unlockKeys, type SshHostEntry } from './util/ssh';
 import { settleStops } from './util/detached';
 import { monitorTools } from './monitor-tools';
 import { MIN_INTERVAL_SEC, MonitorRunner, newMonitorId, runMonitorBatch, runMonitorCommand } from './monitors';
@@ -3236,6 +3237,60 @@ export class Workspace {
     const home = homedir();
     const path = !other.host && (file === home || file.startsWith(home + sep)) ? `~${file.slice(home.length)}`.split(sep).join('/') : file;
     return { path, dir: false, name: agentRefName(this.store.data.tasks, other) };
+  }
+
+  /** A folder of an agent's own (its folder, or one inside it) that files may be put in or taken from; its full path. */
+  private ownFolderPath(t: Task, target: string): string {
+    const p = t.host ? posix : nodePath;
+    const abs = p.resolve(t.cwd, target);
+    const roots = this.previewRoots(t);
+    checkContained(abs, roots, p, { home: t.host ? remoteHome(t.host) : homedir() });
+    if (!roots.some((r) => isInside(abs, r, p))) throw new Error('Files are put in and taken from the agent’s own folder.');
+    return abs;
+  }
+
+  /** The names among `names` already in a folder of the agent's (to ask whether to replace them). */
+  async existingNames(taskId: string, dir: string, names: string[]): Promise<string[]> {
+    const t = this.previewTarget(taskId);
+    if (t.host) this.requireHost(t.host);
+    return existingNames(this.ownFolderPath(t, dir), names, t.host);
+  }
+
+  /** A file the user put in a folder of the agent's project (file tree): copied there; its path there. */
+  async uploadToFolder(taskId: string, dir: string, file: { name: string; path?: string; bytes?: Uint8Array }, replace: boolean): Promise<string> {
+    const t = this.previewTarget(taskId);
+    if (t.host) this.requireHost(t.host);
+    return uploadToFolder(this.ownFolderPath(t, dir), file, { replace, host: t.host });
+  }
+
+  /**
+   * A file or folder of an agent on an SSH host, saved to `dest` on this computer (a folder as a .tar.gz).
+   * Streamed: large files are fine.
+   */
+  async downloadFromHost(taskId: string, path: string, dir: boolean, dest: string): Promise<void> {
+    const t = this.previewTarget(taskId);
+    if (!t.host) throw new Error('Files of agents on this computer are already here.');
+    this.requireHost(t.host);
+    const abs = this.ownFolderPath(t, path);
+    const command = dir ? `tar -C ${shq(posix.dirname(abs))} -czf - -- ${shq(posix.basename(abs))}` : `cat -- ${shq(abs)}`;
+    const { createWriteStream } = await import('node:fs');
+    const { rm } = await import('node:fs/promises');
+    const part = `${dest}.part`;
+    await new Promise<void>((resolveDone, reject) => {
+      const proc = sshSpawn(t.host!, command);
+      const out = createWriteStream(part);
+      let stderr = '';
+      proc.stderr.on('data', (d: Buffer) => (stderr = (stderr + d.toString()).slice(-4000)));
+      proc.stdout.pipe(out);
+      proc.on('error', reject);
+      proc.on('close', (code) => {
+        out.end(() => (code === 0 ? resolveDone() : reject(new Error(sshError(t.host!, stderr) || `Could not download ${posix.basename(abs)}.`))));
+      });
+    }).catch(async (e) => {
+      await rm(part, { force: true });
+      throw e;
+    });
+    await (await import('node:fs/promises')).rename(part, dest);
   }
 
   /** The uploads folder on each host (chat-uploads), once known. */

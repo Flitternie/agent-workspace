@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { maxChatUploadBytes } from './chat-uploads';
+import { maxChatUploadBytes, maxChatUploadCount } from './chat-uploads';
 import { CODING_PROVIDERS, type AgentProvider, type CodingProvider } from './types';
 import { ACP_IDS, type AcpProvider } from './acp-agents';
 import { BUILTIN_THEMES, MAX_THEME_BYTES, THEME_SHELLS } from './themes';
@@ -198,6 +198,20 @@ export const ipcSchemas = {
     .refine((v) => !!v.path !== !!v.bytes, { message: 'A file path or its bytes.' }),
   /** An uploaded file taken off a message before it was sent. */
   'files:removeUpload': z.object({ taskId: id, path: z.string().min(1).max(4096) }),
+  /** Files put in a folder of the agent's project from the file tree: which names are taken, then each copied. */
+  'files:existing': z.object({ taskId: id, dir: z.string().min(1).max(4096), names: z.array(z.string().min(1).max(255)).max(maxChatUploadCount) }),
+  'files:uploadTo': z
+    .object({
+      taskId: id,
+      dir: z.string().min(1).max(4096),
+      name: z.string().min(1).max(255),
+      path: z.string().min(1).max(4096).optional(),
+      bytes: z.instanceof(Uint8Array).refine((bytes) => bytes.length <= maxChatUploadBytes, 'The file is too large.').optional(),
+      replace: z.boolean(),
+    })
+    .refine((v) => !!v.path !== !!v.bytes, { message: 'A file path or its bytes.' }),
+  'files:download': z.object({ taskId: id, path: z.string().min(1).max(4096), dir: z.boolean() }),
+  'files:reveal': z.object({ taskId: id, path: z.string().min(1).max(4096) }),
   'fs:listDirs': z.object({ dir: z.string().min(1).max(2000), host: z.string().max(200).optional() }),
   'sessions:discoverHost': z.object({ host }),
   'task:importSession': z.object({
