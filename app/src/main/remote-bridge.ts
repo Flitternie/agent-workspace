@@ -137,7 +137,7 @@ export async function runRemote(ws: RemoteWorkspace, req: RemoteRequest, known: 
       if (req.projectId && req.provider) {
         const snap = ws.snapshot();
         if (!snap.projects.some((p) => p.projectId === req.projectId)) throw new Error('No such project.');
-        if (!snap.capabilities.some((c) => c.provider === req.provider && c.available)) throw new Error('That CLI is not available.');
+        // Whether that CLI can run here is the app's to say (createTask), as for a task made on the computer.
         return ws.dispatch(text, { kind: 'create', projectId: req.projectId, provider: req.provider as AgentProvider, title: clip(text, 80) }, null, { typed: true });
       }
       return ws.dispatch(text, { kind: 'coordinator' }, null, { typed: true });

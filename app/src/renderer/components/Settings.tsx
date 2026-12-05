@@ -10,6 +10,7 @@ import { t } from '../i18n';
 import { SkillsSettings } from './SkillsSettings';
 import { defaultShortcut, MODIFIERS, recording, shortcutFrom, shortcutKeys } from '../voice/shortcut';
 import { Icon, Kbd, PROVIDER_LABEL, shortVersion } from './bits';
+import { PhoneAccess } from './PhoneAccess';
 import { ConfirmDialog } from './Dialogs';
 import { INSTALL_SCRIPT } from '../../shared/install';
 import { ACP_AGENTS, isAcpProvider, type AcpAgentSpec, type AcpProvider } from '../../shared/acp-agents';
@@ -1001,6 +1002,7 @@ const SECTIONS: Array<{ id: string; tab: SettingsTabId; title: string; keywords:
   { id: 'main', tab: 'agents', title: 'Coordinator', keywords: ['Claude Code', 'Codex', 'Off', 'coordinator', 'dispatch', 'routing'] },
   { id: 'newcli', tab: 'agents', title: 'Default agent', keywords: ['Claude Code', 'Codex', 'CLI', 'default', 'Last used', 'team'] },
   { id: 'permissions', tab: 'agents', title: 'Permissions', keywords: ['Decide automatically', 'Allow file edits', 'Ask every time', 'auto', 'approval'] },
+  { id: 'phone', tab: 'remote', title: 'Phone access (beta)', keywords: ['phone', 'mobile', 'iPhone', 'Android', 'QR', 'invite', 'remote control', 'notifications'] },
   { id: 'remote', tab: 'remote', title: 'Remote machines (SSH)', keywords: ['SSH', 'server', 'remote', 'host', '~/.ssh/config', 'password', 'key', 'Claude Code', 'Codex'] },
   { id: 'memory', tab: 'memory', title: 'Memory', keywords: ['User memory', 'Project memory', 'Keep user memory in sync', 'Import…', 'CLAUDE.md', 'AGENTS.md', 'notes'] },
   { id: 'skills', tab: 'skills', title: 'Skills', keywords: ['skill', 'SKILL.md', 'library', 'import', 'Claude Code', 'Codex', '~/.claude/skills', '~/.codex/skills'] },
@@ -1476,6 +1478,9 @@ export function SettingsPage({
             <Section id="permissions" {...secProps}>
               <p className="muted small">{t('Default for new agents; each agent can change its own.')}</p>
               <PermissionChoice value={s.permissionMode ?? 'auto'} onChange={(m) => update({ permissionMode: m })} />
+            </Section>
+            <Section id="phone" {...secProps}>
+              <PhoneAccess />
             </Section>
             <Section id="remote" {...secProps}>
               <p className="muted small">

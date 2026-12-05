@@ -12632,3 +12632,17 @@ body.mon-sorting * {
 .card-monitors .mon-line {
   padding: 2px 4px;
 }
+
+/* Settings › Phone access (beta): the pairing QR code. */
+.phone-qr {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 0;
+}
+.phone-qr img {
+  border-radius: 10px;
+  background: #fff;
+  padding: 8px;
+}
