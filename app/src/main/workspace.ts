@@ -57,7 +57,7 @@ import { STT_MODEL, ROUTER_MODEL } from './openai';
 import type { Delivery, HistoryImage, ProviderAdapter, ProviderEvent, ProviderSession } from './providers/types';
 import { AttachmentStore, MAX_IMAGES } from './attachments';
 import { removeChatDocument, uploadChatDocument, uploadsFolder } from './chat-uploads';
-import { downloadCommand, existingNames, makeFolder, moveEntry, uploadToFolder, type OnConflict } from './folder-upload';
+import { downloadCommand, existingNames, makeFolder, moveEntry, restoreOnHost, trashOnHost, uploadToFolder, type OnConflict } from './folder-upload';
 import { planLimited, transientKind } from './retry';
 import { AWAY_PROMPT, CONTINUE_PROMPT, DEFAULT_RETRY, RECONNECT_PROMPT, RETRY_LABEL, RETRY_PROMPT, retryDelayMs, type RetryPolicy } from './retry';
 import { decideDeterministic, decideRoute, type RouteContext } from './router';
@@ -175,6 +175,8 @@ export interface WorkspaceOptions {
   adapters: Partial<Record<AgentProvider, ProviderAdapter>>;
   openai?: OpenAiClient;
   log?: (...args: unknown[]) => void;
+  /** Moves a file on this computer to the system's Trash (Electron's shell.trashItem); deleting from the file tree needs it. */
+  trashItem?: (path: string) => Promise<void>;
   demo?: boolean;
   localStt?: LocalStt;
   /** Folders whose sessions are the app's own (test scratch repos) and never offered for import. */
@@ -3270,6 +3272,30 @@ export class Workspace {
     const src = this.ownFolderPath(t, from);
     if (this.previewRoots(t).includes(src)) throw new Error('The agent’s own folder stays where it is.');
     return moveEntry(src, this.ownFolderPath(t, toDir), name, onConflict, t.host);
+  }
+
+  /**
+   * A file or folder of the agent's deleted from the file tree: on this computer into the system's Trash; on a
+   * host into a trash folder there, returned so Undo can put it back.
+   */
+  async deleteEntry(taskId: string, path: string): Promise<{ trashed?: string }> {
+    const t = this.previewTarget(taskId);
+    if (t.host) this.requireHost(t.host);
+    const abs = this.ownFolderPath(t, path);
+    if (this.previewRoots(t).includes(abs)) throw new Error('The agent’s own folder stays where it is.');
+    if (t.host) return { trashed: await trashOnHost(t.host, abs) };
+    if (!this.opts.trashItem) throw new Error('Files cannot be moved to the Trash here.');
+    if (!existsSync(abs)) throw new Error('That file is not there any more.');
+    await this.opts.trashItem(abs);
+    return {};
+  }
+
+  /** Undo of a deletion on a host: what went to its trash folder, back where it was. */
+  async restoreEntry(taskId: string, trashed: string, path: string): Promise<void> {
+    const t = this.previewTarget(taskId);
+    if (!t.host) throw new Error('Files deleted on this computer are in the Trash.');
+    this.requireHost(t.host);
+    await restoreOnHost(t.host, trashed, this.ownFolderPath(t, path));
   }
 
   /** A new folder in one of the agent's (the file tree); its path. */

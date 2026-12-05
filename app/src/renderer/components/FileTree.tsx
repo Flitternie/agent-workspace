@@ -5,7 +5,7 @@ import { t } from '../i18n';
 import { Icon } from './bits';
 import { DiffStat } from './Content';
 import { menuAt, useContextMenu } from './ContextMenu';
-import { Modal } from './Dialogs';
+import { ConfirmDialog, Modal } from './Dialogs';
 import { PATH_DRAG } from './Attachments';
 import { maxChatUploadBytes, maxChatUploadCount } from '../../shared/chat-uploads';
 
@@ -111,6 +111,8 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
   const pickFor = useRef(root);
   const [dropOn, setDropOn] = useState<string | null>(null);
   const [status, setStatus] = useState<{ text: string; error?: boolean; undo?: () => void } | null>(null);
+  /** A file or folder waiting for "Delete?" to be answered. */
+  const [deleting, setDeleting] = useState<{ path: string; dir: boolean } | null>(null);
   /** The row being renamed in place. */
   const [renaming, setRenaming] = useState<string | null>(null);
   /** The row being dragged (to move it within the tree). */
@@ -205,6 +207,26 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
       setStatus({ text: t(errorText(e)), error: true });
     }
   };
+  /** Deletes (after "Delete?"): to the Trash here; on a host to its trash folder, with Undo. */
+  const remove = async (path: string) => {
+    try {
+      const { trashed } = await call('files:delete', { taskId: task.taskId, path });
+      load(parentOf(path));
+      setStatus(
+        trashed
+          ? {
+              text: t('Deleted {name}.', { name: nameOf(path) }),
+              undo: () =>
+                void call('files:restore', { taskId: task.taskId, trashed, path })
+                  .then(() => (load(parentOf(path)), setStatus(null)))
+                  .catch((e) => setStatus({ text: t(errorText(e)), error: true })),
+            }
+          : { text: t('Moved {name} to the Trash.', { name: nameOf(path) }) },
+      );
+    } catch (e) {
+      setStatus({ text: t(errorText(e)), error: true });
+    }
+  };
   const rowMenu = (e: ReactMouseEvent, path: string, dir: boolean) => {
     e.preventDefault();
     e.stopPropagation();
@@ -220,6 +242,8 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
           '-',
           { id: 'copy-path', label: t('Copy path'), icon: 'copy', onSelect: () => void navigator.clipboard.writeText(path) },
           !task.host ? { id: 'reveal', label: t('Show in Finder'), icon: 'external', onSelect: () => void call('files:reveal', { taskId: task.taskId, path }).catch((err) => setStatus({ text: errorText(err), error: true })) } : null,
+          path !== root ? '-' : null,
+          path !== root ? { id: 'delete', label: t('Delete'), icon: 'trash', danger: true, onSelect: () => setDeleting({ path, dir }) } : null,
         ],
         'tree-menu',
       ),
@@ -301,6 +325,10 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
                 ev.preventDefault();
                 setRenaming(full);
               }
+              if ((ev.key === 'Delete' || (ev.key === 'Backspace' && ev.metaKey)) && !only) {
+                ev.preventDefault();
+                setDeleting({ path: full, dir: e.dir });
+              }
             }}
             {...dropProps(e.dir ? full : dir)}
             style={{ paddingLeft: 8 + depth * 14 }}
@@ -363,6 +391,21 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
             <Icon name="x" size={10} />
           </button>
         </div>
+      ) : null}
+      {deleting ? (
+        <ConfirmDialog
+          title={t('Delete {name}?', { name: nameOf(deleting.path) })}
+          message={
+            <>
+              {deleting.dir ? t('The folder and everything in it will be deleted.') : null}{' '}
+              {task.host ? t('It goes to a trash folder on {host}: Undo puts it back, and it is cleared after 30 days.', { host: task.host }) : t('It goes to the Trash, where you can get it back.')}
+            </>
+          }
+          confirmLabel={task.host ? t('Delete') : t('Move to Trash')}
+          danger
+          onConfirm={() => void remove(deleting.path)}
+          onClose={() => setDeleting(null)}
+        />
       ) : null}
       {conflict ? (
         <Modal title={t('Replace existing files?')} onClose={() => conflict.decide(null)}>

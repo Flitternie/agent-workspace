@@ -215,6 +215,9 @@ export const ipcSchemas = {
   /** A file or folder of the agent's moved into another of its folders, or renamed (file tree). */
   'files:move': z.object({ taskId: id, from: z.string().min(1).max(4096), toDir: z.string().min(1).max(4096), name: z.string().min(1).max(255), onConflict: z.enum(['fail', 'replace', 'keep']) }),
   'files:mkdir': z.object({ taskId: id, dir: z.string().min(1).max(4096), name: z.string().min(1).max(255) }),
+  /** Deleted from the file tree (Trash here; a trash folder on a host, which Undo restores from). */
+  'files:delete': z.object({ taskId: id, path: z.string().min(1).max(4096) }),
+  'files:restore': z.object({ taskId: id, trashed: z.string().min(1).max(4096), path: z.string().min(1).max(4096) }),
   'fs:listDirs': z.object({ dir: z.string().min(1).max(2000), host: z.string().max(200).optional() }),
   'sessions:discoverHost': z.object({ host }),
   'task:importSession': z.object({

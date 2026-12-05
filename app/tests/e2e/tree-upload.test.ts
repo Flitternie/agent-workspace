@@ -1,7 +1,7 @@
 // Files put in a folder of the agent's project from the file tree: its menu, the upload, and a name
 // already there kept beside or replaced (mock agent, on this computer).
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
@@ -31,7 +31,8 @@ it('uploads files into a folder from the tree, keeping or replacing a file of th
 
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k !== 'ELECTRON_RUN_AS_NODE') env[k] = v;
-  app = await electron.launch({ executablePath: electronPath, args: [appDir], cwd: appDir, env: { ...env, AMW_MAIN_AGENT: 'off', AMW_DATA_DIR: mkdtempSync(join(tmpdir(), 'amw-tree-up-data-')), AMW_NO_OPENAI: '1', AMW_NO_AUTOLISTEN: '1' } });
+  const trash = mkdtempSync(join(tmpdir(), 'amw-tree-trash-'));
+  app = await electron.launch({ executablePath: electronPath, args: [appDir], cwd: appDir, env: { ...env, AMW_TEST_TRASH: trash, AMW_MAIN_AGENT: 'off', AMW_DATA_DIR: mkdtempSync(join(tmpdir(), 'amw-tree-up-data-')), AMW_NO_OPENAI: '1', AMW_NO_AUTOLISTEN: '1' } });
   const page = await app.firstWindow();
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.waitForSelector('.app');
@@ -110,6 +111,22 @@ it('uploads files into a folder from the tree, keeping or replacing a file of th
   await page.getByTestId('tree-rename').fill('plots');
   await page.getByTestId('tree-rename').press('Enter');
   await expect.poll(() => existsSync(join(a.cwd, 'src', 'plots')), { timeout: 10_000 }).toBe(true);
+
+  // Delete: asked first; on this computer it goes to the Trash (a test folder here).
+  await page.locator(`[data-testid="tree-row"][data-path="${join(a.cwd, 'src', 'notes (2).txt')}"]`).click({ button: 'right' });
+  await page.getByTestId('menu-delete').click();
+  await page.getByTestId('confirm-cancel').click();
+  expect(existsSync(join(a.cwd, 'src', 'notes (2).txt'))).toBe(true);
+  await page.locator(`[data-testid="tree-row"][data-path="${join(a.cwd, 'src', 'notes (2).txt')}"]`).click({ button: 'right' });
+  await page.getByTestId('menu-delete').click();
+  await page.getByTestId('confirm-ok').click();
+  await expect.poll(() => existsSync(join(a.cwd, 'src', 'notes (2).txt')), { timeout: 10_000 }).toBe(false);
+  await expect.poll(() => readdirSync(trash).some((n) => n.endsWith('notes (2).txt'))).toBe(true);
+  // The agent's own folder has no Delete.
+  await page.locator('.file-tree .tree-ignored span').first().click({ button: 'right' });
+  await page.getByTestId('menu-upload').waitFor();
+  expect(await page.getByTestId('menu-delete').count()).toBe(0);
+  await page.keyboard.press('Escape');
 
   // Cancel leaves everything as it was.
   await src.click({ button: 'right' });

@@ -250,3 +250,55 @@ export async function makeFolder(dir: string, name: string, host?: string): Prom
   }
   throw new Error(`Too many folders named ${safe}.`);
 }
+
+// ---- deleting from the file tree: on a host, into a trash folder there (Undo puts it back; 30 days)
+
+/** The trash folder on a host, under its user's home. */
+export const TRASH_DIR = '.agent-workspace/trash';
+const TRASH_MARK = 'AMW_TRASHED=';
+
+/**
+ * Moves a file or folder on a host into ~/.agent-workspace/trash there (a folder of its own per deletion, so
+ * names never clash) and returns where it went, to put it back. What has been there for 30 days goes.
+ */
+export async function trashOnHost(host: string, path: string): Promise<string> {
+  const script = [
+    `f=${shq(path)}`,
+    '[ -e "$f" ] || [ -L "$f" ] || exit 4',
+    `dir="$HOME"/${TRASH_DIR}`,
+    '(umask 077; mkdir -p -- "$dir") || exit 1',
+    'find "$dir" -mindepth 1 -maxdepth 1 -mtime +30 -exec rm -rf -- {} + 2>/dev/null',
+    'slot=$(mktemp -d "$dir/XXXXXXXX") || exit 1',
+    'mv -- "$f" "$slot"/ || { rmdir -- "$slot"; exit 1; }',
+    `printf '${TRASH_MARK}%s\\n' "$slot/\${f##*/}"`,
+  ].join('\n');
+  // A folder on another disk is copied across: given time.
+  const r = await sshRun(host, `sh -c ${shq(script)}`, 600_000);
+  if (MOVE_ERRORS[r.code]) throw new Error(MOVE_ERRORS[r.code]);
+  if (r.code !== 0) throw new Error(sshError(host, r.stderr) || 'Could not delete it.');
+  const trashed = r.stdout
+    .split('\n')
+    .findLast((l) => l.startsWith(TRASH_MARK))
+    ?.slice(TRASH_MARK.length);
+  if (!trashed?.startsWith('/')) throw new Error('The deletion did not return a usable path.');
+  return trashed;
+}
+
+/** Puts back what trashOnHost moved away (Undo): to `path`, unless something has taken its place. */
+export async function restoreOnHost(host: string, trashed: string, path: string): Promise<void> {
+  const script = [
+    `t=${shq(trashed)}; f=${shq(path)}`,
+    `dir="$HOME"/${TRASH_DIR}`,
+    // Only what is in the trash folder, one deletion's folder down.
+    'case "$t" in "$dir"/*/*/*) exit 9;; "$dir"/?*/?*) ;; *) exit 9;; esac',
+    '[ -e "$t" ] || [ -L "$t" ] || exit 4',
+    '{ [ -e "$f" ] || [ -L "$f" ]; } && exit 7',
+    '[ -d "${f%/*}" ] || exit 5',
+    'mv -- "$t" "$f" || exit 1',
+    'rmdir -- "${t%/*}" 2>/dev/null; exit 0',
+  ].join('\n');
+  const r = await sshRun(host, `sh -c ${shq(script)}`, 600_000);
+  if (r.code === 9) throw new Error('Not something this app deleted.');
+  if (MOVE_ERRORS[r.code]) throw new Error(MOVE_ERRORS[r.code]);
+  if (r.code !== 0) throw new Error(sshError(host, r.stderr) || 'Could not put it back.');
+}

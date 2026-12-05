@@ -90,6 +90,14 @@ const acpOf = (provider: string): AcpAdapter => {
 };
 const workspace = new Workspace({
   dataDir,
+  // Tests send deleted files to a folder of their own (AMW_TEST_TRASH), not the user's Trash.
+  trashItem: async (path) => {
+    const testTrash = allowTestEnv ? process.env.AMW_TEST_TRASH : undefined;
+    if (!testTrash) return shell.trashItem(path);
+    const { mkdirSync, renameSync } = await import('node:fs');
+    mkdirSync(testTrash, { recursive: true });
+    renameSync(path, join(testTrash, `${Date.now()}-${path.split(/[\\/]/).pop()}`));
+  },
   adapters: {
     claude: new ClaudeAdapter(),
     codex: new CodexAdapter(),
@@ -443,6 +451,8 @@ const handlers: { [C in IpcChannel]: Handler } = {
   },
   'files:move': (i: { taskId: string; from: string; toDir: string; name: string; onConflict: 'fail' | 'replace' | 'keep' }) => workspace.moveEntry(i.taskId, i.from, i.toDir, i.name, i.onConflict),
   'files:mkdir': (i: { taskId: string; dir: string; name: string }) => workspace.makeFolder(i.taskId, i.dir, i.name),
+  'files:delete': (i: { taskId: string; path: string }) => workspace.deleteEntry(i.taskId, i.path),
+  'files:restore': (i: { taskId: string; trashed: string; path: string }) => workspace.restoreEntry(i.taskId, i.trashed, i.path),
   /** A file or folder of an agent on this computer, shown in Finder. */
   'files:reveal': (i: { taskId: string; path: string }) => shell.showItemInFolder(workspace.previewLocalPath(i.taskId, i.path)),
   'fs:listDirs': (i: { dir: string; host?: string }) => workspace.listDirs(i.dir, i.host),

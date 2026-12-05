@@ -1,11 +1,11 @@
 // Files put in a folder of an agent's project from the file tree: on this computer, and on a host (a
 // local shell with its own HOME stands in for it); kept beside or replacing a file of the same name.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { downloadCommand, existingNames, makeFolder, moveEntry, uploadToFolder } from '../../src/main/folder-upload';
+import { downloadCommand, existingNames, makeFolder, moveEntry, restoreOnHost, trashOnHost, uploadToFolder } from '../../src/main/folder-upload';
 import { sshRun, sshRunInput } from '../../src/main/util/ssh';
 import { MockAdapter } from '../../src/main/providers/mock';
 import { Workspace } from '../../src/main/workspace';
@@ -74,7 +74,8 @@ describe.skipIf(process.platform === 'win32').each([
 describe('the workspace', () => {
   it('puts files only in the agent’s own folder', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'amw-folder-ws-'));
-    const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(join(dataDir, 'mock'), 5) }, backgroundModel: async () => '' });
+    const trashed: string[] = [];
+    const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(join(dataDir, 'mock'), 5) }, backgroundModel: async () => '', trashItem: async (p) => void trashed.push(p) });
     try {
       const repo = mkdtempSync(join(tmpdir(), 'amw-folder-repo-'));
       mkdirSync(join(repo, 'data'));
@@ -89,6 +90,10 @@ describe('the workspace', () => {
       expect(await ws.existingNames(task.taskId, data, ['a.txt'])).toEqual(['a.txt']);
       await expect(ws.uploadToFolder(task.taskId, mkdtempSync(join(tmpdir(), 'amw-elsewhere-')), { name: 'b.txt', bytes: Uint8Array.of(66) }, false)).rejects.toThrow();
       await expect(ws.uploadToFolder(task.taskId, join(task.cwd, '..'), { name: 'b.txt', bytes: Uint8Array.of(66) }, false)).rejects.toThrow();
+      // Deleting goes to the Trash (here a stand-in), never the agent's folder itself.
+      await ws.deleteEntry(task.taskId, path);
+      expect(trashed).toEqual([path]);
+      await expect(ws.deleteEntry(task.taskId, task.cwd)).rejects.toThrow('stays where it is');
     } finally {
       await ws.shutdown();
     }
@@ -166,5 +171,53 @@ describe.skipIf(process.platform === 'win32').each([
     expect(await makeFolder(dir, 'New folder', host)).toBe(join(dir, 'New folder'));
     expect(await makeFolder(dir, 'New folder', host)).toBe(join(dir, 'New folder 2'));
     await expect(moveEntry(join(dir, 'gone.txt'), dir, 'x.txt', 'fail', host)).rejects.toThrow('not there any more');
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('deleting on an SSH host', () => {
+  /** A host whose HOME is a fresh folder (its trash folder is there, never the real one). */
+  const hostWithHome = () => {
+    const home = mkdtempSync(join(tmpdir(), 'amw-trash-home-'));
+    const run = (command: string) => {
+      const r = spawnSync('/bin/sh', ['-c', command], { env: { ...process.env, HOME: home }, encoding: 'utf8' });
+      return { code: r.status ?? 255, stdout: r.stdout, stderr: r.stderr };
+    };
+    vi.mocked(sshRun).mockImplementation(async (_h, command) => run(command));
+    return { home, trash: join(home, '.agent-workspace', 'trash') };
+  };
+
+  it('goes to the trash folder there, and Undo puts it back', async () => {
+    const { trash } = hostWithHome();
+    const proj = mkdtempSync(join(tmpdir(), 'amw-trash-proj-'));
+    mkdirSync(join(proj, 'results', 'plots'), { recursive: true });
+    writeFileSync(join(proj, 'results', 'plots', 'a.svg'), '<svg/>');
+    writeFileSync(join(proj, 'notes.md'), 'n');
+    const t1 = await trashOnHost('h', join(proj, 'results'));
+    const t2 = await trashOnHost('h', join(proj, 'notes.md'));
+    expect(existsSync(join(proj, 'results'))).toBe(false);
+    expect(t1.startsWith(`${trash}/`)).toBe(true);
+    expect(readFileSync(join(t1, 'plots', 'a.svg'), 'utf8')).toBe('<svg/>');
+    await restoreOnHost('h', t1, join(proj, 'results'));
+    expect(readFileSync(join(proj, 'results', 'plots', 'a.svg'), 'utf8')).toBe('<svg/>');
+    // Something has taken its place: not put back over it.
+    writeFileSync(join(proj, 'notes.md'), 'new');
+    await expect(restoreOnHost('h', t2, join(proj, 'notes.md'))).rejects.toThrow('already');
+    expect(readFileSync(join(proj, 'notes.md'), 'utf8')).toBe('new');
+    // Only from the trash folder.
+    await expect(restoreOnHost('h', join(proj, 'notes.md'), join(proj, 'x.md'))).rejects.toThrow('Not something this app deleted');
+    await expect(trashOnHost('h', join(proj, 'gone'))).rejects.toThrow('not there any more');
+  });
+
+  it('clears what has been in the trash for 30 days', async () => {
+    const { trash } = hostWithHome();
+    mkdirSync(join(trash, 'oldslot'), { recursive: true });
+    writeFileSync(join(trash, 'oldslot', 'x'), 'x');
+    const longAgo = Date.now() / 1000 - 31 * 86_400;
+    utimesSync(join(trash, 'oldslot'), longAgo, longAgo);
+    const proj = mkdtempSync(join(tmpdir(), 'amw-trash-proj-'));
+    writeFileSync(join(proj, 'a.txt'), 'a');
+    await trashOnHost('h', join(proj, 'a.txt'));
+    expect(existsSync(join(trash, 'oldslot'))).toBe(false);
+    expect(readdirSync(trash)).toHaveLength(1);
   });
 });
