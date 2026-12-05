@@ -162,7 +162,7 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
         e,
         [
           { id: 'upload', label: t('Upload files here…'), icon: 'attach', onSelect: () => ((pickFor.current = folder), picker.current?.click()) },
-          task.host ? { id: 'download', label: dir ? t('Download (as .tar.gz)') : t('Download'), icon: 'download', onSelect: () => void download(path, dir) } : null,
+          task.host ? { id: 'download', label: dir ? t('Download (as .zip)') : t('Download'), icon: 'download', onSelect: () => void download(path, dir) } : null,
           '-',
           { id: 'copy-path', label: t('Copy path'), onSelect: () => void navigator.clipboard.writeText(path) },
           !task.host ? { id: 'reveal', label: t('Show in Finder'), onSelect: () => void call('files:reveal', { taskId: task.taskId, path }).catch((err) => setStatus({ text: errorText(err), error: true })) } : null,

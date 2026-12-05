@@ -1,11 +1,11 @@
 // Files put in a folder of an agent's project from the file tree: on this computer, and on a host (a
 // local shell with its own HOME stands in for it); kept beside or replacing a file of the same name.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { existingNames, uploadToFolder } from '../../src/main/folder-upload';
+import { downloadCommand, existingNames, uploadToFolder } from '../../src/main/folder-upload';
 import { sshRun, sshRunInput } from '../../src/main/util/ssh';
 import { MockAdapter } from '../../src/main/providers/mock';
 import { Workspace } from '../../src/main/workspace';
@@ -92,5 +92,33 @@ describe('the workspace', () => {
     } finally {
       await ws.shutdown();
     }
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('a folder downloaded from a host', () => {
+  /** The names in a zip, read with Python (as any unzip would). */
+  const zipNames = (zip: string) => execFileSync('python3', ['-c', 'import sys, zipfile; print("\\n".join(sorted(zipfile.ZipFile(sys.argv[1]).namelist())))', zip], { encoding: 'utf8' }).trim().split('\n');
+
+  it.each([
+    ['with the zip command', false],
+    // No zip on PATH, only python3: Python packs it.
+    ['with Python only', true],
+  ])('comes as a zip %s', (_how, pythonOnly) => {
+    const root = mkdtempSync(join(tmpdir(), 'amw-zip-'));
+    mkdirSync(join(root, 'results', 'plots'), { recursive: true });
+    writeFileSync(join(root, 'results', 'metrics.csv'), 'epoch,loss\n1,0.9\n');
+    writeFileSync(join(root, 'results', 'plots', 'loss.svg'), '<svg/>');
+    let path = process.env.PATH ?? '';
+    if (pythonOnly) {
+      const bin = mkdtempSync(join(tmpdir(), 'amw-zip-bin-'));
+      symlinkSync(execFileSync('sh', ['-c', 'command -v python3'], { encoding: 'utf8' }).trim(), join(bin, 'python3'));
+      path = bin;
+    }
+    const zip = join(root, 'out.zip');
+    const r = spawnSync('/bin/sh', ['-c', `${downloadCommand(join(root, 'results'), true)} > ${JSON.stringify(zip)}`], { env: { ...process.env, PATH: path }, encoding: 'utf8' });
+    expect(r.status, r.stderr).toBe(0);
+    const names = zipNames(zip).map((n) => n.replace(/\/$/, ''));
+    expect(names).toEqual(expect.arrayContaining(['results/metrics.csv', 'results/plots/loss.svg']));
+    expect(names.every((n) => n.startsWith('results'))).toBe(true);
   });
 });

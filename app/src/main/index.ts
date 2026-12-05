@@ -432,10 +432,10 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'files:removeUpload': (i: { taskId: string; path: string }) => workspace.removeUpload(i.taskId, i.path),
   'files:existing': (i: { taskId: string; dir: string; names: string[] }) => workspace.existingNames(i.taskId, i.dir, i.names),
   'files:uploadTo': (i: { taskId: string; dir: string; name: string; path?: string; bytes?: Uint8Array; replace: boolean }) => workspace.uploadToFolder(i.taskId, i.dir, i, i.replace),
-  /** A file or folder of an agent on a host, saved where the user picks (a folder as .tar.gz); false when they cancel. */
+  /** A file or folder of an agent on a host, saved where the user picks (a folder as .zip); false when they cancel. */
   'files:download': async (i: { taskId: string; path: string; dir: boolean }) => {
     const name = i.path.replace(/\/+$/, '').split('/').pop() || 'download';
-    const r = await dialog.showSaveDialog(win!, { defaultPath: join(app.getPath('downloads'), i.dir ? `${name}.tar.gz` : name) });
+    const r = await dialog.showSaveDialog(win!, { defaultPath: join(app.getPath('downloads'), i.dir ? `${name}.zip` : name) });
     if (r.canceled || !r.filePath) return false;
     await workspace.downloadFromHost(i.taskId, i.path, i.dir, r.filePath);
     shell.showItemInFolder(r.filePath);

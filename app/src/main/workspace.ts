@@ -57,7 +57,7 @@ import { STT_MODEL, ROUTER_MODEL } from './openai';
 import type { Delivery, HistoryImage, ProviderAdapter, ProviderEvent, ProviderSession } from './providers/types';
 import { AttachmentStore, MAX_IMAGES } from './attachments';
 import { removeChatDocument, uploadChatDocument, uploadsFolder } from './chat-uploads';
-import { existingNames, uploadToFolder } from './folder-upload';
+import { downloadCommand, existingNames, uploadToFolder } from './folder-upload';
 import { planLimited, transientKind } from './retry';
 import { AWAY_PROMPT, CONTINUE_PROMPT, DEFAULT_RETRY, RECONNECT_PROMPT, RETRY_LABEL, RETRY_PROMPT, retryDelayMs, type RetryPolicy } from './retry';
 import { decideDeterministic, decideRoute, type RouteContext } from './router';
@@ -3264,7 +3264,7 @@ export class Workspace {
   }
 
   /**
-   * A file or folder of an agent on an SSH host, saved to `dest` on this computer (a folder as a .tar.gz).
+   * A file or folder of an agent on an SSH host, saved to `dest` on this computer (a folder as a .zip).
    * Streamed: large files are fine.
    */
   async downloadFromHost(taskId: string, path: string, dir: boolean, dest: string): Promise<void> {
@@ -3272,7 +3272,7 @@ export class Workspace {
     if (!t.host) throw new Error('Files of agents on this computer are already here.');
     this.requireHost(t.host);
     const abs = this.ownFolderPath(t, path);
-    const command = dir ? `tar -C ${shq(posix.dirname(abs))} -czf - -- ${shq(posix.basename(abs))}` : `cat -- ${shq(abs)}`;
+    const command = `sh -c ${shq(downloadCommand(abs, dir))}`;
     const { createWriteStream } = await import('node:fs');
     const { rm } = await import('node:fs/promises');
     const part = `${dest}.part`;

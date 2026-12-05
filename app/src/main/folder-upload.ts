@@ -112,3 +112,32 @@ async function toHost(host: string, dir: string, name: string, size: number, sou
   if (!path?.startsWith('/')) throw new Error(`The upload on ${host} did not return a usable file path.`);
   return path;
 }
+
+/** Writes a folder as a zip to stdout, in Python: for hosts without the zip command (python3 nearly always is there). */
+const PY_ZIP = String.raw`import os, sys, zipfile
+root = sys.argv[1]
+with zipfile.ZipFile(sys.stdout.buffer, 'w', zipfile.ZIP_DEFLATED) as z:
+    for d, dirs, files in os.walk(root):
+        dirs.sort()
+        z.write(d)
+        for f in sorted(files):
+            p = os.path.join(d, f)
+            if os.path.isfile(p):
+                z.write(p)
+`;
+
+/**
+ * The command that writes a file (as it is) or a folder (as a zip, which every desktop opens) to stdout on a
+ * host: the zip command when it is there, else Python.
+ */
+export function downloadCommand(path: string, dir: boolean): string {
+  if (!dir) return `cat -- ${shq(path)}`;
+  const parent = path.replace(/\/+$/, '').replace(/\/[^/]+$/, '') || '/';
+  const name = path.replace(/\/+$/, '').split('/').pop() || '.';
+  return [
+    `cd -- ${shq(parent)} || exit 3`,
+    `if command -v zip >/dev/null 2>&1; then exec zip -qry - ${shq(name)}`,
+    `elif command -v python3 >/dev/null 2>&1; then exec python3 -c ${shq(PY_ZIP)} ${shq(name)}`,
+    `else echo 'Neither zip nor python3 is installed there, so the folder cannot be packed.' >&2; exit 5; fi`,
+  ].join('\n');
+}

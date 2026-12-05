@@ -1107,7 +1107,7 @@ export const zh: Record<string, string> = {
   'Add image (or paste / drop one)': '添加图片（也可以粘贴或拖进来）',
   'Adding attachment…': '正在添加附件…',
   'Upload files here…': '上传文件到这里…',
-  'Download (as .tar.gz)': '下载（打包为 .tar.gz）',
+  'Download (as .zip)': '下载（打包为 .zip）',
   'Uploading {name}…': '正在上传 {name}…',
   'Uploading {name} ({i} of {n})…': '正在上传 {name}（第 {i} 个，共 {n} 个）…',
   'Uploaded {name}.': '已上传 {name}。',
