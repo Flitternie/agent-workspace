@@ -83,7 +83,8 @@ export interface Paths {
 }
 
 export function defaultPaths(home = homedir()): Paths {
-  return { base: join(home, '.agent-workspace', 'runtime'), runs: join(home, '.cache', 'agent-workspace', 'run') };
+  // A test app's own runtime keeps its own folder (AMW_RUNTIME_BASE, set by the app that starts it).
+  return { base: process.env.AMW_RUNTIME_BASE || join(home, '.agent-workspace', 'runtime'), runs: join(home, '.cache', 'agent-workspace', 'run') };
 }
 
 const readJson = <T>(file: string, fallback: T): T => {

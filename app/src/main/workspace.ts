@@ -80,7 +80,7 @@ import { peekRun, runAnswered, stopRun, writeRun, type RemoteRunner } from './ut
 import { protocolOf, readLine, readOutput } from './away-run';
 import { HEALTH_DEFAULTS, judgeAgent, leadReport, type AgentLook, type HealthConfig, type HealthFinding, type HealthKind } from '../shared/research-health';
 import type { WatchFile } from '../runtime/research-runtime';
-import { clearRuntimeState, ensureBridge, ensureRuntimeAt, linkRuntime, readHealth, runtimeBundle, takeRuntimeState, writeWatch, type RuntimeLink } from './research-watch';
+import { clearRuntimeState, ensureBridge, hostRuntimeDir, ensureRuntimeAt, linkRuntime, readHealth, runtimeBundle, takeRuntimeState, writeWatch, type RuntimeLink } from './research-watch';
 import { MemoryWriteback, notesFor, ownerOf, plan as planWriteback, renderNotes, type BackupEntry, type TargetKind, type TargetState, type WriteResult } from './memory-writeback';
 import { parseRemoteScan, remoteScanScript, scanLocal, SkillLibrary, type FoundSkill } from './skills';
 import { readResearch, sampleResearch, writeResearch, writeSampleNotes } from './research';
@@ -2070,7 +2070,7 @@ export class Workspace {
   /** Remote access's settings for a host's runtime (relay, token, phones' keys), written there privately (never on a command line). */
   async writeRemoteConfig(host: string, config: unknown | null): Promise<void> {
     this.requireHost(host);
-    const dir = '"$HOME/.agent-workspace/runtime"';
+    const dir = hostRuntimeDir();
     const r = config
       ? await sshRunInput(host, `sh -c ${shq(`umask 077 && mkdir -p ${dir} && cat > ${dir}/remote.json.tmp && mv ${dir}/remote.json.tmp ${dir}/remote.json`)}`, Buffer.from(JSON.stringify(config)), 30_000)
       : await sshRun(host, `sh -c ${shq(`rm -f ${dir}/remote.json`)}`, 20_000);
