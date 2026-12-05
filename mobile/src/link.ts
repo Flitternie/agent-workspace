@@ -27,12 +27,28 @@ export function forgetPairing(): void {
 
 /** Pairs this phone from the address the QR code opened (once: the code is then spent). */
 export async function pairFromAddress(): Promise<Pairing | null> {
-  const found = parsePairing(location.hash);
-  if (!found) return null;
+  if (!parsePairing(location.hash)) return null;
+  const hash = location.hash;
   // The code is spent either way: off the address, out of the history.
   history.replaceState(null, '', location.pathname + location.search);
-  const relay = new URLSearchParams(location.search).get('relay') || RELAY_URL;
-  const name = /iPhone/.test(navigator.userAgent) ? 'iPhone' : /iPad/.test(navigator.userAgent) ? 'iPad' : /Android/.test(navigator.userAgent) ? 'Android' : 'Phone';
+  return pairWith(hash);
+}
+
+/** Whether a scanned or pasted text is a pairing address. */
+export const isPairing = (text: string) => !!parsePairing(text);
+
+/** Pairs this phone from a pairing address (scanned in the page, pasted, or opened). */
+export async function pairWith(text: string): Promise<Pairing> {
+  const found = parsePairing(text);
+  if (!found) throw new Error('not-a-pairing');
+  let relay = RELAY_URL;
+  try {
+    relay = new URL(text).searchParams.get('relay') || new URLSearchParams(location.search).get('relay') || RELAY_URL;
+  } catch {
+    relay = new URLSearchParams(location.search).get('relay') || RELAY_URL;
+  }
+  const ua = navigator.userAgent;
+  const name = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : 'Phone';
   const r = await fetch(`${relay}/v1/hosts/${found.hostId}/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ secret: found.secret, name }) });
   const body = (await r.json().catch(() => ({}))) as { deviceId?: string; token?: string; error?: string };
   if (!r.ok || !body.deviceId || !body.token) throw new Error(body.error ?? `The relay answered ${r.status}.`);
@@ -40,6 +56,9 @@ export async function pairFromAddress(): Promise<Pairing | null> {
   localStorage.setItem(STORE, JSON.stringify(pairing));
   return pairing;
 }
+
+/** Opened from the Home Screen (where notifications work, and the pairing is kept for good). */
+export const standalone = () => window.matchMedia('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone === true;
 
 export type LinkStatus = 'connecting' | 'online' | 'computer-offline' | 'revoked' | 'offline';
 

@@ -3,8 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import type { RemoteAttention, RemoteChatItem, RemoteState, RemoteTask } from '../../app/src/shared/remote-protocol';
-import { enablePush, forgetPairing, Link, pairFromAddress, savedPairing, type LinkStatus } from './link';
+import { enablePush, forgetPairing, Link, pairFromAddress, savedPairing, standalone, type LinkStatus } from './link';
+import { PairingScreen } from './Pairing';
 import { t, timeAgo } from './i18n';
+import { Avatar, Dot, Icon, StatusPill } from './ui';
 
 const route = () => {
   const m = location.hash.match(/^#\/task\/([\w-]+)/);
@@ -17,18 +19,32 @@ export function App() {
   const [pairingNow, setPairingNow] = useState(() => /[#&]p=/.test(location.hash));
   const [status, setStatus] = useState<LinkStatus>('connecting');
   const [state, setState] = useState<RemoteState | null>(null);
+  // Developing: /?demo shows a made-up workspace (never in a build).
+  const demo = import.meta.env.DEV && new URLSearchParams(location.search).has('demo');
+  useEffect(() => {
+    if (!demo) return;
+    void import('./demo').then((d) => {
+      setState(d.demoState);
+      setChats({ t1: d.demoChat });
+      setStatus('online');
+    });
+  }, [demo]);
   const [cachedAt, setCachedAt] = useState<number | undefined>();
   const [chats, setChats] = useState<Record<string, RemoteChatItem[]>>({});
   const [where, setWhere] = useState(route);
   const link = useRef<Link | null>(null);
 
   useEffect(() => {
-    const onHash = () => setWhere(route());
+    const onHash = () => {
+      setWhere(route());
+      // A new screen starts at its top (a conversation then scrolls to its end).
+      window.scrollTo(0, 0);
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
-  // Opened from the QR code: pair first.
+  // Opened from the QR code in the camera app: pair first.
   useEffect(() => {
     if (!pairingNow) return;
     pairFromAddress()
@@ -51,94 +67,199 @@ export function App() {
     return () => l.close();
   }, [pairing]);
 
-  if (pairingNow) return <Centered title={t('Pairing…')} />;
-  if (!pairing || status === 'revoked')
+  if (pairingNow)
     return (
-      <Centered title={status === 'revoked' ? t('This phone was removed on your computer.') : t('Pair this phone')}>
-        <p className="muted">{t('On your computer, open Settings › Remote access and scan the QR code with this phone.')}</p>
-        {pairingError ? <p className="error">{pairingError}</p> : null}
-      </Centered>
+      <div className="splash">
+        <div className="spinner" />
+        <p className="muted">{t('Pairing…')}</p>
+      </div>
     );
+  if ((!pairing && !demo) || status === 'revoked') return <PairingScreen revoked={status === 'revoked'} error={pairingError} onPaired={() => setPairing(savedPairing())} />;
 
-  const banner =
-    status === 'connecting' && !state ? t('Connecting…') : status === 'computer-offline' ? `${t('Your computer is offline.')}${cachedAt || state ? ` ${t('Last updated {time}', { time: timeAgo(cachedAt ?? state!.at) })}` : ''}` : status === 'offline' ? t('Not connected. Retrying…') : '';
   const readOnly = status !== 'online';
+  const banner =
+    status === 'computer-offline'
+      ? `${t('Your computer is offline.')}${cachedAt || state ? ` ${t('Last updated {time}', { time: timeAgo(cachedAt ?? state!.at) })}` : ''}`
+      : status === 'offline'
+        ? t('Not connected. Retrying…')
+        : '';
 
   return (
     <div className="app">
       {banner ? <div className="banner">{banner}</div> : null}
-      {where.view === 'task' && state ? (
+      {!state ? (
+        <div className="splash">
+          <div className="spinner" />
+          <p className="muted">{t('Connecting…')}</p>
+        </div>
+      ) : where.view === 'task' ? (
         <TaskView state={state} taskId={where.taskId} items={chats[where.taskId]} link={link.current} readOnly={readOnly} />
-      ) : where.view === 'new' && state ? (
+      ) : where.view === 'new' ? (
         <NewTask state={state} link={link.current} readOnly={readOnly} />
       ) : (
-        <Home state={state} link={link.current} readOnly={readOnly} relay={pairing.relay} />
+        <Home state={state} status={status} link={link.current} readOnly={readOnly} relay={pairing?.relay ?? ''} />
       )}
-    </div>
-  );
-}
-
-function Centered({ title, children }: { title: string; children?: React.ReactNode }) {
-  return (
-    <div className="centered">
-      <img src="/icon-192.png" alt="" width={64} height={64} />
-      <h1>{title}</h1>
-      {children}
     </div>
   );
 }
 
 // ------------------------------------------------------------------ home: what waits on you, then progress
 
-function Home({ state, link, readOnly, relay }: { state: RemoteState | null; link: Link | null; readOnly: boolean; relay: string }) {
+/** Most pressing first: waiting on you, working, failed, done, idle. */
+const RANK: Record<string, number> = { waiting: 0, working: 1, failed: 2, done: 3, idle: 4 };
+const byUrgency = (a: RemoteTask, b: RemoteTask) => (RANK[a.status] ?? 5) - (RANK[b.status] ?? 5) || b.updatedAt.localeCompare(a.updatedAt);
+type Filter = 'all' | 'waiting' | 'working' | 'failed';
+const FOLD_AT = 4;
+
+function readCollapsed(): Set<string> {
+  try {
+    return new Set(JSON.parse(localStorage.getItem('amw.phone.collapsed') ?? '[]') as string[]);
+  } catch {
+    return new Set();
+  }
+}
+
+function Home({ state, status, link, readOnly, relay }: { state: RemoteState; status: LinkStatus; link: Link | null; readOnly: boolean; relay: string }) {
   const [push, setPush] = useState('');
+  const [filter, setFilter] = useState<Filter>('all');
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const byId = new Map(state.tasks.map((x) => [x.id, x]));
+  const waitingIds = new Set(state.attention.map((a) => a.taskId));
+  const counts = useMemo(() => {
+    const c = { working: 0, waiting: 0, done: 0, failed: 0 };
+    for (const x of state.tasks) if (x.status in c) c[x.status as keyof typeof c]++;
+    c.waiting = Math.max(c.waiting, state.attention.length);
+    return c;
+  }, [state]);
+  const matches = (x: RemoteTask) => filter === 'all' || (filter === 'waiting' ? x.status === 'waiting' || waitingIds.has(x.id) : x.status === filter);
   const groups = useMemo(() => {
-    if (!state) return [];
-    // Teams first (lead, then its agents), then each project's other agents; the Coordinator on top.
-    const out: Array<{ title: string; tasks: RemoteTask[] }> = [];
+    // Each team (its lead first), then each project's other agents; busiest groups first.
+    const out: Array<{ key: string; title: string; sub?: string; team: boolean; tasks: RemoteTask[] }> = [];
     for (const team of state.teams) {
-      const members = state.tasks.filter((x) => x.team?.id === team.id).sort((a, b) => Number(b.team?.role === 'lead') - Number(a.team?.role === 'lead'));
-      if (members.length) out.push({ title: team.title, tasks: members });
+      const members = state.tasks.filter((x) => x.team?.id === team.id).sort((a, b) => Number(b.team?.role === 'lead') - Number(a.team?.role === 'lead') || byUrgency(a, b));
+      const project = state.projects.find((p) => p.id === team.projectId);
+      if (members.length) out.push({ key: `team:${team.id}`, title: team.title, sub: project?.host ? `${project.name} · ${project.host}` : project?.name, team: true, tasks: members });
     }
     for (const p of state.projects) {
-      const rest = state.tasks.filter((x) => x.projectId === p.id && !x.team).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-      if (rest.length) out.push({ title: p.host ? `${p.name} · ${p.host}` : p.name, tasks: rest });
+      const rest = state.tasks.filter((x) => x.projectId === p.id && !x.team).sort(byUrgency);
+      if (rest.length) out.push({ key: `project:${p.id}`, title: p.name, sub: p.host, team: false, tasks: rest });
     }
-    return out;
+    const score = (g: (typeof out)[number]) => Math.min(...g.tasks.map((x) => (waitingIds.has(x.id) ? -1 : (RANK[x.status] ?? 5))));
+    const latest = (g: (typeof out)[number]) => g.tasks.reduce((m, x) => (x.updatedAt > m ? x.updatedAt : m), '');
+    return out.sort((a, b) => score(a) - score(b) || latest(b).localeCompare(latest(a)));
   }, [state]);
-  if (!state) return <Centered title={t('Connecting…')} />;
-  const byId = new Map(state.tasks.map((x) => [x.id, x]));
+  const toggle = (key: string) => {
+    const next = new Set(collapsed);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setCollapsed(next);
+    try {
+      localStorage.setItem('amw.phone.collapsed', JSON.stringify([...next]));
+    } catch {
+      /* private mode */
+    }
+  };
+  const chips: Array<{ id: Filter; n: number; label: string }> = [
+    { id: 'waiting', n: counts.waiting, label: t('need you') },
+    { id: 'working', n: counts.working, label: t('working') },
+    { id: 'failed', n: counts.failed, label: t('failed') },
+  ];
+  const shownGroups = groups.map((g) => ({ ...g, tasks: g.tasks.filter(matches) })).filter((g) => g.tasks.length);
   return (
-    <>
-      <header className="top">
+    <div className="home">
+      <header className="home-head">
         <div>
-          <h1>{state.host}</h1>
-          <small className="muted">Agent Workspace {state.version}</small>
+          <p className="eyebrow">
+            <span className={`conn conn-${status}`} /> {state.host}
+          </p>
+          <h1>{t('Agents')}</h1>
         </div>
-        <a className="btn primary" href="#/new" aria-disabled={readOnly}>
-          {t('New task')}
+        <a className="fab" href="#/new" aria-label={t('New task')} aria-disabled={readOnly}>
+          <Icon name="plus" size={22} />
         </a>
       </header>
-      <section>
-        <h2>{t('Waiting on you')}</h2>
-        {state.attention.length ? state.attention.map((a) => <Decision key={a.id} a={a} task={byId.get(a.taskId)} link={link} readOnly={readOnly} />) : <p className="muted small">{t('Nothing waits on you.')}</p>}
-      </section>
+      <div className="summary" role="tablist">
+        <button role="tab" aria-selected={filter === 'all'} className={`sum${filter === 'all' ? ' on' : ''}`} onClick={() => setFilter('all')}>
+          <b>{state.tasks.length}</b> {t('all')}
+        </button>
+        {chips
+          .filter((c) => c.n > 0 || c.id !== 'failed')
+          .map((c) => (
+            <button key={c.id} role="tab" aria-selected={filter === c.id} className={`sum sum-${c.id}${filter === c.id ? ' on' : ''}`} onClick={() => setFilter(filter === c.id ? 'all' : c.id)}>
+              <b>{c.n}</b> {c.label}
+            </button>
+          ))}
+      </div>
+
+      {filter === 'all' || filter === 'waiting' ? (
+        <section>
+          <h2>{t('Waiting on you')}</h2>
+          {state.attention.length ? (
+            state.attention.map((a) => <Decision key={a.id} a={a} task={byId.get(a.taskId)} link={link} readOnly={readOnly} />)
+          ) : (
+            <div className="empty">
+              <Icon name="check" size={18} />
+              <span>{t('Nothing waits on you.')}</span>
+            </div>
+          )}
+        </section>
+      ) : null}
+
       <section>
         <h2>{t('Progress')}</h2>
-        {state.coordinator ? <Row task={{ id: state.coordinator.taskId, alias: state.coordinator.alias, projectId: '', provider: '', status: 'idle', updatedAt: state.at, title: t('Coordinator') }} /> : null}
-        {groups.map((g) => (
-          <div key={g.title} className="group">
-            <h3>{g.title}</h3>
-            {g.tasks.map((x) => (
-              <Row key={x.id} task={x} />
-            ))}
+        {state.coordinator && filter === 'all' ? (
+          <div className="list">
+            <Row task={{ id: state.coordinator.taskId, alias: state.coordinator.alias, projectId: '', provider: '', status: 'idle', updatedAt: state.at, title: t('Coordinator') }} />
           </div>
-        ))}
+        ) : null}
+        {shownGroups.map((g) => {
+          const isCollapsed = collapsed.has(g.key) && filter === 'all';
+          const open = expanded.has(g.key) || filter !== 'all';
+          const rows = open ? g.tasks : g.tasks.slice(0, FOLD_AT);
+          const tally = (['waiting', 'working', 'failed', 'done'] as const).map((st) => [st, g.tasks.filter((x) => x.status === st).length] as const).filter(([, n]) => n);
+          return (
+            <div key={g.key} className="group">
+              <button className="group-head" onClick={() => toggle(g.key)} aria-expanded={!isCollapsed}>
+                <span className={`chev${isCollapsed ? '' : ' open'}`}>
+                  <Icon name="back" size={14} />
+                </span>
+                <Icon name={g.team ? 'team' : 'folder'} size={15} />
+                <span className="group-title truncate">
+                  <b>{g.title}</b>
+                  {g.sub ? <span className="muted"> · {g.sub}</span> : null}
+                </span>
+                <span className="tally">
+                  {tally.map(([st, n]) => (
+                    <span key={st} className={`tally-item t-${st}`}>
+                      <Dot status={st} />
+                      {n}
+                    </span>
+                  ))}
+                </span>
+              </button>
+              {isCollapsed ? null : (
+                <div className="list">
+                  {rows.map((x) => (
+                    <Row key={x.id} task={x} />
+                  ))}
+                  {g.tasks.length > rows.length ? (
+                    <button className="more" onClick={() => setExpanded((e) => new Set([...e, g.key]))}>
+                      {t('Show {n} more', { n: g.tasks.length - rows.length })}
+                    </button>
+                  ) : null}
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {!shownGroups.length ? <p className="muted small">{filter === 'all' ? t('No agents yet.') : t('None right now.')}</p> : null}
       </section>
+
       <footer className="foot">
         {link ? (
           <button
-            className="link"
+            className="btn btn-ghost"
             onClick={() =>
               void enablePush(link, relay).then(
                 () => setPush(t('Notifications are on.')),
@@ -146,13 +267,15 @@ function Home({ state, link, readOnly, relay }: { state: RemoteState | null; lin
               )
             }
           >
-            {t('Turn on notifications')}
+            <Icon name="bell" size={16} /> {t('Turn on notifications')}
           </button>
         ) : null}
-        {push ? <p className="muted small">{push}</p> : null}
+        {push ? <p className="muted small center">{push}</p> : null}
+        {!standalone() && /iPhone|iPad/.test(navigator.userAgent) ? <p className="muted small center">{t('Tip: add this page to your Home Screen to get notifications.')}</p> : null}
         <button
-          className="link muted"
+          className="btn btn-text muted"
           onClick={() => {
+            if (!confirm(t('Unpair this phone?'))) return;
             forgetPairing();
             location.reload();
           }}
@@ -160,25 +283,26 @@ function Home({ state, link, readOnly, relay }: { state: RemoteState | null; lin
           {t('Unpair')}
         </button>
       </footer>
-    </>
+    </div>
   );
 }
 
 function Row({ task }: { task: RemoteTask }) {
   return (
     <a className="row" href={`#/task/${task.id}`}>
-      <span className={`dot ${task.status}`} aria-label={t(task.status)} />
-      <span className="row-text">
-        <span className="row-head">
-          <b>{task.alias}</b>
-          {task.team?.role === 'lead' ? <span className="tag">{t('Lead')}</span> : null}
-          {task.title ? <span className="muted truncate">{task.title}</span> : null}
-        </span>
-        {task.last ? <span className="muted small truncate">{task.last}</span> : null}
+      <span className="row-avatar">
+        <Avatar alias={task.alias} size={40} />
+        <Dot status={task.status} />
       </span>
-      <span className="row-side">
-        {task.unread ? <span className="unread" /> : null}
-        <small className="muted">{t(task.status)}</small>
+      <span className="row-body">
+        <span className="row-line">
+          <b className="truncate">{task.alias}</b>
+          {task.team?.role === 'lead' ? <span className="tag">{t('Lead')}</span> : null}
+          {task.unread ? <span className="unread" aria-label={t('New reply')} /> : null}
+          <span className="row-time muted">{task.provider ? timeAgo(task.updatedAt) : ''}</span>
+        </span>
+        {task.title ? <span className="row-title truncate">{task.title}</span> : null}
+        {task.last ? <span className="row-last muted">{task.last}</span> : null}
       </span>
     </a>
   );
@@ -198,17 +322,22 @@ function Decision({ a, task, link, readOnly }: { a: RemoteAttention; task?: Remo
       .catch((e) => setError((e as Error).message))
       .finally(() => setBusy(false));
   };
+  const approval = a.kind === 'approval';
   return (
-    <div className={`card${a.highRisk ? ' risk' : ''}`}>
+    <div className={`card decision${a.highRisk ? ' risk' : ''}`}>
       <a className="card-head" href={`#/task/${a.taskId}`}>
+        {task ? <Avatar alias={task.alias} size={28} /> : null}
         <b>{task?.alias ?? ''}</b>
-        <small className="muted">{timeAgo(a.createdAt)}</small>
+        <span className={`kind kind-${approval ? 'approval' : 'question'}`}>
+          <Icon name={approval ? 'shield' : 'question'} size={12} /> {approval ? t('Approval') : t('Question')}
+        </span>
+        <small className="muted card-time">{timeAgo(a.createdAt)}</small>
       </a>
       <p className="card-title">{a.headline}</p>
-      {a.details ? <p className="muted small pre">{a.details}</p> : null}
+      {a.details ? <p className="card-details">{a.details}</p> : null}
       {a.questions?.map((q) => (
         <div key={q.id} className="question">
-          <p>{q.question}</p>
+          {q.question.trim() !== a.headline.trim() ? <p>{q.question}</p> : null}
           <div className="choices">
             {q.options.map((o) => (
               <button key={o.id} className={`chip${picked[q.id] === o.label ? ' on' : ''}`} disabled={busy || readOnly} onClick={() => setPicked((p) => ({ ...p, [q.id]: o.label }))}>
@@ -220,18 +349,18 @@ function Decision({ a, task, link, readOnly }: { a: RemoteAttention; task?: Remo
       ))}
       <div className="actions">
         {a.questions?.length ? (
-          <button className="btn primary" disabled={busy || readOnly || a.questions.some((q) => !picked[q.id])} onClick={() => respond(undefined, picked)}>
+          <button className="btn btn-primary" disabled={busy || readOnly || a.questions.some((q) => !picked[q.id])} onClick={() => respond(undefined, picked)}>
             {t('Answer')}
           </button>
         ) : a.options?.length ? (
           a.options.map((o) => (
-            <button key={o.id} className={`btn${o.kind?.startsWith('reject') ? '' : ' primary'}`} disabled={busy || readOnly} onClick={() => respond(o.id)}>
+            <button key={o.id} className={`btn ${o.kind?.startsWith('reject') ? 'btn-secondary' : 'btn-primary'}`} disabled={busy || readOnly} onClick={() => respond(o.id)}>
               {o.label}
             </button>
           ))
         ) : (
-          <a className="btn" href={`#/task/${a.taskId}`}>
-            {t('Answer')}
+          <a className="btn btn-secondary" href={`#/task/${a.taskId}`}>
+            {t('Reply')}
           </a>
         )}
       </div>
@@ -243,20 +372,17 @@ function Decision({ a, task, link, readOnly }: { a: RemoteAttention; task?: Remo
 // ------------------------------------------------------------------ one agent: what was said
 
 function TaskView({ state, taskId, items, link, readOnly }: { state: RemoteState; taskId: string; items?: RemoteChatItem[]; link: Link | null; readOnly: boolean }) {
-  const task = state.tasks.find((x) => x.id === taskId) ?? (state.coordinator?.taskId === taskId ? ({ id: taskId, alias: state.coordinator.alias, status: 'idle' } as RemoteTask) : undefined);
+  const task = state.tasks.find((x) => x.id === taskId) ?? (state.coordinator?.taskId === taskId ? ({ id: taskId, alias: state.coordinator.alias, status: 'idle', title: t('Coordinator') } as RemoteTask) : undefined);
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
-  const end = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!link || readOnly) return;
-    void link.call({ op: 'viewed', taskId }).catch(() => {});
-  }, [link, taskId, readOnly]);
-  // The first page of the conversation comes as the chat call's result too.
   const [first, setFirst] = useState<RemoteChatItem[] | null>(null);
+  const end = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (!link || readOnly) return;
     let live = true;
+    void link.call({ op: 'viewed', taskId }).catch(() => {});
     link
       .call({ op: 'chat', taskId })
       .then((r) => live && setFirst(r as RemoteChatItem[]))
@@ -267,8 +393,23 @@ function TaskView({ state, taskId, items, link, readOnly }: { state: RemoteState
   }, [link, taskId, readOnly]);
   const shown = items ?? first ?? [];
   useEffect(() => end.current?.scrollIntoView({ block: 'end' }), [shown.length]);
+  // The box grows with what is typed, up to a few lines.
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+  }, [text]);
   const pending = state.attention.filter((a) => a.taskId === taskId);
-  if (!task) return <Centered title="…" />;
+  if (!task)
+    return (
+      <div className="splash">
+        <p className="muted">{t('This agent is not here any more.')}</p>
+        <a className="btn btn-secondary" href="#/">
+          {t('Back')}
+        </a>
+      </div>
+    );
   const send = () => {
     const body = text.trim();
     if (!body || !link) return;
@@ -282,36 +423,45 @@ function TaskView({ state, taskId, items, link, readOnly }: { state: RemoteState
   };
   return (
     <div className="task">
-      <header className="top sticky">
-        <a className="link" href="#/">
-          ‹ {t('Back')}
+      <header className="bar">
+        <a className="icon-btn" href="#/" aria-label={t('Back')}>
+          <Icon name="back" size={22} />
         </a>
-        <div className="top-mid">
-          <b>{task.alias}</b>
-          <small className="muted">{t(task.status)}</small>
+        <div className="bar-title">
+          <Avatar alias={task.alias} size={30} />
+          <div>
+            <b>{task.alias}</b>
+            <small className="muted truncate">{task.title ?? ''}</small>
+          </div>
         </div>
         {task.status === 'working' ? (
-          <button className="btn small" disabled={readOnly} onClick={() => void link?.call({ op: 'stop', taskId }).catch((e) => setError((e as Error).message))}>
-            {t('Stop')}
+          <button className="btn btn-stop" disabled={readOnly} onClick={() => void link?.call({ op: 'stop', taskId }).catch((e) => setError((e as Error).message))}>
+            <Icon name="stop" size={12} /> {t('Stop')}
           </button>
         ) : (
-          <span />
+          <StatusPill status={task.status} />
         )}
       </header>
       <div className="chat">
-        {!shown.length ? <p className="muted small center">{t('No conversation yet.')}</p> : null}
+        {!shown.length ? <p className="muted small center pad">{t('No conversation yet.')}</p> : null}
         {shown.map((i) =>
           i.role === 'note' ? (
             <div key={i.id} className="note">
               {i.text.replace(/\s+/g, ' ').slice(0, 220)}
             </div>
           ) : (
-            <div key={i.id} className={`msg ${i.role}`}>
+            <div key={i.id} className={`msg msg-${i.role}`}>
               {i.role === 'user' ? <div className="pre">{i.text}</div> : <Markdown>{i.text}</Markdown>}
             </div>
           ),
         )}
-        {task.status === 'working' ? <div className="note working">{t('{alias} is working…', { alias: task.alias })}</div> : null}
+        {task.status === 'working' ? (
+          <div className="typing" aria-label={t('{alias} is working…', { alias: task.alias })}>
+            <span />
+            <span />
+            <span />
+          </div>
+        ) : null}
         {pending.map((a) => (
           <Decision key={a.id} a={a} task={task} link={link} readOnly={readOnly} />
         ))}
@@ -319,10 +469,10 @@ function TaskView({ state, taskId, items, link, readOnly }: { state: RemoteState
       </div>
       <footer className="composer">
         {error ? <p className="error small">{error}</p> : null}
-        <div className="composer-row">
-          <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder={t('Message {alias}…', { alias: task.alias })} rows={1} disabled={readOnly} />
-          <button className="btn primary" disabled={!text.trim() || sending || readOnly} onClick={send}>
-            {t('Send')}
+        <div className="composer-box">
+          <textarea ref={box} value={text} onChange={(e) => setText(e.target.value)} placeholder={t('Message {alias}…', { alias: task.alias })} rows={1} disabled={readOnly} />
+          <button className="send" disabled={!text.trim() || sending || readOnly} onClick={send} aria-label={t('Send')}>
+            <Icon name="send" size={18} />
           </button>
         </div>
       </footer>
@@ -353,47 +503,58 @@ function NewTask({ state, link, readOnly }: { state: RemoteState; link: Link | n
       .catch((e) => setMsg((e as Error).message))
       .finally(() => setBusy(false));
   };
+  const names: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', antigravity: 'Antigravity' };
   return (
     <div className="new">
-      <header className="top">
-        <a className="link" href="#/">
-          ‹ {t('Back')}
+      <header className="bar">
+        <a className="icon-btn" href="#/" aria-label={t('Back')}>
+          <Icon name="back" size={22} />
         </a>
-        <b>{t('New task')}</b>
-        <span />
+        <div className="bar-title">
+          <b>{t('New task')}</b>
+        </div>
+        <span className="bar-spacer" />
       </header>
-      <textarea className="big" value={text} onChange={(e) => setText(e.target.value)} placeholder={t('What should be done?')} rows={6} autoFocus />
+      <textarea className="task-text" value={text} onChange={(e) => setText(e.target.value)} placeholder={t('What should be done?')} rows={7} autoFocus />
       {state.coordinator ? (
-        <label className="choice">
-          <input type="radio" checked={target === 'coordinator'} onChange={() => setTarget('coordinator')} /> {t('To the Coordinator')}
-        </label>
-      ) : null}
-      <label className="choice">
-        <input type="radio" checked={target === 'agent'} onChange={() => setTarget('agent')} /> {t('A new agent in')}
-      </label>
-      {target === 'agent' ? (
-        <div className="selects">
-          <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-            {state.projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.host ? `${p.name} · ${p.host}` : p.name}
-              </option>
-            ))}
-          </select>
-          <span className="muted small">{t('on')}</span>
-          <select value={provider} onChange={(e) => setProvider(e.target.value)}>
-            {state.providers.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+        <div className="segmented" role="tablist">
+          <button role="tab" aria-selected={target === 'coordinator'} className={target === 'coordinator' ? 'on' : ''} onClick={() => setTarget('coordinator')}>
+            <Icon name="spark" size={15} /> {t('Coordinator')}
+          </button>
+          <button role="tab" aria-selected={target === 'agent'} className={target === 'agent' ? 'on' : ''} onClick={() => setTarget('agent')}>
+            <Icon name="plus" size={15} /> {t('New agent')}
+          </button>
         </div>
       ) : null}
-      <button className="btn primary wide" disabled={busy || readOnly || !text.trim() || (target === 'agent' && (!projectId || !provider))} onClick={go}>
-        {t('Send')}
+      <p className="muted small hint">{target === 'coordinator' ? t('The Coordinator decides who does it: a new agent, or one already at work.') : t('A new agent starts on it in the project you pick.')}</p>
+      {target === 'agent' ? (
+        <div className="form">
+          <label>
+            <span>{t('Project')}</span>
+            <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+              {state.projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.host ? `${p.name} · ${p.host}` : p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span>CLI</span>
+            <select value={provider} onChange={(e) => setProvider(e.target.value)}>
+              {state.providers.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {names[p.id] ?? p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      ) : null}
+      <button className="btn btn-primary btn-lg wide" disabled={busy || readOnly || !text.trim() || (target === 'agent' && (!projectId || !provider))} onClick={go}>
+        <Icon name="send" size={18} /> {t('Start')}
       </button>
-      {msg ? <p className="muted small">{msg}</p> : null}
+      {msg ? <p className="muted small center">{msg}</p> : null}
     </div>
   );
 }

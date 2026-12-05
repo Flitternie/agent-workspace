@@ -1,0 +1,50 @@
+// Small shared pieces of the phone page: icons, avatars, status.
+import type { RemoteTaskStatus } from '../../app/src/shared/remote-protocol';
+import { t } from './i18n';
+
+const PATHS: Record<string, string> = {
+  plus: 'M12 5v14M5 12h14',
+  back: 'M15 18l-6-6 6-6',
+  send: 'M5 12h14M13 6l6 6-6 6',
+  stop: 'M7 7h10v10H7z',
+  bell: 'M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0',
+  scan: 'M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M7 12h10',
+  link: 'M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1',
+  share: 'M12 3v12M8 7l4-4 4 4M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6',
+  home: 'M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z',
+  check: 'M5 12l5 5 9-10',
+  x: 'M6 6l12 12M18 6L6 18',
+  computer: 'M4 5h16v11H4zM8 20h8M12 16v4',
+  question: 'M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17.5v.01',
+  shield: 'M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z',
+  team: 'M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6M16 11a3 3 0 1 0 0-6M3 20c0-3 2.5-5 5-5s5 2 5 5M14 15c2.5 0 7 1 7 5',
+  folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  spark: 'M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6',
+};
+
+export function Icon({ name, size = 18, stroke = 2 }: { name: keyof typeof PATHS | string; size?: number; stroke?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d={PATHS[name] ?? ''} />
+    </svg>
+  );
+}
+
+/** As on the computer: a letter on a colour taken from the name. */
+export function Avatar({ alias, size = 40 }: { alias: string; size?: number }) {
+  const hue = ([...alias].reduce((n, c) => n + c.charCodeAt(0), 0) * 67) % 360;
+  const letter = /[㐀-鿿]/.test(alias) ? alias.replace(/^[小老阿]/, '').charAt(0) : alias.length <= 2 ? alias : alias.charAt(0).toUpperCase();
+  return (
+    <span className="avatar" style={{ ['--hue' as string]: hue, width: size, height: size, fontSize: size * 0.42 }} aria-hidden>
+      {letter}
+    </span>
+  );
+}
+
+export function StatusPill({ status }: { status: RemoteTaskStatus }) {
+  return <span className={`pill pill-${status}`}>{t(status)}</span>;
+}
+
+export function Dot({ status }: { status: RemoteTaskStatus }) {
+  return <span className={`dot dot-${status}`} aria-label={t(status)} />;
+}
