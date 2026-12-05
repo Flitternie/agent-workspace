@@ -396,10 +396,13 @@ export function FileTree({ task, marks, only, current, onOpen, reload }: { task:
         <ConfirmDialog
           title={t('Delete {name}?', { name: nameOf(deleting.path) })}
           message={
-            <>
-              {deleting.dir ? t('The folder and everything in it will be deleted.') : null}{' '}
-              {task.host ? t('It goes to a trash folder on {host}: Undo puts it back, and it is cleared after 30 days.', { host: task.host }) : t('It goes to the Trash, where you can get it back.')}
-            </>
+            task.host
+              ? deleting.dir
+                ? t('The folder and its contents move to the trash on {host}; undo within 30 days.', { host: task.host })
+                : t('Moves to the trash on {host}; undo within 30 days.', { host: task.host })
+              : deleting.dir
+                ? t('The folder and its contents move to the Trash.')
+                : t('Moves to the Trash, where you can get it back.')
           }
           confirmLabel={task.host ? t('Delete') : t('Move to Trash')}
           danger
