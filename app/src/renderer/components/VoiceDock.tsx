@@ -791,7 +791,7 @@ export function VoiceDock({
         <div className="popover main-reply" data-testid="main-reply">
           <div className="popover-head">
             <span>
-              <Icon name="spark" /> {tr('Main agent')}
+              <Icon name="hub" /> {tr('Coordinator')}
               <span className="muted small"> · {PROVIDER_LABEL[snapshot.main.provider]}</span>
             </span>
             <span className="row">
@@ -829,7 +829,7 @@ export function VoiceDock({
         <div className="popover coord-log" data-testid="coordinator-log">
           <div className="popover-head">
             <span>
-              <Icon name="spark" /> {tr('Coordinator')}
+              <Icon name="hub" /> {tr('Coordinator')}
             </span>
             <button className="icon-btn" aria-label={tr('Hide coordinator')} onClick={() => setShowLog(false)}>
               <Icon name="x" />
@@ -880,7 +880,7 @@ export function VoiceDock({
         <div className="popover main-reply" data-testid="main-reply">
           <div className="popover-head">
             <span>
-              <Icon name="spark" /> {tr('Main agent')}
+              <Icon name="hub" /> {tr('Coordinator')}
               <span className="muted small"> · {PROVIDER_LABEL[snapshot.main.provider]}</span>
             </span>
             <span className="row">
@@ -918,7 +918,7 @@ export function VoiceDock({
         <div className="popover coord-log" data-testid="coordinator-log">
           <div className="popover-head">
             <span>
-              <Icon name="spark" /> {tr('Coordinator')}
+              <Icon name="hub" /> {tr('Coordinator')}
             </span>
             <button className="icon-btn" aria-label={tr('Hide coordinator')} onClick={() => setShowLog(false)}>
               <Icon name="x" />
@@ -983,7 +983,7 @@ export function VoiceDock({
               focusedTaskId
                 ? tr('Talking to {alias} — name another agent to switch', { alias: (() => { const x = taskById(focusedTaskId); return x ? displayName(x) : ''; })() })
                 : snapshot.main
-                  ? tr('Talk to the main agent — or name an agent: “Charlie, hold the migration”')
+                  ? tr('Talk to the coordinator — or name an agent: “Charlie, hold the migration”')
                   : tr('Type to any agent — “Charlie, hold the migration”')
             }
             onChange={(e) => {
@@ -1004,12 +1004,12 @@ export function VoiceDock({
           />
         </div>
         {snapshot.main ? (
-          <button className={`btn dock-side${showMain ? ' btn-pressed' : ''}`} onClick={() => setShowMain(!showMain)} title={tr('Main agent')} data-testid="main-toggle">
-            <Icon name="spark" /> <span className="btn-text">{tr('Main agent')}</span>
+          <button className={`btn dock-side${showMain ? ' btn-pressed' : ''}`} onClick={() => setShowMain(!showMain)} title={tr('Coordinator')} data-testid="main-toggle">
+            <Icon name="hub" /> <span className="btn-text">{tr('Coordinator')}</span>
           </button>
         ) : (
           <button className={`btn dock-side${showLog ? ' btn-pressed' : ''}`} onClick={() => setShowLog(!showLog)} title={tr('Coordinator')} disabled={!snapshot.coordinator.length}>
-            <Icon name="spark" /> <span className="btn-text">{tr('Coordinator')}</span>
+            <Icon name="hub" /> <span className="btn-text">{tr('Coordinator')}</span>
           </button>
         )}
       </div>
@@ -1095,7 +1095,7 @@ function RoutePreview({
         <>
           <div className="route-line">
             <span className="route-arrow">
-              <Icon name="spark" />
+              <Icon name="hub" />
             </span>
             <strong>{tr('Coordinator')}</strong>
             <span className="muted small">{decision.reason}</span>

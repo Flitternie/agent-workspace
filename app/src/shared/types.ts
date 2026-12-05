@@ -601,6 +601,8 @@ export interface Settings {
   /** Which CLI runs the main agent; unset = the first one installed and signed in. */
   /** The main agent's CLI (any coding provider), or off. */
   mainAgent?: CodingProvider | 'off';
+  /** The CLI new agents start on unless one is chosen for them ('auto' or unset: Workspace.preferredProvider). */
+  defaultProvider?: CodingProvider | 'auto';
   /** Start a new chapter of the main agent's conversation by itself after a long pause or a long chapter (default on). */
   mainChapters?: 'auto' | 'off';
   /** Speech-to-text model (OpenAI id). */
@@ -815,6 +817,8 @@ export interface WorkspaceSnapshot {
   commands?: Record<string, SlashCommand[]>;
   /** Updating the app (packaged builds only). */
   update?: UpdateState;
+  /** The CLI a new agent starts on unless one is chosen (Workspace.preferredProvider). */
+  preferredProvider?: CodingProvider;
   /** What is kept an eye on (shared/monitors.ts), and each one's latest reading by id. */
   monitors?: import('./monitors').Monitor[];
   monitorReadings?: Record<string, import('./monitors').MonitorReading>;

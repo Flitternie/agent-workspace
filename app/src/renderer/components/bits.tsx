@@ -137,7 +137,7 @@ type Named = { name: string; alias: string; taskId?: string; title?: string; nam
 
 /** What the agent is working on ("订单接口迁移"), or its alias while it has no label yet. */
 export function labelOf(t: Named): string {
-  if (isMainAgent(t)) return tr('Main agent');
+  if (isMainAgent(t)) return tr('Coordinator');
   const name = t.name.trim() && t.name !== t.alias ? t.name : t.alias;
   // A stopgap label is the first message cut short ("读一下 README.md 和 …") until a model names the work:
   // the whole first line then, so a wider column shows more of it (it is cut by the width, not the text).
@@ -221,6 +221,8 @@ const ICONS = {
   agent: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z M4 20a8 8 0 0 1 16 0',
   image: 'M4 5h16v14H4z M4 16l5-5 4 4 3-3 4 4 M15 9h.01',
   sidebar: 'M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5z M9 3v18',
+  // The coordinator: a hub joined to the agents around it.
+  hub: 'M12 14.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z M5 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z M19 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z M5 21a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z M19 21a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z M10.2 10.2 6.4 6.4 M13.8 10.2l3.8-3.8 M10.2 13.8l-3.8 3.8 M13.8 13.8l3.8 3.8',
   // A monitor: a pulse line.
   pulse: 'M3 12h4l3-7 4 14 3-7h4',
   // A conversation: two speech bubbles, one answering the other.

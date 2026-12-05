@@ -26,7 +26,7 @@ export function describeImportKey(key: string): string {
 export function memorySourceText(m: MemoryRecord): string {
   if (m.importKeys?.length) return m.importKeys.map(describeImportKey).join(', ');
   if (m.source === 'voice') return t('Said to the coordinator');
-  if (m.source === 'main agent') return t('Saved by the main agent');
+  if (m.source === 'main agent') return t('Saved by the coordinator');
   if (m.originTaskId) return t('Kept from a conversation');
   return t('Added in the app');
 }

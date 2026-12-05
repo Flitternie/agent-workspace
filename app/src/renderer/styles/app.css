@@ -3477,6 +3477,10 @@ details[open] > summary .tool-more {
 .main-row {
   margin-bottom: 4px;
 }
+/* The coordinator's place in the sidebar: an item like the Overview, its state as a dot at the end. */
+.nav-item .nav-status {
+  margin-left: auto;
+}
 .main-reply {
   width: 520px;
   max-height: 380px;

@@ -83,7 +83,7 @@ import { MemoryWriteback, notesFor, ownerOf, plan as planWriteback, renderNotes,
 import { parseRemoteScan, remoteScanScript, scanLocal, SkillLibrary, type FoundSkill } from './skills';
 import { readResearch, sampleResearch, writeResearch, writeSampleNotes } from './research';
 import { ResearchFiles } from './research-files';
-import { aboutPrefix, leadBrief, researchBrief, researchTools, roleInstructions } from './research-tools';
+import { aboutPrefix, coordinatorTools, leadBrief, researchBrief, researchTools, roleInstructions } from './research-tools';
 import { moveClaudeSession } from './research-move';
 import { asksTo, aspectOf, childrenOf, formatValue, isResearchDir, nextResearchColor, parseResearchId, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, updateNode, type ResearchDoc, type ResearchNotes, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
 import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, sshRunner, unlockKeys, type SshHostEntry } from './util/ssh';
@@ -1259,6 +1259,11 @@ export class Workspace {
     const wanted = aspect?.provider ?? doc?.policy?.provider;
     if (wanted && this.opts.adapters[wanted]) return wanted;
     const onlyMock = Object.keys(this.opts.adapters).every((k) => k === 'mock');
+    // Else the user's preferred CLI (as for any new agent), not always Claude Code first.
+    if (!this.opts.demo && !onlyMock) {
+      const preferred = this.preferredProvider();
+      if (preferred && this.opts.adapters[preferred]) return preferred;
+    }
     const order: AgentProvider[] = this.opts.demo || onlyMock ? ['mock', 'claude', 'codex'] : ['claude', 'codex'];
     const p = order.find((x) => this.opts.adapters[x] && (x === 'mock' || this.capabilities.find((c) => c.provider === x)?.available));
     if (!p) throw new Error('No signed-in Claude Code or Codex to start an agent.');
@@ -1305,6 +1310,18 @@ export class Workspace {
   }
 
   /** The agent's place in its project's research, if it has one: which research, and as what. */
+  /** An agent working inside a team other than its lead (the coordinator reaches it through the lead). */
+  teamWorker(taskId: string): { team: string; lead?: string } | undefined {
+    const task = this.findTask(taskId);
+    if (!task || task === this.store.data.mainAgent) return undefined;
+    const place = this.researchPlace(task);
+    if (!place || place.role === 'lead') return undefined;
+    const doc = this.researchGet(place.id);
+    if (!doc) return undefined;
+    const lead = doc.leadTaskId ? this.findTask(doc.leadTaskId) : undefined;
+    return { team: doc.title, ...(lead ? { lead: lead.alias } : {}) };
+  }
+
   private researchPlace(task: Task): { id: string; role: 'lead' | 'aspect' | 'experiment' } | undefined {
     for (const r of this.researchSummaries()) {
       if (r.projectId !== task.projectId) continue;
@@ -1625,6 +1642,7 @@ export class Workspace {
       update: this.updateState,
       workTitles: Object.fromEntries(Object.entries(d.sessionMaps ?? {}).flatMap(([id, g]) => (g.version === GROUPING_VERSION && g.tasks.length ? [[id, g.tasks.at(-1)!.title]] : []))),
       ...(this.health.size ? { researchHealth: Object.fromEntries(this.health) } : {}),
+      preferredProvider: this.preferredProvider(),
       monitors: d.monitors ?? [],
       monitorReadings: Object.fromEntries(this.monitors.readings),
     };
@@ -2959,7 +2977,7 @@ export class Workspace {
         model: task.model,
         effort: task.effort,
         permissionMode: isMain ? 'ask' : this.permissionModeOf(task),
-        tools: isMain ? [...workspaceTools(this), ...researchTools(this, { kind: 'main' }), ...monitorTools(this, { kind: 'main', taskId: task.taskId })] : undefined,
+        tools: isMain ? [...workspaceTools(this), ...coordinatorTools(this), ...monitorTools(this, { kind: 'main', taskId: task.taskId })] : undefined,
         // In a project with a research, any agent may read the tree; what it may change is decided per call (its place in it).
         // Every agent can keep an eye on a long job it started (monitors), here or on its host (served the same way).
         extraTools: [...(inResearch ? researchTools(this, { kind: 'agent', taskId: task.taskId }) : []), ...monitorTools(this, { kind: 'agent', taskId: task.taskId })],
@@ -6089,8 +6107,28 @@ export class Workspace {
     return `${opt.label} — sent to ${task.alias}.`;
   }
 
+  /** Ready CLIs, the preferred one first (what the main agent's create_agent starts on unless told otherwise). */
   availableProviders(): AgentProvider[] {
-    return CODING_PROVIDERS.filter((p) => this.providerReady(p));
+    const ready = CODING_PROVIDERS.filter((p) => this.providerReady(p));
+    const first = this.preferredProvider();
+    return first ? [first, ...ready.filter((p) => p !== first)] : ready;
+  }
+
+  /**
+   * The CLI a new agent starts on when none is chosen for it (a team's agents, the coordinator's, the New agent
+   * dialog's first pick): the one set for new agents in Settings, else (Last used) the one the user last started
+   * an agent on, else Claude Code or Codex. Only a ready one (installed, not signed out). Apart from the
+   * coordinator's own CLI, which is a setting of its own.
+   */
+  preferredProvider(): CodingProvider | undefined {
+    const ready = (p: AgentProvider) => this.providerReady(p);
+    const chosen = this.store.data.settings.defaultProvider;
+    if (chosen && chosen !== 'auto' && ready(chosen)) return chosen;
+    const last = [...this.store.data.tasks]
+      .filter((t) => !t.researchAgent && !t.researchManager && (CODING_PROVIDERS as AgentProvider[]).includes(t.provider))
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0]?.provider as CodingProvider | undefined;
+    if (last && ready(last)) return last;
+    return (['claude', 'codex'] as const).find(ready);
   }
 
   // ---------------------------------------------------------------- file preview
