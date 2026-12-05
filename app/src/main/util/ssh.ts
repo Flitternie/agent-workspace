@@ -162,8 +162,8 @@ export async function sshRunBytes(host: string, command: string, timeoutMs = 60_
   return once();
 }
 
-/** Like sshRun, with `input` as the remote command's stdin (binary-safe: ssh -T passes bytes through). */
-export function sshRunInput(host: string, command: string, input: Buffer, timeoutMs = 120_000): Promise<{ code: number; stdout: string; stderr: string }> {
+/** Like sshRun, with `input` (bytes, or a stream such as a file being read) as the remote command's stdin (binary-safe: ssh -T passes bytes through). */
+export function sshRunInput(host: string, command: string, input: Buffer | NodeJS.ReadableStream, timeoutMs = 120_000): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const proc = spawn('ssh', sshArgs(host, command), { env: childEnv(), stdio: 'pipe' });
     let stdout = '';
@@ -177,7 +177,14 @@ export function sshRunInput(host: string, command: string, input: Buffer, timeou
       resolve({ code: code ?? 255, stdout, stderr });
     });
     proc.stdin.on('error', () => {});
-    proc.stdin.end(input);
+    if (Buffer.isBuffer(input)) proc.stdin.end(input);
+    else {
+      input.on('error', (e: Error) => {
+        stderr += e.message;
+        proc.kill('SIGTERM');
+      });
+      input.pipe(proc.stdin);
+    }
   });
 }
 

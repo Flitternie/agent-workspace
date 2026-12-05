@@ -4,7 +4,9 @@ import type { ImageRef } from '../../shared/types';
 import { call, errorText } from '../api';
 import { t } from '../i18n';
 import { Icon } from './bits';
-import { draftImages, setDraftImages } from '../drafts';
+import { mentionText } from '../../shared/file-match';
+import { draftFiles, draftImages, setDraftFiles, setDraftImages } from '../drafts';
+import type { FileCard } from '../../shared/chat-uploads';
 
 /**
  * Images in a message: pasted, dropped or picked in a message box, shown as thumbnails until sent,
@@ -57,13 +59,14 @@ export interface Attachment {
 }
 
 /**
- * A message box's images until it is sent: add (paste, drop, pick), remove, clear. Other files are
- * not attached: `onOtherFiles` mentions them instead (the agent reads files where it runs).
+ * A message box's attachments until it is sent: images (sent with the message) and other files, as
+ * cards (`onOtherFiles` makes them: the agent reads a file where it runs, so one on an SSH host gets a
+ * copy there), sent as @-mentions of their paths. Add (paste, drop, pick), remove, clear.
  */
 /** What a dragged agent row carries (Sidebar): its task id. */
 export const AGENT_DRAG = 'application/x-amw-agent';
 
-export function useAttachments(onOtherFiles?: (files: File[]) => Promise<void>, taskId?: string, onAgent?: (otherTaskId: string) => Promise<void>) {
+export function useAttachments(onOtherFiles?: (files: File[], add: (card: FileCard) => void) => Promise<void>, taskId?: string, onAgent?: (otherTaskId: string) => Promise<void>) {
   // With an agent given, the images wait with its unsent message: leaving the page and coming back
   // (or going to its Overview tile) finds them still there. Kept through a ref as well as state so an
   // image finishing after the box is gone, or a send clearing it, still updates what is kept.
@@ -82,12 +85,23 @@ export function useAttachments(onOtherFiles?: (files: File[]) => Promise<void>, 
     }
   };
   const setItems = (update: (list: Attachment[]) => Attachment[]) => setItemsFor(taskIdRef.current, update);
+  const [files, setFilesState] = useState<FileCard[]>(() => (taskId ? draftFiles(taskId) : []));
+  const currentFiles = useRef(files);
+  const setFilesFor = (forTask: string | undefined, update: (list: FileCard[]) => FileCard[]) => {
+    if (forTask === taskIdRef.current) {
+      currentFiles.current = update(currentFiles.current);
+      setFilesState(currentFiles.current);
+      if (forTask) setDraftFiles(forTask, currentFiles.current);
+    } else if (forTask) setDraftFiles(forTask, update(draftFiles(forTask)));
+  };
   const [busy, setBusy] = useState(0);
   const [error, setError] = useState('');
   useEffect(() => {
     const next = taskId ? draftImages(taskId).map((ref) => ({ ref })) : [];
     current.current = next;
     setItemsState(next);
+    currentFiles.current = taskId ? draftFiles(taskId) : [];
+    setFilesState(currentFiles.current);
     setError('');
   }, [taskId]);
   const count = useRef(0);
@@ -108,7 +122,7 @@ export function useAttachments(onOtherFiles?: (files: File[]) => Promise<void>, 
         setBusy((count) => count + 1);
         queue.current = queue.current.then(async () => {
           try {
-            await onOtherFiles(others);
+            await onOtherFiles(others, (card) => setFilesFor(forTask, (list) => (list.some((f) => f.path === card.path) ? list : [...list, card])));
           } catch (error) {
             if (forTask === taskIdRef.current) setError(errorText(error));
           } finally {
@@ -183,8 +197,17 @@ export function useAttachments(onOtherFiles?: (files: File[]) => Promise<void>, 
     onPaste,
     dropProps,
     remove: (id: string) => setItems((list) => list.filter((a) => a.ref.id !== id)),
+    /** Files, as cards; sent as @-mentions (withFiles). */
+    files,
+    /** A file card taken off: returned, so a copy made for it can be removed. */
+    removeFile: (path: string) => {
+      const card = currentFiles.current.find((f) => f.path === path);
+      setFilesFor(taskIdRef.current, (list) => list.filter((f) => f.path !== path));
+      return card;
+    },
     clear: () => {
       setItems(() => []);
+      setFilesFor(taskIdRef.current, () => []);
       setError('');
     },
     clearError: () => setError(''),
@@ -192,10 +215,21 @@ export function useAttachments(onOtherFiles?: (files: File[]) => Promise<void>, 
 }
 
 /** Thumbnails above the text of a message being written, each removable. */
-export function AttachmentStrip({ items, busy, onRemove }: { items: Attachment[]; busy: boolean; onRemove: (id: string) => void }) {
-  if (!items.length && !busy) return null;
+export function AttachmentStrip({ items, files = [], busy, onRemove, onRemoveFile }: { items: Attachment[]; files?: FileCard[]; busy: boolean; onRemove: (id: string) => void; onRemoveFile?: (path: string) => void }) {
+  if (!items.length && !files.length && !busy) return null;
   return (
     <div className="attach-strip" data-testid="attach-strip">
+      {files.map((f) => (
+        <span key={f.path} className="attach-file" title={f.path} data-testid="attach-file">
+          <Icon name={f.dir ? 'folder' : 'file'} size={14} />
+          <span className="attach-file-name">{f.name}</span>
+          {onRemoveFile ? (
+            <button className="attach-remove" aria-label={t('Remove {name}', { name: f.name })} onClick={() => onRemoveFile(f.path)}>
+              <Icon name="x" size={10} />
+            </button>
+          ) : null}
+        </span>
+      ))}
       {items.map((a) => (
         <span key={a.ref.id} className="attach-thumb" title={a.ref.name}>
           <img src={imageUrl(a.ref.id)} alt={a.ref.name ?? t('Image')} />
@@ -209,18 +243,25 @@ export function AttachmentStrip({ items, busy, onRemove }: { items: Attachment[]
   );
 }
 
-/** Pick images locally, or images and documents in an SSH chat. */
-export function AttachButton({ onFiles, disabled, remoteHost }: { onFiles: (files: File[]) => void; disabled?: boolean; remoteHost?: string }) {
+/** The button that picks attachments: images, and (where the box takes them) any other files. */
+export function AttachButton({ onFiles, disabled, imagesOnly }: { onFiles: (files: File[]) => void; disabled?: boolean; imagesOnly?: boolean }) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <>
-      <button className="attach-btn" aria-label={t(remoteHost ? 'Add files' : 'Add image')} data-tip={remoteHost ? t('Upload documents to {host}, or add images', { host: remoteHost }) : t('Add image (or paste / drop one)')} disabled={disabled} onClick={() => input.current?.click()} data-testid="attach-image">
-        <Icon name="image" />
+      <button
+        className="attach-btn"
+        aria-label={imagesOnly ? t('Add image') : t('Add attachment')}
+        data-tip={imagesOnly ? t('Add image (or paste / drop one)') : t('Add attachment (or paste / drop one)')}
+        disabled={disabled}
+        onClick={() => input.current?.click()}
+        data-testid="attach-image"
+      >
+        <Icon name={imagesOnly ? 'image' : 'attach'} />
       </button>
       <input
         ref={input}
         type="file"
-        accept={remoteHost ? undefined : 'image/*'}
+        accept={imagesOnly ? 'image/*' : undefined}
         multiple
         hidden
         onChange={(e) => {
@@ -230,6 +271,18 @@ export function AttachButton({ onFiles, disabled, remoteHost }: { onFiles: (file
       />
     </>
   );
+}
+
+/** A file card taken off a message: the copy made for it on the agent's host goes too (a file of the user's own stays). */
+export function removeFileCard(taskId: string | undefined, card: FileCard | undefined): void {
+  if (taskId && card?.uploaded) void call('files:removeUpload', { taskId, path: card.path }).catch(() => {});
+}
+
+/** A message's text with its file cards, as @-mentions after it. */
+export function withFiles(text: string, files: FileCard[]): string {
+  if (!files.length) return text;
+  const mentions = files.map((f) => mentionText({ path: f.path, dir: !!f.dir })).join('').trim();
+  return text ? `${text}\n\n${mentions}` : mentions;
 }
 
 /** A message's images in the conversation; one opens large on click. An image that could not be kept shows as such. */

@@ -1,16 +1,16 @@
+/** A file sent as bytes (pasted, with no file on disk behind it). */
 export const maxChatUploadBytes = 20_000_000;
+/** A file on this computer, streamed to the host. */
+export const maxChatUploadPathBytes = 500_000_000;
+/** Files added at once. */
+export const maxChatUploadCount = 20;
 
-export async function addChatUploadMentions(
-  files: File[],
-  upload: (name: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string>,
-  append: (mention: string) => void,
-): Promise<void> {
-  if (files.length > 20) throw new Error('Select up to 20 documents at a time.');
-  for (const file of files) {
-    if (file.size > maxChatUploadBytes) throw new Error(`${file.name} exceeds 20 MB.`);
-  }
-  for (const file of files) {
-    const path = await upload(file.name, new Uint8Array(await file.arrayBuffer()));
-    append(`@"${path}" `);
-  }
+/** A file attached to a message being written: shown as a card, sent as an @-mention of its path. */
+export interface FileCard {
+  /** As the agent reads it: relative to its folder, from ~, or absolute (an upload on its host). */
+  path: string;
+  name: string;
+  dir?: boolean;
+  /** Copied to the agent's host for this message (taken off before sending: removed there too). */
+  uploaded?: boolean;
 }
