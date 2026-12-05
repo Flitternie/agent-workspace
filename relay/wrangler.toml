@@ -1,0 +1,19 @@
+# The relay for Agent Workspace's remote access (beta). One Durable Object per computer ("room"); invite
+# codes and registered computers in D1. Messages between a computer and its phones are end-to-end encrypted:
+# the relay forwards them without being able to read them.
+name = "agent-workspace-relay"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "HostRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["HostRoom"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "agent-workspace-relay"
+database_id = "local"

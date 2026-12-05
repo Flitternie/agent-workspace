@@ -197,6 +197,13 @@ export const ipcSchemas = {
     })
     .refine((v) => !!v.path !== !!v.bytes, { message: 'A file path or its bytes.' }),
   /** An uploaded file taken off a message before it was sent. */
+  /** Remote access (beta): status, the invite code, on/off, a pairing QR, removing a phone, leaving. */
+  'remote:status': z.object({}),
+  'remote:register': z.object({ invite: z.string().min(6).max(64) }),
+  'remote:setEnabled': z.object({ on: z.boolean() }),
+  'remote:pair': z.object({}),
+  'remote:revoke': z.object({ phoneId: z.string().regex(/^[a-f0-9]{16}$/) }),
+  'remote:forget': z.object({}),
   'files:removeUpload': z.object({ taskId: id, path: z.string().min(1).max(4096) }),
   /** Files put in a folder of the agent's project from the file tree: which names are taken, then each copied. */
   'files:existing': z.object({ taskId: id, dir: z.string().min(1).max(4096), names: z.array(z.string().min(1).max(255)).max(maxChatUploadCount) }),

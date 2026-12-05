@@ -1,0 +1,148 @@
+// What a paired phone may see and do (remote access): the workspace boiled down to progress and what waits
+// on the user, conversations as what was said (no tool calls), and a short list of actions. Nothing else of
+// the app is reachable from a phone: no settings, files, commands, SSH or removal.
+import type { AgentProvider, AgentStatus, AttentionItem, Task, TranscriptItem, WorkspaceSnapshot } from '../shared/types';
+import type { RemoteAttention, RemoteChatItem, RemoteRequest, RemoteState, RemoteTask, RemoteTaskStatus } from '../shared/remote-protocol';
+import type { ResearchDoc } from '../shared/research';
+
+/** The part of the workspace a phone uses. */
+export interface RemoteWorkspace {
+  snapshot(): WorkspaceSnapshot;
+  transcript(taskId: string): TranscriptItem[];
+  researchGet(id: string): ResearchDoc | null;
+  send(taskId: string, text: string, via: 'text' | 'card'): Promise<{ ok: boolean; error?: string }>;
+  respondAttention(attentionId: string, decision?: string, answers?: Record<string, string>): Promise<void>;
+  interrupt(taskId: string): Promise<void>;
+  markViewed(taskId: string): void;
+  dispatch(utterance: string, target: { kind: 'coordinator' } | { kind: 'create'; projectId: string; provider: AgentProvider; title: string }, focusedTaskId: string | null, opts?: { typed?: boolean }): Promise<unknown>;
+}
+
+const clip = (s: string, n: number) => {
+  const t = s.replace(/\s+/g, ' ').trim();
+  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+};
+
+export function remoteStatus(s: AgentStatus): RemoteTaskStatus {
+  if (s === 'running' || s === 'starting') return 'working';
+  if (s === 'waiting_for_user') return 'waiting';
+  if (s === 'done') return 'done';
+  if (s === 'failed') return 'failed';
+  return 'idle';
+}
+
+/** A conversation as a phone shows it: the user's and the agent's words; tool calls, thoughts and system lines left out. */
+export function remoteChat(items: TranscriptItem[], limit = 80): RemoteChatItem[] {
+  return items
+    .filter((i) => (i.role === 'user' || i.role === 'assistant') && i.text?.trim() && !i.streaming)
+    .slice(-limit)
+    .map((i) => ({ id: i.id, role: i.role === 'user' && i.via === 'agent' ? 'note' : (i.role as 'user' | 'assistant'), text: i.text.length > 20_000 ? `${i.text.slice(0, 20_000)}…` : i.text, at: i.createdAt }));
+}
+
+function remoteAttention(a: AttentionItem): RemoteAttention {
+  return {
+    id: a.id,
+    taskId: a.taskId,
+    kind: a.kind === 'review' ? 'completion' : a.kind === 'signin' ? 'question' : a.kind,
+    headline: clip(a.headline, 300),
+    ...(a.details ? { details: a.details.length > 1500 ? `${a.details.slice(0, 1499)}…` : a.details } : {}),
+    ...(a.options?.length ? { options: a.options.map((o) => ({ id: o.id, label: o.label, ...(o.kind ? { kind: o.kind } : {}) })) } : {}),
+    ...(a.questions?.length
+      ? { questions: a.questions.filter((q) => !q.isSecret).map((q) => ({ id: q.id, question: q.question, options: q.options.map((o) => ({ id: o.id, label: o.label })), ...(q.multiSelect ? { multiSelect: true } : {}) })) }
+      : {}),
+    ...(a.highRisk ? { highRisk: true } : {}),
+    createdAt: a.createdAt,
+  };
+}
+
+/** The workspace as a phone sees it. `last` gives an agent's latest reply (from its conversation). */
+export function remoteState(ws: RemoteWorkspace, host: string, version: string, last: (taskId: string) => string | undefined): RemoteState {
+  const snap = ws.snapshot();
+  const roles = new Map<string, NonNullable<RemoteTask['team']>>();
+  const teams: RemoteState['teams'] = [];
+  for (const r of snap.research ?? []) {
+    const doc = ws.researchGet(r.id);
+    teams.push({ id: r.id, title: r.title, projectId: r.projectId, ...(doc?.leadTaskId ? { leadTaskId: doc.leadTaskId } : {}) });
+    for (const id of r.taskIds) roles.set(id, { id: r.id, role: 'agent' });
+    if (!doc) continue;
+    for (const n of doc.nodes) if (n.taskId) roles.set(n.taskId, { id: r.id, role: n.type === 'aspect' ? 'aspect' : n.type === 'experiment' ? 'experiment' : 'agent' });
+    if (doc.leadTaskId) roles.set(doc.leadTaskId, { id: r.id, role: 'lead' });
+  }
+  const task = (t: Task): RemoteTask => {
+    const text = last(t.taskId);
+    const team = roles.get(t.taskId);
+    return {
+      id: t.taskId,
+      alias: t.alias,
+      ...(t.title || t.name ? { title: clip(t.title || t.name, 120) } : {}),
+      projectId: t.projectId,
+      provider: t.provider,
+      status: remoteStatus(t.status),
+      ...(t.unread ? { unread: true } : {}),
+      updatedAt: t.updatedAt,
+      ...(text ? { last: clip(text, 200) } : {}),
+      ...(team ? { team } : {}),
+      ...(t.host ? { host: t.host } : {}),
+    };
+  };
+  // Agents set aside, and those of archived projects, are out of the way here too.
+  const archived = new Set(snap.projects.filter((p) => p.archived).map((p) => p.projectId));
+  const visible = snap.tasks.filter((t) => !t.setAside && !archived.has(t.projectId));
+  return {
+    at: new Date().toISOString(),
+    host,
+    version,
+    projects: snap.projects.filter((p) => !p.archived).map((p) => ({ id: p.projectId, name: p.name, ...(p.host ? { host: p.host } : {}) })),
+    tasks: visible.map(task),
+    attention: snap.attention.filter((a) => a.state === 'open' && !a.delegatedTo && a.kind !== 'completion').map(remoteAttention),
+    teams,
+    providers: snap.capabilities.filter((c) => c.available && c.createSession && c.provider !== 'mock').map((c) => ({ id: c.provider, name: c.provider })),
+    ...(snap.main ? { coordinator: { taskId: snap.main.taskId, alias: snap.main.alias } } : {}),
+  };
+}
+
+/** Does what a phone asked, if it is one of the few things a phone may do. */
+export async function runRemote(ws: RemoteWorkspace, req: RemoteRequest, known: (taskId: string) => boolean): Promise<unknown> {
+  const mustKnow = (taskId: string) => {
+    if (!known(taskId)) throw new Error('No such agent.');
+  };
+  switch (req.op) {
+    case 'chat':
+      mustKnow(req.taskId);
+      return remoteChat(ws.transcript(req.taskId));
+    case 'send': {
+      mustKnow(req.taskId);
+      const text = String(req.text ?? '').trim();
+      if (!text || text.length > 20_000) throw new Error('Nothing to send.');
+      const r = await ws.send(req.taskId, text, 'text');
+      if (!r.ok) throw new Error(r.error ?? 'Not delivered.');
+      return null;
+    }
+    case 'respond': {
+      const open = ws.snapshot().attention.find((a) => a.id === req.attentionId && a.state === 'open');
+      if (!open) throw new Error('That request is no longer waiting.');
+      await ws.respondAttention(req.attentionId, req.decision, req.answers);
+      return null;
+    }
+    case 'stop':
+      mustKnow(req.taskId);
+      await ws.interrupt(req.taskId);
+      return null;
+    case 'viewed':
+      mustKnow(req.taskId);
+      ws.markViewed(req.taskId);
+      return null;
+    case 'newTask': {
+      const text = String(req.text ?? '').trim();
+      if (!text || text.length > 20_000) throw new Error('Say what the task is.');
+      if (req.projectId && req.provider) {
+        const snap = ws.snapshot();
+        if (!snap.projects.some((p) => p.projectId === req.projectId)) throw new Error('No such project.');
+        if (!snap.capabilities.some((c) => c.provider === req.provider && c.available)) throw new Error('That CLI is not available.');
+        return ws.dispatch(text, { kind: 'create', projectId: req.projectId, provider: req.provider as AgentProvider, title: clip(text, 80) }, null, { typed: true });
+      }
+      return ws.dispatch(text, { kind: 'coordinator' }, null, { typed: true });
+    }
+    default:
+      throw new Error('Not available from a phone.');
+  }
+}

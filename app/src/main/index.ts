@@ -1,8 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, writeFileSync, statSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { hostname } from 'node:os';
+import { RemoteAccess } from './remote-access';
 import { createHash, randomUUID } from 'node:crypto';
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, powerMonitor, powerSaveBlocker, protocol, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, dialog, safeStorage, ipcMain, Menu, net, Notification, powerMonitor, powerSaveBlocker, protocol, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
 import { EVENT_APP_ACTION, EVENT_THEME, EVENT_TRANSCRIPT, EVENT_WORKSPACE, ipcSchemas, type AppActionEvent, type IpcChannel } from '../shared/ipc';
 import { parseThemeSwatch, type BuiltinThemeId, type ThemePayload, type ThemeShellId } from '../shared/themes';
 import { openableKind } from '../shared/preview';
@@ -334,6 +336,12 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'diag:stall': (i: Record<string, unknown>) => noteStall({ where: 'window', ...i }),
   'workspace:snapshot': () => workspace.snapshot(),
   'update:check': () => updater?.check(),
+  'remote:status': () => remote?.status() ?? null,
+  'remote:register': (i: { invite: string }) => remote!.register(i.invite),
+  'remote:setEnabled': (i: { on: boolean }) => remote!.setEnabled(i.on),
+  'remote:pair': () => remote!.pair(),
+  'remote:revoke': (i: { phoneId: string }) => remote!.revoke(i.phoneId),
+  'remote:forget': () => remote!.forget(),
   'update:install': () => updater?.install(),
   'transcript:get': (i: { taskId: string }) => workspace.transcript(i.taskId),
   'project:pickDirectory': async () => {
@@ -830,6 +838,25 @@ function installMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+/** Remote access (beta): this computer's link to the relay for its paired phones (remote-access.ts). */
+let remote: RemoteAccess | null = null;
+function startRemoteAccess(): void {
+  const testRelay = allowTestEnv ? process.env.AMW_RELAY_URL : undefined;
+  const canProtect = !testRelay && safeStorage.isEncryptionAvailable();
+  remote = new RemoteAccess({
+    file: join(dataDir, 'remote-access.json'),
+    workspace,
+    host: hostname().replace(/\.local$/, ''),
+    version: app.getVersion(),
+    ...(testRelay ? { relay: testRelay, phoneUrl: process.env.AMW_PHONE_URL ?? testRelay } : {}),
+    ...(canProtect ? { protect: { encrypt: (t: string) => safeStorage.encryptString(t), decrypt: (b: Buffer) => safeStorage.decryptString(b) } } : {}),
+    onStatus: () => {
+      if (win && !win.isDestroyed()) win.webContents.send('event:workspace', workspace.snapshot());
+    },
+    log: (...a: unknown[]) => console.warn(...a),
+  });
+}
+
 app.whenReady().then(() => {
   // From source the Dock would show Electron's icon; packaged builds carry their own.
   if (!app.isPackaged && process.platform === 'darwin') app.dock?.setIcon(join(appRoot, 'build', 'icon.png'));
@@ -858,6 +885,7 @@ app.whenReady().then(() => {
   createWindow();
   void workspace.refreshCapabilities();
   if (!demoMode) updater?.start(updateApi ? 500 : 15_000);
+  if (!demoMode) startRemoteAccess();
   // Demo runs (and the tests built on them) leave the real native memory alone unless asked.
   if (!demoMode || process.env.AMW_MEMORY_SYNC === '1') workspace.startMemorySync();
   if (demoMode && workspace.snapshot().tasks.length === 0) void workspace.seedDemo(ensureDemoRepo());
@@ -870,6 +898,7 @@ app.on('before-quit', (e) => {
   quitting = true;
   stopEvents();
   themeService.close();
+  remote?.stop();
   void Promise.race([workspace.shutdown(), new Promise<void>((r) => setTimeout(r, 5000))]).finally(() => app.quit());
 });
 app.on('window-all-closed', () => app.quit());
