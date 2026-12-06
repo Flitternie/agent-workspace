@@ -266,7 +266,7 @@ export function serve(paths = defaultPaths(), opts: { launchCommand?: (provider:
       console.error(new Date().toISOString(), 'check failed', e);
     }
     // Kept up while a phone may ask about the agents here, too.
-    if (anythingToWatch(paths) || remoteConfigured(paths) || host.launched().some((l) => existsSync(join(paths.runs, l.runId)))) idleSince = Date.now();
+    if (anythingToWatch(paths) || remoteConfigured(paths) || host.launched().some((l) => !!l.runId && existsSync(join(paths.runs, l.runId)))) idleSince = Date.now();
     else if (Date.now() - idleSince > 60 * 60_000) bye();
     const cfg = { ...HEALTH_DEFAULTS, ...readJson<WatchFile | null>(join(paths.base, 'watch.json'), null)?.config };
     timer = setTimeout(tick, Math.max(0.01, cfg.intervalMin) * 60_000);
