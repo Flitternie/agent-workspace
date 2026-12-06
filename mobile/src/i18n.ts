@@ -2,6 +2,9 @@
 const zh: Record<string, string> = {
   'Waiting on you': '等你处理',
   Machine: '机器',
+  'Find a machine': '查找机器',
+  '{n} CLIs': '{n} 个 CLI',
+  'Nothing matches.': '没有匹配的。',
   'This computer': '这台电脑',
   offline: '离线',
   Folder: '文件夹',

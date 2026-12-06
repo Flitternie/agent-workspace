@@ -1,6 +1,6 @@
 // The phone page: what waits on you, how the agents are doing, one agent's conversation (what was said, not
 // the tools used), and a new task. Light on purpose: for checking in and deciding, not for working.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { Md } from './Md';
 import { setTheme, themeChoice, type ThemeChoice } from './theme';
 import type { RemoteAttention, RemoteChatItem, RemoteState, RemoteTask } from '../../app/src/shared/remote-protocol';
@@ -1036,15 +1036,19 @@ function NewTask({ state, machines, caller, onCreated, onMenu }: { state: Remote
 
       <div className="form-section">
         <p className="form-label">{t('Machine')}</p>
-        <div className="choice-row">
-          {machines.map((x) => (
-            <button key={x.id} className={`choice-chip${machine === x.id ? ' on' : ''}`} disabled={!x.online} onClick={() => pickMachine(x.id)}>
-              <Icon name={x.id === 'local' ? 'computer' : 'server'} size={15} />
-              <span>{x.id === 'local' ? t('This computer') : x.name}</span>
-              {!x.online ? <span className="muted small">{t('offline')}</span> : null}
-            </button>
-          ))}
-        </div>
+        <Picker
+          value={machine}
+          onChange={pickMachine}
+          search={t('Find a machine')}
+          items={[...machines]
+            .sort((a, b) => (a.id === 'local' ? -1 : b.id === 'local' ? 1 : Number(b.online) - Number(a.online) || a.name.localeCompare(b.name)))
+            .map((x) => ({
+              id: x.id,
+              name: x.id === 'local' ? t('This computer') : x.name,
+              icon: <Icon name={x.id === 'local' ? 'computer' : 'server'} size={18} />,
+              ...(x.online ? { sub: x.id === 'local' ? x.name : t('{n} CLIs', { n: x.clis.length }) } : { sub: t('offline'), disabled: true }),
+            }))}
+        />
       </div>
 
       <div className="form-section">
@@ -1080,7 +1084,7 @@ function NewTask({ state, machines, caller, onCreated, onMenu }: { state: Remote
 
       <div className="form-section">
         <p className="form-label">CLI</p>
-        {clis.length ? <CliMenu clis={clis} value={provider} onChange={setProvider} /> : <p className="muted small">{t('No CLI is ready on this machine.')}</p>}
+        {clis.length ? <Picker value={provider} onChange={setProvider} items={clis.map((c) => ({ id: c.id, name: c.name, icon: <CliIcon id={c.id} /> }))} /> : <p className="muted small">{t('No CLI is ready on this machine.')}</p>}
       </div>
 
       <div className="form-section">
@@ -1093,43 +1097,68 @@ function NewTask({ state, machines, caller, onCreated, onMenu }: { state: Remote
   );
 }
 
-/** The CLI for a new agent: its mark and name; a tap opens the list (each with its mark). */
-function CliMenu({ clis, value, onChange }: { clis: Array<{ id: string; name: string }>; value: string; onChange: (id: string) => void }) {
+type PickItem = { id: string; name: string; icon: ReactNode; sub?: string; disabled?: boolean };
+
+/**
+ * A choice for a new agent (its machine, its CLI) as a dropdown: the chosen one with its icon; a tap opens the
+ * list. A long list (many SSH hosts) scrolls, with a search field to find one.
+ */
+function Picker({ items, value, onChange, search }: { items: PickItem[]; value: string; onChange: (id: string) => void; search?: string }) {
   const [open, setOpen] = useState(false);
-  const cur = clis.find((c) => c.id === value) ?? clis[0];
+  const [q, setQ] = useState('');
+  const cur = items.find((x) => x.id === value) ?? items[0];
+  const many = !!search && items.length > 6;
+  const shown = q.trim() ? items.filter((x) => `${x.name} ${x.id}`.toLowerCase().includes(q.trim().toLowerCase())) : items;
+  const close = () => {
+    setOpen(false);
+    setQ('');
+  };
+  if (!cur) return null;
   return (
     <div className="cli-menu">
-      <button className={`cli-current${open ? ' open' : ''}`} onClick={() => setOpen(!open)} aria-haspopup="listbox" aria-expanded={open}>
-        <span className="cli-mark">
-          <CliIcon id={cur.id} />
+      <button className={`cli-current${open ? ' open' : ''}`} onClick={() => (open ? close() : setOpen(true))} aria-haspopup="listbox" aria-expanded={open}>
+        <span className="cli-mark">{cur.icon}</span>
+        <span className="cli-name">
+          {cur.name}
+          {cur.sub ? <small className="muted">{cur.sub}</small> : null}
         </span>
-        <span className="cli-name">{cur.name}</span>
         <Icon name={open ? 'up' : 'down'} size={18} />
       </button>
       {open ? (
         <>
-          <div className="cli-scrim" onClick={() => setOpen(false)} />
-          <ul className="cli-list" role="listbox">
-            {clis.map((c) => (
-              <li key={c.id}>
-                <button
-                  role="option"
-                  aria-selected={c.id === cur.id}
-                  className={c.id === cur.id ? 'on' : ''}
-                  onClick={() => {
-                    onChange(c.id);
-                    setOpen(false);
-                  }}
-                >
-                  <span className="cli-mark">
-                    <CliIcon id={c.id} />
-                  </span>
-                  <span className="cli-name">{c.name}</span>
-                  {c.id === cur.id ? <Icon name="check" size={18} /> : null}
-                </button>
-              </li>
-            ))}
-          </ul>
+          <div className="cli-scrim" onClick={close} />
+          <div className="cli-list">
+            {many ? (
+              <div className="cli-search">
+                <Icon name="search" size={16} />
+                <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={search} />
+              </div>
+            ) : null}
+            <ul role="listbox">
+              {shown.map((x) => (
+                <li key={x.id}>
+                  <button
+                    role="option"
+                    aria-selected={x.id === cur.id}
+                    className={x.id === cur.id ? 'on' : ''}
+                    disabled={x.disabled}
+                    onClick={() => {
+                      onChange(x.id);
+                      close();
+                    }}
+                  >
+                    <span className="cli-mark">{x.icon}</span>
+                    <span className="cli-name">
+                      {x.name}
+                      {x.sub ? <small className="muted">{x.sub}</small> : null}
+                    </span>
+                    {x.id === cur.id ? <Icon name="check" size={18} /> : null}
+                  </button>
+                </li>
+              ))}
+              {!shown.length ? <li className="muted small pad center">{t('Nothing matches.')}</li> : null}
+            </ul>
+          </div>
         </>
       ) : null}
     </div>
