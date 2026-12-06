@@ -1388,34 +1388,38 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
                   {item.via === 'voice' ? ` · ${t('voice')}` : item.via === 'card' ? ` · ${t('from tile')}` : item.via === 'main' ? ` · ${t('on your behalf')}` : ''}
                   {item.delivery === 'steer' ? <span className="delivery-tag">{t('added mid-turn')}</span> : null}
                   {item.delivery === 'interrupt' ? <span className="delivery-tag interrupt">{t('stopped the turn')}</span> : null}
-                  {item.steerPending ? (
-                    <span className="steer-actions">
-                      {item.steerCanFlush ? (
+                  {item.steerPending || (item.via !== 'main' && item.via !== 'agent') ? (
+                    <span className="msg-via-actions">
+                      {item.steerPending && item.steerCanFlush ? (
                         <button
                           type="button"
-                          className="steer-action"
+                          className="msg-via-btn steer-flush"
                           disabled={steerBusy === item.id}
                           onClick={() => void flushSteer(item.id)}
                           title={t('Send immediately without waiting')}
+                          aria-label={t('Send now')}
                           data-testid="steer-flush"
                         >
-                          {t('Send now')}
+                          <Icon name="send" size={13} />
                         </button>
                       ) : null}
-                      <button
-                        type="button"
-                        className="steer-action withdraw"
-                        disabled={steerBusy === item.id}
-                        onClick={() => void withdrawSteer(item.id)}
-                        title={t('Withdraw this message before the agent reads it')}
-                        data-testid="steer-withdraw"
-                      >
-                        {t('Withdraw')}
-                      </button>
+                      {item.steerPending ? (
+                        <button
+                          type="button"
+                          className="msg-via-btn steer-withdraw"
+                          disabled={steerBusy === item.id}
+                          onClick={() => void withdrawSteer(item.id)}
+                          title={t('Withdraw this message before the agent reads it')}
+                          aria-label={t('Withdraw')}
+                          data-testid="steer-withdraw"
+                        >
+                          <Icon name="undo" size={13} />
+                        </button>
+                      ) : null}
+                      {/* What the user said themselves can become memory (not what the main agent relayed). */}
+                      {item.via !== 'main' && item.via !== 'agent' ? <RememberButton onClick={() => setRemember(item.id)} /> : null}
                     </span>
                   ) : null}
-                  {/* What the user said themselves can become memory (not what the main agent relayed). */}
-                  {item.via !== 'main' && item.via !== 'agent' ? <RememberButton onClick={() => setRemember(item.id)} /> : null}
                 </div> : null}
               {item.role === 'user' && item.images?.length ? <MessageImages images={item.images} /> : null}
               {item.role === 'user' && !item.text.trim() && item.images?.length ? null : item.role === 'system' && item.memoryUpdate?.length ? (
