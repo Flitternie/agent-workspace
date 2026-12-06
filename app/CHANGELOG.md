@@ -2,6 +2,16 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.25.0](https://github.com/Flitternie/agent-workspace/compare/v0.24.0...v0.25.0) (2026-12-06)
+
+### Features
+- **Phone access (beta).** Check on your agents from your phone, answer what waits on you, and start new agents. Turn it on in Settings › Remote machines › Phone access with an invite code, then scan a QR code with each phone; it stays paired. Messages are end-to-end encrypted. ([#169](https://github.com/Flitternie/agent-workspace/pull/169))
+  - **Progress at a glance.** Every agent and team with its status and what it is doing right now; a team shows its lead, with the rest a tap away.
+  - **Decisions and replies.** Answer questions and approve requests from the phone, read conversations with Markdown and maths, and send messages. Notifications tell you when something waits on you or an agent finishes.
+  - **New agents.** Pick the machine, the folder and the CLI, and say what to do once the agent is open.
+  - **SSH agents while the computer is away.** With your computer closed or offline, agents on your SSH machines keep answering the phone: their progress, their history, messages, approvals, and new agents there. The app takes them over when it is back.
+  - **Add it to your Home Screen.** The phone page works as an app, with light and dark modes, pull to refresh and a badge for what waits.
+
 ## [0.24.0](https://github.com/Flitternie/agent-workspace/compare/v0.23.0...v0.24.0) (2026-12-05)
 
 ### Features
