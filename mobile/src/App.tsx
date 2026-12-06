@@ -7,7 +7,7 @@ import type { RemoteAttention, RemoteChatItem, RemoteState, RemoteTask } from '.
 import { enablePush, forgetPairing, Link, pairFromAddress, savedPairing, standalone, type LinkStatus, type ServerInfo } from './link';
 import { PairingScreen } from './Pairing';
 import { t, timeAgo } from './i18n';
-import { Avatar, Dot, Icon, StatusPill } from './ui';
+import { Avatar, Dot, Icon, StatusPill, CliIcon } from './ui';
 
 /** Asks for something, on behalf of one agent: the computer, or its host's server while the computer is away. */
 type Caller = { call: Link['call'] };
@@ -1080,17 +1080,7 @@ function NewTask({ state, machines, caller, onCreated, onMenu }: { state: Remote
 
       <div className="form-section">
         <p className="form-label">CLI</p>
-        <div className="choice-row">
-          {clis.length ? (
-            clis.map((c) => (
-              <button key={c.id} className={`choice-chip${provider === c.id ? ' on' : ''}`} onClick={() => setProvider(c.id)}>
-                {c.name}
-              </button>
-            ))
-          ) : (
-            <p className="muted small">{t('No CLI is ready on this machine.')}</p>
-          )}
-        </div>
+        {clis.length ? <CliMenu clis={clis} value={provider} onChange={setProvider} /> : <p className="muted small">{t('No CLI is ready on this machine.')}</p>}
       </div>
 
       <div className="form-section">
@@ -1099,6 +1089,49 @@ function NewTask({ state, machines, caller, onCreated, onMenu }: { state: Remote
         </button>
         {msg ? <p className="error small center">{msg}</p> : null}
       </div>
+    </div>
+  );
+}
+
+/** The CLI for a new agent: its mark and name; a tap opens the list (each with its mark). */
+function CliMenu({ clis, value, onChange }: { clis: Array<{ id: string; name: string }>; value: string; onChange: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const cur = clis.find((c) => c.id === value) ?? clis[0];
+  return (
+    <div className="cli-menu">
+      <button className={`cli-current${open ? ' open' : ''}`} onClick={() => setOpen(!open)} aria-haspopup="listbox" aria-expanded={open}>
+        <span className="cli-mark">
+          <CliIcon id={cur.id} />
+        </span>
+        <span className="cli-name">{cur.name}</span>
+        <Icon name={open ? 'up' : 'down'} size={18} />
+      </button>
+      {open ? (
+        <>
+          <div className="cli-scrim" onClick={() => setOpen(false)} />
+          <ul className="cli-list" role="listbox">
+            {clis.map((c) => (
+              <li key={c.id}>
+                <button
+                  role="option"
+                  aria-selected={c.id === cur.id}
+                  className={c.id === cur.id ? 'on' : ''}
+                  onClick={() => {
+                    onChange(c.id);
+                    setOpen(false);
+                  }}
+                >
+                  <span className="cli-mark">
+                    <CliIcon id={c.id} />
+                  </span>
+                  <span className="cli-name">{c.name}</span>
+                  {c.id === cur.id ? <Icon name="check" size={18} /> : null}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
     </div>
   );
 }

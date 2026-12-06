@@ -1,5 +1,6 @@
 // Small shared pieces of the phone page: icons, avatars, status.
 import type { RemoteTaskStatus } from '../../app/src/shared/remote-protocol';
+import { AGENT_MARK_VIEWBOX, AgentMark, CLAUDE_MARK, OPENAI_MARK } from '../../app/src/renderer/components/agent-marks';
 import { t } from './i18n';
 
 const PATHS: Record<string, string> = {
@@ -61,4 +62,26 @@ export function StatusPill({ status }: { status: RemoteTaskStatus }) {
 
 export function Dot({ status }: { status: RemoteTaskStatus }) {
   return <span className={`dot dot-${status}`} aria-label={t(status)} />;
+}
+
+/** A CLI as its own mark (as on the computer): Claude Code's in its orange, Codex's OpenAI mark, the others theirs. */
+export function CliIcon({ id, size = 20 }: { id: string; size?: number }) {
+  return (
+    <svg className={`cli-icon cli-icon-${id}`} width={size} height={size} viewBox={AGENT_MARK_VIEWBOX[id] ?? '0 0 24 24'} aria-hidden>
+      {id === 'claude' ? (
+        <path d={CLAUDE_MARK} fill="currentColor" />
+      ) : id === 'codex' ? (
+        <path d={OPENAI_MARK} fill="currentColor" />
+      ) : AGENT_MARK_VIEWBOX[id] ? (
+        <AgentMark provider={id} />
+      ) : (
+        <g>
+          <rect x="2.5" y="2.5" width="19" height="19" rx="5" fill="none" stroke="currentColor" strokeWidth="2" />
+          <text x="12" y="16.5" textAnchor="middle" fontSize="12" fontWeight="700" fill="currentColor" fontFamily="system-ui, sans-serif">
+            {id.charAt(0).toUpperCase()}
+          </text>
+        </g>
+      )}
+    </svg>
+  );
 }

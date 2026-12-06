@@ -1700,3 +1700,94 @@ h2 {
 .drawer-more .drawer-badge {
   margin-left: 4px;
 }
+
+/* ---- the CLI for a new agent: a dropdown with each CLI's mark */
+.cli-menu {
+  position: relative;
+}
+.cli-current {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 0 14px 0 10px;
+  border: 1.5px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 600;
+  text-align: left;
+  box-shadow: var(--shadow);
+}
+.cli-current.open {
+  border-color: var(--accent);
+}
+.cli-name {
+  flex: 1;
+  min-width: 0;
+}
+.cli-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.cli-icon-claude {
+  color: #d97757;
+}
+.cli-icon-codex,
+.cli-icon-opencode {
+  color: var(--text);
+}
+.cli-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+}
+.cli-list {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 31;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+  animation: cli-pop 0.14s ease-out;
+}
+.cli-list button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 10px 0 4px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font-size: 16px;
+  text-align: left;
+}
+.cli-list button.on {
+  color: var(--accent);
+  font-weight: 600;
+}
+.cli-list button:active {
+  background: var(--surface-2);
+}
+@keyframes cli-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
