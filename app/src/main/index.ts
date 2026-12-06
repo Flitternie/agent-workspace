@@ -896,7 +896,8 @@ app.whenReady().then(() => {
   if (!demoMode) updater?.start(updateApi ? 500 : 15_000);
   if (!demoMode) startRemoteAccess();
   // Demo runs (and the tests built on them) leave the real native memory alone unless asked.
-  if (!demoMode || process.env.AMW_MEMORY_SYNC === '1') workspace.startMemorySync();
+  // A test app on a copy of real records (AMW_MEMORY_SYNC=0) leaves the machines' memory to the app in daily use.
+  if ((!demoMode && !(allowTestEnv && process.env.AMW_MEMORY_SYNC === '0')) || process.env.AMW_MEMORY_SYNC === '1') workspace.startMemorySync();
   if (demoMode && workspace.snapshot().tasks.length === 0) void workspace.seedDemo(ensureDemoRepo());
 });
 
