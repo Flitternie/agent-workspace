@@ -2,6 +2,13 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.25.0](https://github.com/Flitternie/agent-workspace/compare/v0.24.0...v0.25.0) (2026-12-06)
+
+
+### Features
+
+* **remote:** phone access (beta) with SSH agents reachable while the computer is away ([#169](https://github.com/Flitternie/agent-workspace/issues/169)) ([5e90b54](https://github.com/Flitternie/agent-workspace/commit/5e90b545fa56642962e6774d2aa3d4b69306c967))
+
 ## [0.24.0](https://github.com/Flitternie/agent-workspace/compare/v0.23.0...v0.24.0) (2026-12-05)
 
 ### Features
