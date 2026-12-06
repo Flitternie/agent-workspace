@@ -74,7 +74,8 @@ function commandFor(spec: LaunchSpec): string {
   const cd = `cd ${shq(spec.cwd)} || exit 3; `;
   if (spec.provider === 'claude') {
     const mcp = { mcpServers: { research: { type: 'stdio', command: 'python3', args: [bridgePath()], env: { AMW_TASK_ID: spec.taskId, ...runtimeToolsEnv() } } } };
-    const args = ['--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json', '--permission-prompt-tool', 'stdio', '--permission-mode', CLAUDE_MODE[spec.permissionMode ?? 'auto'], '--mcp-config', JSON.stringify(mcp), '--allowedTools', spec.tools.map((t) => `mcp__research__${t.name}`).join(','), ...(spec.model ? ['--model', spec.model] : []), ...(spec.resume ? ['--resume', spec.resume] : [])];
+    const research = spec.tools.length ? ['--mcp-config', JSON.stringify(mcp), '--allowedTools', spec.tools.map((t) => `mcp__research__${t.name}`).join(',')] : [];
+    const args = ['--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json', '--permission-prompt-tool', 'stdio', '--permission-mode', CLAUDE_MODE[spec.permissionMode ?? 'auto'], ...research, ...(spec.model ? ['--model', spec.model] : []), ...(spec.resume ? ['--resume', spec.resume] : [])];
     return `${cd}exec claude ${args.map(shq).join(' ')}`;
   }
   const acp = ACP_AGENTS.find((a) => a.id === spec.provider);
@@ -114,7 +115,7 @@ export async function launch(spec: LaunchSpec, runsDir: string, follow: (runId: 
 
   if (protocol === 'claude') {
     // As the SDK does: its role with the initialize (the research tools are its MCP server, in its command line).
-    write({ type: 'control_request', request_id: 'amw-init', request: { subtype: 'initialize', appendSystemPrompt: spec.instructions } });
+    write({ type: 'control_request', request_id: 'amw-init', request: { subtype: 'initialize', ...(spec.instructions ? { appendSystemPrompt: spec.instructions } : {}) } });
     await response(f, 'amw-init', 60_000).catch(() => undefined);
     write(turnLine('claude', spec.resume ?? '', spec.message, 0));
     // Its session id comes with its first output (system init).
@@ -131,11 +132,11 @@ export async function launch(spec: LaunchSpec, runsDir: string, follow: (runId: 
   // ACP: the research tools through the bridge (to our tool server, by the agent's id); its role with the brief.
   write({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } });
   await response(f, '1');
-  const mcpServers = [{ name: 'research', command: 'python3', args: [bridgePath()], env: [{ name: 'AMW_TASK_ID', value: spec.taskId }, ...Object.entries(runtimeToolsEnv()).map(([name, value]) => ({ name, value }))] }];
+  const mcpServers = !spec.tools.length ? [] : [{ name: 'research', command: 'python3', args: [bridgePath()], env: [{ name: 'AMW_TASK_ID', value: spec.taskId }, ...Object.entries(runtimeToolsEnv()).map(([name, value]) => ({ name, value }))] }];
   write({ jsonrpc: '2.0', id: 2, method: spec.resume ? 'session/load' : 'session/new', params: spec.resume ? { sessionId: spec.resume, cwd: spec.cwd, mcpServers } : { cwd: spec.cwd, mcpServers } });
   const got = await response(f, '2', 180_000);
   const sessionId = spec.resume ?? String(got.sessionId ?? '');
   if (!sessionId) throw new Error('The CLI did not start a session.');
-  write({ jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { sessionId, prompt: [{ type: 'text', text: `${spec.instructions}\n\n${spec.message}` }] } });
+  write({ jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { sessionId, prompt: [{ type: 'text', text: spec.instructions ? `${spec.instructions}\n\n${spec.message}` : spec.message }] } });
   return { runId: run.runId, protocol, sessionId };
 }

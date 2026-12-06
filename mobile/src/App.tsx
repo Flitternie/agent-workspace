@@ -58,6 +58,7 @@ export function App() {
     });
   const [servers, setServers] = useState<ServerInfo[]>([]);
   const [serverStates, setServerStates] = useState<Record<string, RemoteState>>({});
+  const pollServers = useRef<() => Promise<void>>(async () => {});
   const [where, setWhere] = useState(route);
   const [drawer, setDrawer] = useState(false);
   // From the left edge, a swipe to the right opens the drawer (as in the apps people use).
@@ -127,14 +128,17 @@ export function App() {
       return;
     }
     let live = true;
-    const poll = () => {
-      for (const srv of liveServers)
-        void link.current
-          ?.call({ op: 'state' }, srv.id)
-          .then((st) => live && setServerStates((m) => ({ ...m, [srv.id]: st as RemoteState })))
-          .catch(() => {});
-    };
-    poll();
+    const poll = () =>
+      Promise.all(
+        liveServers.map((srv) =>
+          link.current
+            ?.call({ op: 'state' }, srv.id)
+            .then((st) => live && setServerStates((m) => ({ ...m, [srv.id]: st as RemoteState })))
+            .catch(() => {}),
+        ),
+      ).then(() => {});
+    pollServers.current = poll;
+    void poll();
     const timer = setInterval(poll, 8000);
     return () => {
       live = false;
@@ -151,8 +155,24 @@ export function App() {
       for (const x of st.tasks) tasks.set(x.id, { ...tasks.get(x.id), ...x, server: sid, team: tasks.get(x.id)?.team ?? x.team });
       attention.push(...st.attention);
     }
-    return { ...state, tasks: [...tasks.values()], attention };
+    const projects = new Map(state.projects.map((p) => [p.id, p]));
+    for (const st of Object.values(serverStates)) for (const p of st.projects) if (!projects.has(p.id)) projects.set(p.id, p);
+    return { ...state, tasks: [...tasks.values()], attention, projects: [...projects.values()] };
   }, [state, serverStates, away]);
+
+  // Where a new agent can start: with the computer on, every machine it knows; while it is away, the SSH
+  // hosts whose server answers (with the CLIs installed there).
+  const machines = useMemo(() => {
+    const known = state?.machines?.length ? state.machines : state ? [{ id: 'local', name: state.host, online: true, clis: state.providers }] : [];
+    if (status === 'online') return known.map((m) => ({ ...m, via: undefined as string | undefined }));
+    const list = known.map((m) => {
+      const srv = m.id !== 'local' ? liveServers.find((x) => x.name === m.id) : undefined;
+      const st = srv ? serverStates[srv.id] : undefined;
+      return { ...m, online: !!srv, clis: st?.machines?.[0]?.clis ?? m.clis, via: srv?.id };
+    });
+    for (const srv of liveServers) if (!list.some((m) => m.via === srv.id)) list.push({ id: srv.name, name: srv.name, online: true, clis: serverStates[srv.id]?.machines?.[0]?.clis ?? [], via: srv.id });
+    return list;
+  }, [state, status, serverStates, liveServers.map((x) => x.id).join(',')]);
 
   // The Home Screen icon's badge: how many things wait on you (where the phone supports it).
   const waitingCount = shown?.attention.length ?? 0;
@@ -206,9 +226,20 @@ export function App() {
       ) : where.view === 'task' ? (
         <TaskView onMenu={() => setDrawer(true)} state={shown} taskId={where.taskId} items={chats[where.taskId]} live={status === 'online'} router={router} onItems={(items) => setChats((c) => ({ ...c, [where.taskId]: items }))} />
       ) : where.view === 'new' ? (
-        <NewTask onMenu={() => setDrawer(true)} state={shown} link={link.current} readOnly={readOnly} />
+        <NewTask
+          onMenu={() => setDrawer(true)}
+          state={shown}
+          machines={machines}
+          caller={(m) => {
+            const l = link.current;
+            const via = machines.find((x) => x.id === m)?.via;
+            return !l ? null : status === 'online' ? l : via ? { call: (req) => l.call(req, via) } : null;
+          }}
+          // Made on a server: its state, with the new agent, before its conversation opens.
+          onCreated={() => (status === 'online' ? Promise.resolve() : pollServers.current())}
+        />
       ) : (
-        <Home onMenu={() => setDrawer(true)} state={shown} status={status} link={link.current} router={router} readOnly={readOnly} relay={pairing?.relay ?? ''} />
+        <Home onMenu={() => setDrawer(true)} state={shown} status={status} link={link.current} router={router} readOnly={readOnly} canCreate={machines.some((m) => m.online)} relay={pairing?.relay ?? ''} />
       )}
     </div>
   );
@@ -328,9 +359,7 @@ function Drawer({ state, status, current, open, onClose, link, relay }: { state:
               ))}
               {g.team && g.tasks.length > 1 && g.tasks.some((y) => y.team?.role === 'lead') ? (
                 <button className="drawer-more" onClick={() => toggleTeam(g.key)}>
-                  <span className={`chev${openTeams.has(g.key) ? ' open' : ''}`}>
-                    <Icon name="back" size={12} />
-                  </span>
+                  <Icon name={openTeams.has(g.key) ? 'up' : 'down'} size={14} />
                   {openTeams.has(g.key) ? t('Show less') : t('{n} more in the team', { n: g.tasks.length - 1 })}
                   {!openTeams.has(g.key) && g.tasks.some((y) => y.team?.role !== 'lead' && waiting.has(y.id)) ? <span className="drawer-badge small">!</span> : null}
                 </button>
@@ -446,7 +475,7 @@ function readCollapsed(): Set<string> {
   }
 }
 
-function Home({ state, status, link, router, readOnly, relay, onMenu }: { state: RemoteState; status: LinkStatus; link: Link | null; router: Router; readOnly: boolean; relay: string; onMenu: () => void }) {
+function Home({ state, status, link, router, readOnly, canCreate, relay, onMenu }: { state: RemoteState; status: LinkStatus; link: Link | null; router: Router; readOnly: boolean; canCreate: boolean; relay: string; onMenu: () => void }) {
   const [filter, setFilter] = useState<Filter>('all');
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -484,7 +513,7 @@ function Home({ state, status, link, router, readOnly, relay, onMenu }: { state:
           <button className="icon-btn menu-btn" onClick={onMenu} aria-label={t('Menu')}>
             <Icon name="menu" size={22} />
           </button>
-          <a className="fab" href="#/new" aria-label={t('New task')} aria-disabled={readOnly}>
+          <a className="fab" href="#/new" aria-label={t('New task')} aria-disabled={!canCreate}>
             <Icon name="plus" size={22} />
           </a>
         </div>
@@ -939,21 +968,20 @@ function Reply({ text, fold }: { text: string; fold: boolean }) {
 
 // ------------------------------------------------------------------ a new task
 
-function NewTask({ state, link, readOnly, onMenu }: { state: RemoteState; link: Link | null; readOnly: boolean; onMenu: () => void }) {
-  // Where it runs comes first: the machine, the folder, the CLI. What to do can be said once it is open.
-  const machines = state.machines?.length ? state.machines : [{ id: 'local', name: state.host, online: true, clis: state.providers }];
-  const [machine, setMachine] = useState(machines[0].id);
+type Machine = NonNullable<RemoteState['machines']>[number] & { via?: string };
+
+function NewTask({ state, machines, caller, onCreated, onMenu }: { state: RemoteState; machines: Machine[]; caller: (machine: string) => Caller | null; onCreated: () => Promise<void>; onMenu: () => void }) {
+  // Where it runs: the machine, the folder, the CLI. What to do is said once it is open.
+  const [machine, setMachine] = useState(() => (machines.find((m) => m.online) ?? machines[0])?.id ?? 'local');
   const here = (m: string) => state.projects.filter((p) => (p.host ?? 'local') === m);
   const [place, setPlace] = useState<{ projectId?: string; path?: string; label: string } | null>(() => {
-    const p = here(machines[0].id)[0];
+    const p = here(machine)[0];
     return p ? { projectId: p.id, label: p.name } : null;
   });
   const clis = machines.find((m) => m.id === machine)?.clis ?? [];
   const [provider, setProvider] = useState(clis[0]?.id ?? '');
   const [isolate, setIsolate] = useState(true);
-  const [text, setText] = useState('');
   const [browsing, setBrowsing] = useState(false);
-  const [toCoordinator, setToCoordinator] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const pickMachine = (m: string) => {
@@ -962,22 +990,21 @@ function NewTask({ state, link, readOnly, onMenu }: { state: RemoteState; link: 
     setPlace(p ? { projectId: p.id, label: p.name } : null);
     setProvider(machines.find((x) => x.id === m)?.clis[0]?.id ?? '');
   };
+  const link = caller(machine);
+  // The CLIs as the machine reports them (they arrive with its state).
+  useEffect(() => {
+    if (clis.length && !clis.some((c) => c.id === provider)) setProvider(clis[0].id);
+  }, [clis.map((c) => c.id).join(',')]);
   const create = () => {
     if (!link || !place || !provider) return;
     setBusy(true);
     setMsg('');
     link
-      .call({ op: 'newAgent', ...(place.projectId ? { projectId: place.projectId } : { machine, path: place.path }), provider, isolate, ...(text.trim() ? { text: text.trim() } : {}) })
-      .then((r) => (location.hash = `#/task/${(r as { taskId: string }).taskId}`))
-      .catch((e) => setMsg((e as Error).message))
-      .finally(() => setBusy(false));
-  };
-  const sendToCoordinator = () => {
-    if (!link || !text.trim()) return;
-    setBusy(true);
-    link
-      .call({ op: 'newTask', text: text.trim() })
-      .then(() => (location.hash = state.coordinator ? `#/task/${state.coordinator.taskId}` : '#/'))
+      .call({ op: 'newAgent', ...(place.projectId ? { projectId: place.projectId } : { machine, path: place.path }), provider, isolate })
+      .then(async (r) => {
+        await onCreated();
+        location.hash = `#/task/${(r as { taskId: string }).taskId}`;
+      })
       .catch((e) => setMsg((e as Error).message))
       .finally(() => setBusy(false));
   };
@@ -1037,7 +1064,7 @@ function NewTask({ state, link, readOnly, onMenu }: { state: RemoteState; link: 
               <Icon name="check" size={16} />
             </button>
           ) : null}
-          <button className="pick-row more-row" onClick={() => setBrowsing(true)} disabled={!link || readOnly}>
+          <button className="pick-row more-row" onClick={() => setBrowsing(true)} disabled={!link}>
             <Icon name="plus" size={16} />
             <span>{t('Another folder…')}</span>
           </button>
@@ -1045,7 +1072,7 @@ function NewTask({ state, link, readOnly, onMenu }: { state: RemoteState; link: 
         <label className="toggle-row">
           <span>
             <b>{t('Own workspace')}</b>
-            <small className="muted">{t('A separate copy of the repository (a git worktree), so it does not touch other agents’ changes.')}</small>
+            <small className="muted">{t('A git worktree')}</small>
           </span>
           <input type="checkbox" role="switch" className="ios-switch" checked={isolate} onChange={(e) => setIsolate(e.target.checked)} />
         </label>
@@ -1067,26 +1094,10 @@ function NewTask({ state, link, readOnly, onMenu }: { state: RemoteState; link: 
       </div>
 
       <div className="form-section">
-        <p className="form-label">{t('First message (optional)')}</p>
-        <textarea className="task-text small" value={text} onChange={(e) => setText(e.target.value)} placeholder={t('You can also say it once the agent is open.')} rows={3} />
-      </div>
-
-      <div className="form-section">
-        <button className="btn btn-primary btn-lg wide-full" disabled={busy || readOnly || !place || !provider} onClick={create}>
+        <button className="btn btn-primary btn-lg wide-full" disabled={busy || !link || !place || !provider} onClick={create}>
           <Icon name="plus" size={18} /> {t('Create agent')}
         </button>
         {msg ? <p className="error small center">{msg}</p> : null}
-        {state.coordinator ? (
-          toCoordinator ? (
-            <button className="btn btn-secondary wide-full coord" disabled={busy || readOnly || !text.trim()} onClick={sendToCoordinator}>
-              <Icon name="spark" size={16} /> {t('Send the message to the Coordinator')}
-            </button>
-          ) : (
-            <button className="btn btn-text coord-link" onClick={() => setToCoordinator(true)}>
-              {t('Or let the Coordinator decide where it goes')}
-            </button>
-          )
-        ) : null}
       </div>
     </div>
   );

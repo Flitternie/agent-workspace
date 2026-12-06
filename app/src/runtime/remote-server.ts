@@ -4,7 +4,12 @@
 // relay, this server's token, each phone's key); every message is sealed with the phone's key, as the
 // computer's are, so the relay forwards them without being able to read them. While the computer is
 // connected it answers phones itself; this stays out of the way.
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { resolve } from 'node:path';
+import { ACP_AGENTS } from '../shared/acp-agents';
+import type { AgentProvider } from '../shared/types';
 import { join } from 'node:path';
 import { encryptPush, type PushSubscriptionKeys } from '../main/web-push';
 import { importKey, open, REMOTE_PROTOCOL, seal, type RemoteAttention, type RemoteCall, type RemoteChatItem, type RemoteReply, type RemoteState, type RemoteTask, type RemoteTaskStatus } from '../shared/remote-protocol';
@@ -175,7 +180,14 @@ export class RemoteServer {
       case 'viewed':
         return null;
       case 'newTask':
-        throw new Error('New tasks start when your computer is back online.');
+        throw new Error('The Coordinator answers when your computer is back online.');
+      case 'dirs':
+        return this.dirs(String(req.dir ?? '').trim() || '~');
+      case 'newAgent': {
+        if (!this.clis().some((c) => c.id === req.provider)) throw new Error(`${req.provider} is not installed on this machine.`);
+        const task = this.host.newPlain({ ...(req.projectId ? { projectId: req.projectId } : { path: req.path ? this.expand(req.path) : '' }), provider: req.provider as AgentProvider, isolate: !!req.isolate });
+        return { taskId: task.taskId };
+      }
       default:
         throw new Error('Not available while your computer is away.');
     }
@@ -213,7 +225,40 @@ export class RemoteServer {
       for (const r of look?.requests ?? [])
         attention.push({ id: `srv:${a.task.taskId}:${r.key}`, taskId: a.task.taskId, kind: 'approval', headline: clip(r.headline, 300), ...(r.details ? { details: r.details.slice(0, 1500) } : {}), options: r.options, createdAt: new Date().toISOString() });
     }
-    return { at: new Date().toISOString(), host: this.config?.host ?? '', version: this.config?.version ?? '', projects: [...projects.values()], tasks, attention, teams: [...teams.values()], providers: [] };
+    // Where a new agent can start here: the projects the app knows on this machine, and the CLIs installed.
+    for (const p of this.host.projectsHere()) if (!projects.has(p.id)) projects.set(p.id, { id: p.id, name: p.name, host: this.config?.host });
+    const clis = this.clis();
+    const host = this.config?.host ?? '';
+    return { at: new Date().toISOString(), host, version: this.config?.version ?? '', projects: [...projects.values()], tasks, attention, teams: [...teams.values()], providers: clis, machines: [{ id: host, name: host, online: true, clis }] };
+  }
+
+  private expand(dir: string): string {
+    const home = process.env.HOME || homedir();
+    return resolve(dir === '~' || dir.startsWith('~/') ? home + dir.slice(1) : dir);
+  }
+
+  /** A folder's subfolders here (not hidden ones), to pick where a new agent works. */
+  private dirs(dir: string): { dir: string; names: string[] } {
+    const abs = this.expand(dir);
+    try {
+      const names = readdirSync(abs, { withFileTypes: true })
+        .filter((e) => !e.name.startsWith('.') && (e.isDirectory() || (e.isSymbolicLink() && (() => { try { return statSync(`${abs}/${e.name}`).isDirectory(); } catch { return false; } })())))
+        .map((e) => e.name)
+        .sort((a, b) => a.localeCompare(b));
+      return { dir: abs, names: names.slice(0, 300) };
+    } catch {
+      return { dir: abs, names: [] };
+    }
+  }
+
+  private installed?: { at: number; list: Array<{ id: string; name: string }> };
+  /** The agent CLIs installed on this machine (looked up every few minutes). */
+  private clis(): Array<{ id: string; name: string }> {
+    if (this.installed && Date.now() - this.installed.at < 300_000) return this.installed.list;
+    const all = [{ id: 'claude', name: 'Claude Code', command: 'claude' }, { id: 'codex', name: 'Codex', command: 'codex' }, ...ACP_AGENTS.map((a) => ({ id: a.id, name: a.label, command: a.command }))];
+    const list = all.filter((c) => spawnSync('sh', ['-c', `command -v ${c.command}`], { stdio: 'ignore' }).status === 0).map(({ id, name }) => ({ id, name }));
+    this.installed = { at: Date.now(), list };
+    return list;
   }
 
   /**

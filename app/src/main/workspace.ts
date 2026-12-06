@@ -1996,12 +1996,18 @@ export class Workspace {
         const s = this.currentSession(task);
         if (s && l.sessionId && s.nativeSessionId !== l.sessionId) s.nativeSessionId = l.sessionId;
       } else {
-        // Started there for a node: an agent here now, under the name it was given (unless it is taken).
+        // Started there for a node (or from a phone, in a folder there): an agent here now, under the name it was given (unless it is taken).
+        let projectId = l.task.projectId;
+        if (l.plain && !this.store.data.projects.some((p) => p.projectId === projectId)) {
+          const dir = l.plain.dir.replace(/\/+$/, '');
+          const known = this.store.data.projects.find((p) => p.host === host && p.rootPath.replace(/\/+$/, '') === dir);
+          projectId = known?.projectId ?? (await this.addProject(dir, undefined, host)).projectId;
+        }
         const free = !aliasProblem(l.task.alias, this.store.data.tasks, l.task.taskId);
         task = this.addTask(
           { taskId: l.task.taskId, alias: free ? l.task.alias : this.newTaskIds().alias },
           {
-            projectId: l.task.projectId,
+            projectId,
             provider: l.task.provider,
             host,
             cwd: l.task.cwd,
@@ -2013,8 +2019,16 @@ export class Workspace {
             ...(l.sessionId ? { session: { nativeSessionId: l.sessionId, integrationMode: 'resumed' as const } } : {}),
           },
         );
-        task.researchAgent = true;
-        say(l.researchId, zh ? `开了 ${task.alias}（${task.name}）` : `started ${task.alias} (${task.name})`);
+        if (!l.plain) {
+          task.researchAgent = true;
+          say(l.researchId, zh ? `开了 ${task.alias}（${task.name}）` : `started ${task.alias} (${task.name})`);
+        }
+      }
+      if (l.plain && !l.runId && !l.sessionId) {
+        // Made from a phone, not given a message yet: an agent here that starts with its first one.
+        taken.push(l.task.taskId);
+        task.status = 'idle';
+        continue;
       }
       taken.push(l.runId || l.sessionId);
       task.status = 'running';

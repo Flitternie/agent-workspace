@@ -66,6 +66,8 @@ it.skipIf(!existsSync(wrangler) || typeof WebSocket === 'undefined')('a phone re
     },
     interrupt: (taskId: string) => void done.push(`stop ${taskId}`),
     researchGet: () => null,
+    projectsHere: () => [{ id: 'p1', name: 'trace', dir: '/w' }],
+    newPlain: (o: { projectId?: string; path?: string; provider: string }) => (done.push(`new ${o.projectId ?? o.path} ${o.provider}`), { taskId: 't-new' }),
   } as unknown as HostResearch;
   server = new RemoteServer(paths, fakeHost, () => false, () => {});
   server.tick();
@@ -106,6 +108,15 @@ it.skipIf(!existsSync(wrangler) || typeof WebSocket === 'undefined')('a phone re
   expect(done).toEqual(['tell t1 Save a checkpoint.', 'answer t1 claude:r1 accept', 'stop t1']);
   // What needs the computer waits for it; an agent elsewhere is not this server's.
   await expect(ask({ op: 'newTask', text: 'x' })).rejects.toThrow('computer is back');
+  // A new agent here: the machine and its CLIs, a folder, then the agent.
+  expect(state.machines?.[0]).toMatchObject({ id: 'gpu-01', online: true });
+  const clis = state.machines![0].clis;
+  expect((await ask({ op: 'dirs', machine: 'gpu-01', dir: relayDir })) as { names: string[] }).toMatchObject({ dir: relayDir, names: expect.arrayContaining(['src']) });
+  if (clis.length) {
+    expect(await ask({ op: 'newAgent', projectId: 'p1', provider: clis[0].id, isolate: false })).toEqual({ taskId: 't-new' });
+    expect(done.at(-1)).toBe(`new p1 ${clis[0].id}`);
+  }
+  await expect(ask({ op: 'newAgent', projectId: 'p1', provider: 'not-a-cli', isolate: false })).rejects.toThrow('not installed');
   await expect(ask({ op: 'send', taskId: 'nope', text: 'x' })).rejects.toThrow('not on this machine');
   phone.close();
 }, 120_000);

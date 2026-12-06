@@ -91,7 +91,7 @@ describe('a new agent from a phone', () => {
     ws.listDirs = async (dir, host) => (calls.push(`dirs ${host ?? 'local'} ${dir}`), { dir: '/home/me', names: ['.cache', 'repo', 'notes'] });
     ws.addProject = async (path, _name, host) => (calls.push(`add ${host ?? 'local'} ${path}`), { projectId: 'p9' }) as never;
     ws.createTask = async (input) => (calls.push(`create ${input.projectId} ${input.provider} ${input.isolate} ${input.instruction ?? ''}`.trim()), { taskId: 'tn' }) as never;
-    const known = new Set(['t1']);
+    const known = (id: string) => id === 't1';
     expect(await runRemote(ws, { op: 'dirs', machine: 'gpu-01', dir: '~' }, known)).toEqual({ dir: '/home/me', names: ['repo', 'notes'] });
     expect(await runRemote(ws, { op: 'newAgent', projectId: 'p1', provider: 'claude', isolate: true }, known)).toEqual({ taskId: 'tn' });
     await runRemote(ws, { op: 'newAgent', machine: 'local', path: '/r/', provider: 'codex', isolate: false, text: 'look around' }, known);

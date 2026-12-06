@@ -7,7 +7,7 @@ const zh: Record<string, string> = {
   Folder: '文件夹',
   'Another folder…': '其他文件夹…',
   'Own workspace': '单独工作区',
-  'A separate copy of the repository (a git worktree), so it does not touch other agents’ changes.': '用仓库的一份独立副本（git worktree），不会影响其他 agent 的改动。',
+  'A git worktree': '独立的 git worktree',
   'No CLI is ready on this machine.': '这台机器上还没有可用的 CLI。',
   'First message (optional)': '第一条消息（可选）',
   'You can also say it once the agent is open.': '也可以进入 agent 后再说。',
