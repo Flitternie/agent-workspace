@@ -842,14 +842,23 @@ function installMenu(): void {
 let remote: RemoteAccess | null = null;
 function startRemoteAccess(): void {
   const testRelay = allowTestEnv ? process.env.AMW_RELAY_URL : undefined;
-  const canProtect = !testRelay && safeStorage.isEncryptionAvailable();
+  // The keychain is touched only once there is something to keep (an invite code entered), never at startup:
+  // asking it whether encryption is available would prompt (or fail) on every launch.
+  const canProtect = !testRelay;
   remote = new RemoteAccess({
     file: join(dataDir, 'remote-access.json'),
     workspace,
     host: hostname().replace(/\.local$/, ''),
     version: app.getVersion(),
     ...(testRelay ? { relay: testRelay, phoneUrl: process.env.AMW_PHONE_URL ?? testRelay } : {}),
-    ...(canProtect ? { protect: { encrypt: (t: string) => safeStorage.encryptString(t), decrypt: (b: Buffer) => safeStorage.decryptString(b) } } : {}),
+    ...(canProtect
+      ? {
+          protect: {
+            encrypt: (t: string) => (safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(t) : Buffer.from(t, 'utf8')),
+            decrypt: (b: Buffer) => safeStorage.decryptString(b),
+          },
+        }
+      : {}),
     onStatus: () => {
       if (win && !win.isDestroyed()) win.webContents.send('event:workspace', workspace.snapshot());
     },
