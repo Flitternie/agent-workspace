@@ -14,6 +14,9 @@ export interface RemoteWorkspace {
   respondAttention(attentionId: string, decision?: string, answers?: Record<string, string>): Promise<void>;
   interrupt(taskId: string): Promise<void>;
   markViewed(taskId: string): void;
+  listDirs?(dir: string, host?: string): Promise<{ dir: string; names: string[] }>;
+  addProject?(rootPath: string, name?: string, host?: string): Promise<{ projectId: string }>;
+  createTask?(args: { projectId: string; provider: AgentProvider; isolate: boolean; instruction?: string }): Promise<{ taskId: string }>;
   dispatch(utterance: string, target: { kind: 'coordinator' } | { kind: 'create'; projectId: string; provider: AgentProvider; title: string }, focusedTaskId: string | null, opts?: { typed?: boolean }): Promise<unknown>;
 }
 
@@ -118,9 +121,16 @@ export function remoteState(ws: RemoteWorkspace, host: string, version: string, 
     attention: snap.attention.filter((a) => a.state === 'open' && !a.delegatedTo && a.kind !== 'completion').map(remoteAttention),
     teams,
     providers: snap.capabilities.filter((c) => c.available && c.createSession && c.provider !== 'mock').map((c) => ({ id: c.provider, name: c.provider })),
+    machines: [
+      { id: 'local', name: host, online: true, clis: snap.capabilities.filter((c) => c.available && c.createSession && c.provider !== 'mock').map((c) => ({ id: c.provider, name: providerLabel(c.provider) })) },
+      ...(snap.remoteHosts ?? []).map((h) => ({ id: h.host, name: h.host, online: h.ssh === 'ok', clis: h.capabilities.filter((c) => c.available).map((c) => ({ id: c.provider, name: providerLabel(c.provider) })) })),
+    ],
     ...(snap.main ? { coordinator: { taskId: snap.main.taskId, alias: snap.main.alias } } : {}),
   };
 }
+
+const LABELS: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', antigravity: 'Antigravity' };
+const providerLabel = (p: string) => LABELS[p] ?? p;
 
 /** Does what a phone asked, if it is one of the few things a phone may do. */
 export async function runRemote(ws: RemoteWorkspace, req: RemoteRequest, known: (taskId: string) => boolean): Promise<unknown> {
@@ -163,6 +173,30 @@ export async function runRemote(ws: RemoteWorkspace, req: RemoteRequest, known: 
         return ws.dispatch(text, { kind: 'create', projectId: req.projectId, provider: req.provider as AgentProvider, title: clip(text, 80) }, null, { typed: true });
       }
       return ws.dispatch(text, { kind: 'coordinator' }, null, { typed: true });
+    }
+    case 'dirs': {
+      // Folder names only (to pick where a new agent works): nothing of what is in the files.
+      if (!ws.listDirs) throw new Error('Not available from a phone.');
+      const dir = String(req.dir ?? '').trim() || '~';
+      if (dir.length > 1000) throw new Error('That folder name is too long.');
+      const r = await ws.listDirs(dir, req.machine && req.machine !== 'local' ? req.machine : undefined);
+      return { dir: r.dir, names: r.names.filter((n) => !n.startsWith('.')).slice(0, 300) };
+    }
+    case 'newAgent': {
+      if (!ws.createTask || !ws.addProject) throw new Error('Not available from a phone.');
+      const snap = ws.snapshot();
+      let projectId = req.projectId;
+      if (!projectId) {
+        const host = req.machine && req.machine !== 'local' ? req.machine : undefined;
+        const path = String(req.path ?? '').trim();
+        if (!path) throw new Error('Pick a folder.');
+        // The folder as a project: the one there already, or a new one.
+        const known = snap.projects.find((p) => (p.host ?? undefined) === host && p.rootPath.replace(/\/+$/, '') === path.replace(/\/+$/, ''));
+        projectId = known?.projectId ?? (await ws.addProject(path, undefined, host)).projectId;
+      } else if (!snap.projects.some((p) => p.projectId === projectId)) throw new Error('No such project.');
+      const text = String(req.text ?? '').trim();
+      const task = await ws.createTask({ projectId, provider: req.provider as AgentProvider, isolate: !!req.isolate, ...(text ? { instruction: text } : {}) });
+      return { taskId: task.taskId };
     }
     default:
       throw new Error('Not available from a phone.');

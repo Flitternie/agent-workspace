@@ -1537,3 +1537,166 @@ h2 {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---- new agent: where it runs first (machine, folder, CLI), what to do after */
+.form-section {
+  margin: 18px 16px 0;
+}
+.form-label {
+  margin: 0 0 8px 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.choice-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.choice-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 15px;
+  box-shadow: var(--shadow);
+}
+.choice-chip.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.choice-chip:disabled {
+  opacity: 0.45;
+}
+.pick-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 46px;
+  padding: 0 16px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font-size: 15px;
+  text-align: left;
+}
+.pick-row:first-child {
+  border-top: 0;
+}
+.pick-row span {
+  flex: 1;
+  min-width: 0;
+}
+.pick-row.on {
+  color: var(--accent);
+  font-weight: 600;
+}
+.pick-row.more-row {
+  color: var(--accent);
+}
+.chev-right {
+  flex: none !important;
+  transform: rotate(180deg);
+  color: var(--text-3);
+}
+.mono {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 13px;
+}
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 12px 16px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.toggle-row > span {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.toggle-row small {
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.ios-switch {
+  appearance: none;
+  flex: none;
+  width: 50px;
+  height: 30px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  position: relative;
+  transition: background 0.2s ease;
+}
+.ios-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+  transition: transform 0.2s ease;
+}
+.ios-switch:checked {
+  background: var(--done);
+}
+.ios-switch:checked::after {
+  transform: translateX(20px);
+}
+.task-text.small {
+  width: 100%;
+  margin-top: 0;
+}
+.wide-full {
+  width: 100%;
+}
+.coord {
+  margin-top: 10px;
+}
+.coord-link {
+  display: block;
+  margin: 8px auto 0;
+  color: var(--accent);
+  font-size: 14px;
+}
+.sheet-foot {
+  position: sticky;
+  bottom: 0;
+  padding: 12px 16px calc(env(safe-area-inset-bottom) + 12px);
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.drawer-more {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 34px;
+  padding: 2px 10px 2px 22px;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  text-align: left;
+}
+.drawer-more .drawer-badge {
+  margin-left: 4px;
+}

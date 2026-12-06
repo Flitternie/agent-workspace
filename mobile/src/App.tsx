@@ -245,6 +245,26 @@ function groupAgents(state: RemoteState): Group[] {
 /** The drawer (as in ChatGPT's and Codex's apps): the overview, a new task, and every agent, to go straight to one. */
 function Drawer({ state, status, current, open, onClose, link, relay }: { state: RemoteState; status: LinkStatus; current?: string; open: boolean; onClose: () => void; link: Link | null; relay: string }) {
   const [theme, setThemeState] = useState<ThemeChoice>(themeChoice);
+  // A team shows its lead; its other agents unfold on a tap (remembered).
+  const [openTeams, setOpenTeams] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem('amw.phone.drawerTeams') ?? '[]') as string[]);
+    } catch {
+      return new Set();
+    }
+  });
+  const toggleTeam = (key: string) =>
+    setOpenTeams((s0) => {
+      const next = new Set(s0);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      try {
+        localStorage.setItem('amw.phone.drawerTeams', JSON.stringify([...next]));
+      } catch {
+        /* private mode */
+      }
+      return next;
+    });
   const [push, setPush] = useState('');
   const groups = useMemo(() => groupAgents(state), [state]);
   const waiting = new Set(state.attention.map((a) => a.taskId));
@@ -291,7 +311,9 @@ function Drawer({ state, status, current, open, onClose, link, relay }: { state:
               <p className="drawer-group-title">
                 <Icon name={g.team ? 'team' : 'folder'} size={13} /> <span className="truncate">{g.title}</span>
               </p>
-              {g.tasks.map((x) => (
+              {g.tasks
+                .filter((x) => !g.team || x.team?.role === 'lead' || openTeams.has(g.key) || current === x.id || !g.tasks.some((y) => y.team?.role === 'lead'))
+                .map((x) => (
                 <button key={x.id} className={`drawer-agent${current === x.id ? ' on' : ''}${g.team && x.team?.role !== 'lead' ? ' member' : ''}`} onClick={() => go(`#/task/${x.id}`)}>
                   <span className="row-avatar">
                     <Avatar alias={x.alias} size={26} />
@@ -304,6 +326,15 @@ function Drawer({ state, status, current, open, onClose, link, relay }: { state:
                   {waiting.has(x.id) ? <span className="drawer-badge small">!</span> : x.unread ? <span className="unread" /> : null}
                 </button>
               ))}
+              {g.team && g.tasks.length > 1 && g.tasks.some((y) => y.team?.role === 'lead') ? (
+                <button className="drawer-more" onClick={() => toggleTeam(g.key)}>
+                  <span className={`chev${openTeams.has(g.key) ? ' open' : ''}`}>
+                    <Icon name="back" size={12} />
+                  </span>
+                  {openTeams.has(g.key) ? t('Show less') : t('{n} more in the team', { n: g.tasks.length - 1 })}
+                  {!openTeams.has(g.key) && g.tasks.some((y) => y.team?.role !== 'lead' && waiting.has(y.id)) ? <span className="drawer-badge small">!</span> : null}
+                </button>
+              ) : null}
             </div>
           ))}
         </div>
@@ -909,27 +940,61 @@ function Reply({ text, fold }: { text: string; fold: boolean }) {
 // ------------------------------------------------------------------ a new task
 
 function NewTask({ state, link, readOnly, onMenu }: { state: RemoteState; link: Link | null; readOnly: boolean; onMenu: () => void }) {
+  // Where it runs comes first: the machine, the folder, the CLI. What to do can be said once it is open.
+  const machines = state.machines?.length ? state.machines : [{ id: 'local', name: state.host, online: true, clis: state.providers }];
+  const [machine, setMachine] = useState(machines[0].id);
+  const here = (m: string) => state.projects.filter((p) => (p.host ?? 'local') === m);
+  const [place, setPlace] = useState<{ projectId?: string; path?: string; label: string } | null>(() => {
+    const p = here(machines[0].id)[0];
+    return p ? { projectId: p.id, label: p.name } : null;
+  });
+  const clis = machines.find((m) => m.id === machine)?.clis ?? [];
+  const [provider, setProvider] = useState(clis[0]?.id ?? '');
+  const [isolate, setIsolate] = useState(true);
   const [text, setText] = useState('');
-  const [target, setTarget] = useState<'coordinator' | 'agent'>(state.coordinator ? 'coordinator' : 'agent');
-  const [projectId, setProjectId] = useState(state.projects[0]?.id ?? '');
-  const [provider, setProvider] = useState(state.providers[0]?.id ?? '');
+  const [browsing, setBrowsing] = useState(false);
+  const [toCoordinator, setToCoordinator] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
-  const go = () => {
-    if (!link || !text.trim()) return;
+  const pickMachine = (m: string) => {
+    setMachine(m);
+    const p = here(m)[0];
+    setPlace(p ? { projectId: p.id, label: p.name } : null);
+    setProvider(machines.find((x) => x.id === m)?.clis[0]?.id ?? '');
+  };
+  const create = () => {
+    if (!link || !place || !provider) return;
     setBusy(true);
     setMsg('');
     link
-      .call({ op: 'newTask', text: text.trim(), ...(target === 'agent' ? { projectId, provider } : {}) })
-      .then(() => {
-        setMsg(t('Sent.'));
-        setText('');
-        setTimeout(() => (location.hash = '#/'), 600);
-      })
+      .call({ op: 'newAgent', ...(place.projectId ? { projectId: place.projectId } : { machine, path: place.path }), provider, isolate, ...(text.trim() ? { text: text.trim() } : {}) })
+      .then((r) => (location.hash = `#/task/${(r as { taskId: string }).taskId}`))
       .catch((e) => setMsg((e as Error).message))
       .finally(() => setBusy(false));
   };
-  const names: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', antigravity: 'Antigravity' };
+  const sendToCoordinator = () => {
+    if (!link || !text.trim()) return;
+    setBusy(true);
+    link
+      .call({ op: 'newTask', text: text.trim() })
+      .then(() => (location.hash = state.coordinator ? `#/task/${state.coordinator.taskId}` : '#/'))
+      .catch((e) => setMsg((e as Error).message))
+      .finally(() => setBusy(false));
+  };
+  const m = machines.find((x) => x.id === machine);
+  if (browsing && link)
+    return (
+      <FolderPicker
+        link={link}
+        machine={machine}
+        machineName={m?.name ?? machine}
+        onCancel={() => setBrowsing(false)}
+        onPick={(path) => {
+          setPlace({ path, label: path });
+          setBrowsing(false);
+        }}
+      />
+    );
   return (
     <div className="new">
       <header className="bar">
@@ -937,50 +1002,158 @@ function NewTask({ state, link, readOnly, onMenu }: { state: RemoteState; link: 
           <Icon name="menu" size={22} />
         </button>
         <div className="bar-title">
-          <b>{t('New task')}</b>
+          <b>{t('New agent')}</b>
         </div>
         <span className="bar-spacer" />
       </header>
-      <textarea className="task-text" value={text} onChange={(e) => setText(e.target.value)} placeholder={t('What should be done?')} rows={7} autoFocus />
-      {state.coordinator ? (
-        <div className="segmented" role="tablist">
-          <button role="tab" aria-selected={target === 'coordinator'} className={target === 'coordinator' ? 'on' : ''} onClick={() => setTarget('coordinator')}>
-            <Icon name="spark" size={15} /> {t('Coordinator')}
-          </button>
-          <button role="tab" aria-selected={target === 'agent'} className={target === 'agent' ? 'on' : ''} onClick={() => setTarget('agent')}>
-            <Icon name="plus" size={15} /> {t('New agent')}
-          </button>
+
+      <div className="form-section">
+        <p className="form-label">{t('Machine')}</p>
+        <div className="choice-row">
+          {machines.map((x) => (
+            <button key={x.id} className={`choice-chip${machine === x.id ? ' on' : ''}`} disabled={!x.online} onClick={() => pickMachine(x.id)}>
+              <Icon name={x.id === 'local' ? 'computer' : 'server'} size={15} />
+              <span>{x.id === 'local' ? t('This computer') : x.name}</span>
+              {!x.online ? <span className="muted small">{t('offline')}</span> : null}
+            </button>
+          ))}
         </div>
-      ) : null}
-      <p className="muted small hint">{target === 'coordinator' ? t('The Coordinator decides who does it: a new agent, or one already at work.') : t('A new agent starts on it in the project you pick.')}</p>
-      {target === 'agent' ? (
+      </div>
+
+      <div className="form-section">
+        <p className="form-label">{t('Folder')}</p>
         <div className="form">
-          <label>
-            <span>{t('Project')}</span>
-            <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-              {state.projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.host ? `${p.name} · ${p.host}` : p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span>CLI</span>
-            <select value={provider} onChange={(e) => setProvider(e.target.value)}>
-              {state.providers.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {names[p.id] ?? p.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          {here(machine).map((p) => (
+            <button key={p.id} className={`pick-row${place?.projectId === p.id ? ' on' : ''}`} onClick={() => setPlace({ projectId: p.id, label: p.name })}>
+              <Icon name="folder" size={16} />
+              <span className="truncate">{p.name}</span>
+              {place?.projectId === p.id ? <Icon name="check" size={16} /> : null}
+            </button>
+          ))}
+          {place?.path ? (
+            <button className="pick-row on">
+              <Icon name="folder" size={16} />
+              <span className="truncate mono">{place.path}</span>
+              <Icon name="check" size={16} />
+            </button>
+          ) : null}
+          <button className="pick-row more-row" onClick={() => setBrowsing(true)} disabled={!link || readOnly}>
+            <Icon name="plus" size={16} />
+            <span>{t('Another folder…')}</span>
+          </button>
         </div>
-      ) : null}
-      <button className="btn btn-primary btn-lg wide" disabled={busy || readOnly || !text.trim() || (target === 'agent' && (!projectId || !provider))} onClick={go}>
-        <Icon name="send" size={18} /> {t('Start')}
-      </button>
-      {msg ? <p className="muted small center">{msg}</p> : null}
+        <label className="toggle-row">
+          <span>
+            <b>{t('Own workspace')}</b>
+            <small className="muted">{t('A separate copy of the repository (a git worktree), so it does not touch other agents’ changes.')}</small>
+          </span>
+          <input type="checkbox" role="switch" className="ios-switch" checked={isolate} onChange={(e) => setIsolate(e.target.checked)} />
+        </label>
+      </div>
+
+      <div className="form-section">
+        <p className="form-label">CLI</p>
+        <div className="choice-row">
+          {clis.length ? (
+            clis.map((c) => (
+              <button key={c.id} className={`choice-chip${provider === c.id ? ' on' : ''}`} onClick={() => setProvider(c.id)}>
+                {c.name}
+              </button>
+            ))
+          ) : (
+            <p className="muted small">{t('No CLI is ready on this machine.')}</p>
+          )}
+        </div>
+      </div>
+
+      <div className="form-section">
+        <p className="form-label">{t('First message (optional)')}</p>
+        <textarea className="task-text small" value={text} onChange={(e) => setText(e.target.value)} placeholder={t('You can also say it once the agent is open.')} rows={3} />
+      </div>
+
+      <div className="form-section">
+        <button className="btn btn-primary btn-lg wide-full" disabled={busy || readOnly || !place || !provider} onClick={create}>
+          <Icon name="plus" size={18} /> {t('Create agent')}
+        </button>
+        {msg ? <p className="error small center">{msg}</p> : null}
+        {state.coordinator ? (
+          toCoordinator ? (
+            <button className="btn btn-secondary wide-full coord" disabled={busy || readOnly || !text.trim()} onClick={sendToCoordinator}>
+              <Icon name="spark" size={16} /> {t('Send the message to the Coordinator')}
+            </button>
+          ) : (
+            <button className="btn btn-text coord-link" onClick={() => setToCoordinator(true)}>
+              {t('Or let the Coordinator decide where it goes')}
+            </button>
+          )
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** A machine's folders, one level at a time, to pick where a new agent works. */
+function FolderPicker({ link, machine, machineName, onPick, onCancel }: { link: Caller; machine: string; machineName: string; onPick: (path: string) => void; onCancel: () => void }) {
+  const [dir, setDir] = useState('~');
+  const [shown, setShown] = useState<{ dir: string; names: string[] } | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let live = true;
+    setShown(null);
+    setError('');
+    link
+      .call({ op: 'dirs', machine, dir })
+      .then((r) => live && setShown(r as { dir: string; names: string[] }))
+      .catch((e) => live && setError((e as Error).message));
+    return () => {
+      live = false;
+    };
+  }, [dir, machine]);
+  const at = shown?.dir ?? dir;
+  const up = at.replace(/\/+$/, '').replace(/\/[^/]*$/, '') || '/';
+  return (
+    <div className="new">
+      <header className="bar">
+        <button className="icon-btn" onClick={onCancel} aria-label={t('Back')}>
+          <Icon name="back" size={22} />
+        </button>
+        <div className="bar-title">
+          <div>
+            <b>{t('Pick a folder')}</b>
+            <small className="muted truncate mono">
+              {machine === 'local' ? t('This computer') : machineName}: {at}
+            </small>
+          </div>
+        </div>
+        <span className="bar-spacer" />
+      </header>
+      <div className="form-section">
+        <div className="form">
+          {at !== '/' ? (
+            <button className="pick-row" onClick={() => setDir(up)}>
+              <Icon name="back" size={16} />
+              <span className="muted">{t('Up')}</span>
+            </button>
+          ) : null}
+          {!shown && !error ? <p className="muted small pad center">{t('Loading…')}</p> : null}
+          {error ? <p className="error small pad center">{error}</p> : null}
+          {shown?.names.map((n) => (
+            <button key={n} className="pick-row" onClick={() => setDir(`${at.replace(/\/+$/, '')}/${n}`)}>
+              <Icon name="folder" size={16} />
+              <span className="truncate">{n}</span>
+              <span className="chev-right">
+                <Icon name="back" size={14} />
+              </span>
+            </button>
+          ))}
+          {shown && !shown.names.length ? <p className="muted small pad center">{t('No folders here.')}</p> : null}
+        </div>
+      </div>
+      <div className="sheet-foot">
+        <button className="btn btn-primary btn-lg wide-full" disabled={!shown} onClick={() => onPick(at)}>
+          {t('Use this folder')}
+        </button>
+      </div>
     </div>
   );
 }

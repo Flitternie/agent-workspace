@@ -20,6 +20,10 @@ export type RemoteRequest =
   | { op: 'viewed'; taskId: string }
   /** A new task: to the Coordinator, or a new agent in a project on a CLI. */
   | { op: 'newTask'; text: string; projectId?: string; provider?: string }
+  /** The folders in a folder of a machine ('local' or an SSH host), to pick where a new agent works. */
+  | { op: 'dirs'; machine: string; dir: string }
+  /** A new agent: in a project, or in a folder of a machine (added as a project); its first message is optional. */
+  | { op: 'newAgent'; projectId?: string; machine?: string; path?: string; provider: string; isolate: boolean; text?: string }
   /** Where to send this phone's notifications (a Web Push subscription), or none. */
   | { op: 'push'; subscription: PushSubscriptionJSONLike | null };
 
@@ -56,6 +60,8 @@ export interface RemoteState {
   teams: Array<{ id: string; title: string; projectId: string; leadTaskId?: string }>;
   /** CLIs a new agent can start on. */
   providers: Array<{ id: string; name: string }>;
+  /** Where a new agent can run: this computer and its SSH hosts, each with the CLIs ready there. */
+  machines?: Array<{ id: string; name: string; online: boolean; clis: Array<{ id: string; name: string }> }>;
   coordinator?: { taskId: string; alias: string };
 }
 

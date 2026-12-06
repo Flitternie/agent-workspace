@@ -5,6 +5,7 @@ import { t } from './i18n';
 const PATHS: Record<string, string> = {
   plus: 'M12 5v14M5 12h14',
   menu: 'M4 7h16M4 12h16M4 17h10',
+  server: 'M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01',
   terminal: 'M4 5h16v14H4zM7 9l3 3-3 3M12 15h5',
   pencil: 'M4 20h4L19 9l-4-4L4 16zM14 6l4 4',
   file: 'M6 3h8l4 4v14H6zM14 3v4h4',

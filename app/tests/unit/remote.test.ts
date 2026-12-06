@@ -84,6 +84,24 @@ describe('what a phone may do', () => {
   });
 });
 
+describe('a new agent from a phone', () => {
+  it('runs where the phone says: a known project, or a folder (browsed, without hidden ones) that becomes one', async () => {
+    const ws = fakeWorkspace();
+    const calls = ws.calls;
+    ws.listDirs = async (dir, host) => (calls.push(`dirs ${host ?? 'local'} ${dir}`), { dir: '/home/me', names: ['.cache', 'repo', 'notes'] });
+    ws.addProject = async (path, _name, host) => (calls.push(`add ${host ?? 'local'} ${path}`), { projectId: 'p9' }) as never;
+    ws.createTask = async (input) => (calls.push(`create ${input.projectId} ${input.provider} ${input.isolate} ${input.instruction ?? ''}`.trim()), { taskId: 'tn' }) as never;
+    const known = new Set(['t1']);
+    expect(await runRemote(ws, { op: 'dirs', machine: 'gpu-01', dir: '~' }, known)).toEqual({ dir: '/home/me', names: ['repo', 'notes'] });
+    expect(await runRemote(ws, { op: 'newAgent', projectId: 'p1', provider: 'claude', isolate: true }, known)).toEqual({ taskId: 'tn' });
+    await runRemote(ws, { op: 'newAgent', machine: 'local', path: '/r/', provider: 'codex', isolate: false, text: 'look around' }, known);
+    await runRemote(ws, { op: 'newAgent', machine: 'gpu-01', path: '/home/me/repo', provider: 'claude', isolate: true }, known);
+    expect(calls).toEqual(['dirs gpu-01 ~', 'create p1 claude true', 'create p1 codex false look around', 'add gpu-01 /home/me/repo', 'create p9 claude true']);
+    await expect(runRemote(ws, { op: 'newAgent', projectId: 'nope', provider: 'claude', isolate: true }, known)).rejects.toThrow('No such project');
+    await expect(runRemote(ws, { op: 'newAgent', machine: 'local', provider: 'claude', isolate: true }, known)).rejects.toThrow('Pick a folder');
+  });
+});
+
 describe('sealed messages', () => {
   it('open only with the phone’s key, and only in the direction they were sealed for', async () => {
     const raw = newKey();

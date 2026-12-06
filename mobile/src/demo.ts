@@ -40,6 +40,10 @@ export const demoState: RemoteState = {
     { id: 'claude', name: 'claude' },
     { id: 'codex', name: 'codex' },
   ],
+  machines: [
+    { id: 'local', name: 'MacBook Pro', online: true, clis: [{ id: 'claude', name: 'Claude Code' }, { id: 'codex', name: 'Codex' }] },
+    { id: 'gpu-01', name: 'gpu-01', online: true, clis: [{ id: 'claude', name: 'Claude Code' }, { id: 'codex', name: 'Codex' }, { id: 'antigravity', name: 'Antigravity' }] },
+  ],
   coordinator: { taskId: 'c1', alias: '全局调度' },
 };
 
