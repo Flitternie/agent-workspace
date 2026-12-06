@@ -12,6 +12,9 @@ Entries from v0.16.2 on are written by release-please from the Conventional Comm
   - **SSH agents while the computer is away.** With your computer closed or offline, agents on your SSH machines keep answering the phone: their progress, their history, messages, approvals, and new agents there. The app takes them over when it is back.
   - **Add it to your Home Screen.** The phone page works as an app, with light and dark modes, pull to refresh and a badge for what waits.
 
+### Improvements
+- **Cleaner mid-turn message actions.** A message you sent while an agent is working shows Send now and Withdraw as small icons beside Keep as memory, so taking it back is one tap and nothing shifts when you hover. ([#167](https://github.com/Flitternie/agent-workspace/pull/167))
+
 ## [0.24.0](https://github.com/Flitternie/agent-workspace/compare/v0.23.0...v0.24.0) (2026-12-05)
 
 ### Features
