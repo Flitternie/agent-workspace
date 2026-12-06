@@ -194,7 +194,7 @@ export class HostResearch implements ResearchHost {
   // ------------------------------------------------------------------ for remote access (a phone, while the app is away)
 
   /** An agent here as a phone sees it: the phase of its turn, what it said, and what it waits on. */
-  lookAt(taskId: string): { phase: import('../shared/research-health').RunPhase; said: string[]; requests: Array<{ key: string; headline: string; details?: string; options: Array<{ id: string; label: string; kind?: string }> }> } | undefined {
+  lookAt(taskId: string): { phase: import('../shared/research-health').RunPhase; said: string[]; activity?: { text: string; kind?: string }; requests: Array<{ key: string; headline: string; details?: string; options: Array<{ id: string; label: string; kind?: string }> }> } | undefined {
     const a = this.agent(taskId);
     if (!a) return undefined;
     if (this.onDaemon(a)) {
@@ -203,6 +203,7 @@ export class HostResearch implements ResearchHost {
       return {
         phase: t?.phase ?? 'idle',
         said: t?.said ?? [],
+        ...(t?.activity ? { activity: t.activity } : {}),
         requests: [...(t?.requests.values() ?? [])].map((r) => ({ key: r.key, headline: r.headline, options: [{ id: 'accept', label: 'Allow', kind: 'allow_once' }, { id: 'decline', label: 'Deny', kind: 'reject_once' }] })),
       };
     }
@@ -212,6 +213,7 @@ export class HostResearch implements ResearchHost {
     return {
       phase: f.phase,
       said: f.said,
+      ...(f.activity ? { activity: f.activity } : {}),
       requests: [...f.requests.values()].map((r) => ({ key: r.key, headline: r.request.headline, ...(r.request.details ? { details: r.request.details } : {}), options: r.request.options.map((o) => ({ id: o.id, label: o.label, kind: o.kind })) })),
     };
   }

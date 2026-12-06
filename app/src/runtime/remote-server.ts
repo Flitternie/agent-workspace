@@ -206,6 +206,7 @@ export class RemoteServer {
         status: statusOf(look?.phase ?? 'idle'),
         updatedAt: a.task.updatedAt ?? new Date().toISOString(),
         ...(last ? { last: clip(last, 200) } : {}),
+        ...(look?.activity && statusOf(look.phase) === 'working' ? { activity: { text: clip(look.activity.text, 90), ...(look.activity.kind ? { kind: look.activity.kind } : {}) } } : {}),
         ...(!a.research.plain ? { team: { id: a.research.id, role: a.lead ? ('lead' as const) : ('agent' as const) } } : {}),
         host: this.config?.host,
       });

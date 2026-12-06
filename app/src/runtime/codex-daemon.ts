@@ -86,6 +86,8 @@ export class DaemonThread {
   error?: string;
   readonly requests = new Map<string, DaemonRequest>();
   said: string[] = [];
+  /** What it is doing now: the step under way (a command, file changes). */
+  activity?: { text: string; kind?: string };
   private turnId?: string;
 
   constructor(
@@ -99,13 +101,19 @@ export class DaemonThread {
     if (str(p.threadId) && str(p.threadId) !== this.threadId) return;
     this.lastAt = Date.now();
     if (method === 'turn/started') (this.phase = 'working'), (this.turnId = str(rec(p.turn).id) || this.turnId), (this.error = undefined);
-    else if (method === 'turn/completed') {
+    else if (method === 'item/started' && ['commandExecution', 'fileChange'].includes(str(rec(p.item).type))) {
+      const item = rec(p.item);
+      this.activity = str(item.type) === 'commandExecution' ? { text: `Run: ${str(item.command).slice(0, 100)}`, kind: 'execute' } : { text: 'Editing files', kind: 'edit' };
+      this.phase = 'working';
+    } else if (method === 'turn/completed') {
+      this.activity = undefined;
       const turn = rec(p.turn);
       const failed = str(turn.status) === 'failed';
       this.phase = failed ? 'failed' : 'idle';
       this.error = failed ? str(rec(turn.error).message) || 'the turn failed' : undefined;
       this.turnId = undefined;
     } else if (method === 'item/completed' && str(rec(p.item).type) === 'agentMessage') {
+      this.activity = undefined;
       const text = str(rec(p.item).text).trim();
       if (text) this.said.push(text);
       if (this.said.length > 200) this.said.splice(0, this.said.length - 200);

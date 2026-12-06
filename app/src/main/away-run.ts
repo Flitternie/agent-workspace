@@ -55,7 +55,8 @@ export type AwayEvent =
    * the research runtime there answers it (`call`; `key` names it in the run's `answered` file).
    */
   | { kind: 'blocked'; what: string; key?: string; call?: ToolCallInRun }
-  | { kind: 'activity'; text: string };
+  /** What it is doing: a tool call (`tool`: its kind, for an icon), or else its own words as they come. */
+  | { kind: 'activity'; text: string; tool?: string };
 
 type Rec = Record<string, unknown>;
 const rec = (v: unknown): Rec => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : {});
@@ -67,6 +68,16 @@ const ALLOW_DENY: AwayOption[] = [
   { id: 'accept', label: 'Allow once', kind: 'allow_once' },
   { id: 'decline', label: 'Deny', kind: 'reject_once' },
 ];
+
+/** A Claude Code tool's kind (as the app's tool rows have them): for an icon. */
+function claudeToolKind(name: string): string {
+  if (name === 'Bash' || name === 'BashOutput') return 'execute';
+  if (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(name)) return 'edit';
+  if (name === 'Read') return 'read';
+  if (name === 'Grep' || name === 'Glob') return 'search';
+  if (name === 'WebFetch' || name === 'WebSearch') return 'fetch';
+  return 'other';
+}
 
 /** What one line of a left run's output means, if anything. */
 export function readLine(protocol: RunProtocol, line: string): AwayEvent | undefined {
@@ -110,7 +121,12 @@ function claudeLine(m: Rec): AwayEvent | undefined {
   }
   if (type === 'assistant') {
     for (const b of arr(rec(m.message).content).map(rec)) {
-      if (b.type === 'tool_use') return { kind: 'activity', text: `${str(b.name)}${str(rec(b.input).command) ? `: ${clip(str(rec(b.input).command), 100)}` : ''}` };
+      if (b.type === 'tool_use') {
+        const name = str(b.name);
+        const input = rec(b.input);
+        const what = str(input.command) || str(input.file_path) || str(input.pattern) || str(input.url) || str(input.query);
+        return { kind: 'activity', text: `${name}${what ? `: ${clip(what, 100)}` : ''}`, tool: claudeToolKind(name) };
+      }
       if (b.type === 'text' && str(b.text).trim()) return { kind: 'activity', text: clip(str(b.text).trim().replace(/\s+/g, ' '), 140) };
     }
   }
@@ -161,8 +177,8 @@ function codexLine(m: Rec): AwayEvent | undefined {
   if (method === 'item/started') {
     const item = rec(p.item);
     const t = str(item.type);
-    if (t === 'commandExecution') return { kind: 'activity', text: `Run: ${clip(str(item.command), 100)}` };
-    if (t === 'fileChange') return { kind: 'activity', text: 'Editing files' };
+    if (t === 'commandExecution') return { kind: 'activity', text: `Run: ${clip(str(item.command), 100)}`, tool: 'execute' };
+    if (t === 'fileChange') return { kind: 'activity', text: 'Editing files', tool: 'edit' };
   }
   if (method === 'item/completed' && str(rec(p.item).type) === 'agentMessage') {
     const text = str(rec(p.item).text).trim();
@@ -211,7 +227,7 @@ function acpLine(m: Rec): AwayEvent | undefined {
   if (method === 'session/update') {
     const u = rec(rec(m.params).update);
     const kind = str(u.sessionUpdate);
-    if (kind === 'tool_call') return { kind: 'activity', text: clip(str(u.title) || 'Using a tool', 120) };
+    if (kind === 'tool_call') return { kind: 'activity', text: clip(str(u.title) || 'Using a tool', 120), tool: str(u.kind) || 'other' };
     if (kind === 'agent_message_chunk') {
       const text = str(rec(u.content).text).trim();
       if (text) return { kind: 'activity', text: clip(text.replace(/\s+/g, ' '), 140) };
