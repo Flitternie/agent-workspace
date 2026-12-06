@@ -1025,8 +1025,8 @@ function NewTask({ state, machines, caller, onCreated, onMenu }: { state: Remote
   return (
     <div className="new">
       <header className="bar">
-        <button className="icon-btn" onClick={onMenu} aria-label={t('Menu')}>
-          <Icon name="menu" size={22} />
+        <button className="icon-btn" onClick={() => (location.hash = '#/')} aria-label={t('Back')}>
+          <Icon name="back" size={22} />
         </button>
         <div className="bar-title">
           <b>{t('New agent')}</b>
