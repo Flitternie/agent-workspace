@@ -190,6 +190,7 @@ const ICONS = {
   spark: 'M12 3v4 M12 17v4 M3 12h4 M17 12h4 M6 6l2.5 2.5 M15.5 15.5 18 18 M6 18l2.5-2.5 M15.5 8.5 18 6',
   note: 'M5 4h10l4 4v12H5z M15 4v4h4 M8 12h8 M8 16h5',
   reply: 'M9 14L4 9l5-5 M4 9h10a6 6 0 0 1 6 6v5',
+  undo: 'M9 14 4 9l5-5 M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
   alert: 'M12 4l9 16H3z M12 10v4 M12 17.5v.01',
   chevron: 'M9 6l6 6-6 6',
   back: 'M15 18l-6-6 6-6',

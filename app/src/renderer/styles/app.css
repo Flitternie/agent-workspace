@@ -3099,33 +3099,46 @@ details[open] > summary .tool-more {
   border-style: dashed;
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
 }
-.steer-actions {
+.msg-via-actions {
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  margin-left: 6px;
+  gap: 2px;
 }
-.steer-action {
-  padding: 1px 6px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-2);
-  font: inherit;
-  font-size: 10.5px;
-  line-height: 1.4;
+.msg-via-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-3);
   cursor: pointer;
+  transition:
+    opacity 0.12s,
+    background 0.12s,
+    color 0.12s;
 }
-.steer-action:hover:not(:disabled) {
-  border-color: var(--accent);
+.msg-via-btn.steer-flush,
+.msg-via-btn.steer-withdraw {
+  opacity: 0.78;
+}
+.msg.user:hover .msg-via-btn,
+.msg-via-btn:focus-visible {
+  opacity: 1;
+}
+.msg-via-btn:hover:not(:disabled) {
+  background: var(--hover);
   color: var(--accent);
 }
-.steer-action.withdraw:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--danger, #dc2626) 55%, var(--border));
-  color: var(--danger, #dc2626);
+.msg-via-btn.steer-withdraw:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--risk) 12%, transparent);
+  color: var(--risk);
 }
-.steer-action:disabled {
-  opacity: 0.5;
+.msg-via-btn:disabled {
+  opacity: 0.4;
   cursor: default;
 }
 
@@ -6151,11 +6164,11 @@ button.subtask-row:hover {
   align-self: flex-start;
 }
 .remember-btn {
-  margin-left: auto;
   display: inline-grid;
   place-items: center;
   width: 22px;
   height: 22px;
+  padding: 0;
   border: 0;
   border-radius: 6px;
   background: none;
