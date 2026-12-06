@@ -80,7 +80,7 @@ import { peekRun, runAnswered, stopRun, writeRun, type RemoteRunner } from './ut
 import { protocolOf, readLine, readOutput } from './away-run';
 import { HEALTH_DEFAULTS, judgeAgent, leadReport, type AgentLook, type HealthConfig, type HealthFinding, type HealthKind } from '../shared/research-health';
 import type { WatchFile } from '../runtime/research-runtime';
-import { clearRuntimeState, ensureBridge, ensureRuntimeAt, linkRuntime, readHealth, runtimeBundle, takeRuntimeState, writeWatch, type RuntimeLink } from './research-watch';
+import { clearRuntimeState, ensureBridge, hostRuntimeDir, hostRuntimeTools, ensureRuntimeAt, linkRuntime, readHealth, runtimeBundle, takeRuntimeState, writeWatch, type RuntimeLink } from './research-watch';
 import { MemoryWriteback, notesFor, ownerOf, plan as planWriteback, renderNotes, type BackupEntry, type TargetKind, type TargetState, type WriteResult } from './memory-writeback';
 import { parseRemoteScan, remoteScanScript, scanLocal, SkillLibrary, type FoundSkill } from './skills';
 import { readResearch, sampleResearch, writeResearch, writeSampleNotes } from './research';
@@ -88,7 +88,7 @@ import { ResearchFiles } from './research-files';
 import { aboutPrefix, coordinatorTools, leadBrief, researchBrief, researchTools, roleInstructions } from './research-tools';
 import { moveClaudeSession } from './research-move';
 import { asksTo, aspectOf, childrenOf, formatValue, isResearchDir, nextResearchColor, parseResearchId, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, updateNode, type ResearchDoc, type ResearchNotes, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
-import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, sshRunner, sshSpawn, unlockKeys, type SshHostEntry } from './util/ssh';
+import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, sshRunInput, sshRunner, sshSpawn, unlockKeys, type SshHostEntry } from './util/ssh';
 import { settleStops } from './util/detached';
 import { monitorTools } from './monitor-tools';
 import { MIN_INTERVAL_SEC, MonitorRunner, newMonitorId, runMonitorBatch, runMonitorCommand } from './monitors';
@@ -1940,6 +1940,8 @@ export class Workspace {
   private async syncRuntimes(read: boolean): Promise<void> {
     const byHost = new Map<string, ReturnType<Workspace['healthResearches']>>();
     for (const r of this.healthResearches()) if (r.host) byHost.set(r.host, [...(byHost.get(r.host) ?? []), r]);
+    // Remote access: every host with agents gets its runtime (a phone reaches them there while the app is away).
+    if (this.remoteHosts) for (const host of this.remoteAgentHosts()) if (!byHost.has(host)) byHost.set(host, []);
     const bundle = runtimeBundle(this.opts.runtimeDir);
     if (!bundle) return;
     await Promise.all(
@@ -1952,7 +1954,7 @@ export class Workspace {
           return;
         }
         if (read) await this.takeOver(host, runner).catch((error) => this.log('research runtime take over', host, error));
-        await writeWatch(runner, this.watchFile(researches)).catch((error) => this.log('research runtime watch', host, error));
+        await writeWatch(runner, this.watchFile(researches, host)).catch((error) => this.log('research runtime watch', host, error));
         if (!read) return;
         const offsets = (this.store.data.healthOffsets ??= {});
         const got = await readHealth(runner, researches.map((r) => ({ dir: r.dir, offset: offsets[`${host}\u0000${r.dir}`] ?? 0 }))).catch(() => []);
@@ -1994,12 +1996,18 @@ export class Workspace {
         const s = this.currentSession(task);
         if (s && l.sessionId && s.nativeSessionId !== l.sessionId) s.nativeSessionId = l.sessionId;
       } else {
-        // Started there for a node: an agent here now, under the name it was given (unless it is taken).
+        // Started there for a node (or from a phone, in a folder there): an agent here now, under the name it was given (unless it is taken).
+        let projectId = l.task.projectId;
+        if (l.plain && !this.store.data.projects.some((p) => p.projectId === projectId)) {
+          const dir = l.plain.dir.replace(/\/+$/, '');
+          const known = this.store.data.projects.find((p) => p.host === host && p.rootPath.replace(/\/+$/, '') === dir);
+          projectId = known?.projectId ?? (await this.addProject(dir, undefined, host)).projectId;
+        }
         const free = !aliasProblem(l.task.alias, this.store.data.tasks, l.task.taskId);
         task = this.addTask(
           { taskId: l.task.taskId, alias: free ? l.task.alias : this.newTaskIds().alias },
           {
-            projectId: l.task.projectId,
+            projectId,
             provider: l.task.provider,
             host,
             cwd: l.task.cwd,
@@ -2011,8 +2019,16 @@ export class Workspace {
             ...(l.sessionId ? { session: { nativeSessionId: l.sessionId, integrationMode: 'resumed' as const } } : {}),
           },
         );
-        task.researchAgent = true;
-        say(l.researchId, zh ? `开了 ${task.alias}（${task.name}）` : `started ${task.alias} (${task.name})`);
+        if (!l.plain) {
+          task.researchAgent = true;
+          say(l.researchId, zh ? `开了 ${task.alias}（${task.name}）` : `started ${task.alias} (${task.name})`);
+        }
+      }
+      if (l.plain && !l.runId && !l.sessionId) {
+        // Made from a phone, not given a message yet: an agent here that starts with its first one.
+        taken.push(l.task.taskId);
+        task.status = 'idle';
+        continue;
       }
       taken.push(l.runId || l.sessionId);
       task.status = 'running';
@@ -2050,16 +2066,56 @@ export class Workspace {
   }
 
   /** What a host's runtime looks after: its researches' agents there, with their runs and sessions. */
-  private watchFile(researches: ReturnType<Workspace['healthResearches']>): WatchFile {
+  /** The hosts (enabled) that have agents: where remote access needs a runtime. */
+  remoteAgentHosts(): string[] {
+    const enabled = new Set(this.enabledHosts());
+    return [...new Set(this.store.data.tasks.filter((t) => t.host && enabled.has(t.host)).map((t) => t.host!))];
+  }
+
+  /** Remote access is on: hosts' runtimes look after every agent there, not only teams' (watchFile). */
+  remoteHosts = false;
+
+  /** Turns that on or off, and tells the runtimes at once. */
+  async setRemoteHosts(on: boolean): Promise<void> {
+    this.remoteHosts = on;
+    await this.syncRuntimes(false).catch((error) => this.log('remote access: runtimes', error));
+  }
+
+  /** Remote access's settings for a host's runtime (relay, token, phones' keys), written there privately (never on a command line). */
+  async writeRemoteConfig(host: string, config: unknown | null): Promise<void> {
+    this.requireHost(host);
+    const dir = hostRuntimeDir();
+    const r = config
+      ? await sshRunInput(host, `sh -c ${shq(`umask 077 && mkdir -p ${dir} && cat > ${dir}/remote.json.tmp && mv ${dir}/remote.json.tmp ${dir}/remote.json`)}`, Buffer.from(JSON.stringify(config)), 30_000)
+      : await sshRun(host, `sh -c ${shq(`rm -f ${dir}/remote.json`)}`, 20_000);
+    if (r.code !== 0) throw new Error(sshError(host, r.stderr));
+  }
+
+  private watchFile(researches: ReturnType<Workspace['healthResearches']>, host?: string): WatchFile {
     const d = this.store.data;
+    // Remote access: the host's other agents too, by project (not teams: no health checks or lead there).
+    const inTeams = new Set(researches.flatMap((r) => [...(r.lead ? [r.lead] : []), ...r.taskIds]));
+    const plain = this.remoteHosts && host
+      ? d.projects
+          .filter((p) => p.host === host)
+          .map((p) => ({ p, tasks: d.tasks.filter((t) => t.projectId === p.projectId && t.host === host && !inTeams.has(t.taskId)) }))
+          .filter((x) => x.tasks.length)
+      : [];
+    const agentOf = (t: Task, lead = false) => {
+      const protocol = protocolOf(t.provider);
+      if (!protocol) return [];
+      const runId = this.live.get(t.taskId)?.session.run?.()?.runId ?? t.awayRun?.runId;
+      const sessionId = this.currentSession(t)?.nativeSessionId;
+      return [{ taskId: t.taskId, alias: t.alias, protocol, ...(runId ? { runId } : {}), ...(sessionId ? { sessionId } : {}), ...(lead ? { lead: true } : {}), task: { ...t, awayRun: undefined, memorySeen: undefined, injectedMemoryIds: undefined, subtasks: undefined, usage: undefined } }];
+    };
     return {
       version: 1,
       language: this.language() === 'zh' ? 'zh' : 'en',
       config: this.healthConfig(),
-      ...(researches[0]?.host ? { host: researches[0].host } : {}),
+      ...(researches[0]?.host || host ? { host: researches[0]?.host ?? host } : {}),
       aliases: d.tasks.map((t) => t.alias),
       defaults: { permissionMode: d.settings.permissionMode ?? 'auto' },
-      researches: researches.map((r) => ({
+      researches: [...researches.map((r): WatchFile['researches'][number] => ({
         id: r.id,
         dir: r.dir,
         projectId: r.projectId,
@@ -2080,7 +2136,7 @@ export class Workspace {
           const sessionId = this.currentSession(t)?.nativeSessionId;
           return [{ taskId, alias: t.alias, protocol, ...(runId ? { runId } : {}), ...(sessionId ? { sessionId } : {}), ...(taskId === r.lead ? { lead: true } : {}), task: { ...t, awayRun: undefined, memorySeen: undefined, injectedMemoryIds: undefined, subtasks: undefined, usage: undefined } }];
         }),
-      })),
+      })), ...plain.map(({ p, tasks }): WatchFile['researches'][number] => ({ id: `plain:${p.projectId}`, plain: true, dir: p.rootPath, projectId: p.projectId, project: p.name, agents: tasks.flatMap((t) => agentOf(t)) }))],
     };
   }
 
@@ -2955,7 +3011,8 @@ export class Workspace {
     const inResearch = !isMain && this.researchSummaries().some((r) => r.projectId === task.projectId);
     // On a host: the research tools are an MCP server there, through the research runtime (on that machine, with
     // the app or without it). Without the runtime there (it could not start), they are served from here as before.
-    const researchMcp = inResearch && task.host ? await this.hostResearch(task.host).then((r) => ({ command: 'python3', args: [r.bridge], env: { AMW_TASK_ID: task.taskId } }), (error) => (this.log('research tools served from the app', task.host, error), undefined)) : undefined;
+    const runtimeTools = hostRuntimeTools();
+    const researchMcp = inResearch && task.host ? await this.hostResearch(task.host).then((r) => ({ command: 'python3', args: [r.bridge], env: { AMW_TASK_ID: task.taskId, ...(runtimeTools ? { AMW_RUNTIME_TOOLS: runtimeTools } : {}) } }), (error) => (this.log('research tools served from the app', task.host, error), undefined)) : undefined;
     // A research's lead and aspect agents hand work out through the research (research_try: agents the page shows
     // and the user can talk to), so they go without the CLI's own hidden sub-agents.
     // (Known from how it was started, or, for a conversation attached later, from its place in the tree.)

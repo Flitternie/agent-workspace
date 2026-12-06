@@ -24,6 +24,7 @@ import { lookAtRun, turnLine, writeToRun, type RunLook } from './look';
 import { HostResearch } from './host';
 import { serveTools } from './tools-http';
 import { attach, controlPath, DesktopLink } from './control';
+import { remoteConfigured, RemoteServer } from './remote-server';
 
 export interface WatchAgent {
   taskId: string;
@@ -40,6 +41,8 @@ export interface WatchAgent {
 
 export interface WatchResearch {
   id: string;
+  /** Not a team: a project's other agents on this machine, looked after for remote access only (no health checks, no lead). */
+  plain?: boolean;
   /** The research's folder on this machine (holding .research/). */
   dir: string;
   /** Its project (id and name), and its folder in it, if it is not at the project's root. */
@@ -80,7 +83,8 @@ export interface Paths {
 }
 
 export function defaultPaths(home = homedir()): Paths {
-  return { base: join(home, '.agent-workspace', 'runtime'), runs: join(home, '.cache', 'agent-workspace', 'run') };
+  // A test app's own runtime keeps its own folder (AMW_RUNTIME_BASE, set by the app that starts it).
+  return { base: process.env.AMW_RUNTIME_BASE || join(home, '.agent-workspace', 'runtime'), runs: join(home, '.cache', 'agent-workspace', 'run') };
 }
 
 const readJson = <T>(file: string, fallback: T): T => {
@@ -112,6 +116,7 @@ export function check(paths: Paths, now = Date.now(), host?: HostResearch): Heal
   const state = readJson<State>(join(paths.base, 'state.json'), { reported: {}, continues: {}, seq: 0 });
   const all: HealthFinding[] = [];
   for (const r of watch.researches) {
+    if (r.plain) continue;
     const looks = new Map<string, RunLook>();
     for (const a of r.agents) {
       if (a.runId && /^[0-9a-f-]{36}$/.test(a.runId)) looks.set(a.taskId, lookAtRun(join(paths.runs, a.runId), a.protocol, now));
@@ -241,10 +246,13 @@ export function serve(paths = defaultPaths(), opts: { launchCommand?: (provider:
       tick();
     }
   }, 5_000).unref();
+  // Remote access: a paired phone talks to this machine while the app is away (remote-server.ts).
+  const remote = new RemoteServer(paths, host, () => !!link.linked);
   // Tool calls, requests and messages of runs the app is away from: every two seconds.
   setInterval(() => {
     try {
       host.tick();
+      remote.tick();
     } catch (e) {
       console.error(new Date().toISOString(), 'tick failed', e);
     }
@@ -257,7 +265,8 @@ export function serve(paths = defaultPaths(), opts: { launchCommand?: (provider:
     } catch (e) {
       console.error(new Date().toISOString(), 'check failed', e);
     }
-    if (anythingToWatch(paths) || host.launched().some((l) => existsSync(join(paths.runs, l.runId)))) idleSince = Date.now();
+    // Kept up while a phone may ask about the agents here, too.
+    if (anythingToWatch(paths) || remoteConfigured(paths) || host.launched().some((l) => !!l.runId && existsSync(join(paths.runs, l.runId)))) idleSince = Date.now();
     else if (Date.now() - idleSince > 60 * 60_000) bye();
     const cfg = { ...HEALTH_DEFAULTS, ...readJson<WatchFile | null>(join(paths.base, 'watch.json'), null)?.config };
     timer = setTimeout(tick, Math.max(0.01, cfg.intervalMin) * 60_000);

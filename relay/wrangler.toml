@@ -1,0 +1,37 @@
+# The relay for Agent Workspace's remote access (beta). One Durable Object per computer ("room"); invite
+# codes and registered computers in D1. Messages between a computer and its phones are end-to-end encrypted:
+# the relay forwards them without being able to read them.
+name = "agent-workspace-relay"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+# relay.agentmaxxing.cc: the relay; m.agentmaxxing.cc: the phone page (../mobile, built into dist).
+routes = [
+  { pattern = "relay.agentmaxxing.cc", custom_domain = true },
+  { pattern = "m.agentmaxxing.cc", custom_domain = true },
+]
+
+[assets]
+directory = "../mobile/dist"
+binding = "ASSETS"
+run_worker_first = true
+not_found_handling = "single-page-application"
+
+[vars]
+PHONE_ORIGIN = "https://m.agentmaxxing.cc"
+VAPID_SUBJECT = "https://agentmaxxing.cc"
+# Web Push: the public half (its private half is a secret, VAPID_PRIVATE_JWK).
+VAPID_PUBLIC_KEY = "BKAv2hR4rewcYWvQES-DMd8WdCsdEjNzCeTYI07ox-G6le6U5JQj2aHXl37gf98ANMdYNIRklh5JnbimYBCgDN4"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "HostRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["HostRoom"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "agent-workspace-relay"
+database_id = "5809aa56-e7d8-46fe-b3f9-934777affd94"

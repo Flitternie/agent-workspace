@@ -12,7 +12,18 @@ import type { RemoteRunner } from './util/detached';
 import { shq } from './util/ssh';
 import { PY_BRIDGE, PY_BRIDGE_FILE } from './providers/acp-mcp';
 
-const DIR = '"$HOME/.agent-workspace/runtime"';
+/**
+ * The runtime's folder on a host: ~/.agent-workspace/runtime. A test app can keep its own (AMW_HOST_RUNTIME, e.g.
+ * runtime-test), so it never replaces the runtime, or the watch list, of the app in daily use on the same host.
+ */
+const RUNTIME_NAME = /^[\w-]{1,40}$/.test(process.env.AMW_HOST_RUNTIME ?? '') ? process.env.AMW_HOST_RUNTIME! : 'runtime';
+const DIR = `"$HOME/.agent-workspace/${RUNTIME_NAME}"`;
+/** That folder, as a shell word (quoted, $HOME expanded there). */
+export const hostRuntimeDir = () => DIR;
+/** Where the runtime's tool port and token are, for the agents' MCP bridge (unset: the default runtime's). */
+export const hostRuntimeTools = () => (RUNTIME_NAME === 'runtime' ? undefined : `~/.agent-workspace/${RUNTIME_NAME}/tools.json`);
+/** The runtime is told its folder (it would take the default otherwise). */
+const BASE_ENV = RUNTIME_NAME === 'runtime' ? '' : `AMW_RUNTIME_BASE=${DIR} `;
 /** The node fetched for the runtime when the host has none (18 or later) of its own. */
 const NODE_VERSION = 'v22.12.0';
 
@@ -78,7 +89,7 @@ export async function ensureRuntimeAt(runner: RemoteRunner, bundle: { code: stri
     `cd ${DIR} || exit 3`,
     'p=$(cat runtime.pid 2>/dev/null)',
     `if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then grep -q ${shq(file)} "/proc/$p/cmdline" 2>/dev/null || ps -o args= -p "$p" 2>/dev/null | grep -q ${shq(file)} && exit 0; kill "$p" 2>/dev/null; sleep 1; fi`,
-    `nohup ${shq(node)} ${shq(file)} >> runtime.log 2>&1 < /dev/null &`,
+    `${BASE_ENV}nohup ${shq(node)} ${shq(file)} >> runtime.log 2>&1 < /dev/null &`,
     'sleep 1; tail -c 20000 runtime.log > runtime.log.tmp 2>/dev/null && mv runtime.log.tmp runtime.log; true',
   ].join('\n');
   const r = await runner.run(start, 30_000);
@@ -106,7 +117,7 @@ export interface RuntimeLink {
  * run here while the app is connected).
  */
 export function linkRuntime(runner: RemoteRunner, at: { node: string; file: string }, answer: (method: string, params: Record<string, unknown>) => Promise<unknown>): RuntimeLink {
-  const proc = runner.spawn(`cd ${DIR} && exec ${shq(at.node)} ${shq(at.file)} attach`);
+  const proc = runner.spawn(`cd ${DIR} && ${BASE_ENV}exec ${shq(at.node)} ${shq(at.file)} attach`);
   let buf = '';
   proc.stdout.on('data', (d: Buffer) => {
     buf += d.toString();
@@ -173,7 +184,7 @@ try:
 except Exception:
   l=[]
 gone=set(sys.argv[1:])
-json.dump([x for x in l if (x.get('runId') or x.get('sessionId')) not in gone], open('launched.json.tmp','w'))`)} ${runIds.map(shq).join(' ')} && mv launched.json.tmp launched.json`;
+json.dump([x for x in l if (x.get('runId') or x.get('sessionId') or (x.get('task') or {}).get('taskId')) not in gone], open('launched.json.tmp','w'))`)} ${runIds.map(shq).join(' ')} && mv launched.json.tmp launched.json`;
   await runner.run(`cd ${DIR} 2>/dev/null || exit 0; ${runIds.length ? keep : 'true'}; ${inboxCount ? `tail -n +${inboxCount + 1} inbox.jsonl > inbox.jsonl.tmp 2>/dev/null; mv inbox.jsonl.tmp inbox.jsonl` : 'true'}`, 20_000);
 }
 

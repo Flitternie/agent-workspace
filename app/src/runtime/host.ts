@@ -34,6 +34,7 @@ import { codexPolicy, workspaceSandbox } from '../main/providers/codex';
 import { PY_BRIDGE, PY_BRIDGE_FILE } from '../main/providers/acp-mcp';
 import { turnLine, writeToRun } from './look';
 import type { Paths, WatchFile, WatchResearch } from './research-runtime';
+import { runtimeToolsEnv } from './tools-env';
 
 /** The app touches a run's `alive` while connected to it: it answers the run itself then. */
 const APP_NEAR_MS = 30_000;
@@ -49,6 +50,8 @@ export interface LaunchedAgent {
   nodeId?: string;
   /** Started again on an agent the app knows (its conversation): the app's agent goes on in this run. */
   resumed?: boolean;
+  /** Not in a team: started from a phone in a folder here (its CLI starts with its first message). */
+  plain?: { dir: string; project: string; projectId?: string; isolate?: boolean };
   createdAt: string;
 }
 
@@ -131,6 +134,11 @@ export class HostResearch implements ResearchHost {
       }
       for (const l of launched) if (l.researchId === r.id && !l.resumed && !out.some((x) => x.task.taskId === l.task.taskId)) out.push({ research: r, task: l.task, runId: l.runId, protocol: l.protocol, sessionId: l.sessionId, lead: !l.nodeId });
     }
+    // Started from a phone in a folder the app does not watch yet.
+    const watched = new Set((this.watch()?.researches ?? []).map((r) => r.id));
+    for (const l of launched)
+      if (l.plain && !watched.has(l.researchId) && !out.some((x) => x.task.taskId === l.task.taskId))
+        out.push({ research: { id: l.researchId, plain: true, dir: l.plain.dir, projectId: l.plain.projectId ?? l.task.projectId, project: l.plain.project, agents: [] }, task: l.task, runId: l.runId, protocol: l.protocol, sessionId: l.sessionId, lead: false });
     return out;
   }
 
@@ -190,6 +198,67 @@ export class HostResearch implements ResearchHost {
     return a.protocol === 'codex' && !a.runId && !!a.sessionId;
   }
 
+  // ------------------------------------------------------------------ for remote access (a phone, while the app is away)
+
+  /** An agent here as a phone sees it: the phase of its turn, what it said, and what it waits on. */
+  lookAt(taskId: string): { phase: import('../shared/research-health').RunPhase; said: string[]; activity?: { text: string; kind?: string }; requests: Array<{ key: string; headline: string; details?: string; options: Array<{ id: string; label: string; kind?: string }> }> } | undefined {
+    const a = this.agent(taskId);
+    if (!a) return undefined;
+    if (this.onDaemon(a)) {
+      const t = this.daemon.threads.get(a.sessionId!);
+      if (!t) void this.daemon.follow(a.sessionId!).catch(() => {});
+      return {
+        phase: t?.phase ?? 'idle',
+        said: t?.said ?? [],
+        ...(t?.activity ? { activity: t.activity } : {}),
+        requests: [...(t?.requests.values() ?? [])].map((r) => ({ key: r.key, headline: r.headline, options: [{ id: 'accept', label: 'Allow', kind: 'allow_once' }, { id: 'decline', label: 'Deny', kind: 'reject_once' }] })),
+      };
+    }
+    if (!a.runId) return { phase: 'idle', said: [], requests: [] };
+    const f = this.follower(a.runId, a.protocol);
+    f.poll();
+    return {
+      phase: f.phase,
+      said: f.said,
+      ...(f.activity ? { activity: f.activity } : {}),
+      requests: [...f.requests.values()].map((r) => ({ key: r.key, headline: r.request.headline, ...(r.request.details ? { details: r.request.details } : {}), options: r.request.options.map((o) => ({ id: o.id, label: o.label, kind: o.kind })) })),
+    };
+  }
+
+  /** Answers a request an agent here waits on, with one of its options. */
+  answerRequest(taskId: string, key: string, optionId: string): void {
+    const a = this.agent(taskId);
+    if (!a) throw new Error('That agent is not on this machine.');
+    if (this.onDaemon(a)) {
+      const r = this.daemon.threads.get(a.sessionId!)?.requests.get(key);
+      if (!r) throw new Error('That request is no longer waiting.');
+      return r.answer(optionId === 'accept' || optionId === 'acceptForSession');
+    }
+    if (!a.runId) throw new Error('That request is no longer waiting.');
+    const f = this.follower(a.runId, a.protocol);
+    f.poll();
+    const r = f.requests.get(key);
+    if (!r) throw new Error('That request is no longer waiting.');
+    writeToRun(join(this.paths.runs, a.runId), r.request.answer(optionId));
+    f.markAnswered(key);
+  }
+
+  /** Stops an agent's turn here (Claude Code, Codex, ACP CLIs, each in its own protocol). */
+  interrupt(taskId: string): void {
+    const a = this.agent(taskId);
+    if (!a) throw new Error('That agent is not on this machine.');
+    if (this.onDaemon(a)) return void this.daemon.threads.get(a.sessionId!)?.interrupt().catch(() => {});
+    if (!a.runId || !a.sessionId) throw new Error('Nothing to stop.');
+    const line =
+      a.protocol === 'claude'
+        ? JSON.stringify({ type: 'control_request', request_id: `amw-stop-${Date.now()}`, request: { subtype: 'interrupt' } })
+        : a.protocol === 'acp'
+          ? JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: a.sessionId } })
+          : '';
+    if (!line) throw new Error('Nothing to stop.');
+    writeToRun(join(this.paths.runs, a.runId), line);
+  }
+
   /** What a Codex agent's thread shows now (for the health checks), while the runtime follows it. */
   daemonLook(taskId: string): { phase: import('../shared/research-health').RunPhase; lastOutputAt: number; text?: string } | undefined {
     const a = this.agent(taskId);
@@ -215,7 +284,8 @@ export class HostResearch implements ResearchHost {
   /** A permission request of an agent here, passed to the research's lead (once) unless the research keeps them for the user. */
   private passOn(a: ReturnType<HostResearch['agents']>[number], key: string, headline: string): void {
     const id = `run:${a.task.taskId}:${key}`;
-    if (this.routed.has(id) || a.lead) return;
+    // A plain agent (not in a team) has no lead: its requests wait for the user (the phone, or the app).
+    if (this.routed.has(id) || a.lead || a.research.plain) return;
     const doc = this.researchGet(a.research.id);
     const node = doc?.nodes.find((n) => n.taskId === a.task.taskId);
     this.routed.add(id);
@@ -294,6 +364,8 @@ export class HostResearch implements ResearchHost {
 
   /** An agent whose CLI is not running here: started again on its conversation, with `message` as its turn. */
   private async startAgain(a: ReturnType<HostResearch['agents']>[number], message: string): Promise<void> {
+    const pending = this.launched().find((l) => l.task.taskId === a.task.taskId && l.plain && !l.runId && !l.sessionId);
+    if (pending) return this.startPlain(pending, message);
     const doc = this.researchGet(a.research.id);
     if (!doc) throw new Error('The research is gone.');
     const node = doc.nodes.find((n) => n.taskId === a.task.taskId);
@@ -345,7 +417,8 @@ export class HostResearch implements ResearchHost {
 
   researchList(): ReturnType<ResearchHost['researchList']> {
     const agents = this.agents();
-    return (this.watch()?.researches ?? []).map((r) => ({
+    // Teams only: a project's plain agents are here for remote access, not as a research.
+    return (this.watch()?.researches ?? []).filter((r) => !r.plain).map((r) => ({
       id: r.id,
       projectId: r.projectId ?? r.id,
       project: r.project ?? r.id,
@@ -396,27 +469,10 @@ export class HostResearch implements ResearchHost {
     const provider = (opts.provider ?? node.provider ?? aspect?.provider ?? doc.policy?.provider ?? this.watch()?.defaults?.provider ?? 'claude') as CodingProvider;
     const lang = this.lang();
     const taskId = `t-${randomUUID().slice(0, 8)}`;
-    const taken = new Set([...(this.watch()?.aliases ?? []), ...this.launched().map((l) => l.task.alias)]);
-    const names = AGENT_NAMES[lang];
-    let alias = '';
-    for (let n = 0; !alias; n++) {
-      const name = `${names[n % names.length]}${n >= names.length ? Math.floor(n / names.length) + 1 : ''}`;
-      if (!taken.has(name)) alias = name;
-    }
+    const alias = this.freeAlias();
     let cwd = r.dir;
     let worktree: Task['worktree'];
-    if (opts.isolate) {
-      const root = execFileSync('git', ['-C', r.dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
-      const baseRef = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-      const slug = `${node.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'agent'}-${taskId.slice(2)}`;
-      const parent = root.slice(0, root.lastIndexOf('/')) || '/';
-      const path = `${parent}/.amw-worktrees/${root.slice(root.lastIndexOf('/') + 1)}-${slug}`;
-      execFileSync('mkdir', ['-p', `${parent}/.amw-worktrees`]);
-      execFileSync('git', ['-C', root, 'worktree', 'add', '-b', `amw/${slug}`, path, baseRef]);
-      const rel = r.dir.startsWith(`${root}/`) ? r.dir.slice(root.length + 1) : '';
-      cwd = rel ? `${path}/${rel}` : path;
-      worktree = { path, branch: `amw/${slug}`, baseRef, parentRepo: root, ...(this.watch()?.host ? { host: this.watch()!.host } : {}) };
-    }
+    if (opts.isolate) ({ cwd, worktree } = this.worktree(r.dir, node.title, taskId));
     const now = new Date().toISOString();
     const task = { taskId, alias, name: node.title, title: node.title, projectId: r.projectId ?? r.id, provider, status: 'running', summary: '', cwd, ...(this.watch()?.host ? { host: this.watch()!.host } : {}), ...(worktree ? { worktree } : {}), researchAgent: true, createdAt: now, updatedAt: now } as Task;
     // Linked before it starts, so its instructions know its place.
@@ -432,7 +488,7 @@ export class HostResearch implements ResearchHost {
           ...codexPolicy((this.watch()?.defaults?.permissionMode ?? 'auto') as PermissionMode),
           ...workspaceSandbox(cwd, 'host'),
           developerInstructions: roleInstructions(linked, role, taskId, lang, notes),
-          config: { mcp_servers: { research: { command: 'python3', args: [this.bridge()], env: { AMW_TASK_ID: taskId }, default_tools_approval_mode: 'approve' } } },
+          config: { mcp_servers: { research: { command: 'python3', args: [this.bridge()], env: { AMW_TASK_ID: taskId, ...runtimeToolsEnv() }, default_tools_approval_mode: 'approve' } } },
           ...(this.watch()?.defaults?.models?.codex ? { model: this.watch()!.defaults!.models!.codex } : {}),
         },
         researchBrief(linked, node, lang, opts.message, notes),
@@ -466,6 +522,92 @@ export class HostResearch implements ResearchHost {
     list.push({ researchId: id, task, runId: got.runId, protocol: got.protocol, sessionId: got.sessionId, nodeId, createdAt: now });
     this.saveLaunched(list);
     return task;
+  }
+
+  /** A git worktree of the repository holding `dir`, for an agent of its own (its folder in it, and the worktree). */
+  private worktree(dir: string, title: string, taskId: string): { cwd: string; worktree: NonNullable<Task['worktree']> } {
+    const root = execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+    const baseRef = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    const slug = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'agent'}-${taskId.slice(2)}`;
+    const parent = root.slice(0, root.lastIndexOf('/')) || '/';
+    const path = `${parent}/.amw-worktrees/${root.slice(root.lastIndexOf('/') + 1)}-${slug}`;
+    execFileSync('mkdir', ['-p', `${parent}/.amw-worktrees`]);
+    execFileSync('git', ['-C', root, 'worktree', 'add', '-b', `amw/${slug}`, path, baseRef]);
+    const rel = dir.startsWith(`${root}/`) ? dir.slice(root.length + 1) : '';
+    return { cwd: rel ? `${path}/${rel}` : path, worktree: { path, branch: `amw/${slug}`, baseRef, parentRepo: root, ...(this.watch()?.host ? { host: this.watch()!.host } : {}) } };
+  }
+
+  /** A name no agent in the app or here has. */
+  private freeAlias(): string {
+    const taken = new Set([...(this.watch()?.aliases ?? []), ...this.launched().map((l) => l.task.alias)]);
+    const names = AGENT_NAMES[this.lang()];
+    for (let n = 0; ; n++) {
+      const name = `${names[n % names.length]}${n >= names.length ? Math.floor(n / names.length) + 1 : ''}`;
+      if (!taken.has(name)) return name;
+    }
+  }
+
+  /** The projects here the app knows (a folder each), from what it watches. */
+  projectsHere(): Array<{ id: string; name: string; dir: string }> {
+    const out = new Map<string, { id: string; name: string; dir: string }>();
+    for (const r of this.watch()?.researches ?? []) {
+      const id = r.projectId ?? r.id;
+      const dir = r.sub && r.dir.endsWith(`/${r.sub}`) ? r.dir.slice(0, -r.sub.length - 1) : r.dir;
+      if (!out.has(id)) out.set(id, { id, name: r.project ?? id, dir });
+    }
+    for (const l of this.launched()) if (l.plain?.projectId && !out.has(l.plain.projectId)) out.set(l.plain.projectId, { id: l.plain.projectId, name: l.plain.project, dir: l.plain.dir });
+    return [...out.values()];
+  }
+
+  /**
+   * A new agent (not in a team) from a phone while the app is away: in a project here or a folder, in a worktree
+   * of its own if asked. Its CLI starts with its first message; the app takes it over when it is back.
+   */
+  newPlain(opts: { projectId?: string; path?: string; provider: AgentProvider; isolate: boolean }): Task {
+    let dir: string;
+    let project: string;
+    let projectId: string | undefined;
+    if (opts.projectId) {
+      const p = this.projectsHere().find((x) => x.id === opts.projectId);
+      if (!p) throw new Error('No such project.');
+      ({ dir, name: project, id: projectId } = p);
+    } else {
+      dir = String(opts.path ?? '').replace(/\/+$/, '') || '/';
+      if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error('That folder is not on this machine.');
+      const known = this.projectsHere().find((x) => x.dir === dir);
+      project = known?.name ?? (dir.slice(dir.lastIndexOf('/') + 1) || dir);
+      projectId = known?.id;
+    }
+    const taskId = `t-${randomUUID().slice(0, 8)}`;
+    const alias = this.freeAlias();
+    let cwd = dir;
+    let worktree: Task['worktree'];
+    if (opts.isolate) ({ cwd, worktree } = this.worktree(dir, alias, taskId));
+    const now = new Date().toISOString();
+    const host = this.watch()?.host;
+    const task = { taskId, alias, name: '', title: '', projectId: projectId ?? `path:${dir}`, provider: opts.provider, status: 'idle', summary: '', cwd, ...(host ? { host } : {}), ...(worktree ? { worktree } : {}), createdAt: now, updatedAt: now } as Task;
+    const list = this.launched();
+    list.push({ researchId: `plain:${projectId ?? `path:${dir}`}`, task, runId: '', protocol: (opts.provider === 'codex' ? 'codex' : opts.provider === 'claude' ? 'claude' : 'acp') as RunProtocol, sessionId: '', plain: { dir, project, ...(projectId ? { projectId } : {}), isolate: opts.isolate }, createdAt: now });
+    this.saveLaunched(list);
+    return task;
+  }
+
+  /** A phone's new agent given its first message: its CLI started here with it (no research tools). */
+  private async startPlain(l: LaunchedAgent, message: string): Promise<void> {
+    const mode = (l.task.permissionMode ?? this.watch()?.defaults?.permissionMode ?? 'auto') as PermissionMode;
+    const model = this.watch()?.defaults?.models?.[l.task.provider];
+    let got: { runId: string; protocol: RunProtocol; sessionId: string };
+    if (l.task.provider === 'codex') {
+      const threadId = await this.daemon.start({ cwd: l.task.cwd, ...codexPolicy(mode), ...workspaceSandbox(l.task.cwd!, 'host'), ...(model ? { model } : {}) }, message);
+      got = { runId: '', protocol: 'codex', sessionId: threadId };
+    } else
+      got = await launch(
+        { provider: l.task.provider, taskId: l.task.taskId, cwd: l.task.cwd!, instructions: '', message, ...(model ? { model } : {}), permissionMode: mode, tools: [], command: this.opts.launchCommand?.(l.task.provider) },
+        this.paths.runs,
+        (runId, protocol) => this.follower(runId, protocol),
+      );
+    const list = this.launched().map((x) => (x.task.taskId === l.task.taskId && !x.runId && !x.sessionId ? { ...x, ...got, task: { ...x.task, status: 'running' as const, updatedAt: new Date().toISOString() } } : x));
+    this.saveLaunched(list);
   }
 
   /** The research tools' MCP bridge here (content-addressed, in ~/.agent-workspace/bin). */

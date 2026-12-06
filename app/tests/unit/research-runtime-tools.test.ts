@@ -161,6 +161,33 @@ describe.runIf(process.platform !== 'win32')('the research tools on the research
     expect(h.agents().find((a) => a.task.taskId === 't-lead')?.runId).toBe(again.runId);
   });
 
+  it('makes an agent from a phone in a folder here, started by its first message, for the app to take over', async () => {
+    setWatch([{ taskId: 't-lead', alias: 'Lead', protocol: 'claude', sessionId: 's-lead', lead: true, task: task('t-lead', 'Lead') }]);
+    const cli = ['while read line; do case "$line" in', `*'"subtype":"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"amw-init","response":{}}}'; echo '{"type":"system","subtype":"init","session_id":"sess-plain-1"}';;`, `*'"type":"user"'*) echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]}}'; echo '${done}';;`, 'esac; done'].join('\n');
+    const h = new HostResearch(paths(), () => watch, { launchCommand: () => `sh -c ${sq(cli)}` });
+    const notes = join(home, 'notes');
+    mkdirSync(notes, { recursive: true });
+    // In a project the app knows here, and in a folder it does not.
+    expect(h.projectsHere()).toEqual([{ id: 'p1', name: 'shop', dir }]);
+    const inProject = h.newPlain({ projectId: 'p1', provider: 'claude', isolate: false });
+    const t = h.newPlain({ path: `${notes}/`, provider: 'claude', isolate: false });
+    expect(inProject).toMatchObject({ projectId: 'p1', cwd: dir, host: 'neptune' });
+    expect(t).toMatchObject({ projectId: `path:${notes}`, cwd: notes });
+    expect(() => h.newPlain({ path: join(home, 'nope'), provider: 'claude', isolate: false })).toThrow('not on this machine');
+    // Shown before its CLI runs (nothing said yet), not as a team's.
+    const a = h.agents().find((x) => x.task.taskId === t.taskId)!;
+    expect(a).toMatchObject({ research: { plain: true, dir: notes, project: 'notes' }, runId: '' });
+    expect(h.lookAt(t.taskId)).toMatchObject({ phase: 'idle', said: [] });
+    // Its first message starts its CLI, without the research tools.
+    expect(h.tell(t.taskId, 'Say hello.')).toBe('started');
+    await until(() => !!h.launched().find((l) => l.task.taskId === t.taskId)?.runId, 'its CLI started');
+    const l = h.launched().find((x) => x.task.taskId === t.taskId)!;
+    runs.push(l.runId);
+    expect(l).toMatchObject({ sessionId: 'sess-plain-1', protocol: 'claude', plain: { dir: notes } });
+    expect(h.launched().filter((x) => x.task.taskId === t.taskId)).toHaveLength(1);
+    await until(() => out(l.runId).includes('"result":"ok"'), 'its first turn');
+  });
+
   it('serves the tools over HTTP for the MCP bridges, by agent', async () => {
     setWatch([{ taskId: 't-ada', alias: 'Ada', protocol: 'acp', task: task('t-ada', 'Ada', 'antigravity') }]);
     const file = join(paths().base, 'tools.json');

@@ -129,6 +129,12 @@ export interface Outputs {
   'files:dropped': FileMatch[];
   'files:upload': string;
   'files:removeUpload': void;
+  'remote:status': import('../main/remote-access').RemoteStatus | null;
+  'remote:register': void;
+  'remote:setEnabled': void;
+  'remote:pair': { url: string; expiresAt: number };
+  'remote:revoke': void;
+  'remote:forget': void;
   'files:existing': string[];
   'files:uploadTo': string;
   'files:download': boolean;

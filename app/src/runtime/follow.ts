@@ -26,6 +26,8 @@ export class RunFollower {
   readonly responses = new Map<string, Record<string, unknown>>();
   /** Its assistant text, as said (for research_read). */
   said: string[] = [];
+  /** What it is doing now: its latest tool call while that is its latest step. */
+  activity?: { text: string; kind?: string };
   /** Its session id, as the CLI reported it (Claude Code's first output). */
   sessionId = '';
   private offset = -1;
@@ -86,8 +88,10 @@ export class RunFollower {
     this.text(m);
     const ev = readLine(this.protocol, line);
     if (!ev) return;
-    if (ev.kind === 'activity') this.phase = 'working';
-    else if (ev.kind === 'done') this.phase = ev.ok ? 'idle' : 'failed';
+    if (ev.kind === 'activity') {
+      this.phase = 'working';
+      this.activity = ev.tool ? { text: ev.text, kind: ev.tool } : undefined;
+    } else if (ev.kind === 'done') (this.phase = ev.ok ? 'idle' : 'failed'), (this.activity = undefined);
     else if (ev.kind === 'request') {
       this.requests.set(ev.request.key, { key: ev.request.key, request: ev.request, since: Date.now() });
       this.phase = 'waiting';

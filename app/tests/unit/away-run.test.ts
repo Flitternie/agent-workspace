@@ -20,7 +20,7 @@ describe('reading a left run', () => {
     expect(JSON.parse(ask.request.answer('accept'))).toEqual({ type: 'control_response', response: { subtype: 'success', request_id: 'r1', response: { behavior: 'allow', updatedInput: { command: 'rm -rf build' } } } });
     expect(JSON.parse(ask.request.answer('decline')).response.response.behavior).toBe('deny');
     expect(readLine('claude', JSON.stringify({ type: 'control_request', request_id: 'r2', request: { subtype: 'mcp_message', server_name: 'research' } }))).toMatchObject({ kind: 'blocked' });
-    expect(readLine('claude', JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'make test' } }] } }))).toEqual({ kind: 'activity', text: 'Bash: make test' });
+    expect(readLine('claude', JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'make test' } }] } }))).toEqual({ kind: 'activity', text: 'Bash: make test', tool: 'execute' });
   });
 
   it('Codex: turn/completed ends it, approvals ask and are answered by id', () => {
