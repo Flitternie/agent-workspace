@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
   AttentionItem,
@@ -70,10 +70,18 @@ export function atomicWrite(file: string, content: string, backup = false): void
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, content, { mode: 0o600 });
   if (backup && existsSync(file)) {
+    // Keep the previous save as .bak by hard-linking it: the rename below swaps in the new inode and
+    // leaves the old one under .bak, so the backup costs no copy (workspace.json can be many MB).
+    const bak = `${file}.bak`;
     try {
-      copyFileSync(file, `${file}.bak`);
+      rmSync(bak, { force: true });
+      linkSync(file, bak);
     } catch {
-      /* best-effort backup */
+      try {
+        copyFileSync(file, bak);
+      } catch {
+        /* best-effort backup */
+      }
     }
   }
   renameSync(tmp, file);
