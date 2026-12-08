@@ -775,8 +775,8 @@ function Decision({ a, task, caller, inChat, lastReply }: { a: RemoteAttention; 
           )
         ) : a.options?.length ? (
           a.options.map((o) => (
-            <button key={o.id} className={`btn ${o.kind?.startsWith('reject') ? 'btn-secondary' : 'btn-primary'}`} disabled={busy || readOnly} onClick={() => respond(o.id)}>
-              {o.label}
+            <button key={o.id} className={`btn ${o.kind?.startsWith('reject') || o.kind === 'allow_always' ? 'btn-secondary' : 'btn-primary'}`} disabled={busy || readOnly} onClick={() => respond(o.id)}>
+              {o.id.startsWith('amw-allow-program:') ? t('Allow {program} commands for this session', { program: o.id.slice('amw-allow-program:'.length) }) : t(o.label)}
             </button>
           ))
         ) : (
@@ -828,9 +828,12 @@ function TaskView({ state, taskId, items, live, router, onItems, onMenu }: { sta
   // The computer away: what was kept, then what the agent's host adds (its replies, and what was sent from here).
   const shown = useMemo(() => {
     const kept = items ?? [];
-    if (live || !viaServer || !first) return kept;
-    const known = new Set(kept.map((i) => `${i.role}:${i.text}`));
-    return [...kept, ...first.filter((i) => !known.has(`${i.role}:${i.text}`))];
+    if (live || !viaServer || !first?.length) return kept;
+    // What the host read from the agent's own session is the conversation; what was kept adds only what is newer
+    // (a message sent from here that the session does not show yet).
+    const known = new Set(first.map((i) => `${i.role}:${i.text}`));
+    const last = first.at(-1)!.at;
+    return [...first, ...kept.filter((i) => !known.has(`${i.role}:${i.text}`) && i.at > last)];
   }, [items, first, live, viaServer]);
   // To the end when the conversation opens (once laid out: replies, maths), and with each new message while
   // the reader is already there; reading further up is left alone.

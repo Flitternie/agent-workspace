@@ -112,8 +112,8 @@ export function AttentionView({
               title={o.description}
               onClick={() => act(() => call('attention:respond', { attentionId: item.id, decision: o.id }))}
             >
-              {/* Option labels come from our adapters, so they have translations. */}
-              {t(o.label)}
+              {/* Option labels come from our adapters, so they have translations ("allow this program" names it). */}
+              {o.id.startsWith('amw-allow-program:') ? t('Allow {program} commands for this session', { program: o.id.slice('amw-allow-program:'.length) }) : t(o.label)}
             </button>
           ))}
           {flat ? null : <span className="hint">{t('Answered natively in {name}', { name: PROVIDER_LABEL[task.provider] })}</span>}

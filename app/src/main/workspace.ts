@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { allowedProgram, autoAllow } from './providers/acp-approvals';
 import { z } from 'zod';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -783,17 +784,24 @@ export class Workspace {
     const read = readOutput(away.protocol, away.carry ?? '', state.output);
     away.offset = state.offset;
     away.carry = read.carry;
+    // What the runtime there answered while the app was away: research tool calls, and requests answered from a
+    // phone. Those are not asked again.
+    const needAnswered = read.events.some((e) => (e.kind === 'blocked' && e.key) || e.kind === 'request') || !!away.pending?.length;
+    const answered = needAnswered ? await runAnswered(this.runnerFor(away.host), away.runId).catch(() => new Set<string>()) : new Set<string>();
     // Requests are kept as their lines, to be asked again after another restart.
     for (const line of text.split('\n').slice(0, -1)) {
       const ev = line.trim() ? readLine(away.protocol, line) : undefined;
-      if (ev?.kind === 'request' && !(away.pending ?? []).some((x) => x.key === ev.request.key)) (away.pending ??= []).push({ key: ev.request.key, line });
+      if (ev?.kind === 'request' && !answered.has(ev.request.key) && !(away.pending ?? []).some((x) => x.key === ev.request.key)) (away.pending ??= []).push({ key: ev.request.key, line });
+    }
+    if (answered.size && away.pending?.some((x) => answered.has(x.key))) {
+      away.pending = away.pending.filter((x) => !answered.has(x.key));
+      for (const a of this.store.data.attention)
+        if (a.taskId === taskId && a.state === 'open' && a.providerRequestId?.startsWith('away:') && answered.has(a.providerRequestId.slice('away:'.length))) this.closeAttention(a, 'resolved', 'Answered on the host.');
     }
     // A turn that ended may be followed by another (the research runtime there told it to carry on, or told the
     // lead something): it is over when its last turn is.
     let ended: { ok: boolean; text?: string } | undefined;
     let worked = false;
-    // Calls the research runtime there answered while the app was away are not a stop.
-    const answered = read.events.some((e) => e.kind === 'blocked' && e.key) ? await runAnswered(this.runnerFor(away.host), away.runId).catch(() => new Set<string>()) : new Set<string>();
     for (const e of read.events) {
       if (e.kind === 'activity') (task.summary = `On ${away.host}: ${e.text}`), (ended = undefined), (worked = true);
       else if (e.kind === 'request') (ended = undefined), (worked = true);
@@ -821,11 +829,18 @@ export class Workspace {
   private askAway(task: Task): void {
     const away = task.awayRun;
     if (!away) return;
-    for (const p of away.pending ?? []) {
+    for (const p of [...(away.pending ?? [])]) {
       const id = `away:${p.key}`;
       if (this.store.data.attention.some((a) => a.taskId === task.taskId && a.providerRequestId === id && a.state === 'open')) continue;
       const ev = readLine(away.protocol, p.line);
       if (ev?.kind !== 'request') continue;
+      // What the app allows without asking (what only looks, in "auto"; a program allowed for this session).
+      const allow = ev.request.options.find((o) => o.kind === 'allow_once') ?? ev.request.options.find((o) => o.kind === 'allow_always' && !allowedProgram(o.id));
+      if (allow && autoAllow(ev.request.tool, task.permissionMode ?? this.store.data.settings.permissionMode ?? 'auto', this.sessionPrograms(task))) {
+        away.pending = (away.pending ?? []).filter((x) => x !== p);
+        void writeRun(this.runnerFor(away.host), away.runId, ev.request.answer(allow.id)).catch((error) => this.log('answer a left run', task.taskId, error));
+        continue;
+      }
       this.addAttention({ taskId: task.taskId, sessionLocalId: 'away', providerRequestId: id, kind: 'approval', headline: clip(ev.request.headline, 200), details: ev.request.details, options: ev.request.options, highRisk: ev.request.highRisk });
       task.status = 'waiting_for_user';
       task.summary = `On ${away.host}, waiting for your approval: ${clip(ev.request.headline, 120)}`;
@@ -2051,6 +2066,8 @@ export class Workspace {
         } else if (item.kind === 'hands_on') {
           this.researchHandsOn(item.taskId, !!item.on);
           say(item.researchId, zh ? `${t.alias} ${item.on ? '开始亲自动手' : '不再亲自动手'}` : `${t.alias} ${item.on ? 'now works hands-on' : 'no longer works hands-on'}`);
+        } else if (item.kind === 'allow_program' && item.program) {
+          this.allowProgram(t, item.program);
         } else if (item.kind === 'ask_user') say(item.researchId, zh ? `${t.alias} 的一个权限请求留给了用户` : `left a permission request of ${t.alias} for the user`);
       } catch (error) {
         this.log('research runtime inbox', item, error);
@@ -3055,6 +3072,7 @@ export class Workspace {
         // Folders its research works in besides its own (scratch space on another disk).
         // and the host's uploads folder (attached files).
         ...(extraDirs.length ? { additionalDirectories: extraDirs } : {}),
+        ...(this.sessionPrograms(task).length ? { allowPrograms: this.sessionPrograms(task) } : {}),
         ...(inResearch ? { denyEdit: ['**/.research/**', ...(task.researchAgent || manages || this.inAnyResearch(task.taskId) ? ['~/.claude/projects/**/memory/**', '~/.claude/**/CLAUDE.md', '~/.codex/**', '~/.gemini/**', '~/.config/opencode/**'] : [])] } : {}),
         skills,
         // As the interactive CLI has them (each use still asks first). The browser is the user's own
@@ -5233,6 +5251,16 @@ export class Workspace {
   }
 
   /** Answers a native approval / question through the provider's own request id. */
+  /** The programs the user allowed for the agent's current session (none once it is in another session). */
+  private sessionPrograms(task: Task): string[] {
+    return task.allowPrograms && task.allowPrograms.session === task.sessionLocalId ? task.allowPrograms.programs : [];
+  }
+
+  private allowProgram(task: Task, program: string): void {
+    const now = this.sessionPrograms(task);
+    if (!now.includes(program)) task.allowPrograms = { session: task.sessionLocalId ?? '', programs: [...now, program] };
+  }
+
   async respondAttention(attentionId: string, decision?: string, answers?: Record<string, string>): Promise<void> {
     const a = this.store.data.attention.find((x) => x.id === attentionId);
     if (!a) throw new Error('Unknown attention item.');
@@ -5240,6 +5268,9 @@ export class Workspace {
     if (answered) this.touched(answered);
     if (a.state !== 'open') throw new Error(`This request is already ${a.state}.`);
     if (!a.providerRequestId) throw new Error('This report is answered by replying to the agent.');
+    // "Allow git commands for this session": kept with the agent (its run on a host, and after a reconnection, keep it).
+    const program = allowedProgram(decision);
+    if (program && answered && a.options?.some((o) => o.id === decision)) this.allowProgram(answered, program);
     // A request of a run left on its host while the app was closed: answered in that run.
     if (a.providerRequestId.startsWith('away:') && answered?.awayRun) {
       if (!a.options?.some((o) => o.id === decision)) throw new Error('Choose one of the provider-offered decisions.');
