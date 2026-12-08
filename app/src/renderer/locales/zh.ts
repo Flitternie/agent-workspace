@@ -781,6 +781,7 @@ export const zh: Record<string, string> = {
   'Always allow (Claude rule)': '始终允许',
   'Allow for this session': '本次会话内允许',
   'Allow this folder for this session': '本次会话内允许这个文件夹',
+  'Allow {program} commands for this session': '本次会话内允许 {program} 命令',
   Deny: '拒绝',
   'Approve plan': '批准计划',
   'Keep planning': '再想想',

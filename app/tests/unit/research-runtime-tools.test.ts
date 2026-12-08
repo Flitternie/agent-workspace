@@ -92,6 +92,26 @@ describe.runIf(process.platform !== 'win32')('the research tools on the research
     expect(readFileSync(join(home, '.cache', 'agent-workspace', 'run', ada, 'answered'), 'utf8').trim()).toBe('acp:12');
   });
 
+  it('answers by itself, with the app away, what the app would allow (read-only commands in "auto", programs allowed for the session)', async () => {
+    const ask = (id: number, cmd: string) => JSON.stringify({ jsonrpc: '2.0', id, method: 'session/request_permission', params: { toolCall: { title: `Run command: ${cmd}`, kind: 'execute' }, options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Deny', kind: 'reject_once' }] } });
+    const run = await leftRun(echoCli([ask(21, 'git status'), ask(22, 'npm test'), ask(23, 'make build')]));
+    const t = { ...task('t-ada', 'Ada', 'antigravity'), sessionLocalId: 'L1', allowPrograms: { session: 'L1', programs: ['npm'] } } as Task;
+    watch = { version: 1, language: 'en', host: 'neptune', aliases: ['Ada'], researches: [{ id: 'plain:p1', plain: true, projectId: 'p1', project: 'shop', dir, agents: [{ taskId: 't-ada', alias: 'Ada', protocol: 'acp', runId: run, sessionId: 's-ada', task: t }] }] };
+    writeFileSync(join(paths().base, 'watch.json'), JSON.stringify(watch));
+    const h = new HostResearch(paths(), () => watch);
+    await until(() => (h.tick(), out(run).split('outcome').length - 1 >= 2), 'two answered');
+    await new Promise((r) => setTimeout(r, 300));
+    h.tick();
+    const answered = readFileSync(join(home, '.cache', 'agent-workspace', 'run', run, 'answered'), 'utf8').trim().split('\n');
+    expect(answered.sort()).toEqual(['acp:21', 'acp:22']);
+    // The rest waits for the user, with the option to allow its program for the session.
+    expect(h.lookAt('t-ada')?.requests.map((r) => [r.headline, r.options.map((o) => o.id)])).toEqual([['Run command: make build', ['yes', 'no', 'amw-allow-program:make']]]);
+    // Chosen from a phone: answered, and noted for the app.
+    h.answerRequest('t-ada', 'acp:23', 'amw-allow-program:make');
+    await until(() => out(run).split('outcome').length - 1 >= 3, 'answered from the phone');
+    expect(readFileSync(join(paths().base, 'inbox.jsonl'), 'utf8')).toContain('"kind":"allow_program"');
+  });
+
   it('passes a permission request to the lead, whose decision is answered in the run', async () => {
     const lead = await leftRun(echoCli([done]));
     const ada = await leftRun(echoCli([JSON.stringify({ type: 'control_request', request_id: 'p1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'rm -rf old-runs' } } })]));

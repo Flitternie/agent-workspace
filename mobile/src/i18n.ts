@@ -2,6 +2,12 @@
 const zh: Record<string, string> = {
   'Waiting on you': '等你处理',
   Machine: '机器',
+  'Allow {program} commands for this session': '本次会话允许 {program} 命令',
+  Allow: '允许',
+  Deny: '拒绝',
+  'Allow once': '允许一次',
+  'Allow always': '总是允许',
+  'Allow this folder for this session': '本次会话内允许这个文件夹',
   'Find a machine': '查找机器',
   '{n} CLIs': '{n} 个 CLI',
   'Nothing matches.': '没有匹配的。',

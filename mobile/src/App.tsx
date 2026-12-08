@@ -775,8 +775,8 @@ function Decision({ a, task, caller, inChat, lastReply }: { a: RemoteAttention; 
           )
         ) : a.options?.length ? (
           a.options.map((o) => (
-            <button key={o.id} className={`btn ${o.kind?.startsWith('reject') ? 'btn-secondary' : 'btn-primary'}`} disabled={busy || readOnly} onClick={() => respond(o.id)}>
-              {o.label}
+            <button key={o.id} className={`btn ${o.kind?.startsWith('reject') || o.kind === 'allow_always' ? 'btn-secondary' : 'btn-primary'}`} disabled={busy || readOnly} onClick={() => respond(o.id)}>
+              {o.id.startsWith('amw-allow-program:') ? t('Allow {program} commands for this session', { program: o.id.slice('amw-allow-program:'.length) }) : t(o.label)}
             </button>
           ))
         ) : (
