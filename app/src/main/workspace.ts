@@ -783,17 +783,24 @@ export class Workspace {
     const read = readOutput(away.protocol, away.carry ?? '', state.output);
     away.offset = state.offset;
     away.carry = read.carry;
+    // What the runtime there answered while the app was away: research tool calls, and requests answered from a
+    // phone. Those are not asked again.
+    const needAnswered = read.events.some((e) => (e.kind === 'blocked' && e.key) || e.kind === 'request') || !!away.pending?.length;
+    const answered = needAnswered ? await runAnswered(this.runnerFor(away.host), away.runId).catch(() => new Set<string>()) : new Set<string>();
     // Requests are kept as their lines, to be asked again after another restart.
     for (const line of text.split('\n').slice(0, -1)) {
       const ev = line.trim() ? readLine(away.protocol, line) : undefined;
-      if (ev?.kind === 'request' && !(away.pending ?? []).some((x) => x.key === ev.request.key)) (away.pending ??= []).push({ key: ev.request.key, line });
+      if (ev?.kind === 'request' && !answered.has(ev.request.key) && !(away.pending ?? []).some((x) => x.key === ev.request.key)) (away.pending ??= []).push({ key: ev.request.key, line });
+    }
+    if (answered.size && away.pending?.some((x) => answered.has(x.key))) {
+      away.pending = away.pending.filter((x) => !answered.has(x.key));
+      for (const a of this.store.data.attention)
+        if (a.taskId === taskId && a.state === 'open' && a.providerRequestId?.startsWith('away:') && answered.has(a.providerRequestId.slice('away:'.length))) this.closeAttention(a, 'resolved', 'Answered on the host.');
     }
     // A turn that ended may be followed by another (the research runtime there told it to carry on, or told the
     // lead something): it is over when its last turn is.
     let ended: { ok: boolean; text?: string } | undefined;
     let worked = false;
-    // Calls the research runtime there answered while the app was away are not a stop.
-    const answered = read.events.some((e) => e.kind === 'blocked' && e.key) ? await runAnswered(this.runnerFor(away.host), away.runId).catch(() => new Set<string>()) : new Set<string>();
     for (const e of read.events) {
       if (e.kind === 'activity') (task.summary = `On ${away.host}: ${e.text}`), (ended = undefined), (worked = true);
       else if (e.kind === 'request') (ended = undefined), (worked = true);
