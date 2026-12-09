@@ -46,7 +46,7 @@ setCli('one');
 
 // the typed line under the headline
 (() => {
-  const LINES = {"en": ["Run your agents as one team.", "Tell the lead. It hires and hands out the work.", "Agents on your Mac and your servers, together.", "Close the laptop. The team keeps going."], "zh": ["让 Agent 组成一个团队。", "跟负责人说一句，它自己拉人、派活。", "Mac 和服务器上的 Agent，一起干活。", "合上电脑，团队也不停。"]}; const el = $('#typed'); let li = 0, timer;
+  const LINES = {"en": ["Run your agents as one team.", "Tell the lead. It hires and hands out the work.", "Agents on your Mac and your servers, together.", "Close the laptop. The team keeps going."], "zh": ["让多个 Agent 组成一个团队。", "告诉负责人目标，它负责组队和分工。", "Mac 与服务器上的 Agent 协同工作。", "合上电脑，团队仍在推进。"]}; const el = $('#typed'); let li = 0, timer;
   const run = () => { clearTimeout(timer); const t = [...LINES[document.documentElement.lang === 'zh' ? 'zh' : 'en'][li]]; let n = 0;
     const type = () => { el.textContent = t.slice(0, ++n).join(''); if (n < t.length) timer = setTimeout(type, document.documentElement.lang === 'zh' ? 85 : 42); else timer = setTimeout(erase, 2200); };
     const erase = () => { el.textContent = t.slice(0, --n).join(''); if (n > 0) timer = setTimeout(erase, 22); else { li = (li + 1) % 4; timer = setTimeout(run, 300); } };
