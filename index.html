@@ -12,7 +12,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="theme-color" content="#f6f7f9">
   <link rel="icon" href="assets/icon.png">
-  <link rel="stylesheet" href="style.css?v=216">
+  <link rel="stylesheet" href="style.css?v=221">
 </head>
 <body>
 <nav class="top"><a class="brand" href="#" aria-label="Agent Workspace"><img src="assets/icon.png" alt=""><span class="bt">Agent Workspace</span></a><div class="links"><a data-zh="团队" href="#team">Teams</a><a data-zh="总览" href="#overview">Overview</a><a data-zh="工作地图" href="#work-map">Work Map</a><a data-zh="共享记忆" href="#memory">Shared Memory</a><a data-zh="更新日志" href="https://github.com/Flitternie/agent-workspace/releases" target="_blank" rel="noreferrer">Changelog</a><a data-zh="开始使用" href="#start">Get started</a><a data-zh="联系" href="mailto:contact@agentmaxxing.cc">Contact</a></div>
@@ -79,6 +79,15 @@
 <div class="mini"><div class="mv mv-skin"><span class="sk sk-std"><i></i><i></i><i></i></span><span class="sk sk-studio"><i></i><i></i><i></i></span><span class="sk sk-ed"><i></i><i></i><i></i></span><span class="sk-vibe"><em>Vibe</em><span data-zh="“暖色纸张质感，衬线标题”">“warm paper, serif headings”</span></span></div><h4 data-zh="自定义外观">Make it look your way</h4><p data-zh="内置六款皮肤，支持浅色和深色。可以放入自己的 CSS 或皮肤包，无需重启即可生效；也可以描述想要的风格，由 Agent 生成。">Six skins built in, light or dark. Drop in your own CSS or skin pack and it loads without a restart, or describe a mood and an agent writes one.</p></div>
 </div>
 </section>
+<section class="research" id="research"><div class="kicker" data-zh="背后的研究">The research behind it</div><h2 data-zh="并行不是越多越好">More agents isn’t always faster</h2>
+<p class="rs-lede" data-zh="多个 Agent 什么时候值得并行？按代码依赖的内聚程度拆分任务，可以缩短关键路径，同时减少 Agent 之间的上下文传递。">When does running agents in parallel pay off? Splitting the work along cohesive parts of the code shortens the critical path while keeping agents from passing context back and forth.</p>
+<div class="paper">
+<div class="pp-main"><span class="venue">NeurIPS 2026</span>
+<h3><a href="https://arxiv.org/abs/2606.00953" target="_blank" rel="noreferrer">When Parallelism Pays Off: Cohesion-Aware Task Partitioning for Multi-Agent Coding</a></h3>
+<p class="pp-au">Xu Yang, Lunyiu Nie, Ethan Chandra, Stanislav Gannutin, Fangru Lin, Swarat Chaudhuri</p>
+<div class="pp-links"><a class="pp-read" href="https://arxiv.org/abs/2606.00953" target="_blank" rel="noreferrer" data-zh="阅读论文 →">Read the paper →</a><a class="pp-pdf" href="https://arxiv.org/pdf/2606.00953" target="_blank" rel="noreferrer">PDF</a></div></div>
+<dl class="pp-stats"><div><dt><small data-zh="最高">up to</small>14.0%</dt><dd data-zh="通过率提升">higher pass rate</dd></div><div><dt><small data-zh="最高">up to</small>2.10×</dt><dd data-zh="完成速度提升">faster to finish</dd></div><div><dt><small data-zh="最高">up to</small>35%</dt><dd data-zh="API 成本降低">lower API cost</dd></div></dl>
+</div></section>
 <section class="end dots-bg" id="start"><h2 data-zh="用你现有的 Agent，组建一个团队">Start a team with the agents you have</h2>
 <ol class="steps3">
 <li><span class="sn">1</span><b data-zh="装好一个编程 Agent">Install a coding agent</b><p data-zh="Claude Code、Codex、Antigravity 或 OpenCode，用你已有的订阅登录即可。">Claude Code, Codex, Antigravity or OpenCode, signed in with the plan you already have.</p></li>
