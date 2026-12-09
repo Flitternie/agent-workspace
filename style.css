@@ -506,3 +506,12 @@ nav.top.scrolled{background:rgba(247,248,250,.84);border-bottom-color:rgba(15,23
 .gh-n{gap:4px;margin-left:1px;padding-left:9px;border-left:1px solid #e3e6ea;font-size:13px}
 .gh-n svg{width:12px;height:12px}
 @media (max-width:560px){.navgh{padding:0 10px}.lang span{padding:0 8px}}
+/* Headline: bigger everywhere, and big on a phone too (two lines, sized to the screen) */
+.hero h1.big{font-size:clamp(48px,8.4vw,124px)!important;font-weight:850}
+html[lang=zh] .hero h1.big{font-size:clamp(48px,8.4vw,124px)!important}
+@media (max-width:700px){
+  .hero h1.big{font-size:12.6vw!important;line-height:1.04;letter-spacing:-.04em}
+  html[lang=zh] .hero h1.big{font-size:16vw!important;line-height:1.12;letter-spacing:0}
+  html[lang=zh] .hero h1.big .keep{display:block}
+}
+@media (max-width:700px){html[lang=zh] .hero h1.big .cm{display:none}}
