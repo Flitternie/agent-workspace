@@ -490,3 +490,19 @@ nav.top .links a:hover{color:var(--ink)}
 .paper h3{text-wrap:pretty}
 .rs-lede{text-wrap:balance}
 .rs-lede{text-wrap:wrap}
+
+/* ═════ Nav: see-through over the hero until you scroll, as on the live site ═════ */
+nav.top{height:64px;padding-top:0!important;padding-bottom:0!important;margin-bottom:-64px;background:transparent;border-bottom:1px solid transparent;backdrop-filter:none;-webkit-backdrop-filter:none;transition:background .25s,border-color .25s,backdrop-filter .25s}
+nav.top.scrolled{background:rgba(247,248,250,.84);border-bottom-color:rgba(15,23,42,.07);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.hero{padding-top:174px!important}
+@media (max-width:560px){nav.top{height:56px;margin-bottom:-56px}.hero{padding-top:112px!important}}
+/* The language switch and the GitHub button: one height, one shape, one border */
+.lang,.navgh{height:32px;box-sizing:border-box;border:1px solid #dcdfe4;border-radius:999px;background:rgba(255,255,255,.85);box-shadow:0 1px 2px rgba(15,23,42,.04)}
+.lang{display:inline-flex;align-items:center;padding:3px;font:600 12.5px var(--sans)}
+.lang span{display:inline-flex;align-items:center;height:24px;padding:0 10px}
+.navgh{display:inline-flex;align-items:center;gap:7px;padding:0 12px;font-size:13px;font-weight:600}
+.navgh svg{width:15px;height:15px}
+.navgh:hover,.lang:hover{border-color:#c3c8d0}
+.gh-n{gap:4px;margin-left:1px;padding-left:9px;border-left:1px solid #e3e6ea;font-size:13px}
+.gh-n svg{width:12px;height:12px}
+@media (max-width:560px){.navgh{padding:0 10px}.lang span{padding:0 8px}}

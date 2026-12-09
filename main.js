@@ -102,3 +102,10 @@ addEventListener('resize', fit); fit();
     show(n); try { localStorage.setItem('gh-stars', JSON.stringify({ n, t: Date.now() })); } catch {}
   } catch {}
 })();
+
+// The nav is see-through over the hero; its backdrop and line show once the page is scrolled
+(() => {
+  const nav = $('nav.top'); if (!nav) return;
+  const on = () => nav.classList.toggle('scrolled', scrollY > 8);
+  addEventListener('scroll', on, { passive: true }); on();
+})();
