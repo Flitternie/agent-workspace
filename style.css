@@ -425,3 +425,13 @@ h1,h2,h3{text-wrap:balance}
 .mon-h{flex-wrap:wrap;row-gap:4px}
 .mon-h b,.mon-host{flex:none}
 @media (max-width:700px){.v-mon{min-height:0!important;padding:14px 12px!important}.mon-v{flex-basis:100%;margin-left:0;text-align:left;font-size:13px}}
+/* Nav links land below the sticky bar */
+#team,#overview,#work-map,#memory,#start,#features{scroll-margin-top:72px}
+nav.top .links a{white-space:nowrap;transition:color .2s}
+nav.top .links a:hover{color:var(--ink)}
+@media (max-width:1100px){nav.top .links{gap:16px;font-size:13.5px}}
+@media (max-width:980px){nav.top .links{display:none}}
+/* Small tiles: two by two on wide screens, so every picture fits on one line at the same height */
+.minis{grid-template-columns:repeat(2,minmax(0,1fr))}
+.mv-fork{flex-wrap:nowrap;height:64px;min-height:0;padding:0 12px}
+.mv-fork small{flex:0 1 auto;margin-left:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
