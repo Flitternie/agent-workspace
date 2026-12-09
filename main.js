@@ -14,9 +14,10 @@ setLang(['en', 'zh'].includes(urlLang) ? urlLang : savedLang || (navigator.langu
 $('#lang').onclick = () => setLang(document.documentElement.lang === 'zh' ? 'en' : 'zh');
 
 // hero window fits narrow screens
+const vw = () => document.documentElement.clientWidth;
 const narrow = () => innerWidth <= 980;
-const portrait = () => innerWidth <= 560;
-const fitStage = () => { const pt = portrait(); $('#stage').classList.toggle('portrait', pt); $('#stagewrap').classList.toggle('portrait', pt); if (pt) { $('#stagewrap').style.setProperty('--s', Math.min(1, (innerWidth - 32) / 356)); return; } const k = narrow() ? Math.min(1, (innerWidth - 36) / 740) : Math.min(1, (innerHeight - 120) / 470, (innerWidth - 470) / 740); $('#stagewrap').style.setProperty('--s', Math.max(.38, k)); };
+const portrait = () => vw() <= 700;
+const fitStage = () => { const pt = portrait(); $('#stage').classList.toggle('portrait', pt); $('#stagewrap').classList.toggle('portrait', pt); if (pt) { $('#stagewrap').style.setProperty('--s', Math.min(1.6, (vw() - 36) / 356)); return; } const k = narrow() ? Math.min(1, (vw() - 36) / 740) : Math.min(1, (innerHeight - 120) / 470, (innerWidth - 470) / 740); $('#stagewrap').style.setProperty('--s', Math.max(.38, k)); };
 addEventListener('resize', fitStage); fitStage();
 // story: the step follows the scroll
 const story = $('#team'), stage = $('#stage'), caps = $$('#caps li');
