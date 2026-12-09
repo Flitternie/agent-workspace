@@ -518,3 +518,9 @@ html[lang=zh] .hero h1.big{font-size:clamp(48px,8.4vw,124px)!important}
 /* Hero downloads: the full label on wide screens; on a phone just the platform, with its icon */
 .lbl-s{display:none}
 @media (max-width:700px){.hero .cta .lbl-l{display:none}.hero .cta .lbl-s{display:inline}.hero .cta .btn{font-size:15px!important;gap:8px!important}.hero .cta .btn svg{display:inline-block!important;width:17px;height:17px}}
+/* Phone downloads: as wide as their label, side by side in the middle */
+@media (max-width:700px){
+  .hero .cta{justify-content:center!important}
+  .hero .cta .btn{flex:0 0 auto!important;min-width:136px;padding:10px 20px!important;font-size:15px!important;border-radius:12px!important}
+  .hero .cta .btn svg{width:15px!important;height:15px!important}
+}
