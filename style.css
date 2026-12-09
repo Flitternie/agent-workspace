@@ -394,7 +394,7 @@ h1,h2,h3{text-wrap:balance}
   .mini h4{margin:0;font-size:15px}
   .mini p{font-size:13px;line-height:1.45}
 }
-@media (max-width:380px){.hero .cta .btn{font-size:13px!important}.hero .cta .btn svg{display:none}}
+
 @media (max-width:700px){
   /* The hero window is a whole card now that it has no composer at the bottom */
   .herostage{padding-bottom:18px!important;border-radius:20px!important}
@@ -515,3 +515,6 @@ html[lang=zh] .hero h1.big{font-size:clamp(48px,8.4vw,124px)!important}
   html[lang=zh] .hero h1.big .keep{display:block}
 }
 @media (max-width:700px){html[lang=zh] .hero h1.big .cm{display:none}}
+/* Hero downloads: the full label on wide screens; on a phone just the platform, with its icon */
+.lbl-s{display:none}
+@media (max-width:700px){.hero .cta .lbl-l{display:none}.hero .cta .lbl-s{display:inline}.hero .cta .btn{font-size:15px!important;gap:8px!important}.hero .cta .btn svg{display:inline-block!important;width:17px;height:17px}}
