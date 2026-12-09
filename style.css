@@ -399,3 +399,17 @@ h1,h2,h3{text-wrap:balance}
   /* Small tiles: one column, name and one line */
   .minis{grid-template-columns:minmax(0,1fr)!important}
 }
+@media (max-width:700px){
+  /* Hero on a phone: one card, no frame behind it */
+  .herostage{background:none!important;box-shadow:none!important;padding:0!important;border-radius:0!important;overflow:visible!important}
+  .herostage::after{display:none}
+  .hwp{border-radius:18px!important;box-shadow:0 0 0 1px rgba(15,23,42,.07),0 24px 50px -28px rgba(15,23,42,.35)!important}
+  /* As tall as the full team, so nothing jumps and no empty band is left below */
+  .hwp .ptree{height:386px!important}
+  /* The tree's line stops at the last agent's branch */
+  .hwp .pkids::before{display:none}
+  .hwp .pn::after{content:'';position:absolute;left:-14px;top:-8px;bottom:-8px;width:1.5px;background:#cdd3db}
+  .hwp .pn.on:not(:has(~ .pn.on))::after{bottom:auto;height:31px}
+  .hwp .pn:not(.asking) .badge{visibility:hidden}
+}
+@media (max-width:700px){.hero{padding-bottom:44px!important}}
