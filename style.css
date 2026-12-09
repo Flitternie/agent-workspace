@@ -2019,9 +2019,3 @@ html[data-lang='zh'] .hero h1 { font-family: 'Noto Sans SC Hero', var(--sans); f
   #teams .tv-head :is(.tv-s, .tv-prog) { display: none; }
   #teams :is(.tm-files, .m-cap-2) { display: none !important; }
 }
-/* Skins as a regular tile: the three skins and the Vibe prompt, stacked */
-.more .mu-skin { flex-wrap: wrap; align-content: center; gap: 6px 8px; padding: 8px 12px; }
-.mu-skin .sk { width: 60px; height: 34px; }
-.mu-skin .sk i:nth-child(1) { width: 14px; } .mu-skin .sk i:nth-child(2) { left: 19px; top: 6px; width: 30px; height: 4px; } .mu-skin .sk i:nth-child(3) { left: 19px; top: 13px; width: 34px; height: 9px; }
-.mu-skin .sk b { display: none; }
-.mu-skin .sk-vibe { flex: 1 1 100%; padding: 3px 8px; font-size: 11px; }
