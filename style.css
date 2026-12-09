@@ -256,15 +256,18 @@ html[lang=zh] .prompt{font-family:'SF Mono',ui-monospace,Menlo,'PingFang SC',mon
 @media (max-width:560px){.herostage{padding:22px 10px 0!important}}
 @media (max-width:640px){.works .wcap{grid-column:1/-1;text-align:center;margin:0} .hero{padding:64px 18px 0} .prompt{margin-top:24px;font-size:15px;gap:8px;padding:0 4px} .hero .cta{margin-top:28px;flex-direction:column;align-items:stretch;max-width:320px;margin-left:auto;margin-right:auto} .hero .cta .btn{justify-content:center;padding:13px 18px} .glow{opacity:.4}}
 
-/* ── GitHub star badge (count fetched live, cached for an hour) ── */
-.ghb{display:inline-flex;align-items:stretch;height:32px;border-radius:8px;overflow:hidden;box-shadow:0 0 0 1px var(--line),0 1px 2px rgba(15,23,42,.05);background:#fff;font-size:12.5px;font-weight:600;color:var(--ink);transition:box-shadow .2s}
-.ghb:hover{box-shadow:0 0 0 1px #cfd4db,0 2px 6px -2px rgba(15,23,42,.15)}
-.ghb-l,.ghb-n{display:inline-flex;align-items:center;gap:6px;padding:0 10px}
-.ghb-l{background:linear-gradient(#fbfcfd,#f3f5f8)}
-.ghb-n{border-left:1px solid var(--line);color:var(--sub);font-variant-numeric:tabular-nums}
-.ghb-n svg{color:#e3b341}
-.ghb-n b{font-weight:650;color:var(--ink);min-width:2ch;text-align:center}
-@media (max-width:560px){.ghb-l span{display:none}.ghb-l,.ghb-n{padding:0 8px}}
+/* ── Nav: the language switch and the GitHub button, as on the old page; the star count sits in the button ── */
+.lang{display:inline-flex;padding:3px;border:1px solid #d5d9df;border-radius:999px;background:transparent;color:#8a93a0;font:600 12px var(--sans);cursor:pointer}
+.lang span{padding:3px 9px;border-radius:999px;transition:background .2s,color .2s}
+html[data-lang='en'] .lang [data-l='en'],html[data-lang='zh'] .lang [data-l='zh']{background:rgba(15,23,42,.08);color:var(--ink)}
+.navgh{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 14px;border:1px solid #d5d9df;border-radius:10px;background:#fff;color:var(--ink);font-weight:600;font-size:14px;box-shadow:0 1px 2px rgba(15,23,42,.05);transition:border-color .2s}
+.navgh:hover{border-color:rgba(15,23,42,.28)}
+.navgh svg{flex:none}
+.gh-n{display:none;align-items:center;gap:4px;margin-left:2px;padding-left:10px;border-left:1px solid #e3e6ea;color:var(--sub);font-variant-numeric:tabular-nums}
+.navgh.has-n .gh-n{display:inline-flex}
+.gh-n svg{color:#e3b341}
+.gh-n b{font-weight:650;color:var(--ink)}
+@media (max-width:560px){.navgh{padding:0 10px;gap:6px}.gh-t{display:none}.gh-n{padding-left:8px;margin-left:0}}
 
 /* ── Monitors card ── */
 .v-mon{display:flex;flex-direction:column;justify-content:center;gap:10px;padding:18px}
@@ -319,7 +322,6 @@ footer a{color:#6b7280;text-decoration:underline;text-underline-offset:3px;text-
 .fdot{color:#d1d5db}
 @media (max-width:900px){.minis{grid-template-columns:1fr}}
 @media (max-width:640px){.minis{gap:12px}.mini{padding:16px 16px 18px}.v-mon{padding:14px 12px}.mon-toast{align-self:stretch}.fdot{display:none}footer{flex-direction:column;align-items:center}}
-.ghb:not(.has-n) .ghb-n{display:none}
 /* Phone nav: the brand stays on one line; downloading is right below in the hero */
 nav.top .brand{white-space:nowrap}
 @media (max-width:560px){nav.top{gap:12px;padding:12px 16px}nav.top .btn.pri{display:none}nav.top .r{gap:8px}}
@@ -330,3 +332,24 @@ nav.top .brand{white-space:nowrap}
 @media (max-width:560px){.prompt{align-items:flex-start;min-height:2.9em;max-width:340px;text-align:left}}
 @media (max-width:560px){.prompt{display:block}.prompt .pp{margin-right:8px}.prompt .caret{display:inline-block;vertical-align:-0.15em;margin-left:3px}}
 @media (max-width:560px){.prompt{text-align:center}}
+
+/* Fixed after failing: the node turns green too */
+.stage.fixed .n-r2{box-shadow:0 0 0 1.5px #22c55e,0 8px 20px -12px rgba(34,197,94,.45)}
+/* The phone hero's conversation fades out at the top instead of cutting a message in half */
+.plog{-webkit-mask-image:linear-gradient(transparent 0,#000 30px);mask-image:linear-gradient(transparent 0,#000 30px)}
+/* Phone and tablet: the step tabs stay in view under the nav while the steps play */
+@media (max-width:980px){
+  #team .caps{display:contents}
+  #team .caps .kicker{margin-bottom:-14px}
+  #caps{position:sticky;top:56px;z-index:5;margin:0!important;padding:8px 0;background:rgba(247,248,250,.92);backdrop-filter:blur(10px)}
+  #team .capnow{margin:0}
+}
+/* Skins tile on a phone: the Vibe prompt on its own line */
+@media (max-width:640px){.mv-skin{flex-wrap:wrap;height:auto;padding:10px 12px}.mv-skin .sk-vibe{flex:1 1 100%}}
+/* Headings break in balanced lines */
+h1,h2,h3{text-wrap:balance}
+.lang span{white-space:nowrap}
+@media (max-width:980px){#caps{align-self:stretch;width:auto}#caps li b{white-space:nowrap}}
+@media (max-width:560px){nav.top .brand{font-size:15px;gap:8px}nav.top .brand img{width:22px;height:22px}.lang span{padding:3px 7px}.navgh{height:32px}}
+@media (max-width:980px){#team .caps>.kicker,#team .caps>h2,#team .capnow{align-self:stretch;text-align:left}}
+@media (max-width:560px){.end .cta{flex-direction:column;align-items:stretch;max-width:300px;margin-left:auto;margin-right:auto}.end .cta .btn{justify-content:center}}

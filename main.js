@@ -5,7 +5,7 @@ function setLang(l) {
   $$('[data-zh]').forEach((el) => (el.innerHTML = l === 'zh' ? el.dataset.zh : el.dataset.en));
   $$('img[data-shot]').forEach((i) => (i.src = `assets/${l}/${i.dataset.shot}.png`));
   try { localStorage.setItem('lang', l); } catch {}
-  $('#lang').textContent = l === 'zh' ? 'EN' : '中文';
+  document.documentElement.dataset.lang = l;
   const cn = document.getElementById('capnow'), on = document.querySelector('#caps li.on span'); if (cn && on) cn.innerHTML = on.innerHTML;
 }
 const urlLang = new URLSearchParams(location.search).get('lang');
@@ -88,7 +88,7 @@ addEventListener('resize', fit); fit();
 // GitHub stars: fetched from the API when the page opens, kept for an hour so repeat visits don't hit the rate limit
 (async () => {
   const el = $('#stars b'); if (!el) return;
-  const show = (n) => { el.textContent = n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(n); el.closest('.ghb').classList.add('has-n'); };
+  const show = (n) => { el.textContent = n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(n); el.closest('.navgh').classList.add('has-n'); };
   let cached; try { cached = JSON.parse(localStorage.getItem('gh-stars') || 'null'); } catch {}
   if (cached) show(cached.n);
   if (cached && Date.now() - cached.t < 3600e3) return;
