@@ -2,15 +2,15 @@
 // the page, drawn like the app's Team Map (one coloured lane per agent, branching and joining).
 
 const ZH = {
-  'nav.overview': '总览', 'nav.main': '主 Agent', 'nav.map': '工作地图', 'nav.start': '开始使用',
+  'nav.overview': '总览', 'nav.main': '全局调度', 'nav.map': '工作地图', 'nav.start': '开始使用',
   'hero.eyebrow': '开源 · Claude Code + Codex',
   'hero.title': 'Agent 可以并行。<br><span class="grad">你不必串行。</span>',
-  'hero.lede': 'Agent Workspace 是你的编程 Agent 的会议室：所有 Agent 坐在同一张桌前，一个主 Agent 统一调度，一张地图记下工作是怎么推进的。',
+  'hero.lede': 'Agent Workspace 是你的编程 Agent 的会议室：所有 Agent 坐在同一张桌前，一个全局调度 统一调度，一张地图记下工作是怎么推进的。',
   'hero.download': '下载 macOS 版', 'hero.github': '在 GitHub 上查看',
   'hero.fine': '免费开源，直接使用你已有的 Claude Code 和 Codex。也提供 Windows 版（实验性）。',
   'float.needs': '待你处理', 'float.needsSub': '小王 · 修改 src/api/orders.ts', 'float.voice': '「小张，用并发索引。」', 'float.voiceTo': '已交给小张',
   'float.lane': '小李 · 已完成', 'float.laneSub': '营收卡片，测试通过',
-  'float.voice2': '「大家进展怎么样？」', 'float.voice2To': '发给主 Agent',
+  'float.voice2': '「大家进展怎么样？」', 'float.voice2To': '发给全局调度',
   'works.label': '支持', 'works.ssh': 'SSH 服务器',
   'ov.kicker': '总览', 'ov.title': '所有 Agent 一目了然，没有被忽略的等待。',
   'ov.p1': '每个 Agent 一张卡片：做了什么、在做什么、需要你做什么。',
@@ -19,8 +19,8 @@ const ZH = {
   'card.a': '订单接口校验', 'card.needs': '待处理', 'card.aAsk': 'Claude Code 请求授权 · 修改 src/api/orders.ts',
   'card.allow': '允许', 'card.deny': '拒绝', 'card.b': '营收卡片', 'card.done': '已完成',
   'card.bDone': '营收卡片已显示与上周相比的变化，测试通过。', 'card.c': '订单历史索引', 'card.working': '运行中',
-  'ma.kicker': '主 Agent', 'ma.title': '一个对话管住整个团队，打字或开口都行。',
-  'ma.p1': '告诉主 Agent 你要什么，它会给对应的 Agent 交代清楚，必要时新建 Agent，或 fork 一个去试另一种方案。',
+  'ma.kicker': '全局调度', 'ma.title': '一个对话管住整个团队，打字或开口都行。',
+  'ma.p1': '告诉全局调度 你要什么，它会给对应的 Agent 交代清楚，必要时新建 Agent，或 fork 一个去试另一种方案。',
   'ma.p2': '问一句「大家进展怎么样？」，它按每个 Agent 当下在做的事回答。',
   'ma.p3': '麦克风可以像通话一样常开，点名就直接交给那个 Agent；语音识别可以完全在本机完成。',
   'ma.p4': '它只负责协调，从不改代码，也不会自己批准任何权限请求。',
@@ -29,16 +29,16 @@ const ZH = {
   'wm.s.title': '会话地图',
   'wm.s.text': '把 Agent 的对话画成一棵任务树，带每个任务的结果、过程中的决定，以及 fork 出去尝试其他方案的分支。点一下就跳到对应位置。',
   'wm.t.title': '团队地图',
-  'wm.t.text': '在主 Agent 旁边，每个 Agent 一条线：什么交给了谁、各自进展如何。对话太长会自动分章，地图随之更新。',
+  'wm.t.text': '在全局调度 旁边，每个 Agent 一条线：什么交给了谁、各自进展如何。对话太长会自动分章，地图随之更新。',
   'more.title': '内置的其他能力。', 'more.lede': '让一支 Agent 团队真正能天天用起来的那些细节。',
   'm1.t': '旁支提问', 'm1.p': '用 /btw 问 Agent 关于这份工作的问题，它不用停下，也不会写进它的上下文。',
   'm2.t': 'Fork', 'm2.p': '从之前任意一条消息之前分叉到新的 worktree，对比不同方案。',
   'm3.t': '远端服务器', 'm3.p': 'Agent 通过 SSH 跑在你的服务器上，用那里已有的 CLI 和登录。',
-  'm4.t': '图片和文件', 'm4.p': '粘贴截图、用 @ 引用文件，或者直接拖进来；主 Agent 也会帮你转交。',
+  'm4.t': '图片和文件', 'm4.p': '粘贴截图、用 @ 引用文件，或者直接拖进来；全局调度 也会帮你转交。',
   'm5.t': '共享记忆', 'm5.p': '你希望 Agent 知道的事，在 Claude Code、Codex 和你的多台机器之间共享。',
   'm6.t': '接上任何会话', 'm6.p': '在任意文件夹里继续之前的 Claude Code 或 Codex 会话，带完整历史。',
   'compat.title': '两种 CLI，同样的功能。',
-  c1: '总览卡片、卡片上处理权限', c2: '担任主 Agent', c3: '会话地图与团队地图', c4: 'Fork', c5: '旁支提问', c6: '在 SSH 服务器上运行',
+  c1: '总览卡片、卡片上处理权限', c2: '担任全局调度', c3: '会话地图与团队地图', c4: 'Fork', c5: '旁支提问', c6: '在 SSH 服务器上运行',
   'pv.title': '你的机器，你的 Agent，你的规则。',
   'pv1.t': '本地优先', 'pv1.p': 'Agent 通过你机器或服务器上的 claude 和 codex CLI 运行，中间没有任何我们的服务器。',
   'pv2.t': '权限不打折', 'pv2.p': '沿用各 CLI 自己的权限模式，可按 Agent 设置，从不绕过；也不改你的 CLI 设置。',
@@ -46,7 +46,7 @@ const ZH = {
   'st.title': '让你的 Agent 进同一间会议室。',
   'st1.t': '装好 Claude Code 或 Codex', 'st1.p': '并登录。用你现有的套餐就够了。',
   'st2.t': '下载 Agent Workspace', 'st2.p': 'macOS（Apple Silicon），或 Windows（实验性）。',
-  'st3.t': '添加项目，开口说话', 'st3.p': '新建 Agent，或者直接告诉主 Agent 你要做什么。',
+  'st3.t': '添加项目，开口说话', 'st3.p': '新建 Agent，或者直接告诉全局调度 你要做什么。',
   'st.download': '下载最新版本', 'st.readme': '阅读 README',
   'st.fine': 'macOS 版还没有经过 Apple 公证：第一次打开请在「应用程序」里右键点击，选择「打开」。',
   'ft.releases': '版本发布',
@@ -63,12 +63,12 @@ Object.assign(ZH, {
   'ui.here': '在应用里',
   'ma.title': '一个对话管住整个团队。',
   'ma.c0t': '你要什么，说一次就够。', 'ma.c0': '打字，或者让麦克风像通话一样常开。',
-  'ma.c1t': '它分别交代给每个 Agent。', 'ma.c1': '主 Agent 把你的话整理成清楚的指令，发给对应的 Agent。',
+  'ma.c1t': '它分别交代给每个 Agent。', 'ma.c1': '全局调度 把你的话整理成清楚的指令，发给对应的 Agent。',
   'ma.c2t': '也可以直接点名。', 'ma.c2': '「小张，迁移先停一下」直接交给小张。',
   'ma.c3t': '随时问进展。', 'ma.c3': '它按每个 Agent 当下在做的事回答，自己从不改代码。',
-  'ma.c4t': '都在一个对话里。', 'ma.c4': '主 Agent 就在侧边栏最上方，随时一点就到。',
+  'ma.c4t': '都在一个对话里。', 'ma.c4': '全局调度 就在侧边栏最上方，随时一点就到。',
   'ma.say': '帮我转达：小李，显示和上周的对比；小张，用并发索引；小刘，折线图别超过 40px。',
-  'ma.hub': '主 Agent',
+  'ma.hub': '全局调度',
   'ma.r1': '在营收卡片上显示和上周相比的变化。', 'ma.r2': '订单历史的迁移用并发索引。', 'ma.r3': '迷你折线图控制在 40px 高以内。',
   'ma.direct': '「小张，迁移先停一下。」',
   'ma.q': '大家进展怎么样？', 'ma.s1': '在等你批准修改 orders.ts', 'ma.s2': '已完成：卡片显示了周同比', 'ma.s3': '正在写并发索引的迁移',
@@ -76,7 +76,7 @@ Object.assign(ZH, {
   'wm.c1t': '每个任务都有结果。', 'wm.c1': '做成了什么，花了多少工夫。',
   'wm.c2t': '还有背后的决定。', 'wm.c2': '为什么这样做，而不是另一种。',
   'wm.c3t': 'Fork 也留在地图上。', 'wm.c3': '尝试过别的方案的分支，一点就到。',
-  'wm.c4t': '团队也有一张地图。', 'wm.c4': '在主 Agent 旁边，每个 Agent 一条线：什么交给了谁、各自到了哪一步。',
+  'wm.c4t': '团队也有一张地图。', 'wm.c4': '在全局调度 旁边，每个 Agent 一条线：什么交给了谁、各自到了哪一步。',
   'wm.c5t': '就在对话旁边。', 'wm.c5': '点一下任务，就跳到对应的位置。',
   'wm.n1': '在看板上加 RevenueCard', 'wm.n1m': '2 轮 · 2 个文件 · 测试通过', 'wm.n2': '导出订单 CSV', 'wm.n2m': '1 轮 · 1 个文件',
   'wm.n3': '加载骨架屏', 'wm.n3m': '1 轮 · 1 个文件', 'wm.forkTxt': '改试迷你折线图', 'wm.n4': '显示周同比变化',
@@ -85,15 +85,15 @@ Object.assign(ZH, {
   'wm.lane1': '完成', 'wm.lane2': '进行中', 'wm.lane3': '进行中',
 });
 
-Object.assign(ZH, {"hero.eyebrow": "开源 · 支持 Claude Code 和 Codex", "hero.title": "多开不乱<span class=\"hang-narrow\">，</span><br class=\"br-narrow\"><span class=\"grad hang-end\">一眼看全。</span>", "hero.lede": "Claude Code 和 Codex 开得再多，谁在干活、谁在等你、每一步怎么走的，都在一个窗口里。", "hero.fine": "免费开源，用的就是你已经装好的 Claude Code 和 Codex。也有 Windows 版（实验性）。", "ov.title": "所有 Agent，一屏看完。", "ov.c0t": "每个 Agent 一张卡片", "ov.c0": "它在做什么，实时看得到。", "ov.c1t": "需要你时，它在卡片上等", "ov.c1": "问题或者改动会一直留着，你走开一小时回来也还在。", "ov.c2t": "直接在卡片上回", "ov.c2": "批准、回复、换个方向，都不用点进去。", "ov.c3t": "四个也好，十个也好", "ov.c3": "Claude Code 和 Codex 排在一起，各用各的 worktree。", "ov.c4t": "在应用里", "ov.c4": "打开应用，第一眼看到的就是总览。", "ma.title": "说一次，主 Agent 帮你分下去。", "ma.c0t": "说一次就行", "ma.c0": "打字，或者直接说出来。", "ma.c1t": "主 Agent 帮你拆开", "ma.c1": "每个 Agent 只收到跟它有关的那部分，写成清楚的指令。", "ma.c2t": "也可以直接点名", "ma.c2": "说出名字，就直接交给那个 Agent。", "ma.c3t": "随时问进展", "ma.c3": "它按每个 Agent 实际在做的事回答，自己从不碰代码。", "ma.c4t": "在应用里", "ma.c4": "主 Agent 就在侧边栏最上面。", "wm.title": "几个小时的对话，不用从头翻。", "wm.c0t": "对话变成一个个任务", "wm.c0": "长对话按 Agent 实际做过的事分好段。", "wm.c1t": "每个任务的结果", "wm.c1": "做成了什么，用了几轮、改了几个文件。", "wm.c2t": "还有为什么", "wm.c2": "过程中做的决定，跟着任务一起留着。", "wm.c3t": "试过又放弃的也在", "wm.c3": "fork 出去的方案是一条分支，点开就能看。", "wm.c4t": "主 Agent 也有一张", "wm.c4": "每个 Agent 一条线：什么交给了谁，现在到哪了。", "wm.c5t": "在应用里", "wm.c5": "地图就在对话旁边，点一下任务就跳过去。", "more.title": "还有这些，天天都会用到。", "more.lede": "同时跑不止一个 Agent 以后，这些会经常用。", "m1.p": "用 /btw 问 Agent 一句，它接着干活，这个问题也不会进它的上下文。", "m2.p": "从之前任意一条消息之前分出去，进新的 worktree，换个思路试试。", "m3.p": "Agent 可以通过 SSH 跑在你的服务器上，用那里装好的 CLI 和登录。", "m4.p": "粘贴截图、用 @ 引用文件，或者直接拖进来；主 Agent 也能帮你转交。", "m5.p": "想让 Agent 记住的事，在 Claude Code、Codex 和你的几台机器之间共享。", "m6.p": "在任意文件夹里接着之前的 Claude Code 或 Codex 会话，历史都在。", "compat.title": "Claude Code 和 Codex 都一样能用。", "pv.title": "在你的机器上跑，用你自己的账号。", "pv1.t": "中间没有我们的服务器", "pv1.p": "Agent 通过你机器或服务器上的 claude 和 codex CLI 运行，不经过我们。", "pv2.t": "权限按你设的来", "pv2.p": "沿用各 CLI 自己的权限模式，可以按 Agent 设，从不绕过；你的 CLI 设置也不动。", "pv3.t": "语音可以只在本机", "pv3.p": "用你自己的 OpenAI key，或者用本机模型，音频不出你的电脑。", "st.title": "用你现有的 Agent 试试。"});
+Object.assign(ZH, {"hero.eyebrow": "开源 · 支持 Claude Code 和 Codex", "hero.title": "多开不乱<span class=\"hang-narrow\">，</span><br class=\"br-narrow\"><span class=\"grad hang-end\">一眼看全。</span>", "hero.lede": "Claude Code 和 Codex 开得再多，谁在干活、谁在等你、每一步怎么走的，都在一个窗口里。", "hero.fine": "免费开源，用的就是你已经装好的 Claude Code 和 Codex。也有 Windows 版（实验性）。", "ov.title": "所有 Agent，一屏看完。", "ov.c0t": "每个 Agent 一张卡片", "ov.c0": "它在做什么，实时看得到。", "ov.c1t": "需要你时，它在卡片上等", "ov.c1": "问题或者改动会一直留着，你走开一小时回来也还在。", "ov.c2t": "直接在卡片上回", "ov.c2": "批准、回复、换个方向，都不用点进去。", "ov.c3t": "四个也好，十个也好", "ov.c3": "Claude Code 和 Codex 排在一起，各用各的 worktree。", "ov.c4t": "在应用里", "ov.c4": "打开应用，第一眼看到的就是总览。", "ma.title": "说一次，全局调度 帮你分下去。", "ma.c0t": "说一次就行", "ma.c0": "打字，或者直接说出来。", "ma.c1t": "全局调度 帮你拆开", "ma.c1": "每个 Agent 只收到跟它有关的那部分，写成清楚的指令。", "ma.c2t": "也可以直接点名", "ma.c2": "说出名字，就直接交给那个 Agent。", "ma.c3t": "随时问进展", "ma.c3": "它按每个 Agent 实际在做的事回答，自己从不碰代码。", "ma.c4t": "在应用里", "ma.c4": "全局调度 就在侧边栏最上面。", "wm.title": "几个小时的对话，不用从头翻。", "wm.c0t": "对话变成一个个任务", "wm.c0": "长对话按 Agent 实际做过的事分好段。", "wm.c1t": "每个任务的结果", "wm.c1": "做成了什么，用了几轮、改了几个文件。", "wm.c2t": "还有为什么", "wm.c2": "过程中做的决定，跟着任务一起留着。", "wm.c3t": "试过又放弃的也在", "wm.c3": "fork 出去的方案是一条分支，点开就能看。", "wm.c4t": "全局调度 也有一张", "wm.c4": "每个 Agent 一条线：什么交给了谁，现在到哪了。", "wm.c5t": "在应用里", "wm.c5": "地图就在对话旁边，点一下任务就跳过去。", "more.title": "还有这些，天天都会用到。", "more.lede": "同时跑不止一个 Agent 以后，这些会经常用。", "m1.p": "用 /btw 问 Agent 一句，它接着干活，这个问题也不会进它的上下文。", "m2.p": "从之前任意一条消息之前分出去，进新的 worktree，换个思路试试。", "m3.p": "Agent 可以通过 SSH 跑在你的服务器上，用那里装好的 CLI 和登录。", "m4.p": "粘贴截图、用 @ 引用文件，或者直接拖进来；全局调度 也能帮你转交。", "m5.p": "想让 Agent 记住的事，在 Claude Code、Codex 和你的几台机器之间共享。", "m6.p": "在任意文件夹里接着之前的 Claude Code 或 Codex 会话，历史都在。", "compat.title": "Claude Code 和 Codex 都一样能用。", "pv.title": "在你的机器上跑，用你自己的账号。", "pv1.t": "中间没有我们的服务器", "pv1.p": "Agent 通过你机器或服务器上的 claude 和 codex CLI 运行，不经过我们。", "pv2.t": "权限按你设的来", "pv2.p": "沿用各 CLI 自己的权限模式，可以按 Agent 设，从不绕过；你的 CLI 设置也不动。", "pv3.t": "语音可以只在本机", "pv3.p": "用你自己的 OpenAI key，或者用本机模型，音频不出你的电脑。", "st.title": "用你现有的 Agent 试试。"});
 
-Object.assign(ZH, {"hero.lede": "在一个窗口里，同时用 Claude Code 和 Codex。", "hero.fine": "免费开源 · 支持 macOS 和 Windows", "ov.title": "所有 Agent，一屏看完。", "ov.c0t": "每个 Agent 一张卡片", "ov.c0": "实时显示进度。", "ov.c1t": "需要你时，在卡片上等你", "ov.c1": "附带它要做的改动。", "ov.c2t": "就地处理", "ov.c2": "不用点进去。", "ov.c3t": "四个、十个都行", "ov.c3": "Claude Code 和 Codex 一起排开。", "ov.c4t": "在应用里", "ov.c4": "打开应用的第一屏。", "ma.title": "说一次，主 Agent 帮你分派。", "ma.c0t": "说一次就行", "ma.c0": "打字或语音。", "ma.c1t": "自动拆分", "ma.c1": "每个 Agent 只收到自己的部分。", "ma.c2t": "直接点名", "ma.c2": "直接交给对应的 Agent。", "ma.c3t": "随时问进展", "ma.c3": "按实际进度回答。", "ma.c4t": "在应用里", "ma.c4": "侧边栏最上方。", "wm.title": "几小时的对话，一张图看懂。", "wm.c0t": "按任务分段", "wm.c0": "不用再翻聊天记录。", "wm.c1t": "每个任务的结果", "wm.c1": "产出、轮数、文件。", "wm.c2t": "做决定的原因", "wm.c2": "过程中的取舍都留着。", "wm.c3t": "试过的方案", "wm.c3": "fork 显示为分支。", "wm.c4t": "整个团队", "wm.c4": "每个 Agent 一条线。", "wm.c5t": "在应用里", "wm.c5": "就在对话旁边。", "more.title": "其他功能", "more.lede": "", "m1.t": "旁支提问", "m1.p": "问一句，不打断它。", "m2.t": "Fork", "m2.p": "从任意一条消息换个方案。", "m3.t": "远端服务器", "m3.p": "通过 SSH 在服务器上运行。", "m4.t": "图片和文件", "m4.p": "截图、@ 文件、拖拽都行。", "m5.t": "共享记忆", "m5.p": "跨 CLI、跨机器同步。", "m6.t": "接上已有会话", "m6.p": "接着之前的会话继续。", "compat.title": "Claude Code 和 Codex 功能一致", "c1": "总览卡片与权限处理", "c2": "担任主 Agent", "c3": "工作地图", "c4": "Fork", "c5": "旁支提问", "c6": "SSH 远端运行", "pv.title": "默认在本地运行", "pv1.t": "不经过我们的服务器", "pv1.p": "Agent 在你的电脑或服务器上运行。", "pv2.t": "权限照旧", "pv2.p": "沿用 CLI 自己的设置，从不绕过。", "pv3.t": "本地语音", "pv3.p": "可选，音频不出你的电脑。", "st.title": "用你现有的 Agent 试试。", "st1.t": "安装 Claude Code 或 Codex", "st1.p": "用现有账号登录。", "st2.t": "下载 Agent Workspace", "st2.p": "macOS · Windows（测试版）", "st3.t": "添加项目", "st3.p": "新建 Agent，或直接问主 Agent。", "st.fine": "macOS 首次打开：右键点击应用 › 打开。", "card.aDone": "已加上校验，测试通过。"});
+Object.assign(ZH, {"hero.lede": "在一个窗口里，同时用 Claude Code 和 Codex。", "hero.fine": "免费开源 · 支持 macOS 和 Windows", "ov.title": "所有 Agent，一屏看完。", "ov.c0t": "每个 Agent 一张卡片", "ov.c0": "实时显示进度。", "ov.c1t": "需要你时，在卡片上等你", "ov.c1": "附带它要做的改动。", "ov.c2t": "就地处理", "ov.c2": "不用点进去。", "ov.c3t": "四个、十个都行", "ov.c3": "Claude Code 和 Codex 一起排开。", "ov.c4t": "在应用里", "ov.c4": "打开应用的第一屏。", "ma.title": "说一次，全局调度 帮你分派。", "ma.c0t": "说一次就行", "ma.c0": "打字或语音。", "ma.c1t": "自动拆分", "ma.c1": "每个 Agent 只收到自己的部分。", "ma.c2t": "直接点名", "ma.c2": "直接交给对应的 Agent。", "ma.c3t": "随时问进展", "ma.c3": "按实际进度回答。", "ma.c4t": "在应用里", "ma.c4": "侧边栏最上方。", "wm.title": "几小时的对话，一张图看懂。", "wm.c0t": "按任务分段", "wm.c0": "不用再翻聊天记录。", "wm.c1t": "每个任务的结果", "wm.c1": "产出、轮数、文件。", "wm.c2t": "做决定的原因", "wm.c2": "过程中的取舍都留着。", "wm.c3t": "试过的方案", "wm.c3": "fork 显示为分支。", "wm.c4t": "整个团队", "wm.c4": "每个 Agent 一条线。", "wm.c5t": "在应用里", "wm.c5": "就在对话旁边。", "more.title": "其他功能", "more.lede": "", "m1.t": "旁支提问", "m1.p": "问一句，不打断它。", "m2.t": "Fork", "m2.p": "从任意一条消息换个方案。", "m3.t": "远端服务器", "m3.p": "通过 SSH 在服务器上运行。", "m4.t": "图片和文件", "m4.p": "截图、@ 文件、拖拽都行。", "m5.t": "共享记忆", "m5.p": "跨 CLI、跨机器同步。", "m6.t": "接上已有会话", "m6.p": "接着之前的会话继续。", "compat.title": "Claude Code 和 Codex 功能一致", "c1": "总览卡片与权限处理", "c2": "担任全局调度", "c3": "工作地图", "c4": "Fork", "c5": "旁支提问", "c6": "SSH 远端运行", "pv.title": "默认在本地运行", "pv1.t": "不经过我们的服务器", "pv1.p": "Agent 在你的电脑或服务器上运行。", "pv2.t": "权限照旧", "pv2.p": "沿用 CLI 自己的设置，从不绕过。", "pv3.t": "本地语音", "pv3.p": "可选，音频不出你的电脑。", "st.title": "用你现有的 Agent 试试。", "st1.t": "安装 Claude Code 或 Codex", "st1.p": "用现有账号登录。", "st2.t": "下载 Agent Workspace", "st2.p": "macOS · Windows（测试版）", "st3.t": "添加项目", "st3.p": "新建 Agent，或直接问全局调度。", "st.fine": "macOS 首次打开：右键点击应用 › 打开。", "card.aDone": "已加上校验，测试通过。"});
 
 Object.assign(ZH, {"mu.btw": "/btw 这里为什么用 UTC？", "mu.sess": "修复结账跳转", "mu.sessMeta": "昨天 · 32 轮"});
 
 Object.assign(ZH, {"hero.fine": "免费开源", "hero.downloadWin": "下载 Windows 版", "hero.github": "在 GitHub 上查看", "hero.ver": "最新版本"});
 
-Object.assign(ZH, {"ma.title": "说一次，<br>主 Agent 帮你分派。", "ov.c5t": "自动排序", "ov.c5": "等你处理的排最前，其次是最活跃的。"});
+Object.assign(ZH, {"ma.title": "说一次，<br>全局调度 帮你分派。", "ov.c5t": "自动排序", "ov.c5": "等你处理的排最前，其次是最活跃的。"});
 
 Object.assign(ZH, {"works.agents": "Agent", "works.with": "支持", "works.runs": "运行在", "works.ssh": "SSH 服务器"});
 
@@ -119,7 +119,7 @@ Object.assign(ZH, {"hero.prompt": "<span class=\"typed\">别再挨个切终端�
 
 Object.assign(ZH, {"hero.prompt": "<span class=\"typed\">不用再挨个切终端了。</span><span>一个窗口，全部搞定。</span>"});
 
-Object.assign(ZH, {"hero.msg": "主 Agent 发来新指令", "hm.n1": "读订单表结构", "hm.n2": "写迁移脚本", "hm.d1": "用并发索引，不锁表", "hm.n3": "试过部分索引", "hm.n4": "跑迁移测试", "hero.say": "告诉大家：提交前先跑测试。"});
+Object.assign(ZH, {"hero.msg": "全局调度 发来新指令", "hm.n1": "读订单表结构", "hm.n2": "写迁移脚本", "hm.d1": "用并发索引，不锁表", "hm.n3": "试过部分索引", "hm.n4": "跑迁移测试", "hero.say": "告诉大家：提交前先跑测试。"});
 
 Object.assign(ZH, {"hero.prompt": "<span class=\"typed\">不想在多个 Agent 窗口之间来回切？</span><span>一个窗口，全部搞定。</span>"});
 
@@ -141,7 +141,7 @@ Object.assign(ZH, {"sm.t1": "读表结构和已有迁移", "sm.m1": "1 轮 · 2 
 
 Object.assign(ZH, {"wm.n1": "在看板上加 RevenueCard", "wm.n1m": "2 轮 · 2 个文件", "wm.o1": "显示总营收，测试通过。", "wm.n2": "导出订单 CSV", "wm.n2m": "1 轮 · 1 个文件", "wm.n3": "加载骨架屏", "wm.n3m": "1 轮 · 1 个文件", "wm.n4": "显示周同比变化", "wm.n4m": "2 轮 · 3 个文件", "wm.at": "按最近 7 天对比", "wm.aw": "和周报对不上", "wm.d1": "按自然周，周一开始", "wm.nt": "滚动 7 天", "wl.1": "营收卡片", "wl.2": "订单历史加索引", "wl.3": "换成折线图试试", "wl.4": "折线图控制高度"});
 
-Object.assign(ZH, {"hd.bw": "正在加周同比。", "hd.c": "表结构已读完，在看已有迁移。", "hd.c2": "按并发索引写迁移。", "cv.ph": "给小张发消息…", "mv.ph": "给主 Agent 发消息…"});
+Object.assign(ZH, {"hd.bw": "正在加周同比。", "hd.c": "表结构已读完，在看已有迁移。", "hd.c2": "按并发索引写迁移。", "cv.ph": "给小张发消息…", "mv.ph": "给全局调度 发消息…"});
 
 Object.assign(ZH, {"ov.mb": "已加上周同比，测试通过。", "ov.mc": "正在写索引迁移。", "ov.md": "用折线图还是柱状图？"});
 
@@ -152,7 +152,20 @@ Object.assign(ZH, {"sc.short": "对话旁的侧栏"});
 // 0.16: Antigravity and OpenCode join Claude Code and Codex; Remote Control for Codex too
 Object.assign(ZH, {"ov.c3": "Claude Code、Codex、Antigravity、OpenCode 随意搭配。", "mm.c2": "不管用哪个 Agent，每台机器都同步。", "compat.title": "各 Agent 支持的功能", "c7": "图片和 @文件", "c8": "接上已有会话", "c9": "手机远程控制", "st1.t": "装好一个 Agent", "st1.p": "用现有账号登录就行。", "st3.t": "添加项目，或导入已有的", "st3.p": "新建 Agent，或把终端里开过的会话导入进来，历史都在。", "m6.t": "导入已有会话", "m6.p": "终端里的会话直接接上，历史都在。"});
 
-Object.assign(ZH, {"tv.title": "长上下文论文", "tv.sum": "团队 · 4 个 Agent", "tv.prog": "5 次实验，3 次通过", "tv.lead": "团队负责人", "tv.aE": "实验", "tv.aW": "写作", "tv.aR": "审查", "tv.eA": "在 GPU 服务器上运行", "tv.wA": "正在写第 4 节", "tv.wB": "正在给第 4 节加表格", "tv.rA": "核对结论中", "tv.rB": "问：s=8 用 3 个种子？", "tv.m1": "YaRN", "tv.m2": "NTK 缩放", "tv.m3": "第 1–4 节", "tv.m4": "相关工作", "tv.m5": "核对结论", "tv.b1": "最好 0.871", "tv.b1b": "最好 0.874", "tv.b2": "最好 0.858", "tv.s3": "初稿完成", "tv.s4": "进行中", "tv.s5": "2 处退回实验", "tv.to": "小钱 · 写作", "tv.msg": "在第 4 节加一张表，对比 YaRN s=4 和 s=8。", "tv.nh": "小赵", "tv.ih": "赵", "tv.ni": "小孙", "tv.ii": "孙", "tv.nj": "小钱", "tv.ij": "钱", "tv.nk": "小郑", "tv.ik": "郑"});
+Object.assign(ZH, {"tv.title": "长上下文论文", "tv.sum": "团队 · 4 个 Agent", "tv.prog": "5 次实验，3 次通过", "tv.lead": "团队负责人", "tv.aE": "实验", "tv.aW": "写作", "tv.aR": "审查", "tv.eA": "在 GPU 服务器上运行", "tv.wA": "正在写第 4 节", "tv.wB": "正在给第 4 节加表格", "tv.rA": "核对结论中", "tv.rB": "问：只跑一次够吗？", "tv.m1": "YaRN", "tv.m2": "NTK 缩放", "tv.m3": "第 1–4 节", "tv.m4": "相关工作", "tv.m5": "核对结论", "tv.b1": "最好 0.871", "tv.b1b": "最好 0.874", "tv.b2": "最好 0.858", "tv.s3": "初稿完成", "tv.s4": "进行中", "tv.s5": "2 处退回实验", "tv.to": "小钱 · 写作", "tv.msg": "在第 4 节加一张表，对比 YaRN s=4 和 s=8。", "tv.nh": "小赵", "tv.ih": "赵", "tv.ni": "小孙", "tv.ii": "孙", "tv.nj": "小钱", "tv.ij": "钱", "tv.nk": "小郑", "tv.ik": "郑"});
+
+// 0.22–0.24: the Coordinator, Teams, and what came with them
+Object.assign(ZH, {"nav.main": "全局调度", "nav.teams": "团队", "ma.kicker": "全局调度", "ma.hub": "全局调度", "mv.ph": "给全局调度发消息…", "hero.msg": "全局调度发来新指令", "tv.ans": "已回复小郑",
+  "tm.kicker": "团队", "tm.title": "大任务，<br>交给一支团队。", "tm.c0t": "任意 CLI，任意机器", "tm.c0": "每个角色用最合适的 Agent，本机或 SSH 都行。", "tm.c1t": "结果都在图上", "tm.c1": "每个角色在做什么、得出了什么，实时更新。", "tm.c2t": "问题先找负责人", "tm.c2": "成员向团队负责人提问，不来打扰你；全局调度也经由负责人联系团队。", "tm.c3t": "团队的文件就在旁边", "tm.c3": "表格、图表和 notebook 在标签页里直接打开。",
+  "tm.q": "YaRN 的最好成绩只跑了一次，够下结论吗？", "tm.a": "还不够。小孙在再跑两次，结果出来前先别写这个结论。", "tm.tf": "文件", "tm.tm": "地图",
+  "sc.p2": "文件、改动、旁支提问和记忆，都以标签页放在对话旁边。", "sc.tf": "文件", "sc.tc": "改动", "sc.flt": "本轮改动",
+  "mon.t": "监控", "mon.p": "一句话说要盯什么，Agent 自己写命令。读数实时更新，带速率和剩余时间；任务完成、卡住或失败都会告诉你。", "mon.q": "已完成查询", "mon.gpu": "显存", "mon.rate": "412/分钟 · 还剩 45 分钟",
+  "sl.t": "/ 命令和技能", "sl.p": "输入 / 就能看到这个 CLI 提供的命令和技能，/compact、/review 等直接在 CLI 里执行。", "sl.r": "审查一个 PR", "sl.s": "压缩之前的对话",
+  "pin.t": "固定上下文", "pin.p": "把计划或约束固定给某个 Agent，CLI 压缩上下文后会自动还给它。", "pin.c": "公开 API 保持不变", "pin.k": "压缩后仍在",
+  "m8.t2": "模型和思考强度", "m8.p2": "切换 Agent 的模型或思考强度，下一轮生效。", "eff.h": "高",
+  "m4.t2": "文件和图片", "m4.p2": "附上任意文件、粘贴截图或 @ 路径；在 SSH 主机上会先自动传过去。",
+  "sk.t": "皮肤", "sk.p": "内置六款，浅色深色都有。也可以描述想要的感觉，看着 Agent 把界面改出来。", "sk.v": "“暖色纸张，衬线标题”",
+  "c2": "担任全局调度", "c10": "担任团队负责人或成员", "c11": "/ 命令和技能", "c12": "监控", "c13": "固定上下文"});
 
 const EN = {};
 document.querySelectorAll('[data-k]').forEach((el) => (EN[el.dataset.k] = el.innerHTML));
@@ -496,7 +509,7 @@ const laneOutcomes = () => [{ kind: 'out', lane: 1, st: 'w' }, { kind: 'out', la
   };
   const click = () => { app.classList.add('clicking'); setTimeout(() => app.classList.remove('clicking'), 260); };
   const reset = () => {
-    mode('0'); view('overview'); app.classList.remove('cursor-on', 'answered', 'team', 'said', 'tv-asking', 'tv-typing', 'tv-sent'); ask().classList.remove('picked'); clearInterval(typer); app.querySelector('.tv-msg').textContent = ''; app.querySelector('.tv-row').classList.remove('act');
+    mode('0'); view('overview'); app.classList.remove('cursor-on', 'answered', 'team', 'said', 'tv-asking', 'tv-typing', 'tv-sent', 'tv-answered'); ask().classList.remove('picked'); clearInterval(typer); app.querySelector('.tv-msg').textContent = ''; app.querySelector('.tv-row').classList.remove('act');
     drawLanes(app.querySelector('.mv-lanes'), [...LANE_ROWS, ...laneOutcomes()], LANES);
     side.querySelector('.hs-row.act')?.classList.remove('act');
     place(['a', 'b', 'c', 'd'], true);
@@ -526,6 +539,7 @@ const laneOutcomes = () => [{ kind: 'out', lane: 1, st: 'w' }, { kind: 'out', la
     [18300, () => app.classList.add('tv-asking')],
     [19500, () => typeIn()],
     [22300, () => { clearInterval(typer); app.querySelector('.tv-msg').textContent = ''; app.classList.remove('tv-typing'); app.classList.add('tv-sent'); }],
+    [23700, () => { app.classList.remove('tv-asking'); app.classList.add('tv-answered'); }],
     [25200, () => { view('overview'); side.querySelector('.tv-row').classList.remove('act'); }],
   ];
   const LOOP = 28000;
@@ -545,7 +559,7 @@ const laneOutcomes = () => [{ kind: 'out', lane: 1, st: 'w' }, { kind: 'out', la
   if (!tile) return;
   let i = 0, timer;
   const show = (n) => { i = n; tile.dataset.tab = String(n); };
-  const loop = () => { clearInterval(timer); if (!matchMedia('(prefers-reduced-motion: reduce)').matches) timer = setInterval(() => show((i + 1) % 3), 3200); };
+  const loop = () => { clearInterval(timer); if (!matchMedia('(prefers-reduced-motion: reduce)').matches) timer = setInterval(() => show((i + 1) % 4), 3200); };
   tile.querySelectorAll('[data-tab]').forEach((t) => t.addEventListener('click', () => { show(Number(t.dataset.tab)); loop(); }));
   show(0); loop();
 })();
@@ -598,6 +612,7 @@ const laneOutcomes = () => [{ kind: 'out', lane: 1, st: 'w' }, { kind: 'out', la
   const PLAN = {
     overview: [[[0, 1, 2], '.main-card'], [[3, 4], '.m1']],
     'main-agent': [[[0], '.say'], [[1], '.hub'], [[2], '.direct'], [[3], '.summary']],
+    teams: [[[0, 1], '.tm-win'], [[2], '.tm-thread'], [[3], '.tm-files']],
     'work-map': [[[0, 1, 2, 3], '.wm-smap'], [[4], '.wm-lanes']],
     memory: [[[0], '.mm-chat'], [[1], '.mm-note'], [[2], '.mm-targets'], [[3], '.mm-file']],
   };
@@ -624,4 +639,14 @@ const laneOutcomes = () => [{ kind: 'out', lane: 1, st: 'w' }, { kind: 'out', la
       target.parentNode.insertBefore(box, target);
     });
   }
+})();
+
+// The Teams section's chart is drawn at the app's size and scaled to fit its window.
+(function teamFit() {
+  const graph = document.querySelector('.tm-graph');
+  const inner = graph?.querySelector('.tm-gin');
+  if (!inner) return;
+  const fit = () => inner.style.setProperty('--tm-s', Math.min(1, (graph.clientWidth - 28) / 730, (graph.clientHeight - 20) / 392).toFixed(3));
+  new ResizeObserver(fit).observe(graph);
+  fit();
 })();
