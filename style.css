@@ -368,3 +368,34 @@ h1,h2,h3{text-wrap:balance}
 @media (max-width:980px){#team .sticky{padding:0 18px}}
 @media (max-width:560px){.herowrap{padding:0!important}.herostage{padding:20px 0 0!important;border-radius:20px 20px 0 0}.hwp{border-radius:16px 16px 0 0}}
 @media (max-width:380px){nav.top .brand .bt{display:none}}
+
+/* ═════ Phone: one idea per screen ═════ */
+@media (max-width:700px){
+  /* Hero: headline, typed line, downloads, CLIs. The team picture follows right below in the story */
+  /* Hero window: the team alone, without the conversation and the typing */
+  .hwp .plog,.hwp .hcomp{display:none!important}
+  .hwp .ptree{height:392px!important}
+  .hwp{border-radius:16px!important}
+  /* Monitors: the finished note just sits there */
+  .mon-toast{animation:none!important}
+  .hero .cta{flex-direction:row!important;gap:10px!important;max-width:420px;margin-left:auto;margin-right:auto}
+  .hero .cta .btn{flex:1 1 0;justify-content:center;padding:12px 10px!important;font-size:14px!important;min-width:0;white-space:nowrap}
+  /* Story: the steps alone, no "one CLI / mixed" switch */
+  .switch{display:none!important}
+  /* Cards: the main point of each picture */
+  .v-mon .mon:nth-child(2){display:none}
+  /* Small tiles: name and one line, two by two */
+  .minis{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:10px!important}
+  .mini{padding:14px 14px 16px!important;border-radius:14px}
+  .mini .mv{display:none}
+  .mini h4{margin:0;font-size:15px}
+  .mini p{font-size:13px;line-height:1.45}
+}
+@media (max-width:380px){.hero .cta .btn{font-size:13px!important}.hero .cta .btn svg{display:none}}
+@media (max-width:700px){
+  /* The hero window is a whole card now that it has no composer at the bottom */
+  .herostage{padding-bottom:18px!important;border-radius:20px!important}
+  .hwp{border-radius:16px!important}
+  /* Small tiles: one column, name and one line */
+  .minis{grid-template-columns:minmax(0,1fr)!important}
+}

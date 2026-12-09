@@ -27,14 +27,15 @@ const show = (s) => {
   stage.dataset.step = s; caps.forEach((c, i) => c.classList.toggle('on', i === s)); $('#capnow').innerHTML = caps[s].querySelector('span').innerHTML;
   stage.classList.remove('fail', 'fixed');
   if (s >= 1) stage.dataset.cli = 'mix';
-  if (s === 2) { timers.push(setTimeout(() => stage.classList.add('fail'), 900), setTimeout(() => { stage.classList.remove('fail'); stage.classList.add('fixed'); }, 2600)); }
+  if (s === 2 && narrow()) stage.classList.add('fixed'); // a phone shows where it ended, not the failure first
+  else if (s === 2) { timers.push(setTimeout(() => stage.classList.add('fail'), 900), setTimeout(() => { stage.classList.remove('fail'); stage.classList.add('fixed'); }, 2600)); }
   if (s === 3) stage.classList.add('fixed');
 };
 const onScroll = () => { if (narrow()) return; const r = story.getBoundingClientRect(); if (r.top > innerHeight * 0.45 && step < 0) return; const p = Math.min(0.999, Math.max(0, -r.top / (r.height - innerHeight))); show(Math.floor(p * 4)); };
 addEventListener('scroll', onScroll, { passive: true }); onScroll();
 // on a phone the steps play by themselves while the story is in view; a tap picks one
 let cyc;
-const cycle = () => { clearInterval(cyc); cyc = setInterval(() => show((step + 1) % 4), 4200); };
+const cycle = () => { clearInterval(cyc); cyc = setInterval(() => show((step + 1) % 4), 6000); };
 new IntersectionObserver((es) => es.forEach((e) => { if (!narrow()) return; if (e.isIntersecting) { if (step < 0) show(0); cycle(); } else clearInterval(cyc); }), { threshold: 0.4 }).observe($('#stagewrap'));
 caps.forEach((c) => (c.onclick = () => { if (narrow()) { show(+c.dataset.i); cycle(); return; } const r = story.getBoundingClientRect(); scrollTo({ top: scrollY + r.top + (+c.dataset.i + 0.5) / 4 * (r.height - innerHeight), behavior: 'smooth' }); }));
 // one CLI or mixed: flips by itself in the first step, or by hand
