@@ -373,7 +373,10 @@ h1,h2,h3{text-wrap:balance}
 @media (max-width:700px){
   /* Hero: headline, typed line, downloads, CLIs. The team picture follows right below in the story */
   /* Hero window: the team alone, without the conversation and the typing */
-  .hwp .plog,.hwp .hcomp{display:none!important}
+  .hwp .plog{display:none!important}
+  /* The message box sits at the top, so what you tell the lead is in view right away */
+  .hwp{display:flex!important;flex-direction:column}
+  .hwp .hcomp{order:-1;margin:0 0 12px!important}
   .hwp .ptree{height:392px!important}
   .hwp{border-radius:16px!important}
   /* Monitors: the finished note just sits there */
@@ -413,3 +416,12 @@ h1,h2,h3{text-wrap:balance}
   .hwp .pn:not(.asking) .badge{visibility:hidden}
 }
 @media (max-width:700px){.hero{padding-bottom:44px!important}}
+@media (max-width:700px){
+  /* The card stands off the page: an even colored frame around it, as on desktop */
+  .herostage{background:radial-gradient(70% 90% at 15% 0%,#c7dbff 0%,transparent 60%),radial-gradient(60% 80% at 90% 10%,#c9f2ea 0%,transparent 60%),radial-gradient(80% 70% at 50% 100%,#e4dcff 0%,transparent 70%),#e8eefa!important;padding:10px!important;border-radius:24px!important;box-shadow:0 0 0 1px rgba(15,23,42,.06),0 24px 50px -30px rgba(37,99,235,.35)!important}
+  .hwp{border-radius:16px!important;box-shadow:0 0 0 1px rgba(15,23,42,.06),0 10px 24px -16px rgba(15,23,42,.3)!important}
+}
+/* Monitors: the reading never runs out of the row; on a phone the picture is as tall as what it shows */
+.mon-h{flex-wrap:wrap;row-gap:4px}
+.mon-h b,.mon-host{flex:none}
+@media (max-width:700px){.v-mon{min-height:0!important;padding:14px 12px!important}.mon-v{flex-basis:100%;margin-left:0;text-align:left;font-size:13px}}
