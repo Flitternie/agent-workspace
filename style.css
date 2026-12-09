@@ -390,7 +390,6 @@ h1,h2,h3{text-wrap:balance}
   /* Small tiles: name and one line, two by two */
   .minis{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:10px!important}
   .mini{padding:14px 14px 16px!important;border-radius:14px}
-  .mini .mv{display:none}
   .mini h4{margin:0;font-size:15px}
   .mini p{font-size:13px;line-height:1.45}
 }
@@ -523,4 +522,21 @@ html[lang=zh] .hero h1.big{font-size:clamp(48px,8.4vw,124px)!important}
   .hero .cta{justify-content:center!important}
   .hero .cta .btn{flex:0 0 auto!important;min-width:136px;padding:10px 20px!important;font-size:15px!important;border-radius:12px!important}
   .hero .cta .btn svg{width:15px!important;height:15px!important}
+}
+/* Phone story, step one: no machine boxes yet, so writing and review sit right under experiments;
+   from step two they slide into the Mac's box */
+.e2b,.e3b{opacity:0}
+.stage.portrait[data-step='0'] .n-write,.stage.portrait[data-step='0'] .n-review{transform:translateY(-84px)}
+.stage.portrait .n-write,.stage.portrait .n-review{transition:transform .6s cubic-bezier(.2,.7,.2,1),opacity .4s,filter .4s}
+.stage.portrait[data-step='0'] .e2,.stage.portrait[data-step='0'] .e3{opacity:0!important}
+.stage.portrait[data-step='0'] .e2b,.stage.portrait[data-step='0'] .e3b{opacity:1;stroke-dashoffset:0}
+.sedges .e2,.sedges .e3,.sedges .e2b,.sedges .e3b{transition:opacity .35s,stroke-dashoffset .6s}
+/* Both machine labels in the same place: bottom left of their box */
+.stage.portrait .f-srv .flab,.stage.portrait .f-mac .flab{left:12px;right:auto;top:auto;bottom:8px}
+/* Phone tiles: each keeps its little picture above the name and line */
+@media (max-width:700px){
+  .mini .mv{display:flex;height:56px;margin-bottom:12px}
+  .mini .mv-skin{height:auto}
+  .mini h4{margin:0}
+  .mv-fork small{display:none}
 }
