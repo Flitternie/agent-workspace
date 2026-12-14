@@ -226,4 +226,52 @@ describe('forms the agent asks to fill in (ACP elicitation)', () => {
     expect(questions).toEqual([{ id: 'q0', question: 'Tea or coffee?', header: 'Tea or coffee', options: [{ id: 'Tea', label: 'Tea' }, { id: 'Coffee', label: 'Coffee' }], allowOther: true }]);
     expect(fields).toEqual([{ name: 'q0', type: 'string', multi: false, values: ['Tea', 'Coffee'], other: 'q0_custom' }]);
   });
+
+  it("folds Antigravity's companion Other fields regardless of key naming and routes custom answers there", async () => {
+    const { formQuestions, formAnswers } = await import('../../src/main/providers/acp');
+    const q1Text = '你希望以哪个开源项目作为 Android TV 应用底座?';
+    const q2Text = '本地编译与真机测试环境希望怎么准备?';
+    const { questions, fields } = formQuestions({
+      type: 'object',
+      required: ['q0', 'q1'],
+      properties: {
+        q0: { type: 'string', title: q1Text, enum: ['Project A', 'Project B'] },
+        q0_other: { type: 'string', title: 'Other', description: `Optional free-form answer to: ${q1Text}` },
+        q1: { type: 'string', title: q2Text, enum: ['CLI setup', 'Android Studio'] },
+        other_1: { type: 'string', title: 'Other', description: `Optional free-form answer to: ${q2Text}` },
+        tags: { type: 'array', title: 'Tags', items: { type: 'string', enum: ['fast', 'small'] } },
+        tags_other: { type: 'string', title: 'Other', description: 'Optional free-form answer to: Tags' },
+      },
+    });
+    expect(questions).toEqual([
+      { id: 'q0', question: q1Text, header: q1Text, options: [{ id: 'Project A', label: 'Project A' }, { id: 'Project B', label: 'Project B' }], allowOther: true },
+      { id: 'q1', question: q2Text, header: q2Text, options: [{ id: 'CLI setup', label: 'CLI setup' }, { id: 'Android Studio', label: 'Android Studio' }], allowOther: true },
+      { id: 'tags', question: 'Tags', header: 'Tags', options: [{ id: 'fast', label: 'fast' }, { id: 'small', label: 'small' }], multiSelect: true, allowOther: true, optional: true },
+    ]);
+    expect(formAnswers(fields, { q0: 'Project A', q1: 'Use Docker', tags: 'fast, custom-tag' })).toEqual({
+      q0: 'Project A',
+      other_1: 'Use Docker',
+      tags: ['fast'],
+      tags_other: 'custom-tag',
+    });
+  });
+
+  it('marks non-required fields optional, omits blank optional answers, and sets allowOther: false on strict enums', async () => {
+    const { formQuestions, formAnswers } = await import('../../src/main/providers/acp');
+    const { questions, fields } = formQuestions({
+      type: 'object',
+      required: ['drink'],
+      properties: {
+        drink: { type: 'string', title: 'Drink', enum: ['tea', 'coffee'] },
+        cups: { type: 'integer', title: 'Cups' },
+        note: { type: 'string', title: 'Note' },
+      },
+    });
+    expect(questions).toEqual([
+      { id: 'drink', question: 'Drink', header: 'Drink', options: [{ id: 'tea', label: 'tea' }, { id: 'coffee', label: 'coffee' }], allowOther: false },
+      { id: 'cups', question: 'Cups', header: 'Cups', options: [], allowOther: true, optional: true },
+      { id: 'note', question: 'Note', header: 'Note', options: [], allowOther: true, optional: true },
+    ]);
+    expect(formAnswers(fields, { drink: 'tea', cups: '', note: '   ' })).toEqual({ drink: 'tea' });
+  });
 });

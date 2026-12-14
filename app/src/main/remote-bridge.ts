@@ -56,7 +56,7 @@ function remoteAttention(a: AttentionItem): RemoteAttention {
     ...(a.details ? { details: a.details.length > 1500 ? `${a.details.slice(0, 1499)}…` : a.details } : {}),
     ...(a.options?.length ? { options: a.options.map((o) => ({ id: o.id, label: o.label, ...(o.kind ? { kind: o.kind } : {}) })) } : {}),
     ...(a.questions?.length
-      ? { questions: a.questions.filter((q) => !q.isSecret).map((q) => ({ id: q.id, question: q.question, options: q.options.map((o) => ({ id: o.id, label: o.label })), ...(q.multiSelect ? { multiSelect: true } : {}) })) }
+      ? { questions: a.questions.filter((q) => !q.isSecret).map((q) => ({ id: q.id, question: q.question, options: q.options.map((o) => ({ id: o.id, label: o.label })), ...(q.multiSelect ? { multiSelect: true } : {}), ...(q.optional ? { optional: true } : {}) })) }
       : {}),
     ...(a.highRisk ? { highRisk: true } : {}),
     createdAt: a.createdAt,

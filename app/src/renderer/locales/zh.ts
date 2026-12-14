@@ -756,6 +756,7 @@ export const zh: Record<string, string> = {
   'Pick one or more.': '可多选。',
   'Or type your own answer': '或自己输入',
   'Your answer': '你的回答',
+  'Your answer (optional)': '你的回答（选填）',
   'Send answer': '提交',
   Decline: '不回答',
   'Reply to {alias}': '回复{alias}',

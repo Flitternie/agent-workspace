@@ -769,7 +769,7 @@ function Decision({ a, task, caller, inChat, lastReply }: { a: RemoteAttention; 
       <div className="actions">
         {a.questions?.length ? (
           oneTap ? null : (
-            <button className="btn btn-primary" disabled={busy || readOnly || a.questions.some((q) => !picked[q.id])} onClick={() => respond(undefined, picked)}>
+            <button className="btn btn-primary" disabled={busy || readOnly || a.questions.some((q) => !q.optional && !picked[q.id])} onClick={() => respond(undefined, picked)}>
               {t('Answer')}
             </button>
           )

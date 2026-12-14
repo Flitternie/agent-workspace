@@ -284,6 +284,8 @@ export interface AttentionQuestion {
   isSecret?: boolean;
   /** Free-text answer allowed besides the options. */
   allowOther?: boolean;
+  /** True when the user may submit without answering this question. */
+  optional?: boolean;
 }
 
 export interface AttentionItem {
