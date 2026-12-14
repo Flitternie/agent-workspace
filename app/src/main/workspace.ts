@@ -143,6 +143,8 @@ interface LiveSession {
 
 /** How long an agent starting on an SSH host waits for its project's research tree before starting without its tools. */
 const RESEARCH_FETCH_MS = 20_000;
+/** How long a settled request stays in the workspace after it was answered, dismissed or expired. */
+const SETTLED_KEPT_MS = 24 * 60 * 60_000;
 
 /** Resolves with `p`, or rejects after `ms`. */
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
@@ -521,6 +523,11 @@ export class Workspace {
         a.resolution = 'The provider process ended (app restart) before this was answered.';
       }
     }
+    // Settled requests go after a day: no view lists them, and how each was settled stays in the
+    // conversations. Kept for good, they grew workspace.json by megabytes, and every save and every
+    // update sent to the window carried them.
+    const keptSince = Date.now() - SETTLED_KEPT_MS;
+    d.attention = d.attention.filter((a) => a.state === 'open' || Date.parse(a.resolvedAt ?? a.createdAt) >= keptSince);
     this.store.save();
   }
 
