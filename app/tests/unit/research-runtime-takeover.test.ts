@@ -76,4 +76,35 @@ describe.runIf(process.platform !== 'win32')('the app taking over what the resea
     }
     expect(ws.snapshot().tasks.find((x) => x.taskId === 't-fromhost')!.awayRun).toBeUndefined();
   }, 30_000);
+  it('does not ask again what was answered on the host while the app was away (from a phone)', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-rto-data-'));
+    const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(join(dataDir, 'mock'), 5) }, backgroundModel: async () => '', remoteRunner: () => runner, awayPollMs: 200, health: { everyMs: 0 } });
+    opened.push(ws);
+    const repo = mkdtempSync(join(tmpdir(), 'amw-rto-repo-'));
+    const p = await ws.addProject(repo, 'notes');
+    // An Antigravity run that asked twice; the first was answered from a phone (the runtime noted it).
+    const ask = (id: number, cmd: string) => `echo '${JSON.stringify({ jsonrpc: '2.0', id, method: 'session/request_permission', params: { sessionId: 's1', toolCall: { toolCallId: `c${id}`, title: `Run command: ${cmd}`, kind: 'execute' }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }] } })}'`;
+    const proc = detachedSpawn(runner, [ask(7, 'git log'), ask(8, 'make build'), 'while read l; do :; done'].join('\n'));
+    await new Promise((r) => setTimeout(r, 300));
+    const run = leaveRun(proc)!;
+    runs.push(run.runId);
+    writeFileSync(join(home, '.cache', 'agent-workspace', 'run', run.runId, 'answered'), 'acp:7\n');
+    const base = join(home, '.agent-workspace', 'runtime');
+    mkdirSync(base, { recursive: true });
+    const now = new Date().toISOString();
+    writeFileSync(
+      join(base, 'launched.json'),
+      JSON.stringify([{ researchId: `plain:${p.projectId}`, runId: run.runId, protocol: 'acp', sessionId: 's1', plain: { dir: repo, project: 'notes', projectId: p.projectId }, createdAt: now, task: { taskId: 't-agy', alias: 'Ada', name: '', title: '', projectId: p.projectId, provider: 'antigravity', status: 'running', summary: '', cwd: repo, createdAt: now, updatedAt: now } }]),
+    );
+    writeFileSync(join(base, 'inbox.jsonl'), '');
+    await (ws as unknown as { takeOver(host: string, r: RemoteRunner): Promise<void> }).takeOver('testhost', runner);
+    const open = () => ws.snapshot().attention.filter((a) => a.taskId === 't-agy' && a.state === 'open');
+    const end = Date.now() + 10_000;
+    while (!open().length) {
+      if (Date.now() > end) throw new Error('nothing asked');
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await new Promise((r) => setTimeout(r, 600));
+    expect(open().map((a) => a.headline)).toEqual(['Run command: make build']);
+  }, 30_000);
 });

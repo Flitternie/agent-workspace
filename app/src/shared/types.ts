@@ -108,6 +108,8 @@ export interface Task {
   researchManager?: boolean;
   /** Started by a research (its lead, an aspect's or an experiment's agent): it does not write the CLI's own memory. */
   researchAgent?: boolean;
+  /** Programs whose commands the user allowed in its current session ("Allow git commands for this session"). */
+  allowPrograms?: { session: string; programs: string[] };
   /** Overrides settings.permissionMode for this agent. */
   permissionMode?: PermissionMode;
   /** The agent whose conversation this one was forked from (alias at the time). */

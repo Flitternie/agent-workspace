@@ -35,6 +35,7 @@ import { PY_BRIDGE, PY_BRIDGE_FILE } from '../main/providers/acp-mcp';
 import { turnLine, writeToRun } from './look';
 import type { Paths, WatchFile, WatchResearch } from './research-runtime';
 import { runtimeToolsEnv } from './tools-env';
+import { allowedProgram, autoAllow } from '../main/providers/acp-approvals';
 
 /** The app touches a run's `alive` while connected to it: it answers the run itself then. */
 const APP_NEAR_MS = 30_000;
@@ -59,12 +60,14 @@ export interface LaunchedAgent {
 export interface InboxItem {
   at: string;
   researchId: string;
-  kind: 'switch' | 'hands_on' | 'ask_user';
+  kind: 'switch' | 'hands_on' | 'ask_user' | 'allow_program';
   taskId: string;
   provider?: CodingProvider;
   on?: boolean;
   /** For ask_user: the request (its run and key) left for the user. */
   request?: string;
+  /** For allow_program: the program allowed for the agent's session (from a phone). */
+  program?: string;
   text?: string;
 }
 
@@ -188,7 +191,16 @@ export class HostResearch implements ResearchHost {
       if (this.appNear(a.runId)) continue;
       // An ACP CLI asking to run a research tool (served as its MCP server): allowed, as the app does.
       for (const [key, call] of f.calls) if (call.via === 'permit' && !this.busy.has(`${a.runId}:${key}`)) void this.answer(a.task.taskId, a.runId, f, key, call);
-      for (const [key, req] of f.requests) this.passOn(a, key, req.request.headline);
+      for (const [key, req] of [...f.requests]) {
+        // What the app would allow without asking (acp-approvals.ts): allowed here too.
+        const allow = req.request.options.find((o) => o.kind === 'allow_once') ?? req.request.options.find((o) => o.kind === 'allow_always' && !allowedProgram(o.id));
+        if (allow && autoAllow(req.request.tool, (a.task.permissionMode ?? this.watch()?.defaults?.permissionMode ?? 'auto') as PermissionMode, this.programsOf(a.task))) {
+          writeToRun(join(this.paths.runs, a.runId), req.request.answer(allow.id));
+          f.markAnswered(key);
+          continue;
+        }
+        this.passOn(a, key, req.request.headline);
+      }
     }
     this.deliverQueued();
   }
@@ -241,6 +253,23 @@ export class HostResearch implements ResearchHost {
     if (!r) throw new Error('That request is no longer waiting.');
     writeToRun(join(this.paths.runs, a.runId), r.request.answer(optionId));
     f.markAnswered(key);
+    // "Allow git commands for this session" (from a phone): its commands allowed here from now on, and the app told.
+    const program = allowedProgram(optionId);
+    if (program && !this.programsOf(a.task).includes(program)) {
+      const list = { ...this.allowed(), [a.task.taskId]: [...(this.allowed()[a.task.taskId] ?? []), program] };
+      writeJson(join(this.paths.base, 'programs.json'), list);
+      this.noteForApp({ researchId: a.research.id, kind: 'allow_program', taskId: a.task.taskId, program });
+    }
+  }
+
+  private allowed(): Record<string, string[]> {
+    return readJson<Record<string, string[]>>(join(this.paths.base, 'programs.json'), {});
+  }
+
+  /** The programs allowed for an agent's session: by the app (its task), and from a phone while the app was away. */
+  private programsOf(task: Task): string[] {
+    const fromApp = task.allowPrograms && task.allowPrograms.session === task.sessionLocalId ? task.allowPrograms.programs : [];
+    return [...new Set([...fromApp, ...(this.allowed()[task.taskId] ?? [])])];
   }
 
   /** Stops an agent's turn here (Claude Code, Codex, ACP CLIs, each in its own protocol). */

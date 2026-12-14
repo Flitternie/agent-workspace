@@ -1,6 +1,7 @@
 // An agent's conversation read from its CLI's own session file on this machine (for a phone while the app is
 // away): what the user and the agent said, without tool calls, their results, or text the app or the CLI
-// added. Claude Code keeps ~/.claude/projects/<folder>/<session>.jsonl; Codex ~/.codex/sessions/Y/M/D/rollout-…-<thread>.jsonl.
+// added. Claude Code keeps ~/.claude/projects/<folder>/<session>.jsonl; Codex ~/.codex/sessions/Y/M/D/rollout-…-<thread>.jsonl;
+// Antigravity ~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript_full.jsonl.
 import { closeSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -37,10 +38,18 @@ function find(root: string, id: string, depth: number): string | undefined {
   return walk(root, depth);
 }
 
-export function sessionFile(protocol: RunProtocol, sessionId: string, home = homedir()): string | undefined {
+export function sessionFile(protocol: RunProtocol, sessionId: string, home = homedir(), provider?: string): string | undefined {
   if (!SAFE_ID.test(sessionId)) return undefined;
   if (protocol === 'claude') return find(join(home, '.claude', 'projects'), sessionId, 2);
   if (protocol === 'codex') return find(join(home, '.codex', 'sessions'), sessionId, 4);
+  if (provider === 'antigravity') {
+    const file = join(home, '.gemini', 'antigravity-cli', 'brain', sessionId, '.system_generated', 'logs', 'transcript_full.jsonl');
+    try {
+      return statSync(file).isFile() ? file : undefined;
+    } catch {
+      return undefined;
+    }
+  }
   return undefined;
 }
 
@@ -111,14 +120,48 @@ export function codexSaid(lines: string[]): Array<{ role: 'user' | 'assistant'; 
   return out;
 }
 
+/** The line the app's instructions in Chinese end with (research-tools.ts). */
+const REPLY_IN_ZH = '回复用户和其他 agent 时都用中文。';
+
+/** What the app put before or around the user's words in an Antigravity turn (its role, a conversation carried over, metadata). */
+const agyInjected = (text: string) => /^\s*(<conversation-copy>|## (你在研究里的角色|Your role)|# AGENTS\.md|The following is a <SYSTEM_MESSAGE>)/.test(text);
+
+/** Antigravity's transcript log (brain/<id>/.system_generated/logs/transcript_full.jsonl) as what was said. */
+export function agySaid(lines: string[]): Array<{ role: 'user' | 'assistant'; text: string; at?: string }> {
+  const out: Array<{ role: 'user' | 'assistant'; text: string; at?: string }> = [];
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let m: Rec;
+    try {
+      m = rec(JSON.parse(line));
+    } catch {
+      continue;
+    }
+    const at = str(m.created_at) || undefined;
+    if (m.type === 'USER_INPUT' && m.source === 'USER_EXPLICIT') {
+      const content = str(m.content);
+      const inner = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/.exec(content)?.[1] ?? content.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g, '');
+      // The app's instructions with a turn: in a system reminder (as the app gives them), or, from before, ahead of the
+      // words and ending with the language line.
+      let text = inner.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
+      if (/^## (你在研究里的角色|Your place in a research)/.test(text)) {
+        const end = text.lastIndexOf(REPLY_IN_ZH);
+        text = end >= 0 ? text.slice(end + REPLY_IN_ZH.length).trim() : '';
+      }
+      if (text && !agyInjected(text) && !injected(text)) out.push({ role: 'user', text, at });
+    } else if (m.type === 'PLANNER_RESPONSE' && str(m.content).trim()) out.push({ role: 'assistant', text: str(m.content).trim(), at });
+  }
+  return out;
+}
+
 /** The latest of an agent's conversation from its session file here, or undefined when there is none to read. */
-export function sessionChat(protocol: RunProtocol, sessionId: string | undefined, limit = 60, home = homedir()): RemoteChatItem[] | undefined {
+export function sessionChat(protocol: RunProtocol, sessionId: string | undefined, limit = 60, home = homedir(), provider?: string): RemoteChatItem[] | undefined {
   if (!sessionId) return undefined;
-  const file = sessionFile(protocol, sessionId, home);
+  const file = sessionFile(protocol, sessionId, home, provider);
   if (!file) return undefined;
   let said: ReturnType<typeof claudeSaid>;
   try {
-    said = protocol === 'claude' ? claudeSaid(tail(file)) : codexSaid(tail(file));
+    said = protocol === 'claude' ? claudeSaid(tail(file)) : protocol === 'codex' ? codexSaid(tail(file)) : agySaid(tail(file));
   } catch {
     return undefined;
   }

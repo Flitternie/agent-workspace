@@ -11,6 +11,7 @@
 
 import type { AgentProvider } from '../shared/types';
 import { elicitationApproval } from './providers/codex';
+import { allowedProgram, programOption, toolCommand, type ToolAsked } from './providers/acp-approvals';
 
 export type RunProtocol = 'claude' | 'codex' | 'acp';
 
@@ -35,6 +36,8 @@ export interface AwayRequest {
   details: string;
   options: AwayOption[];
   highRisk?: boolean;
+  /** What it would do (ACP): its kind and command, for the rules the app answers by itself (acp-approvals.ts). */
+  tool?: ToolAsked;
   /** The line to write into the run's input for an option. */
   answer: (optionId: string) => string;
 }
@@ -212,14 +215,24 @@ function acpLine(m: Rec): AwayEvent | undefined {
       };
     }
     const tool = rec(p.toolCall);
+    const kind = str(tool.kind);
+    const asked: ToolAsked = { kind, ...(kind === 'execute' ? { command: toolCommand({ title: str(tool.title), rawInput: tool.rawInput }) } : {}) };
+    const offered = options.length ? options : ALLOW_DENY;
+    const allowId = (offered.find((o) => o.kind === 'allow_once') ?? offered.find((o) => o.kind === 'allow_always'))?.id;
+    const program = allowId ? programOption(asked, offered.some((o) => o.kind === 'allow_always')) : undefined;
     return {
       kind: 'request',
       request: {
         key: `acp:${String(id)}`,
         headline: clip(str(tool.title) || 'Allow this?', 140),
         details: '',
-        options: options.length ? options : ALLOW_DENY,
-        answer: (opt) => JSON.stringify({ jsonrpc: '2.0', id, result: { outcome: options.some((o) => o.id === opt) ? { outcome: 'selected', optionId: opt } : { outcome: 'cancelled' } } }),
+        options: program ? [...offered, program] : offered,
+        tool: asked,
+        // "Allow this program for this session" is the agent's allow (the app keeps the program).
+        answer: (opt) => {
+          const pick = allowedProgram(opt) ? allowId : opt;
+          return JSON.stringify({ jsonrpc: '2.0', id, result: { outcome: pick && options.some((o) => o.id === pick) ? { outcome: 'selected', optionId: pick } : { outcome: 'cancelled' } } });
+        },
       },
     };
   }

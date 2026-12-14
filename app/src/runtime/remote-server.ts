@@ -267,7 +267,7 @@ export class RemoteServer {
    */
   private chat(taskId: string): RemoteChatItem[] {
     const a = this.known(taskId);
-    const fromFile = sessionChat(a.protocol, a.sessionId);
+    const fromFile = sessionChat(a.protocol, a.sessionId, 60, undefined, a.task.provider);
     if (fromFile?.length) return fromFile;
     const said = this.host.lookAt(taskId)?.said ?? [];
     const sent = this.sent.get(taskId) ?? [];

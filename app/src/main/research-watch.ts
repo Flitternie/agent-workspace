@@ -185,7 +185,7 @@ except Exception:
   l=[]
 gone=set(sys.argv[1:])
 json.dump([x for x in l if (x.get('runId') or x.get('sessionId') or (x.get('task') or {}).get('taskId')) not in gone], open('launched.json.tmp','w'))`)} ${runIds.map(shq).join(' ')} && mv launched.json.tmp launched.json`;
-  await runner.run(`cd ${DIR} 2>/dev/null || exit 0; ${runIds.length ? keep : 'true'}; ${inboxCount ? `tail -n +${inboxCount + 1} inbox.jsonl > inbox.jsonl.tmp 2>/dev/null; mv inbox.jsonl.tmp inbox.jsonl` : 'true'}`, 20_000);
+  await runner.run(`cd ${DIR} 2>/dev/null || exit 0; ${runIds.length ? keep : 'true'}; ${inboxCount ? `tail -n +${inboxCount + 1} inbox.jsonl > inbox.jsonl.tmp 2>/dev/null; mv inbox.jsonl.tmp inbox.jsonl; rm -f programs.json` : 'true'}`, 20_000);
 }
 
 /** What the runtime wrote to research folders' health logs since `offset` (bytes), in one round trip. */

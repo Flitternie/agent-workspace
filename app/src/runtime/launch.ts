@@ -137,6 +137,6 @@ export async function launch(spec: LaunchSpec, runsDir: string, follow: (runId: 
   const got = await response(f, '2', 180_000);
   const sessionId = spec.resume ?? String(got.sessionId ?? '');
   if (!sessionId) throw new Error('The CLI did not start a session.');
-  write({ jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { sessionId, prompt: [{ type: 'text', text: spec.instructions ? `${spec.instructions}\n\n${spec.message}` : spec.message }] } });
+  write({ jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { sessionId, prompt: [{ type: 'text', text: spec.instructions ? `<system-reminder>\n${spec.instructions}\n</system-reminder>\n\n${spec.message}` : spec.message }] } });
   return { runId: run.runId, protocol, sessionId };
 }

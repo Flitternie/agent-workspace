@@ -154,6 +154,8 @@ export interface StartArgs {
   additionalDirectories?: string[];
   /** Edits no files (a research's lead, unless the user asked it to do the work): looks, runs, hands out. */
   noEdits?: boolean;
+  /** Programs whose commands the user allowed for this session (acp-approvals.ts), kept across reconnections. */
+  allowPrograms?: string[];
   title: string;
 }
 

@@ -187,7 +187,7 @@ describe('ACP adapter (local)', () => {
     expect(ran.tool?.content?.[0]).toMatchObject({ type: 'terminal', command: 'npm test', output: '3 passing', exitCode: 0 });
   });
 
-  it("uses the agent's own permission modes when it has them, and leaves every request to them", async () => {
+  it("uses the agent's own permission modes when it has them, and leaves its requests to them, except what only looks in auto", async () => {
     process.env.FAKE_ACP_MODES = '1';
     const { session, of, turnDone } = open({ permissionMode: 'edits' });
     await session.start();
@@ -195,11 +195,15 @@ describe('ACP adapter (local)', () => {
     await session.setPermissionMode!('ask');
     await session.setPermissionMode!('auto');
     expect(received().filter((m) => m.method === 'session/set_mode').map((m) => m.params?.modeId)).toEqual(['accept-edits', 'default', 'auto']);
-    // It asked even though the edit is in the workspace: its own mode decided that.
+    // A read it asks about in "auto": allowed by the app, as Claude Code's and Codex's auto modes do.
     await session.send('read it');
+    await turnDone(1);
+    expect(of('approvalRequested')).toHaveLength(0);
+    // It asked even though the edit is in the workspace: its own mode decided that.
+    await session.send('tool');
     await until(() => of('approvalRequested').length > 0);
     await session.respond(of('approvalRequested')[0].requestId, { decision: 'once' });
-    await turnDone(1);
+    await turnDone(2);
   });
 
   it('stops a turn: cancel withdraws the open request and the turn ends interrupted', async () => {

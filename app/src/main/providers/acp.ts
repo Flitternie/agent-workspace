@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { allowedProgram, autoAllow, programOption, toolCommand } from './acp-approvals';
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants, existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -803,6 +804,8 @@ class AcpSession implements ProviderSession {
   private tools = new Map<string, AcpTool>();
   private declined = new Set<string>();
   private requests = new Map<string, PendingPermission>();
+  /** Programs whose commands the user let it run for this session (ALLOW_PROGRAM). */
+  private allowedPrograms = new Set<string>();
   /** Folders outside its own the user let it edit for this session (ALLOW_FOLDER). */
   private allowedFolders = new Set<string>();
   private model?: { kind: 'config'; configId: string; current: string; list: ModelOption[] } | { kind: 'legacy'; current: string; list: ModelOption[] };
@@ -847,6 +850,7 @@ class AcpSession implements ProviderSession {
     private historyOnly = false,
   ) {
     this.provider = adapter.provider;
+    for (const p of args.allowPrograms ?? []) this.allowedPrograms.add(p);
   }
 
   private get label(): string {
@@ -1316,6 +1320,12 @@ class AcpSession implements ProviderSession {
       this.emit({ type: 'requestResolved', requestId, reason: answers ? 'answered' : 'declined' });
       return;
     }
+    // The app's own "allow this program": allowed once now, and its commands from now on, in this session.
+    const program = allowedProgram(response.decision);
+    if (program) {
+      this.allowedPrograms.add(program);
+      response = { ...response, decision: (r.options.find((o) => o.kind === 'allow_once') ?? r.options.find((o) => o.kind.startsWith('allow')))?.optionId };
+    }
     // The app's own "allow this folder": allowed once now, and edits under the folder from now on.
     if (response.decision === ALLOW_FOLDER && r.folder) {
       this.allowedFolders.add(r.folder);
@@ -1461,7 +1471,11 @@ class AcpSession implements ProviderSession {
     }
     const edits = tool.kind === 'edit' ? editPaths(tool) : [];
     const inAllowed = edits.length > 0 && edits.every((path) => [...this.allowedFolders].some((f) => inside(path, f)));
-    if (allow && (ours || inAllowed || this.autoAllowed(tool))) return void this.conn?.reply(rpcId, { outcome: { outcome: 'selected', optionId: allow.optionId } });
+    // What only looks (in "auto"), and commands of a program the user allowed for this session (acp-approvals.ts).
+    const asked = { kind: tool.kind, command: tool.kind === 'execute' ? toolCommand(tool) : undefined };
+    const byRule = autoAllow(asked, this.args.permissionMode ?? 'auto', this.allowedPrograms);
+    if (allow && (ours || inAllowed || this.autoAllowed(tool) || byRule)) return void this.conn?.reply(rpcId, { outcome: { outcome: 'selected', optionId: allow.optionId } });
+    const program = allow ? programOption(asked, options.some((o) => o.kind === 'allow_always')) : undefined;
     // An edit outside its folder, and the agent offers no "always" (Antigravity): the app offers the folder for this session.
     const outside = edits.filter((path) => !inside(path, this.workdir));
     const near = allow && outside.length && !options.some((o) => o.kind === 'allow_always') ? commonFolder(outside.map((path) => dirname(isAbsolute(path) ? path : resolve(this.workdir, path)))) : undefined;
@@ -1478,6 +1492,7 @@ class AcpSession implements ProviderSession {
       options: [
         ...options.map((o) => ({ id: o.optionId, label: o.name || o.optionId, kind: PERMISSION_KINDS.find((k) => k === o.kind) })),
         ...(folder ? [{ id: ALLOW_FOLDER, label: 'Allow this folder for this session', kind: 'allow_always' as const }] : []),
+        ...(program ? [program] : []),
       ],
       highRisk: tool.kind === 'delete',
       toolCallId,
