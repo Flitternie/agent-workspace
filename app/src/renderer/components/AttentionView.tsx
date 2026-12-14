@@ -125,7 +125,7 @@ export function AttentionView({
           {(item.questions ?? []).map((q) => (
             <div key={q.id} className="question">
               {q.header ? <div className="question-header">{q.header}</div> : null}
-              {(item.questions ?? []).length > 1 ? <div>{q.question}</div> : null}
+              {(item.questions ?? []).length > 1 && q.question.trim() !== (q.header ?? '').trim() ? <div>{q.question}</div> : null}
               <div className="question-options">
                 {q.options.map((o) => {
                   const picked = (answers[q.id] ?? '').split(', ').filter(Boolean);
@@ -165,7 +165,7 @@ export function AttentionView({
               <input
                 className="input"
                 type={q.isSecret ? 'password' : 'text'}
-                placeholder={q.options.length ? t('Or type your own answer') : t('Your answer')}
+                placeholder={q.options.length ? t('Or type your own answer') : q.optional ? t('Your answer (optional)') : t('Your answer')}
                 value={answers[q.id] ?? ''}
                 onChange={(e) => setAnswers({ ...answers, [q.id]: e.target.value })}
               />
@@ -175,7 +175,7 @@ export function AttentionView({
           <div className="attention-actions">
             <button
               className="btn btn-primary"
-              disabled={busy || (item.questions ?? []).some((q) => !answers[q.id]?.trim())}
+              disabled={busy || (item.questions ?? []).some((q) => !q.optional && !answers[q.id]?.trim())}
               onClick={() => act(() => call('attention:respond', { attentionId: item.id, decision: 'answer', answers }))}
             >
               {t('Send answer')}

@@ -740,33 +740,146 @@ interface FormField {
   name: string;
   type: string;
   multi?: boolean;
-  /** The offered values, and the field for an answer of one's own instead (OpenCode: `<name>_custom`). */
+  /** The offered values, and the field for an answer of one's own instead (OpenCode: `<name>_custom`, Antigravity: `<name>_other` / `Other`). */
   values?: string[];
   other?: string;
+  /** True when the schema marks this field as optional (not listed in `required`). */
+  optional?: boolean;
   /** Option labels (what the question card answers with) to the values. */
   labels?: Record<string, string>;
 }
 
+const OTHER_DESC_RE = /^(?:optional\s+)?(?:free-form|custom)\s+answer\s+(?:to|for):\s*(.+)$/i;
+const OTHER_TITLE_RE = /^(?:other|custom)$/i;
+const OTHER_HINT_RE = /\b(?:other|custom|free-form|own answer)\b/i;
+
+function isPlainStringProp(raw: unknown): boolean {
+  const p = rec(raw);
+  const type = str(p.type) || 'string';
+  return type === 'string' && !arr(p.enum).length && !arr(p.oneOf).length && !arr(p.anyOf).length;
+}
+
+function propChoices(p: Rec): { type: string; multi: boolean; choices: string[]; titles: Rec[] } {
+  const type = str(p.type) || 'string';
+  const items = rec(p.items);
+  const multi = type === 'array';
+  const choices = arr(multi ? (items.enum ?? arr(items.anyOf).map((o) => rec(o).const)) : (p.enum ?? arr(p.oneOf).map((o) => rec(o).const))).filter((v) => typeof v === 'string') as string[];
+  const titles = arr(multi ? items.anyOf : p.oneOf).map(rec);
+  return { type, multi, choices, titles };
+}
+
 export function formQuestions(schema: Rec): { questions: AttentionQuestion[]; fields: FormField[] } {
   const props = rec(schema.properties);
+  const entries = Object.entries(props);
+  const required = Array.isArray(schema.required) ? new Set(schema.required.filter((x): x is string => typeof x === 'string')) : undefined;
+
+  // Match companion free-form "Other" fields (OpenCode `<name>_custom`, Antigravity `<name>_other`
+  // or `title: "Other"` / `Optional free-form answer to: <question>`) to their choice question.
+  const foldedOther = new Map<string, string>();
+  const consumed = new Set<string>();
+  const claim = (parent: string, cand: string) => {
+    foldedOther.set(parent, cand);
+    consumed.add(cand);
+  };
+  for (let i = 0; i < entries.length; i++) {
+    const [name, raw] = entries[i];
+    if (consumed.has(name)) continue;
+    const p = rec(raw);
+    const { type, choices } = propChoices(p);
+    if (type === 'boolean' || !choices.length) continue;
+
+    // 1. Naming-convention suffix on the same base name.
+    const suffixMatch = [`${name}_custom`, `${name}_other`, `${name}Custom`, `${name}Other`].find((k) => k in props && !consumed.has(k) && isPlainStringProp(props[k]));
+    if (suffixMatch) {
+      claim(name, suffixMatch);
+      continue;
+    }
+
+    // 2. Description explicitly referencing this question ("Optional free-form answer to: <question>").
+    const targets = new Set([str(p.description).trim().toLowerCase(), str(p.title).trim().toLowerCase()].filter(Boolean));
+    const descMatch = entries.find(([candName, candRaw]) => {
+      if (candName === name || consumed.has(candName) || !isPlainStringProp(candRaw)) return false;
+      const m = OTHER_DESC_RE.exec(str(rec(candRaw).description).trim());
+      return !!m && targets.has(m[1].trim().toLowerCase());
+    });
+    if (descMatch) {
+      claim(name, descMatch[0]);
+      continue;
+    }
+
+    // 3. Adjacent optional plain-string field titled "Other" / "Custom".
+    const next = entries[i + 1];
+    if (next && !consumed.has(next[0]) && isPlainStringProp(next[1]) && (!required || !required.has(next[0]))) {
+      const np = rec(next[1]);
+      const ndesc = str(np.description).trim();
+      if (OTHER_TITLE_RE.test(str(np.title).trim()) && (!ndesc || OTHER_HINT_RE.test(ndesc))) {
+        claim(name, next[0]);
+      }
+    }
+  }
+
   const questions: AttentionQuestion[] = [];
   const fields: FormField[] = [];
-  for (const [name, raw] of Object.entries(props)) {
-    if (name.endsWith('_custom') && props[name.slice(0, -'_custom'.length)]) continue; // folded into its question
+  for (const [name, raw] of entries) {
+    if (consumed.has(name)) continue; // folded into its question
     const p = rec(raw);
-    const type = str(p.type) || 'string';
-    const items = rec(p.items);
-    const multi = type === 'array';
-    const choices = arr(multi ? (items.enum ?? arr(items.anyOf).map((o) => rec(o).const)) : (p.enum ?? arr(p.oneOf).map((o) => rec(o).const))).filter((v) => typeof v === 'string') as string[];
-    const titles = arr(multi ? items.anyOf : p.oneOf).map(rec);
+    const { type, multi, choices, titles } = propChoices(p);
     const label = (v: string) => str(titles.find((t) => t.const === v)?.title) || v;
     const options = type === 'boolean' ? [{ id: 'true', label: 'Yes' }, { id: 'false', label: 'No' }] : choices.map((v) => ({ id: v, label: label(v) }));
-    const other = props[`${name}_custom`] ? `${name}_custom` : undefined;
-    questions.push({ id: name, question: str(p.description) || str(p.title) || name, header: str(p.title) || undefined, options, multiSelect: multi || undefined, allowOther: !options.length || !!other || undefined });
+    const other = foldedOther.get(name);
+    const optional = required ? !required.has(name) : false;
+    const allowOther = !options.length || !!other;
+    questions.push({
+      id: name,
+      question: str(p.description) || str(p.title) || name,
+      header: str(p.title) || undefined,
+      options,
+      multiSelect: multi || undefined,
+      allowOther,
+      ...(optional ? { optional: true } : {}),
+    });
     const labels = Object.fromEntries(options.filter((o) => o.label !== o.id).map((o) => [o.label, o.id]));
-    fields.push({ name, type, multi, ...(choices.length ? { values: choices } : {}), ...(other ? { other } : {}), ...(Object.keys(labels).length && type !== 'boolean' ? { labels } : {}) });
+    fields.push({
+      name,
+      type,
+      multi,
+      ...(choices.length ? { values: choices } : {}),
+      ...(other ? { other } : {}),
+      ...(optional ? { optional: true } : {}),
+      ...(Object.keys(labels).length && type !== 'boolean' ? { labels } : {}),
+    });
   }
   return { questions, fields };
+}
+
+/** Formats user answers back into the ACP `elicitation/create` `content` object. */
+export function formAnswers(form: FormField[], answers: Record<string, string>): Rec {
+  const content: Rec = {};
+  for (const f of form) {
+    const given = answers[f.name];
+    if (given === undefined || (f.optional && !given.trim())) continue;
+    if (f.multi) {
+      const whole = f.labels?.[given] ?? given;
+      if (f.values?.includes(whole)) {
+        content[f.name] = [whole];
+        continue;
+      }
+      const parts = given.split(/\s*,\s*/).map((x) => f.labels?.[x] ?? x).filter(Boolean);
+      if (f.other && f.values) {
+        const picked = parts.filter((x) => f.values!.includes(x));
+        const custom = parts.filter((x) => !f.values!.includes(x));
+        if (picked.length) content[f.name] = picked;
+        if (custom.length) content[f.other] = custom.join(', ');
+      } else {
+        content[f.name] = parts;
+      }
+      continue;
+    }
+    const v = f.labels?.[given] ?? given;
+    if (f.other && f.values && !f.values.includes(v)) content[f.other] = v;
+    else content[f.name] = f.type === 'boolean' ? /^(true|yes)$/i.test(v) : f.type === 'number' || f.type === 'integer' ? Number(v) : v;
+  }
+  return content;
 }
 
 class AcpSession implements ProviderSession {
@@ -1307,14 +1420,7 @@ class AcpSession implements ProviderSession {
     if (!r || !this.conn) throw new Error(`This ${this.label} request is no longer pending.`);
     if (r.form) {
       const answers = response.answers;
-      const content: Rec = {};
-      for (const f of r.form) {
-        const given = answers?.[f.name];
-        if (given === undefined) continue;
-        const v = f.multi ? given.split(/\s*,\s*/).map((x) => f.labels?.[x] ?? x).join(',') : (f.labels?.[given] ?? given);
-        if (f.other && f.values && !f.multi && !f.values.includes(v)) content[f.other] = v;
-        else content[f.name] = f.type === 'boolean' ? /^(true|yes)$/i.test(v) : f.type === 'number' || f.type === 'integer' ? Number(v) : f.multi ? v.split(',').filter(Boolean) : v;
-      }
+      const content = answers ? formAnswers(r.form, answers) : {};
       this.conn.reply(r.rpcId, answers ? { action: 'accept', content } : { action: 'decline' });
       this.requests.delete(requestId);
       this.emit({ type: 'requestResolved', requestId, reason: answers ? 'answered' : 'declined' });

@@ -91,7 +91,7 @@ export interface RemoteAttention {
   headline: string;
   details?: string;
   options?: Array<{ id: string; label: string; kind?: string }>;
-  questions?: Array<{ id: string; question: string; options: Array<{ id: string; label: string }>; multiSelect?: boolean }>;
+  questions?: Array<{ id: string; question: string; options: Array<{ id: string; label: string }>; multiSelect?: boolean; optional?: boolean }>;
   highRisk?: boolean;
   createdAt: string;
 }
