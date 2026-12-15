@@ -2,6 +2,20 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.25.1](https://github.com/Flitternie/agent-workspace/compare/v0.25.0...v0.25.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **acp:** fold companion Other fields and respect optional question fields ([#175](https://github.com/Flitternie/agent-workspace/issues/175)) ([9b59b2d](https://github.com/Flitternie/agent-workspace/commit/9b59b2d5e0e5b7c58e0be7f007cda8f89cd7b76b))
+* **acp:** stream Antigravity subagent steps and results from transcript logs ([#177](https://github.com/Flitternie/agent-workspace/issues/177)) ([bed5d8e](https://github.com/Flitternie/agent-workspace/commit/bed5d8e288164ec86125698c1ea9b2c74b1259ae))
+* **antigravity:** fewer approvals and history on the phone while away ([#172](https://github.com/Flitternie/agent-workspace/issues/172)) ([83ed46d](https://github.com/Flitternie/agent-workspace/commit/83ed46d2e386412cd16078a91835fa0b3a1e9a51))
+
+
+### Performance
+
+* use less power with a large workspace ([#171](https://github.com/Flitternie/agent-workspace/issues/171)) ([f31ee03](https://github.com/Flitternie/agent-workspace/commit/f31ee032cddd93e438d7093c274d15d92f96383b))
+
 ## [0.25.0](https://github.com/Flitternie/agent-workspace/compare/v0.24.0...v0.25.0) (2026-12-06)
 
 ### Features
