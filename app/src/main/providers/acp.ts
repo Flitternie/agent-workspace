@@ -25,6 +25,7 @@ import type { ApprovalResponse, Delivery, ForkSessionOpts, HistoryImage, ImageIn
 import { conversationCopy, COPY_NOTE, parseCopy, type SaidLine } from '../../shared/conversation-copy';
 import { cleanUserText } from './user-text';
 import { AcpSubtasks } from './subtasks';
+import { AntigravitySubagentWatcher, parseAntigravitySubagent } from './antigravity-subagent';
 
 // Any CLI with an Agent Client Protocol server (agentclientprotocol.com, protocol version 1): JSON-RPC
 // 2.0, one message per line, over the CLI's stdin/stdout; this app is the client. The CLI keeps its
@@ -944,6 +945,8 @@ class AcpSession implements ProviderSession {
   private skipAck = false;
   /** Its sub-agents (helper tool calls, OpenCode's child sessions). */
   private subtasks = new AcpSubtasks();
+  /** Tails Antigravity sub-agents' JSONL transcripts for live steps and reports. */
+  private agySubagents: AntigravitySubagentWatcher;
   /** The CLI retried a model request in this turn (OpenCode's opencode/retry). */
   private retried = false;
   /** The turn under way is one the agent started by itself (OpenCode, when a background sub-agent reports back): no prompt answers it. */
@@ -964,6 +967,24 @@ class AcpSession implements ProviderSession {
   ) {
     this.provider = adapter.provider;
     for (const p of args.allowPrograms ?? []) this.allowedPrograms.add(p);
+    this.agySubagents = new AntigravitySubagentWatcher({
+      host: args.host,
+      runner: args.host ? () => adapter.runner(args.host!) : undefined,
+      cwd: () => this.workdir,
+      parentSessionId: () => this.sessionId,
+      onEvent: (id, ev) => {
+        if (this.closed || this.historyOnly) return;
+        this.lastUpdateAt = Date.now();
+        this.stallSaid = false;
+        const events =
+          ev.kind === 'step'
+            ? this.subtasks.step(id, ev.text)
+            : ev.kind === 'report'
+              ? this.subtasks.report(id, ev.text)
+              : this.subtasks.finish(id, ev.kind === 'done' ? 'done' : 'failed', ev.text);
+        for (const e of events) this.emit(e);
+      },
+    });
   }
 
   private get label(): string {
@@ -1103,6 +1124,7 @@ class AcpSession implements ProviderSession {
     this.working = false;
     this.background = false;
     this.stopTimers();
+    this.agySubagents.close();
     this.bridge?.close();
     this.bridge = undefined;
     this.toolBridge?.close();
@@ -1344,6 +1366,8 @@ class AcpSession implements ProviderSession {
     const retried = this.retried || !!rec(rec(result?._meta)[RETRY_META]).attempt;
     const stopped = str(result?.stopReason) === 'cancelled' || this.interruptRequested;
     if (stopped) this.stoppedAt = Date.now();
+    this.agySubagents.flushLocal();
+    this.agySubagents.stopAll();
     for (const e of this.subtasks.turnEnded(error ? 'failed' : stopped ? 'interrupted' : 'completed')) this.emit(e);
     if (error && this.conn?.closed) {
       // The process went: reported once, by exited().
@@ -1508,6 +1532,7 @@ class AcpSession implements ProviderSession {
     if (!run) return undefined;
     this.closed = true;
     this.stopTimers();
+    this.agySubagents.close();
     // The research / workspace tools it was given were served from here: gone with the app.
     this.bridge?.close();
     this.toolBridge?.close();
@@ -1517,6 +1542,7 @@ class AcpSession implements ProviderSession {
   async close(): Promise<void> {
     this.closed = true;
     this.stopTimers();
+    this.agySubagents.close();
     this.conn?.kill();
     this.bridge?.close();
     this.toolBridge?.close();
@@ -1779,6 +1805,10 @@ class AcpSession implements ProviderSession {
     if (!this.replaying && !this.historyOnly && AcpSubtasks.isAgentTool(tool.name)) {
       const output = arr(tool.content).map((c) => (rec(c).type === 'content' ? acpBlockText(rec(c).content) : '')).filter(Boolean).join('\n');
       for (const e of this.subtasks.tool(tool, output)) this.emit(e);
+      if (tool.name === 'invoke_subagent' && tool.status === 'completed') {
+        const info = parseAntigravitySubagent(tool.rawOutput, output, !!this.args.host);
+        if (info?.logPath) this.agySubagents.watch(tool.id, info.logPath);
+      }
     }
     return tool;
   }

@@ -342,6 +342,24 @@ export class AcpSubtasks {
     return out;
   }
 
+  /** A step read from an Antigravity sub-agent's transcript log. */
+  step(id: string, step: string): SubtaskEvent[] {
+    if (!step || step === this.lastStep.get(id)) return [];
+    this.lastStep.set(id, step);
+    return this.ledger.step(id, step);
+  }
+
+  /** A report sent back by an Antigravity sub-agent (`send_message`). */
+  report(id: string, text: string): SubtaskEvent[] {
+    return this.ledger.report(id, text);
+  }
+
+  /** Marks an Antigravity sub-agent finished from its own transcript before the parent turn ends. */
+  finish(id: string, status: 'done' | 'failed', result?: string): SubtaskEvent[] {
+    this.withTurn.delete(id);
+    return this.ledger.end(id, status, result);
+  }
+
   /** The turn ended: the helpers it waited for (Antigravity) ended with it. */
   turnEnded(status: 'completed' | 'interrupted' | 'failed'): SubtaskEvent[] {
     const out: SubtaskEvent[] = [];
