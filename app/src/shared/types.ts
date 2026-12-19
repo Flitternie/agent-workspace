@@ -292,7 +292,12 @@ export interface AttentionQuestion {
   optional?: boolean;
 }
 
+export const GEMINI_WEB_MODELS = ['Carbon', 'Neon', 'Helium', 'Hydrogen', 'auto'] as const;
+export type GeminiWebModel = typeof GEMINI_WEB_MODELS[number];
+
 export interface AttentionItem {
+  /** A desktop-only review. A tool may prepare one but cannot send or answer it. */
+  geminiWeb?: { manual?: boolean; model?: GeminiWebModel; state: 'draft' | 'asking' | 'ready' | 'returning'; answer?: string; labels?: string; error?: string };
   id: string;
   taskId: string;
   /** Native request id. If set, only a provider-specific response resolves this item. */

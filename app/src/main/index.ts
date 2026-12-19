@@ -5,7 +5,8 @@ import { hostname } from 'node:os';
 import { RemoteAccess } from './remote-access';
 import { createHash, randomUUID } from 'node:crypto';
 import { app, BrowserWindow, dialog, safeStorage, ipcMain, Menu, net, Notification, powerMonitor, powerSaveBlocker, protocol, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
-import { EVENT_APP_ACTION, EVENT_THEME, EVENT_TRANSCRIPT, EVENT_WORKSPACE, ipcSchemas, type AppActionEvent, type IpcChannel } from '../shared/ipc';
+import { EVENT_APP_ACTION, EVENT_THEME, EVENT_TRANSCRIPT, EVENT_WORKSPACE, ipcSchemas, type AppActionEvent, type IpcChannel, type IpcInput } from '../shared/ipc';
+import { askGeminiWeb } from './gemini-web';
 import { parseThemeSwatch, type BuiltinThemeId, type ThemePayload, type ThemeShellId } from '../shared/themes';
 import { openableKind } from '../shared/preview';
 import type { AgentProvider, CodingProvider, ImageRef, PermissionMode, Settings, TranscriptItem } from '../shared/types';
@@ -90,8 +91,11 @@ const acpOf = (provider: string): AcpAdapter => {
   if (!a) throw new Error(`${provider} is not a coding agent reached through ACP.`);
   return a;
 };
+// Optional Gemini Web bridge (docs/gemini-web.md): the absolute path of its trusted mcp-stdio.js.
+const geminiScript = process.env.AMW_GEMINI_WEB_MCP;
 const workspace = new Workspace({
   dataDir,
+  geminiWeb: geminiScript ? (prompt, model) => askGeminiWeb(geminiScript, prompt, model) : undefined,
   // Tests send deleted files to a folder of their own (AMW_TEST_TRASH), not the user's Trash.
   trashItem: async (path) => {
     const testTrash = allowTestEnv ? process.env.AMW_TEST_TRASH : undefined;
@@ -474,6 +478,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'attention:respond': (i: { attentionId: string; decision?: string; answers?: Record<string, string> }) =>
     workspace.respondAttention(i.attentionId, i.decision, i.answers),
   'attention:dismiss': (i: { attentionId: string }) => workspace.dismissAttention(i.attentionId),
+  'attention:geminiWeb': (i: IpcInput<'attention:geminiWeb'>) => workspace.reviewGeminiWeb(i),
   'attention:openLink': async (i: { attentionId: string }) => {
     const url = workspace.signInUrl(i.attentionId);
     await openLink(url);

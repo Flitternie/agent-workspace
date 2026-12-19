@@ -1,6 +1,18 @@
 // Simplified Chinese UI strings, keyed by the English text used at the call site.
 // Provider names (Claude Code, Codex), agent names and agent output stay as-is.
 export const zh: Record<string, string> = {
+  'Only this question goes to Gemini Web in a new tab.': '仅将此问题发送到新标签页中的 Gemini 网页版。',
+  'Waiting for Gemini Web…': '正在等待 Gemini 网页版回复…',
+  'Copy the question to Gemini Web, choose a model there and paste the answer here.': '复制问题到 Gemini 网页版，选择模型，再将回答粘贴到此处。',
+  'Copy question': '复制问题',
+  'Open Gemini Web': '打开 Gemini 网页版',
+  'Paste answer': '粘贴回答',
+  'Web model': '网页版模型',
+  'Requested {model} · Browser label: {label} · Unverified': '请求 {model} · 浏览器显示：{label} · 未验证',
+  'Return answer to {alias}': '将回复发给 {alias}',
+  'Send to Gemini Web': '发送到 Gemini 网页版',
+  Unknown: '未知',
+  'Check the model in the Gemini tab before returning this answer.': '请先在 Gemini 标签页中核实模型，再返回此回复。',
   // Time
   'just now': '刚刚',
   '{n}m ago': '{n} 分钟前',
