@@ -5,8 +5,8 @@
 import { existsSync, readdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Project } from '../shared/types';
-import { mergeResearch, normalizeResearch, type ResearchDoc, type ResearchNotes } from '../shared/research';
-import { createResearch, isNoteScope, noteRel, readNotes, readResearch, sampleNotes, sampleResearch, writeNote, writeResearch } from './research';
+import { mergeResearch, normalizeResearch, parseApprovalsJsonl, type ResearchApprovalRecord, type ResearchDoc, type ResearchNotes } from '../shared/research';
+import { appendApproval, createResearch, isNoteScope, noteRel, readApprovals, readNotes, readResearch, sampleNotes, sampleResearch, writeNote, writeResearch } from './research';
 import { emptyResearch, isResearchDir, parseResearchId, researchId } from '../shared/research';
 import { shq, sshError, sshRun, sshRunInput } from './util/ssh';
 
@@ -21,6 +21,7 @@ and notes/ are the agents' markdown notes. Plain files, so people and tools can 
 interface Remote {
   doc: ResearchDoc | null;
   notes: ResearchNotes;
+  approvals?: ResearchApprovalRecord[];
   /** The tree as it was in the file when last read or written here: what a merge starts from. */
   base?: string;
   /** When it was fetched (read again after a while: another window may have changed it). */
@@ -107,6 +108,21 @@ export class ResearchFiles {
     return this.remote.get(projectId)?.notes ?? { aspects: {} };
   }
 
+  approvals(projectId: string): ResearchApprovalRecord[] {
+    const p = this.project(projectId);
+    if (!p.host) return readApprovals(p);
+    return this.remote.get(projectId)?.approvals ?? [];
+  }
+
+  appendApproval(projectId: string, record: ResearchApprovalRecord): void {
+    const p = this.project(projectId);
+    if (!p.host) return appendApproval(p, record);
+    const r = this.remote.get(projectId) ?? { doc: null, notes: { aspects: {} } };
+    const next = [...(r.approvals ?? []), record].slice(-500);
+    this.remote.set(projectId, { ...r, approvals: next });
+    this.enqueueAppend(p, '.research/approvals.jsonl', `${JSON.stringify(record)}\n`);
+  }
+
   saveDoc(projectId: string, doc: ResearchDoc): void {
     const p = this.project(projectId);
     if (!p.host) return writeResearch(p, doc);
@@ -190,7 +206,7 @@ export class ResearchFiles {
   private fetch(p: Project): Promise<void> {
     const running = this.fetching.get(p.projectId);
     if (running) return running;
-    const script = `cd ${shq(p.rootPath)}/.research 2>/dev/null || exit 0; for f in research.json summary.md ui.json memory.md notes/*.md views/*.md; do [ -f "$f" ] || continue; t=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f"); printf '\\n${MARK} %s %s\\n' "$f" "$t"; base64 < "$f"; done`;
+    const script = `cd ${shq(p.rootPath)}/.research 2>/dev/null || exit 0; for f in research.json summary.md ui.json memory.md notes/*.md views/*.md approvals.jsonl; do [ -f "$f" ] || continue; t=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f"); printf '\\n${MARK} %s %s\\n' "$f" "$t"; base64 < "$f"; done`;
     const job = sshRun(p.host!, `sh -c ${shq(script)}`, 60_000)
       .then((r) => {
         if (r.code !== 0) throw new Error(sshError(p.host!, r.stderr));
@@ -223,6 +239,22 @@ export class ResearchFiles {
         if (r.code !== 0) throw new Error(sshError(p.host!, r.stderr));
       })
       .catch((e) => this.log('research write failed', p.host, rel, (e as Error).message))
+      .finally(() => this.pending.set(p.projectId, (this.pending.get(p.projectId) ?? 1) - 1));
+    this.writes.set(p.projectId, next);
+  }
+
+  /** Appends one line in order on a host (used for approvals.jsonl). */
+  private enqueueAppend(p: Project, rel: string, line: string): void {
+    const file = `${p.rootPath}/${rel}`;
+    const dir = file.slice(0, file.lastIndexOf('/'));
+    const prev = this.writes.get(p.projectId) ?? Promise.resolve();
+    this.pending.set(p.projectId, (this.pending.get(p.projectId) ?? 0) + 1);
+    const next = prev
+      .then(async () => {
+        const r = await sshRunInput(p.host!, `mkdir -p ${shq(dir)} && cat >> ${shq(file)}`, Buffer.from(line));
+        if (r.code !== 0) throw new Error(sshError(p.host!, r.stderr));
+      })
+      .catch((e) => this.log('research append failed', p.host, rel, (e as Error).message))
       .finally(() => this.pending.set(p.projectId, (this.pending.get(p.projectId) ?? 1) - 1));
     this.writes.set(p.projectId, next);
   }
@@ -282,6 +314,7 @@ export function parseFetch(out: string): Remote {
     } else if (file === 'summary.md') r.notes.summary = { text, updatedAt };
     else if (file === 'ui.json') r.notes.ui = { text, updatedAt };
     else if (file === 'memory.md') r.notes.memory = { text, updatedAt };
+    else if (file === 'approvals.jsonl') r.approvals = parseApprovalsJsonl(text).slice(-500);
     else if (file.startsWith('notes/')) r.notes.aspects[file.slice(6).replace(/\.md$/, '')] = { text, updatedAt };
     else if (file.startsWith('views/')) (r.notes.views ??= {})[file.slice(6).replace(/\.md$/, '')] = { text, updatedAt };
   }

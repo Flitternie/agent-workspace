@@ -1,0 +1,185 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { MockAdapter } from '../../src/main/providers/mock';
+import { researchTools } from '../../src/main/research-tools';
+import { Workspace } from '../../src/main/workspace';
+import { activeResearchTaskIds, layoutGraph, mergeResearch, normalizeResearch } from '../../src/shared/research';
+
+const opened: Workspace[] = [];
+afterEach(async () => {
+  for (const ws of opened.splice(0)) await ws.shutdown();
+});
+
+async function until(cond: () => boolean, timeoutMs = 6000) {
+  const end = Date.now() + timeoutMs;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error('timed out waiting for condition');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+function gitRepo(): string {
+  const repo = mkdtempSync(join(tmpdir(), 'amw-clean-repo-'));
+  writeFileSync(join(repo, 'README.md'), 'hello\n');
+  execFileSync('git', ['init', '-q'], { cwd: repo });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo });
+  execFileSync('git', ['add', '.'], { cwd: repo });
+  execFileSync('git', ['commit', '-qm', 'init'], { cwd: repo });
+  return repo;
+}
+
+describe('long-running team member cleanup, retire, archiving & resurrection fix', () => {
+  it('Workspace.remove() unlinks taskId & session on the research node so researchSessions() never resurrects it', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-clean-data-'));
+    const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(join(dataDir, 'mock'), 5) }, noMonitors: true });
+    opened.push(ws);
+    const p = await ws.addProject(gitRepo(), 'lab');
+    await ws.researchCreate(p.projectId, 'Long Study', 'Improve score', false);
+    const main = Object.fromEntries(researchTools(ws, { kind: 'main' }).map((t) => [t.name, t]));
+    await main.research_add.run({ type: 'aspect', title: 'Data', metric: 'score', higher_is_better: true, baseline: 70 });
+    const aspectId = ws.researchGet(p.projectId)!.nodes[0].id;
+    const agent = await ws.researchStartAgent(p.projectId, aspectId, { isolate: false, message: 'Start data work.' });
+    await until(() => !['running', 'starting'].includes(ws.snapshot().tasks.find((t) => t.taskId === agent.taskId)!.status));
+    await ws.researchSessions(p.projectId);
+    expect(ws.researchGet(p.projectId)!.nodes[0].session).toBeTruthy();
+
+    // Remove the task via Workspace.remove()
+    await ws.remove(agent.taskId);
+    const afterRemove = ws.researchGet(p.projectId)!.nodes[0];
+    expect(afterRemove.taskId).toBeUndefined();
+    expect(afterRemove.session).toBeUndefined();
+    expect(afterRemove.retiredAt).toBeTruthy();
+
+    // Calling researchSessions() again MUST NOT resurrect a disconnected task!
+    await ws.researchSessions(p.projectId);
+    expect(ws.snapshot().tasks.find((t) => t.taskId === agent.taskId)).toBeUndefined();
+    expect(ws.snapshot().tasks).toHaveLength(0);
+    expect(ws.researchGet(p.projectId)!.nodes[0].taskId).toBeUndefined();
+  });
+
+  it('scans cleanup candidates (clean vs dirty worktree vs idle aspect), retires while keeping results, and guards dirty worktrees', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-clean-retire-'));
+    const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(join(dataDir, 'mock'), 5) }, noMonitors: true });
+    opened.push(ws);
+    const p = await ws.addProject(gitRepo(), 'lab');
+    await ws.researchCreate(p.projectId, 'Long Study', 'Improve score', false);
+    const lead = await ws.researchStartLead(p.projectId, 'Lead.');
+    await until(() => !['running', 'starting'].includes(ws.snapshot().tasks.find((t) => t.taskId === lead.taskId)!.status));
+    const main = Object.fromEntries(researchTools(ws, { kind: 'main' }).map((t) => [t.name, t]));
+    await main.research_add.run({ type: 'aspect', title: 'Arch', metric: 'loss', higher_is_better: false, baseline: 3.5 });
+    const aspectId = ws.researchGet(p.projectId)!.nodes[0].id;
+    const aspectAgent = await ws.researchStartAgent(p.projectId, aspectId, { isolate: false, message: 'Own Arch.' });
+    await until(() => !['running', 'starting'].includes(ws.snapshot().tasks.find((t) => t.taskId === aspectAgent.taskId)!.status));
+    await main.research_add.run({ type: 'method', parent_id: aspectId, title: 'Activation' });
+    const methodId = ws.researchGet(p.projectId)!.nodes.find((n) => n.type === 'method')!.id;
+
+    // Start two experiment variants in isolated worktrees
+    await main.research_try.run({
+      method_id: methodId,
+      variants: [{ title: 'SwiGLU' }, { title: 'GeGLU' }],
+    });
+    const exps = ws.researchGet(p.projectId)!.nodes.filter((n) => n.type === 'experiment');
+    expect(exps).toHaveLength(2);
+    const [eClean, eDirty] = exps;
+    await until(() => exps.every((e) => !['running', 'starting'].includes(ws.snapshot().tasks.find((t) => t.taskId === e.taskId)!.status)));
+
+    // Record results & findings on both
+    await main.research_record.run({ experiment_id: eClean.id, value: 3.31, takeaway: 'SwiGLU clearly wins', finding: 'Converges 15% faster' });
+    await main.research_record.run({ experiment_id: eDirty.id, value: 3.45, takeaway: 'GeGLU slightly better', finding: 'Small gain' });
+    // Wait for reportUp notification to finish settling on the aspect agent.
+    await until(() => !['running', 'starting'].includes(ws.snapshot().tasks.find((t) => t.taskId === aspectAgent.taskId)!.status));
+
+    const cleanTask = ws.snapshot().tasks.find((t) => t.taskId === eClean.taskId)!;
+    const dirtyTask = ws.snapshot().tasks.find((t) => t.taskId === eDirty.taskId)!;
+    expect(cleanTask.worktree?.path).toBeTruthy();
+    expect(dirtyTask.worktree?.path).toBeTruthy();
+
+    // Make eDirty's worktree dirty with an uncommitted file
+    writeFileSync(join(dirtyTask.worktree!.path, 'unsaved-experiment.py'), 'print("unsaved")\n');
+
+    const candidates = await ws.researchCleanupCandidates(p.projectId);
+    // Lead is never listed as a cleanup candidate
+    expect(candidates.some((c) => c.taskId === lead.taskId)).toBe(false);
+    expect(candidates.find((c) => c.nodeId === eClean.id)).toMatchObject({ category: 'clean_experiment', uncommitted: 0, unmerged: 0, hasWorktree: true });
+    expect(candidates.find((c) => c.nodeId === eDirty.id)).toMatchObject({ category: 'dirty_experiment', uncommitted: 1, hasWorktree: true });
+    expect(candidates.find((c) => c.nodeId === aspectId)).toMatchObject({ category: 'idle_aspect' });
+
+    // 1) Retire clean experiment via lead's research_retire tool (with archive: true)
+    const asLead = Object.fromEntries(researchTools(ws, { kind: 'agent', taskId: lead.taskId }).map((t) => [t.name, t]));
+    const toolRes = await asLead.research_retire.run({ node_ids: [eClean.id], archive: true });
+    expect(toolRes).toContain('Retired 1');
+    expect(toolRes).toContain('worktree removed');
+    expect(toolRes).toContain('Archived 1 node');
+
+    // Clean worktree is deleted on disk, task is gone, BUT node results, findings & takeaway stay intact!
+    expect(existsSync(cleanTask.worktree!.path)).toBe(false);
+    expect(ws.snapshot().tasks.find((t) => t.taskId === cleanTask.taskId)).toBeUndefined();
+    const keptClean = ws.researchGet(p.projectId)!.nodes.find((n) => n.id === eClean.id)!;
+    expect(keptClean.taskId).toBeUndefined();
+    expect(keptClean.session).toBeUndefined();
+    expect(keptClean.retiredAt).toBeTruthy();
+    expect(keptClean.archived).toBe(true);
+    expect(keptClean.value).toBe(3.31);
+    expect(keptClean.takeaway).toBe('SwiGLU clearly wins');
+    expect(keptClean.findings?.[0].text).toBe('Converges 15% faster');
+
+    // 2) Retire dirty experiment WITHOUT forceWorktree: worktree is KEPT on disk!
+    const dirtyRes = await ws.researchRetire(p.projectId, { nodeIds: [eDirty.id], forceWorktree: false });
+    expect(dirtyRes.retired).toHaveLength(1);
+    expect(dirtyRes.retired[0].worktreeRemoved).toBe(false);
+    expect(dirtyRes.retired[0].worktreeKept).toContain('1 uncommitted');
+    expect(existsSync(dirtyTask.worktree!.path)).toBe(true);
+    expect(ws.snapshot().tasks.find((t) => t.taskId === dirtyTask.taskId)).toBeUndefined();
+
+    // 3) Lead cannot retire aspects via research_retire tool
+    await expect(asLead.research_retire.run({ node_ids: [aspectId] })).rejects.toThrow(/only retires finished experiments/);
+  });
+
+  it('archives/unarchives nodes, hides archived subtrees from layoutGraph & health checks, and preserves archived/retiredAt across normalize & merge', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-clean-arch-'));
+    const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(join(dataDir, 'mock'), 5) }, noMonitors: true });
+    opened.push(ws);
+    const p = await ws.addProject(gitRepo(), 'lab');
+    await ws.researchCreate(p.projectId, 'Archive Test', 'Goal', false);
+    const main = Object.fromEntries(researchTools(ws, { kind: 'main' }).map((t) => [t.name, t]));
+    await main.research_add.run({ type: 'aspect', title: 'Old Direction' });
+    await main.research_add.run({ type: 'aspect', title: 'Active Direction' });
+    const oldAsp = ws.researchGet(p.projectId)!.nodes.find((n) => n.title === 'Old Direction')!;
+    const activeAsp = ws.researchGet(p.projectId)!.nodes.find((n) => n.title === 'Active Direction')!;
+    await main.research_add.run({ type: 'method', parent_id: oldAsp.id, title: 'Old Method' });
+    const oldAgent = await ws.researchStartAgent(p.projectId, oldAsp.id, { isolate: false, message: 'hi' });
+    await until(() => !['running', 'starting'].includes(ws.snapshot().tasks.find((t) => t.taskId === oldAgent.taskId)!.status));
+
+    // Archive Old Direction via research_update
+    await main.research_update.run({ node_id: oldAsp.id, archived: true });
+    const doc = ws.researchGet(p.projectId)!;
+    expect(doc.nodes.find((n) => n.id === oldAsp.id)!.archived).toBe(true);
+
+    // layoutGraph with hideArchived: true hides Old Direction and its child Old Method
+    const hidden = layoutGraph(doc, 'experiment', new Set(), { active: new Set(), hideArchived: true });
+    expect(hidden.items.some((i) => i.id === oldAsp.id)).toBe(false);
+    expect(hidden.items.some((i) => i.id === activeAsp.id)).toBe(true);
+
+    // layoutGraph with hideArchived: false shows both
+    const shown = layoutGraph(doc, 'experiment', new Set(), { active: new Set(), hideArchived: false });
+    expect(shown.items.some((i) => i.id === oldAsp.id)).toBe(true);
+
+    // activeResearchTaskIds excludes tasks under archived nodes from health checks
+    expect(activeResearchTaskIds(doc)).not.toContain(oldAgent.taskId);
+
+    // normalizeResearch & mergeResearch preserve archived & retiredAt
+    const norm = normalizeResearch(JSON.parse(JSON.stringify(doc)))!;
+    expect(norm.nodes.find((n) => n.id === oldAsp.id)!.archived).toBe(true);
+    const merged = mergeResearch(norm, norm, norm);
+    expect(merged.nodes.find((n) => n.id === oldAsp.id)!.archived).toBe(true);
+
+    // Unarchive brings it back
+    await main.research_update.run({ node_id: oldAsp.id, archived: false });
+    expect(ws.researchGet(p.projectId)!.nodes.find((n) => n.id === oldAsp.id)!.archived).toBeUndefined();
+    expect(activeResearchTaskIds(ws.researchGet(p.projectId)!)).toContain(oldAgent.taskId);
+  });
+});

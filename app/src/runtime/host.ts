@@ -21,11 +21,11 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { AGENT_NAMES } from '../main/store';
-import { readNotes, readResearch, writeNote, writeResearch } from '../main/research';
+import { appendApproval, readApprovals, readNotes, readResearch, writeNote, writeResearch } from '../main/research';
 import { researchBrief, researchTools, roleInstructions, type ResearchHost } from '../main/research-tools';
 import type { WorkspaceTool } from '../main/main-agent';
 import type { RunProtocol, ToolCallInRun } from '../main/away-run';
-import { aspectOf, asksTo, type ResearchDoc, type ResearchNotes } from '../shared/research';
+import { aspectOf, asksTo, type ResearchApprovalRecord, type ResearchDoc, type ResearchNotes } from '../shared/research';
 import type { AgentProvider, CodingProvider, PermissionMode, Project, Task } from '../shared/types';
 import { RunFollower } from './follow';
 import { launch } from './launch';
@@ -692,13 +692,42 @@ export class HostResearch implements ResearchHost {
     return { ...a.task, summary: this.lang() === 'zh' ? `桌面端回来后换到 ${provider}` : `Moves to ${provider} when the app is back` };
   }
 
+  researchApprovals(id: string): ResearchApprovalRecord[] {
+    const r = this.watch()?.researches.find((x) => x.id === id);
+    return r ? readApprovals(this.project(r)) : [];
+  }
+
   async researchApprove(holderTaskId: string, requestId: string, decision: 'allow' | 'deny' | 'ask_user' | 'not_a_question', note?: string): Promise<string> {
     const m = /^run:([^:]+):(.+)$/.exec(requestId);
     const a = m ? this.agent(m[1]) : undefined;
     const zh0 = this.lang() === 'zh';
+    const recordHostApproval = (headline: string) => {
+      if (!a) return;
+      try {
+        const doc = this.researchGet(a.research.id);
+        const node = doc?.nodes.find((n) => n.taskId === a.task.taskId);
+        const by = this.agent(holderTaskId)?.task.alias ?? 'the lead';
+        appendApproval(this.project(a.research), {
+          id: `ap-${randomUUID().slice(0, 8)}`,
+          at: new Date().toISOString(),
+          taskId: a.task.taskId,
+          alias: a.task.alias,
+          ...(node ? { nodeId: node.id, nodeTitle: node.title } : {}),
+          decidedBy: by,
+          decidedByTaskId: holderTaskId,
+          kind: 'approval',
+          headline: headline.slice(0, 300),
+          decision,
+          ...(note ? { reason: note.slice(0, 400) } : {}),
+        });
+      } catch {
+        // Best-effort log on host.
+      }
+    };
     if (m && a && this.onDaemon(a)) {
       const req = this.daemon.threads.get(a.sessionId!)?.requests.get(m[2]);
       if (!req) throw new Error('That request is no longer waiting.');
+      recordHostApproval(req.headline);
       if (decision === 'ask_user' || decision === 'not_a_question') {
         this.noteForApp({ researchId: a.research.id, kind: 'ask_user', taskId: a.task.taskId, request: requestId, text: note });
         return zh0 ? '已留给用户：桌面端回来时会问用户。' : 'Left for the user: they are asked when the app is back.';
@@ -713,6 +742,7 @@ export class HostResearch implements ResearchHost {
     const req = f.requests.get(m[2]);
     if (!req) throw new Error('That request is no longer waiting.');
     const zh = this.lang() === 'zh';
+    recordHostApproval(req.request.headline);
     if (decision === 'ask_user' || decision === 'not_a_question') {
       this.noteForApp({ researchId: a.research.id, kind: 'ask_user', taskId: a.task.taskId, request: requestId, text: note });
       return zh ? '已留给用户：桌面端回来时会问用户。' : 'Left for the user: they are asked when the app is back.';

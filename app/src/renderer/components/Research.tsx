@@ -27,12 +27,15 @@ import {
   experimentsUnder,
   type GraphDepth,
   type GraphItem,
+  type ResearchApprovalRecord,
+  type ResearchCleanupCandidate,
   type ResearchDoc,
   type ResearchLinkKind,
   type ResearchMetric,
   type ResearchNode,
   type ResearchNote,
   type ResearchNotes,
+  type ResearchRetireResult,
   type ResearchStatus,
   researchColor,
   researchId,
@@ -116,7 +119,7 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
   const readRtabs = (): string[] => {
     try {
       const v = JSON.parse(localStorage.getItem(tabsKey) ?? 'null') as unknown;
-      if (Array.isArray(v)) return v.filter((x): x is string => typeof x === 'string' && (['view', 'chat', 'files'].includes(x) || x.startsWith('file:')));
+      if (Array.isArray(v)) return v.filter((x): x is string => typeof x === 'string' && (['view', 'chat', 'approvals', 'files'].includes(x) || x.startsWith('file:')));
     } catch {
       /* below */
     }
@@ -135,11 +138,14 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
     setRpreview(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [researchId]);
-  const tab: 'view' | 'chat' = rActive === 'chat' ? 'chat' : 'view';
+  const tab: 'view' | 'chat' | 'approvals' = rActive === 'chat' ? 'chat' : rActive === 'approvals' ? 'approvals' : 'view';
   const rside: 'tab' | 'files' | 'file' = rActive === 'files' ? 'files' : rActive?.startsWith('file:') ? 'file' : 'tab';
   const [rpreview, setRpreview] = useState<{ path: string; line?: number; diff?: boolean; git?: boolean; nonce: number } | null>(null);
   const [rfilter, setRfilter] = useState<FilesFilter>('all');
   const [quick, setQuick] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [nodeAction, setNodeAction] = useState<{ kind: 'retire' | 'delete'; node: ResearchNode; task?: Task } | null>(null);
   /** A tab opened (at the end, if it is not open) and shown, the column with it. Past 8 files the oldest goes. */
   const openRtab = (k: string) => {
     const cur = readRtabs();
@@ -214,6 +220,21 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
   const stamp = summary?.updatedAt;
   const notesStamp = summary?.notesAt;
   const [notes, setNotes] = useState<ResearchNotes>({ aspects: {} });
+  const [approvals, setApprovals] = useState<ResearchApprovalRecord[]>([]);
+  const reloadApprovals = () => {
+    void call('research:approvals', { researchId })
+      .then((list) => setApprovals(list))
+      .catch(() => {});
+  };
+  useEffect(() => {
+    let live = true;
+    call('research:approvals', { researchId })
+      .then((list) => live && setApprovals(list))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [researchId, stamp, snapshot.attention, rActive === 'approvals']);
   useEffect(() => {
     let live = true;
     call('research:notes', { researchId })
@@ -342,7 +363,56 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
         ],
       });
     }
-    if (task) items.push('-', { id: 'node-out', label: t('Take {alias} out of the team', { alias: task.alias }), onSelect: () => void call('research:save', { researchId, doc: { ...(n ? { ...doc, nodes: doc.nodes.map((x) => (x.id === n.id ? { ...x, taskId: undefined } : x)) } : { ...doc, leadTaskId: undefined }), updatedAt: new Date().toISOString() } }).catch((err) => setError(errorText(err))) });
+    if (task) {
+      const busyTask = task.status === 'running' || task.status === 'starting' || asking.has(task.taskId);
+      items.push('-', {
+        id: 'node-out',
+        label: t('Take {alias} out of the team', { alias: task.alias }),
+        onSelect: () =>
+          void call('research:save', {
+            researchId,
+            doc: {
+              ...(n
+                ? { ...doc, nodes: doc.nodes.map((x) => (x.id === n.id ? { ...x, taskId: undefined, session: undefined } : x)) }
+                : { ...doc, leadTaskId: undefined, leadSession: undefined }),
+              updatedAt: new Date().toISOString(),
+            },
+          }).catch((err) => setError(errorText(err))),
+      });
+      if (n) {
+        items.push({
+          id: 'node-retire',
+          label: t('Retire {alias} (keep results)', { alias: task.alias }),
+          icon: 'archive',
+          disabled: busyTask,
+          onSelect: () => setNodeAction({ kind: 'retire', node: n, task }),
+        });
+      }
+    }
+    if (n) {
+      if (!task) items.push('-');
+      items.push({
+        id: 'node-archive',
+        label: n.archived ? t('Unarchive node') : t('Archive node'),
+        icon: 'archive',
+        onSelect: () =>
+          void call('research:save', {
+            researchId,
+            doc: {
+              ...doc,
+              nodes: doc.nodes.map((x) => (x.id === n.id ? { ...x, archived: n.archived ? undefined : true } : x)),
+              updatedAt: new Date().toISOString(),
+            },
+          }).catch((err) => setError(errorText(err))),
+      });
+      items.push({
+        id: 'node-delete',
+        label: task ? t('Delete node & member') : t('Delete node'),
+        icon: 'trash',
+        danger: true,
+        onSelect: () => setNodeAction({ kind: 'delete', node: n, task }),
+      });
+    }
     if (items.length) menu.open(menuAt(e, items, 'research-node-menu'));
   };
   const ringFresh = () => {
@@ -364,9 +434,10 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
   const chatRoute = routeFor(doc, selected);
   const chatTask = chatRoute.kind === 'experiment' ? taskOf(chatRoute.node.taskId) : chatRoute.kind === 'aspect' ? taskOf(chatRoute.aspect.taskId) : taskOf(doc.leadTaskId);
   const chatUnread = !!chatTask?.unread;
-  const RTOOLS: Record<string, { label: string; icon: 'grid' | 'chat' | 'folder'; testId?: string }> = {
+  const RTOOLS: Record<string, { label: string; icon: 'grid' | 'chat' | 'approve' | 'folder'; testId?: string }> = {
     view: { label: t('Node view'), icon: 'grid', testId: 'research-tab-view' },
     chat: { label: chatTask ? t('Chat · {alias}', { alias: chatTask.alias }) : t('Chat'), icon: 'chat', testId: 'research-tab-chat' },
+    approvals: { label: t('Approvals'), icon: 'approve', testId: 'research-tab-approvals' },
     files: { label: t('Files'), icon: 'folder' },
   };
   const rtabs: SideTabSpec[] = rtabKeys.map((k) => {
@@ -377,6 +448,7 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
       label: tool.label,
       icon: tool.icon,
       ...(tool.testId ? { testId: tool.testId } : {}),
+      ...(k === 'approvals' && approvals.length ? { count: approvals.length } : {}),
       ...(k === 'chat' && chatTask && ['running', 'starting'].includes(chatTask.status) ? { mark: 'running' as const } : k === 'chat' && chatUnread && rActive !== 'chat' ? { mark: 'fresh' as const } : {}),
     };
   });
@@ -386,7 +458,7 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
       active={rActive}
       onSelect={(k) => (k.startsWith('file:') ? openFile(k.slice(5)) : openRtab(k))}
       onClose={closeRtab}
-      choices={(['view', 'chat', 'files'] as const).filter((k) => !rtabKeys.includes(k)).map((k) => ({ id: k, label: RTOOLS[k].label, icon: RTOOLS[k].icon }))}
+      choices={(['view', 'chat', 'approvals', 'files'] as const).filter((k) => !rtabKeys.includes(k)).map((k) => ({ id: k, label: RTOOLS[k].label, icon: RTOOLS[k].icon }))}
       onAdd={(id) => openRtab(id)}
       onQuickOpen={() => setQuick(true)}
     />
@@ -426,8 +498,8 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
   ) : (
     <SidePanel
       tabs={tabs}
-      title={selected.length > 1 ? t('{n} selected', { n: selected.length }) : selected[0] ? selected[0].title : doc.title}
-      subtitle={levelName(selected)}
+      title={tab === 'approvals' ? t('Approvals') : selected.length > 1 ? t('{n} selected', { n: selected.length }) : selected[0] ? selected[0].title : doc.title}
+      subtitle={tab === 'approvals' ? t('{n} records', { n: approvals.length }) : levelName(selected)}
       label={t('Team details')}
       testId="research-panel"
       frame={{ width: shownW, maximized: panelMax, onToggleMax: () => setPanelMax(!panelMax), onClose: () => (setPanel(false), setPanelMax(false)) }}
@@ -435,11 +507,34 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
       <div className="research-side">
         <ErrorBoundary compact resetKey={`${researchId}:${tab}:${selected.map((n) => n.id).join(',')}`}>
           {tab === 'chat' ? (
-            <AgentChat ctx={ctx} task={chatTask} none={chatRoute.kind === 'lead' ? t('No team lead yet: what you say below starts one; lay the team out with it step by step.') : t('No agent yet: the first thing you say to it below starts one.')} />
+            <AgentChat
+              ctx={ctx}
+              task={chatTask}
+              none={chatRoute.kind === 'lead' ? t('No team lead yet: what you say below starts one; lay the team out with it step by step.') : t('No agent yet: the first thing you say to it below starts one.')}
+              onOpenApprovals={() => openRtab('approvals')}
+            />
+          ) : tab === 'approvals' ? (
+            <ApprovalsPanel
+              records={approvals}
+              onSelectNode={(id) => {
+                setSel([id]);
+                openRtab('view');
+              }}
+              onRefresh={reloadApprovals}
+            />
           ) : selected.length > 1 ? (
             <MultiPanel ctx={ctx} nodes={selected} />
           ) : (
-            <NodeView ctx={ctx} node={selected[0]} />
+            <NodeView
+              ctx={ctx}
+              node={selected[0]}
+              onToggleArchive={(n) =>
+                void call('research:save', {
+                  researchId,
+                  doc: { ...doc, nodes: doc.nodes.map((x) => (x.id === n.id ? { ...x, archived: n.archived ? undefined : true } : x)), updatedAt: new Date().toISOString() },
+                }).catch((err) => setError(errorText(err)))
+              }
+            />
           )}
         </ErrorBoundary>
       </div>
@@ -494,6 +589,22 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
           </div>
         ) : null}
         <div className="stage-actions">
+          <button
+            className="btn btn-sm btn-ghost"
+            onClick={() => openRtab('approvals')}
+            title={t('View team approval log')}
+            data-testid="research-approvals-open"
+          >
+            <Icon name="approve" size={13} /> {t('Approvals')}{approvals.length ? ` (${approvals.length})` : ''}
+          </button>
+          <button
+            className="btn btn-sm btn-ghost"
+            onClick={() => setCleanupOpen(true)}
+            title={t('Retire finished members and reclaim clean worktrees')}
+            data-testid="research-cleanup-open"
+          >
+            <Icon name="archive" size={13} /> {t('Clean up')}
+          </button>
           {panel ? null : (
             <button className="btn" onClick={() => openRtab(rActive ?? 'view')} data-testid="research-panel-open">
               {t('Details')}
@@ -502,10 +613,50 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
         </div>
       </header>
       {error ? <div className="error-text pad">{error}</div> : null}
+      {cleanupOpen ? (
+        <CleanupModal
+          researchId={researchId}
+          onClose={() => setCleanupOpen(false)}
+          onDone={() => {
+            void call('research:get', { researchId }).then((d) => d && setDoc(d)).catch(() => {});
+          }}
+        />
+      ) : null}
+      {nodeAction ? (
+        <NodeActionModal
+          researchId={researchId}
+          doc={doc}
+          action={nodeAction}
+          onClose={() => setNodeAction(null)}
+          onDone={() => {
+            setNodeAction(null);
+            if (nodeAction.kind === 'delete') setSel((s) => s.filter((id) => id !== nodeAction.node.id));
+            void call('research:get', { researchId }).then((d) => d && setDoc(d)).catch(() => {});
+          }}
+        />
+      ) : null}
       {/* The graph fills the page; the box floats on it at the bottom, as on an agent's page (no band of its own). */}
       {panelMax ? sidePanel : null}
       <div className="research-stage" hidden={panelMax}>
-      <Graph doc={doc} depth={depth} setDepth={setDepth} openNode={openNode} opened={opened} toggleOpen={(id) => setOpened((o) => { const n = new Set(o); if (n.has(id)) n.delete(id); else n.add(id); return n; })} sel={sel} select={select} statusOf={statusOf} taskOf={taskOf} snapshot={snapshot} active={active} fresh={fresh} onMenu={nodeMenu} look={look} />
+      <Graph
+        doc={doc}
+        depth={depth}
+        setDepth={setDepth}
+        openNode={openNode}
+        opened={opened}
+        toggleOpen={(id) => setOpened((o) => { const n = new Set(o); if (n.has(id)) n.delete(id); else n.add(id); return n; })}
+        sel={sel}
+        select={select}
+        statusOf={statusOf}
+        taskOf={taskOf}
+        snapshot={snapshot}
+        active={active}
+        fresh={fresh}
+        onMenu={nodeMenu}
+        look={look}
+        showArchived={showArchived}
+        setShowArchived={setShowArchived}
+      />
       {menu.element}
       <ResearchComposer ctx={ctx} selected={selected} onClear={() => setSel([])} onSent={() => (setPanel(true), setTab('chat'))} />
       </div>
@@ -563,6 +714,8 @@ function Graph({
   fresh,
   onMenu,
   look,
+  showArchived,
+  setShowArchived,
 }: {
   doc: ResearchDoc;
   depth: GraphDepth;
@@ -582,11 +735,14 @@ function Graph({
   onMenu: (e: ReactMouseEvent, n?: ResearchNode) => void;
   /** Nodes to bring into view (each new `n` pans once). */
   look: { ids: string[]; n: number };
+  showArchived: boolean;
+  setShowArchived: (v: boolean) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [only, setOnly] = useState(false);
+  const archivedCount = doc.nodes.filter((n) => n.archived).length;
   const activeKey = [...active].sort().join(',');
-  const L = useMemo(() => layoutGraph(doc, depth, opened, { active, only }), [doc, depth, opened, activeKey, only]);
+  const L = useMemo(() => layoutGraph(doc, depth, opened, { active, only, hideArchived: !showArchived }), [doc, depth, opened, activeKey, only, showArchived]);
   const [view, setView] = useState({ x: 24, y: 60, k: 1 });
   const [legend, setLegend] = useState(false);
   const fitted = useRef('');
@@ -602,8 +758,8 @@ function Graph({
   };
   // Fit when the graph's shape changes level, not on every edit (the view stays where the user put it).
   useLayoutEffect(() => {
-    if (fitted.current !== `${depth}:${only}`) {
-      fitted.current = `${depth}:${only}`;
+    if (fitted.current !== `${depth}:${only}:${showArchived}`) {
+      fitted.current = `${depth}:${only}:${showArchived}`;
       fit();
     }
   });
@@ -710,6 +866,17 @@ function Graph({
         <button className={`btn btn-sm btn-ghost research-only${only ? ' on' : ''}`} onClick={() => setOnly(!only)} aria-pressed={only} title={t('Show only what has an agent at work or waiting on you')} data-testid="research-only">
           {t('In progress only')}
         </button>
+        {archivedCount > 0 ? (
+          <button
+            className={`btn btn-sm btn-ghost research-only${showArchived ? ' on' : ''}`}
+            onClick={() => setShowArchived(!showArchived)}
+            aria-pressed={showArchived}
+            title={showArchived ? t('Hide archived nodes') : t('Show archived nodes')}
+            data-testid="research-archived-toggle"
+          >
+            <Icon name="archive" size={12} /> {t('Archived ({n})', { n: archivedCount })}
+          </button>
+        ) : null}
         <div className="research-zoom">
           <button className="icon-btn" onClick={() => zoom(1.2)} aria-label={t('Zoom in')} title={t('Zoom in')}>
             +
@@ -902,7 +1069,7 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
     /** The CLI its agent works on: one team mixes them. */
     const cli = agent && agent.provider !== 'mock' ? agent.provider : n.provider;
     return (
-      <g className={`rg-node aspect${n.combos ? ' combos' : ''}${isSel ? ' sel' : ''}${waiting(n.taskId) ? ' waiting' : ''}`} transform={at} onClick={click} onDoubleClick={dbl} onContextMenu={(e) => onMenu(e, n)} data-testid="research-node" data-kind="aspect" data-title={n.title}>
+      <g className={`rg-node aspect${n.combos ? ' combos' : ''}${n.archived ? ' archived' : ''}${isSel ? ' sel' : ''}${waiting(n.taskId) ? ' waiting' : ''}`} transform={at} onClick={click} onDoubleClick={dbl} onContextMenu={(e) => onMenu(e, n)} data-testid="research-node" data-kind="aspect" data-title={n.title}>
         {tip([n.title, n.takeaway, n.metric ? `${n.metric.name} (${n.metric.higherIsBetter ? '↑' : '↓'})` : t('judged by hand'), agent ? `${agent.alias} · ${t(AGENT_STATUS[agent.status])}` : t('no agent yet'), tally(exps)])}
         <rect className="box" width={W} height={H} rx={10} />
         {cli ? (
@@ -942,7 +1109,7 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
     const lastFinding = exps.flatMap((e) => e.findings ?? []).at(-1);
     const own = custom(n, { agent: taskOf(aspectOf(doc, n)?.taskId)?.alias, tally: tally(exps), findings: found });
     return (
-      <g className={`rg-node method ns-${st}${isSel ? ' sel' : ''}`} transform={at} onClick={click} onDoubleClick={dbl} data-testid="research-node" data-kind="method" data-title={n.title}>
+      <g className={`rg-node method ns-${st}${n.archived ? ' archived' : ''}${isSel ? ' sel' : ''}`} transform={at} onClick={click} onDoubleClick={dbl} onContextMenu={(e) => onMenu(e, n)} data-testid="research-node" data-kind="method" data-title={n.title}>
         {tip([n.title, n.takeaway, statusName(st), best ? `${t('best {v} ({name})', { v: formatValue(metric, best.value), name: best.title })}${g != null ? ` · ${pct(g)}` : ''}` : '', link ? `${t(LINK_LABEL[link.kind])}: ${doc.nodes.find((x) => x.id === link.from)?.title ?? ''}` : '', lastFinding ? `◆ ${lastFinding.text}` : '', n.design])}
         <rect className="box" width={W} height={H} rx={10} />
         <circle cx={14} cy={17} r={4.8} className={`st-${st}`} />
@@ -971,8 +1138,8 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
   const spread = n.runs && n.runs.length > 1 ? runStats(n.runs) : undefined;
   const own = custom(n, { agent: agent?.alias, findings: n.findings?.length });
   return (
-    <g className={`rg-node experiment ns-${st}${isSel ? ' sel' : ''}${isBest ? ' best' : ''}${waiting(n.taskId) ? ' waiting' : ''}`} transform={at} onClick={click} onDoubleClick={dbl} onContextMenu={(e) => onMenu(e, n)} data-testid="research-node" data-kind="experiment" data-title={n.title}>
-      {tip([`${isBest ? '★ ' : ''}${n.title}`, n.takeaway, statusName(st), n.value != null ? `${formatValue(metric, n.value)}${spread ? ` ± ${formatValue(metric, spread.sd)} (${spread.n})` : ''}${g != null ? ` · ${pct(g)}` : ''}` : '', agent ? `${agent.alias} · ${t(AGENT_STATUS[agent.status])}` : '', n.findings?.at(-1) ? `◆ ${n.findings.at(-1)!.text}` : ''])}
+    <g className={`rg-node experiment ns-${st}${n.archived ? ' archived' : ''}${isSel ? ' sel' : ''}${isBest ? ' best' : ''}${waiting(n.taskId) ? ' waiting' : ''}`} transform={at} onClick={click} onDoubleClick={dbl} onContextMenu={(e) => onMenu(e, n)} data-testid="research-node" data-kind="experiment" data-title={n.title}>
+      {tip([`${isBest ? '★ ' : ''}${n.title}`, n.takeaway, statusName(st), n.value != null ? `${formatValue(metric, n.value)}${spread ? ` ± ${formatValue(metric, spread.sd)} (${spread.n})` : ''}${g != null ? ` · ${pct(g)}` : ''}` : '', agent ? `${agent.alias} · ${t(AGENT_STATUS[agent.status])}` : n.retiredAt ? t('Member retired · results kept') : '', n.findings?.at(-1) ? `◆ ${n.findings.at(-1)!.text}` : ''])}
       <rect className="box" width={W} height={H} rx={10} />
       <circle cx={14} cy={17} r={4.8} className={`st-${st}`} />
       <text x={25} y={21} className="t1">
@@ -983,7 +1150,7 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
         {n.value != null ? `${formatValue(metric, n.value)}${spread ? ` ±${formatValue(metric, spread.sd)}` : ''}` : st === 'running' ? '…' : ''}
       </text>
       <text x={12} y={41} className="t2">
-        {doing(agent) ? clipW(doing(agent), 34) : own != null ? clipW(own, 34) : n.takeaway ? clipW(n.takeaway, 34) : agent ? agent.alias : st === 'running' ? t('running') : t('no agent')}
+        {doing(agent) ? clipW(doing(agent), 34) : own != null ? clipW(own, 34) : n.takeaway ? clipW(n.takeaway, 34) : agent ? agent.alias : n.retiredAt ? t('Retired') : st === 'running' ? t('running') : t('no agent')}
       </text>
       {doing(agent) || own != null || n.takeaway ? null : (
         <text x={W - 10} y={41} className={n.findings?.length ? 't-find' : `t2 ${g != null && g >= 0 ? 'gain' : 'loss'}`} textAnchor="end">
@@ -1075,7 +1242,7 @@ function NoteCard({ title, of, note, behind, empty, testId }: { title: string; o
 // ------------------------------------------------------------------ a node's view: blocks, from its view file or its level's template
 
 /** What a node's panel shows: who works on it (fixed), then its view (research-views.ts), which agents and people rewrite. */
-function NodeView({ ctx, node }: { ctx: Ctx; node?: ResearchNode }) {
+function NodeView({ ctx, node, onToggleArchive }: { ctx: Ctx; node?: ResearchNode; onToggleArchive?: (n: ResearchNode) => void }) {
   const { doc } = ctx;
   const level = levelOf(node);
   const key = viewKey(node);
@@ -1087,10 +1254,10 @@ function NodeView({ ctx, node }: { ctx: Ctx; node?: ResearchNode }) {
   const who = !node
     ? lead
     : node.type === 'experiment'
-      ? { task: ctx.taskOf(node.taskId), role: ctx.taskOf(node.taskId)?.worktree ? t('one variant, own worktree') : t('one variant'), none: t('No agent on this one.') }
+      ? { task: ctx.taskOf(node.taskId), role: ctx.taskOf(node.taskId)?.worktree ? t('one variant, own worktree') : t('one variant'), none: node.retiredAt ? t('Member retired · results kept') : t('No agent on this one.') }
       : aspect?.combos
         ? { ...lead, none: t('The team lead looks after combinations across aspects.') }
-        : { task: ctx.taskOf(aspect?.taskId), role: node.type === 'aspect' ? t('owns this aspect') : t('owns "{aspect}"', { aspect: aspect?.title ?? '' }), none: t('No agent yet: the first thing you say to it below starts one.') };
+        : { task: ctx.taskOf(aspect?.taskId), role: node.type === 'aspect' ? t('owns this aspect') : t('owns "{aspect}"', { aspect: aspect?.title ?? '' }), none: node.retiredAt ? t('Member retired · results kept') : t('No agent yet: the first thing you say to it below starts one.') };
   const asked = UI.questions?.[level]?.replaceAll('{title}', node?.title ?? doc.title);
   const question = asked ? asked : !node
     ? t('Which aspects move the end result?')
@@ -1104,6 +1271,16 @@ function NodeView({ ctx, node }: { ctx: Ctx; node?: ResearchNode }) {
   return (
     <>
       <Question>{question}</Question>
+      {node?.archived ? (
+        <div className="rs-archived-banner" data-testid="research-node-archived">
+          <span><Icon name="archive" size={12} /> {t('Archived node')}</span>
+          {onToggleArchive ? (
+            <button className="link small" onClick={() => onToggleArchive(node)}>
+              {t('Unarchive')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {!node ? <div className="rs-text">{doc.goal}</div> : null}
       {method ? (
         <div className="muted small">
@@ -1670,14 +1847,15 @@ function MultiPanel({ ctx, nodes }: { ctx: Ctx; nodes: ResearchNode[] }) {
 // ------------------------------------------------------------------ the column's conversation with an agent
 
 /** Messages between a research's agents and the app's own notes to them: a line, not a message. */
-const NOTE = /^(【来自 [^】]+】|\[From [^\]]+\]|「[^」]+」(里有实验出结果了|的结论更新了|的笔记更新了|这一批)|Results came in under|The takeaway of|The notes for|All \d+ experiments of|研究方式改了|How this research runs has changed)/;
+const NOTE = /^(【来自 [^】]+】|\[From [^\]]+\]|【权限请求 |\[Permission request |【提问 |\[Question |「[^」]+」(里有实验出结果了|的结论更新了|的笔记更新了|这一批)|Results came in under|The takeaway of|The notes for|All \d+ experiments of|研究方式改了|How this research runs has changed)/;
+const APPROVAL_NOTE = /^(【权限请求 |\[Permission request )/;
 
 /**
  * The conversation with the agent over the selection, as chat only: what the user said and what the agent
  * replied (no tool calls, no thinking); messages from other agents and the app's notes as short lines; the
  * first, long brief folded. Written to from the box below.
  */
-function AgentChat({ ctx, task, none }: { ctx: Ctx; task?: Task; none: string }) {
+function AgentChat({ ctx, task, none, onOpenApprovals }: { ctx: Ctx; task?: Task; none: string; onOpenApprovals?: () => void }) {
   const [items, setItems] = useState<TranscriptItem[]>([]);
   const [briefOpen, setBriefOpen] = useState(false);
   const end = useRef<HTMLDivElement>(null);
@@ -1727,7 +1905,12 @@ function AgentChat({ ctx, task, none }: { ctx: Ctx; task?: Task; none: string })
         if (i.role === 'user' && NOTE.test(i.text.trim()))
           return (
             <div key={i.id} className="rs-chat-note" data-testid="research-chat-note">
-              {i.text.replace(/\s+/g, ' ').slice(0, 220)}
+              <span>{i.text.replace(/\s+/g, ' ').slice(0, 220)}</span>
+              {APPROVAL_NOTE.test(i.text.trim()) && onOpenApprovals ? (
+                <button className="link small rs-chat-note-link" onClick={onOpenApprovals}>
+                  {t('Approvals')}
+                </button>
+              ) : null}
             </div>
           );
         return (
@@ -1969,6 +2152,397 @@ export function NewResearchDialog({ snapshot, projectId: suggested, onClose, onC
         <button className="btn btn-primary" onClick={create} disabled={!projectId || !title.trim()} data-testid="research-create">
           {t('Create')}
         </button>
+      </div>
+    </Modal>
+  );
+}
+
+// ------------------------------------------------------------------ approvals log panel (inside existing SidePanel)
+
+type ApprovalFilter = 'all' | 'allowed' | 'denied' | 'escalated';
+
+function ApprovalsPanel({
+  records,
+  onSelectNode,
+  onRefresh,
+}: {
+  records: ResearchApprovalRecord[];
+  onSelectNode: (nodeId: string) => void;
+  onRefresh: () => void;
+}) {
+  const [filter, setFilter] = useState<ApprovalFilter>('all');
+  const filtered = useMemo(() => {
+    const rev = [...records].reverse();
+    if (filter === 'all') return rev;
+    if (filter === 'allowed') return rev.filter((r) => r.decision === 'allow' || r.decision === 'auto');
+    if (filter === 'denied') return rev.filter((r) => r.decision === 'deny');
+    return rev.filter((r) => r.decision === 'ask_user');
+  }, [records, filter]);
+
+  const countOf = (f: ApprovalFilter) => {
+    if (f === 'all') return records.length;
+    if (f === 'allowed') return records.filter((r) => r.decision === 'allow' || r.decision === 'auto').length;
+    if (f === 'denied') return records.filter((r) => r.decision === 'deny').length;
+    return records.filter((r) => r.decision === 'ask_user').length;
+  };
+
+  const decisionLabel = (d: ResearchApprovalRecord['decision']) => {
+    if (d === 'allow') return t('Allowed');
+    if (d === 'auto') return t('Auto-allowed');
+    if (d === 'deny') return t('Denied');
+    if (d === 'ask_user') return t('Escalated');
+    return t('Closed');
+  };
+
+  return (
+    <div className="rs-approvals" data-testid="research-approvals">
+      <div className="rs-approvals-bar">
+        <div className="rs-approvals-filters" role="group" aria-label={t('Filter approvals')}>
+          {(['all', 'allowed', 'denied', 'escalated'] as const).map((f) => {
+            const label = f === 'all' ? t('All') : f === 'allowed' ? t('Allowed') : f === 'denied' ? t('Denied') : t('Escalated');
+            const c = countOf(f);
+            return (
+              <button
+                key={f}
+                className={`rs-filter-pill${filter === f ? ' on' : ''}`}
+                onClick={() => setFilter(f)}
+                aria-pressed={filter === f}
+                data-testid={`approvals-filter-${f}`}
+              >
+                {label}
+                {c ? <span className="rs-filter-count">{c}</span> : null}
+              </button>
+            );
+          })}
+        </div>
+        <button className="icon-btn" onClick={onRefresh} title={t('Refresh')} aria-label={t('Refresh')}>
+          <Icon name="refresh" size={12} />
+        </button>
+      </div>
+      {!filtered.length ? (
+        <div className="rs-approvals-empty muted small" data-testid="research-approvals-empty">
+          {records.length
+            ? t('No approval records match this filter.')
+            : t('No team approvals yet. Routine approvals handled quietly by the lead or auto-rules are logged here instead of cluttering chat.')}
+        </div>
+      ) : (
+        <div className="rs-approvals-list">
+          {filtered.map((r) => (
+            <div key={r.id} className={`rs-approval-item dec-${r.decision}`} data-testid="research-approval-item">
+              <div className="rs-approval-top">
+                <span className={`rs-approval-badge dec-${r.decision}`}>{decisionLabel(r.decision)}</span>
+                {r.sideChannel ? <span className="rs-approval-side" title={t('Evaluated on a read-only side channel without entering main chat')}>{t('Quiet')}</span> : null}
+                <span className="rs-approval-who truncate">
+                  <b>{r.alias}</b>
+                  {r.nodeId && r.nodeTitle ? (
+                    <>
+                      {' · '}
+                      <button className="link small" onClick={() => onSelectNode(r.nodeId!)}>
+                        {r.nodeTitle}
+                      </button>
+                    </>
+                  ) : null}
+                </span>
+                <span className="muted small rs-approval-at" title={r.at}>
+                  {timeAgo(r.at)}
+                </span>
+              </div>
+              <div className="rs-approval-head">{r.headline}</div>
+              {r.details ? <pre className="rs-approval-details">{r.details}</pre> : null}
+              {r.reason ? <div className="rs-approval-reason">{r.reason}</div> : null}
+              <div className="rs-approval-meta muted small">
+                {t('Decided by {who}', { who: r.decidedBy === 'auto' ? t('auto rule') : r.decidedBy })}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ member cleanup & single-node retire/delete modals
+
+function CleanupModal({ researchId, onClose, onDone }: { researchId: string; onClose: () => void; onDone: () => void }) {
+  const [loading, setLoading] = useState(true);
+  const [candidates, setCandidates] = useState<ResearchCleanupCandidate[]>([]);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [minIdleDays, setMinIdleDays] = useState<0 | 3 | 7 | 30>(0);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'finished' | 'failed'>('all');
+  const [archiveNodes, setArchiveNodes] = useState(false);
+  const [forceWorktree, setForceWorktree] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState<ResearchRetireResult | null>(null);
+
+  const load = () => {
+    setLoading(true);
+    setError('');
+    void call('research:cleanupCandidates', { researchId })
+      .then((list) => {
+        setCandidates(list);
+        // Pre-select clean finished experiments only; dirty worktrees & idle aspects require explicit user opt-in.
+        setSelected(new Set(list.filter((c) => c.category === 'clean_experiment' && c.nodeStatus !== 'running').map((c) => c.nodeId)));
+      })
+      .catch((e) => setError(errorText(e)))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(load, [researchId]);
+
+  const visible = useMemo(
+    () =>
+      candidates.filter((c) => {
+        if (c.idleDays < minIdleDays) return false;
+        if (statusFilter === 'finished' && (c.nodeType !== 'experiment' || c.nodeStatus === 'running' || c.nodeStatus === 'idea')) return false;
+        if (statusFilter === 'failed' && c.nodeStatus !== 'fail' && c.nodeStatus !== 'error') return false;
+        return true;
+      }),
+    [candidates, minIdleDays, statusFilter],
+  );
+
+  const eligibleVisible = visible.filter((c) => c.category !== 'running_or_waiting');
+  const chosenIds = eligibleVisible.filter((c) => selected.has(c.nodeId)).map((c) => c.nodeId);
+  const chosenDirty = eligibleVisible.filter((c) => selected.has(c.nodeId) && (c.uncommitted > 0 || c.unmerged > 0));
+
+  const toggle = (nodeId: string) =>
+    setSelected((cur) => {
+      const next = new Set(cur);
+      if (next.has(nodeId)) next.delete(nodeId);
+      else next.add(nodeId);
+      return next;
+    });
+
+  const selectAllClean = () => {
+    setSelected(new Set(eligibleVisible.filter((c) => c.category === 'clean_experiment').map((c) => c.nodeId)));
+  };
+
+  const selectNone = () => setSelected(new Set());
+
+  const runRetire = async () => {
+    if (!chosenIds.length) return;
+    setBusy(true);
+    setError('');
+    try {
+      const res = await call('research:retire', { researchId, nodeIds: chosenIds, archiveNodes, forceWorktree: chosenDirty.length > 0 && forceWorktree });
+      setResult(res);
+      onDone();
+      load();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title={t('Clean up old members')} onClose={onClose}>
+      <div className="rs-cleanup" data-testid="research-cleanup-modal">
+        <div className="muted small">
+          {t('Retiring stops and removes old members and reclaims clean worktrees while keeping every node’s results, metrics, findings and provenance.')}
+        </div>
+        <div className="rs-cleanup-filters">
+          <div className="rs-approvals-filters">
+            {([0, 3, 7, 30] as const).map((d) => (
+              <button key={d} className={`rs-filter-pill${minIdleDays === d ? ' on' : ''}`} onClick={() => setMinIdleDays(d)}>
+                {d === 0 ? t('Any age') : t('{n}d+ idle', { n: d })}
+              </button>
+            ))}
+          </div>
+          <div className="rs-approvals-filters">
+            {(['all', 'finished', 'failed'] as const).map((f) => (
+              <button key={f} className={`rs-filter-pill${statusFilter === f ? ' on' : ''}`} onClick={() => setStatusFilter(f)}>
+                {f === 'all' ? t('All') : f === 'finished' ? t('Finished experiments') : t('Failed / error')}
+              </button>
+            ))}
+          </div>
+          <div className="rs-cleanup-quick">
+            <button className="link small" onClick={selectAllClean}>
+              {t('Select clean')}
+            </button>
+            <button className="link small" onClick={selectNone}>
+              {t('Clear')}
+            </button>
+          </div>
+        </div>
+
+        {result ? (
+          <div className="rs-cleanup-result" data-testid="research-cleanup-result">
+            {t('Retired {n} member(s), removed {w} worktree(s)', {
+              n: result.retired.length,
+              w: result.retired.filter((r) => r.worktreeRemoved).length,
+            })}
+            {result.archivedCount ? ` · ${t('archived {n} node(s)', { n: result.archivedCount })}` : ''}
+            {result.skipped.length ? ` · ${t('skipped {n}', { n: result.skipped.length })}` : ''}
+          </div>
+        ) : null}
+
+        {loading ? (
+          <div className="muted small pad">{t('Scanning team members and worktrees…')}</div>
+        ) : !visible.length ? (
+          <div className="muted small pad" data-testid="research-cleanup-empty">
+            {t('No matching members to clean up.')}
+          </div>
+        ) : (
+          <div className="rs-cleanup-list">
+            {visible.map((c) => {
+              const disabled = c.category === 'running_or_waiting';
+              const dirty = c.uncommitted > 0 || c.unmerged > 0;
+              return (
+                <label key={c.nodeId} className={`rs-cleanup-row${disabled ? ' disabled' : ''}${dirty ? ' dirty' : ''}`} data-testid="research-cleanup-row">
+                  <input type="checkbox" disabled={disabled} checked={!disabled && selected.has(c.nodeId)} onChange={() => toggle(c.nodeId)} />
+                  <div className="rs-cleanup-main">
+                    <div className="rs-cleanup-top">
+                      <b>{c.alias}</b>
+                      <span className="muted small">· {c.nodeTitle}</span>
+                      <span className={`rs-cleanup-tag cat-${c.category}`}>
+                        {c.category === 'clean_experiment'
+                          ? t('Clean')
+                          : c.category === 'dirty_experiment'
+                            ? t('{c} uncommitted · {m} unmerged', { c: c.uncommitted, m: c.unmerged })
+                            : c.category === 'idle_aspect'
+                              ? t('Aspect agent')
+                              : t('Running / waiting')}
+                      </span>
+                    </div>
+                    <div className="muted small">
+                      {levelLabel(c.nodeType)} · {statusName(c.nodeStatus)} · {c.idleDays === 0 ? t('active today') : t('idle {n}d', { n: c.idleDays })}
+                      {c.hasWorktree ? ` · ${t('own worktree')}` : ''}
+                    </div>
+                  </div>
+                </label>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="rs-cleanup-opts">
+          <label className="check">
+            <input type="checkbox" checked={archiveNodes} onChange={(e) => setArchiveNodes(e.target.checked)} />
+            <span>{t('Also archive retired nodes (fold them out of the active graph)')}</span>
+          </label>
+          {chosenDirty.length > 0 ? (
+            <label className="check warn">
+              <input type="checkbox" checked={forceWorktree} onChange={(e) => setForceWorktree(e.target.checked)} />
+              <span>{t('Force delete {n} dirty worktree(s) (unchecked keeps them on disk)', { n: chosenDirty.length })}</span>
+            </label>
+          ) : null}
+        </div>
+
+        {error ? <div className="error-text">{error}</div> : null}
+        <div className="modal-foot">
+          <button className="btn" onClick={onClose}>
+            {t('Close')}
+          </button>
+          <button className="btn btn-primary" disabled={busy || !chosenIds.length} onClick={() => void runRetire()} data-testid="research-cleanup-run">
+            {busy ? t('Retiring…') : t('Retire {n} member(s)', { n: chosenIds.length })}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function NodeActionModal({
+  researchId,
+  doc,
+  action,
+  onClose,
+  onDone,
+}: {
+  researchId: string;
+  doc: ResearchDoc;
+  action: { kind: 'retire' | 'delete'; node: ResearchNode; task?: Task };
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [archiveNode, setArchiveNode] = useState(false);
+  const [forceWorktree, setForceWorktree] = useState(false);
+  const [dirtyInfo, setDirtyInfo] = useState<{ uncommitted: number; unmerged: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    void call('research:cleanupCandidates', { researchId })
+      .then((list) => {
+        const hit = list.find((c) => c.nodeId === action.node.id);
+        if (hit && (hit.uncommitted > 0 || hit.unmerged > 0)) setDirtyInfo({ uncommitted: hit.uncommitted, unmerged: hit.unmerged });
+      })
+      .catch(() => {});
+  }, [researchId, action.node.id]);
+
+  const descendants = useMemo(() => {
+    const ids = new Set<string>([action.node.id]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const n of doc.nodes) if (n.parent && ids.has(n.parent) && !ids.has(n.id)) (ids.add(n.id), (grew = true));
+    }
+    return ids.size - 1;
+  }, [doc, action.node.id]);
+
+  const run = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await call('research:retire', {
+        researchId,
+        nodeIds: [action.node.id],
+        archiveNodes: action.kind === 'retire' ? archiveNode : false,
+        deleteNodes: action.kind === 'delete',
+        forceWorktree,
+      });
+      if (res.skipped.length) {
+        setError(res.skipped.map((s) => s.reason).join('; '));
+        return;
+      }
+      onDone();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title={action.kind === 'retire' ? t('Retire {alias}', { alias: action.task?.alias ?? action.node.title }) : t('Delete "{title}"', { title: action.node.title })} onClose={onClose}>
+      <div className="rs-cleanup">
+        <div className="small">
+          {action.kind === 'retire'
+            ? t('Stops and removes this agent and cleans up its worktree if clean. The node, metrics, findings and provenance stay on the tree.')
+            : descendants > 0
+              ? t('Deletes this node, its {n} child node(s), and any idle members attached to them.', { n: descendants })
+              : t('Deletes this node and any idle member attached to it.')}
+        </div>
+        {dirtyInfo ? (
+          <div className="rs-cleanup-warn small">
+            {t('Worktree has {c} uncommitted change(s) and {m} unmerged commit(s). By default it will be kept on disk.', {
+              c: dirtyInfo.uncommitted,
+              m: dirtyInfo.unmerged,
+            })}
+          </div>
+        ) : null}
+        {action.kind === 'retire' ? (
+          <label className="check">
+            <input type="checkbox" checked={archiveNode} onChange={(e) => setArchiveNode(e.target.checked)} />
+            <span>{t('Also archive this node')}</span>
+          </label>
+        ) : null}
+        {dirtyInfo ? (
+          <label className="check warn">
+            <input type="checkbox" checked={forceWorktree} onChange={(e) => setForceWorktree(e.target.checked)} />
+            <span>{t('Force delete dirty worktree (discard unsaved work)')}</span>
+          </label>
+        ) : null}
+        {error ? <div className="error-text">{error}</div> : null}
+        <div className="modal-foot">
+          <button className="btn" onClick={onClose}>
+            {t('Cancel')}
+          </button>
+          <button className={`btn ${action.kind === 'delete' ? 'btn-danger' : 'btn-primary'}`} disabled={busy} onClick={() => void run()} data-testid="research-node-action-ok">
+            {busy ? t('Working…') : action.kind === 'retire' ? t('Retire') : t('Delete')}
+          </button>
+        </div>
       </div>
     </Modal>
   );

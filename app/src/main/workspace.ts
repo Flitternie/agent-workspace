@@ -88,7 +88,7 @@ import { readResearch, sampleResearch, writeResearch, writeSampleNotes } from '.
 import { ResearchFiles } from './research-files';
 import { aboutPrefix, coordinatorTools, leadBrief, researchBrief, researchTools, roleInstructions } from './research-tools';
 import { moveClaudeSession } from './research-move';
-import { asksTo, aspectOf, childrenOf, formatValue, isResearchDir, nextResearchColor, parseResearchId, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, updateNode, type ResearchDoc, type ResearchNotes, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
+import { activeResearchTaskIds, approvalSummaryForLead, asksTo, aspectOf, childrenOf, formatValue, isResearchDir, nextResearchColor, parseResearchId, parseSideApprovalJson, removeNode, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, updateNode, type ResearchApprovalDecision, type ResearchApprovalRecord, type ResearchCleanupCandidate, type ResearchDoc, type ResearchNotes, type ResearchRetireResult, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
 import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, sshRunInput, sshRunner, sshSpawn, unlockKeys, type SshHostEntry } from './util/ssh';
 import { settleStops } from './util/detached';
 import { monitorTools } from './monitor-tools';
@@ -192,6 +192,8 @@ export interface WorkspaceOptions {
   delegateMs?: number;
   /** What an aspect's agent was passed goes to the lead if not dealt with in this long (default 20 min). */
   aspectDelegateMs?: number;
+  /** Enables side-channel approval evaluation even for the mock provider (for unit tests). */
+  sideApproval?: boolean;
   /** How commands reach an SSH host for runs left there (tests: a local shell). Default: ssh. */
   remoteRunner?: (host: string) => RemoteRunner;
   /** How often a run left on a host is read while the app is back (ms). */
@@ -1238,6 +1240,216 @@ export class Workspace {
     return this.researchNotes(projectId);
   }
 
+  // Approvals log: .research/approvals.jsonl (shared across local & SSH).
+  researchApprovals(projectId: string): ResearchApprovalRecord[] {
+    return this.researchFiles.approvals(projectId);
+  }
+
+  async researchLoadApprovals(projectId: string): Promise<ResearchApprovalRecord[]> {
+    await this.researchReady(projectId);
+    return this.researchApprovals(projectId);
+  }
+
+  private recordResearchApproval(
+    researchIdVal: string,
+    entry: Omit<ResearchApprovalRecord, 'id' | 'at'> & { id?: string; at?: string },
+  ): void {
+    const rec: ResearchApprovalRecord = {
+      id: entry.id ?? `ap-${randomUUID().slice(0, 8)}`,
+      at: entry.at ?? now(),
+      taskId: entry.taskId,
+      alias: entry.alias,
+      ...(entry.nodeId ? { nodeId: entry.nodeId } : {}),
+      ...(entry.nodeTitle ? { nodeTitle: entry.nodeTitle } : {}),
+      decidedBy: entry.decidedBy,
+      ...(entry.decidedByTaskId ? { decidedByTaskId: entry.decidedByTaskId } : {}),
+      ...(entry.sideChannel ? { sideChannel: true } : {}),
+      kind: entry.kind,
+      headline: clip(entry.headline, 300),
+      ...(entry.details ? { details: clip(entry.details, 600) } : {}),
+      decision: entry.decision,
+      ...(entry.reason ? { reason: clip(entry.reason, 400) } : {}),
+    };
+    try {
+      this.researchFiles.appendApproval(researchIdVal, rec);
+    } catch (error) {
+      this.log('research approval log write failed', researchIdVal, error);
+    }
+  }
+
+  /** Inspects team members to find candidates for retirement/cleanup (excluding the lead). */
+  async researchCleanupCandidates(researchIdVal: string): Promise<ResearchCleanupCandidate[]> {
+    await this.researchReady(researchIdVal);
+    const doc = this.researchGet(researchIdVal);
+    if (!doc) return [];
+    const nowMs = Date.now();
+    const entries = doc.nodes.filter((n) => n.taskId && n.taskId !== doc.leadTaskId);
+    const out = await Promise.all(
+      entries.map(async (n): Promise<ResearchCleanupCandidate | null> => {
+        const t = this.findTask(n.taskId!);
+        if (!t) return null;
+        const busy =
+          t.status === 'running' ||
+          t.status === 'starting' ||
+          t.status === 'waiting_for_user' ||
+          this.store.data.attention.some((a) => a.taskId === t.taskId && a.state === 'open' && a.kind !== 'completion');
+        const lastActivityAt = t.updatedAt || t.createdAt;
+        const idleDays = Math.max(0, Math.floor((nowMs - (Date.parse(lastActivityAt) || nowMs)) / 86_400_000));
+        const own = this.ownWorktree(t);
+        const pending = own ? await this.worktrees.pending(own).catch(() => ({ changes: 1, commits: 0 })) : { changes: 0, commits: 0 };
+        const category = busy
+          ? 'running_or_waiting'
+          : n.type === 'aspect'
+            ? 'idle_aspect'
+            : pending.changes > 0 || pending.commits > 0
+              ? 'dirty_experiment'
+              : 'clean_experiment';
+        return {
+          nodeId: n.id,
+          nodeType: n.type,
+          nodeTitle: n.title,
+          nodeStatus: n.status,
+          ...(n.archived ? { archived: true } : {}),
+          taskId: t.taskId,
+          alias: t.alias,
+          provider: t.provider,
+          taskStatus: t.status,
+          lastActivityAt,
+          idleDays,
+          hasWorktree: !!own,
+          ...(own ? { worktreePath: own.path } : {}),
+          uncommitted: pending.changes,
+          unmerged: pending.commits,
+          category,
+        };
+      }),
+    );
+    const rank = { clean_experiment: 0, dirty_experiment: 1, idle_aspect: 2, running_or_waiting: 3 } as const;
+    return out
+      .filter((x): x is ResearchCleanupCandidate => !!x)
+      .sort((a, b) => rank[a.category] - rank[b.category] || b.idleDays - a.idleDays);
+  }
+
+  /**
+   * Retires one or more team members: stops & removes their tasks and cleans up their worktrees (only when
+   * clean unless `forceWorktree` is set), while preserving node results, metrics, findings and provenance
+   * (or optionally archiving / deleting the nodes).
+   */
+  async researchRetire(
+    researchIdVal: string,
+    opts: { nodeIds: string[]; forceWorktree?: boolean; archiveNodes?: boolean; deleteNodes?: boolean },
+  ): Promise<ResearchRetireResult> {
+    await this.researchReady(researchIdVal);
+    let doc = this.researchGet(researchIdVal);
+    if (!doc) throw new Error('This project has no research.');
+    const d = this.store.data;
+    const retired: ResearchRetireResult['retired'] = [];
+    const skipped: ResearchRetireResult['skipped'] = [];
+    let archivedCount = 0;
+    let deletedCount = 0;
+
+    const isTaskBusy = (t: Task) =>
+      t.status === 'running' ||
+      t.status === 'starting' ||
+      t.status === 'waiting_for_user' ||
+      d.attention.some((a) => a.taskId === t.taskId && a.state === 'open' && a.kind !== 'completion');
+
+    const cleanupTask = async (nodeId: string, t: Task): Promise<{ worktreeRemoved: boolean; worktreeKept?: string }> => {
+      await this.stop(t.taskId).catch(() => {});
+      const own = this.ownWorktree(t);
+      let worktreeRemoved = false;
+      let worktreeKept: string | undefined;
+      if (own) {
+        const pending = await this.worktrees.pending(own).catch(() => ({ changes: 1, commits: 0 }));
+        if (opts.forceWorktree || (pending.changes === 0 && pending.commits === 0)) {
+          await this.worktrees
+            .removeForce(own)
+            .then(() => {
+              worktreeRemoved = true;
+            })
+            .catch((e) => {
+              worktreeKept = e instanceof Error ? e.message : String(e);
+            });
+        } else {
+          worktreeKept = `${pending.changes} uncommitted, ${pending.commits} unmerged`;
+        }
+      }
+      d.sessions = d.sessions.filter((s) => s.taskId !== t.taskId);
+      this.store.dropTranscript(t.taskId);
+      d.tasks = d.tasks.filter((x) => x.taskId !== t.taskId);
+      d.attention = d.attention.filter((a) => a.taskId !== t.taskId);
+      d.memory = d.memory.filter((m) => !(m.scope === 'task' && m.scopeId === t.taskId));
+      if (d.carried) delete d.carried[t.taskId];
+      if (d.btw) delete d.btw[t.taskId];
+      this.health.delete(t.taskId);
+      retired.push({ nodeId, alias: t.alias, worktreeRemoved, ...(worktreeKept ? { worktreeKept } : {}) });
+      return { worktreeRemoved, worktreeKept };
+    };
+
+    const subtreeOf = (rootId: string): string[] => {
+      const ids = new Set<string>([rootId]);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const n of doc!.nodes) {
+          if (n.parent && ids.has(n.parent) && !ids.has(n.id)) {
+            ids.add(n.id);
+            grew = true;
+          }
+        }
+      }
+      return [...ids];
+    };
+
+    for (const nodeId of [...new Set(opts.nodeIds)]) {
+      const n = doc.nodes.find((x) => x.id === nodeId);
+      if (!n) {
+        skipped.push({ nodeId, reason: 'node not found' });
+        continue;
+      }
+      if (n.taskId && n.taskId === doc.leadTaskId) {
+        skipped.push({ nodeId, reason: 'cannot retire the team lead' });
+        continue;
+      }
+      const targetIds = opts.deleteNodes ? subtreeOf(nodeId) : [nodeId];
+      const targetTasks = targetIds
+        .map((id) => {
+          const node = doc!.nodes.find((x) => x.id === id);
+          const task = node?.taskId ? this.findTask(node.taskId) : undefined;
+          return task ? { nodeId: id, task } : null;
+        })
+        .filter((x): x is { nodeId: string; task: Task } => !!x);
+
+      const busy = targetTasks.find((x) => isTaskBusy(x.task));
+      if (busy) {
+        skipped.push({ nodeId, alias: busy.task.alias, reason: 'still running or waiting for input' });
+        continue;
+      }
+
+      for (const { nodeId: subId, task } of targetTasks) await cleanupTask(subId, task);
+
+      if (opts.deleteNodes) {
+        doc = removeNode(doc, nodeId);
+        deletedCount++;
+      } else {
+        const hadTask = targetTasks.length > 0;
+        doc = updateNode(doc, nodeId, {
+          taskId: undefined,
+          session: undefined,
+          ...(hadTask ? { retiredAt: now() } : {}),
+          ...(opts.archiveNodes ? { archived: true } : {}),
+        });
+        if (opts.archiveNodes && !n.archived) archivedCount++;
+      }
+    }
+
+    this.researchSave(researchIdVal, doc);
+    this.refreshSharedFolders();
+    this.store.save();
+    this.changed();
+    return { retired, skipped, archivedCount, deletedCount };
+  }
+
   /** When the summary was last asked for, per research (the research's policy says how often at most). */
   private summaryAsked = new Map<string, number>();
 
@@ -1425,7 +1637,7 @@ export class Workspace {
     });
     // The lead before its first message: its session starts knowing it leads (roleInstructions).
     this.researchSave(projectId, { ...this.researchGet(projectId)!, leadTaskId: task.taskId, updatedAt: new Date().toISOString() });
-    const r = await this.send(task.taskId, `${this.researchWhere(projectId)}${leadBrief(doc, this.language(), message, this.researchNotes(projectId))}`, 'initial');
+    const r = await this.send(task.taskId, `${this.researchWhere(projectId)}${leadBrief(doc, this.language(), message, this.researchNotes(projectId), this.researchApprovals(projectId))}`, 'initial');
     if (!r.ok) throw new Error(r.error);
     return task;
   }
@@ -1927,7 +2139,7 @@ export class Workspace {
       if (!p) return [];
       const doc = this.researchGet(r.id);
       const dir = r.dir ? (p.host ? `${p.rootPath.replace(/\/+$/, '')}/${r.dir}` : join(p.rootPath, r.dir)) : p.rootPath;
-      return [{ id: r.id, projectId: r.projectId, ...(p.host ? { host: p.host } : {}), dir, ...(doc?.leadTaskId ? { lead: doc.leadTaskId } : {}), taskIds: r.taskIds }];
+      return [{ id: r.id, projectId: r.projectId, ...(p.host ? { host: p.host } : {}), dir, ...(doc?.leadTaskId ? { lead: doc.leadTaskId } : {}), taskIds: doc ? activeResearchTaskIds(doc) : r.taskIds }];
     });
   }
 
@@ -2926,6 +3138,18 @@ export class Workspace {
       note = `Task deleted with its saved conversation${own ? ' and its worktree' : ''}${failed.length ? `. Not deleted: ${failed.join('; ')}` : ''}.`;
     }
     d.tasks = d.tasks.filter((x) => x.taskId !== taskId);
+    // Unlink from any research tree (clearing both taskId & session so researchSessions never resurrects it).
+    for (const r of this.researchSummaries()) {
+      if (r.projectId !== t.projectId || !r.taskIds.includes(taskId)) continue;
+      const doc = this.researchGet(r.id);
+      if (!doc) continue;
+      let next = doc;
+      if (next.leadTaskId === taskId) next = { ...next, leadTaskId: undefined, leadSession: undefined, updatedAt: now() };
+      for (const n of next.nodes) {
+        if (n.taskId === taskId) next = updateNode(next, n.id, { taskId: undefined, session: undefined, retiredAt: now() });
+      }
+      if (next !== doc) this.researchSave(r.id, next);
+    }
     this.refreshSharedFolders();
     d.attention = d.attention.filter((a) => a.taskId !== taskId);
     d.memory = d.memory.filter((m) => !(m.scope === 'task' && m.scopeId === taskId));
@@ -5080,6 +5304,8 @@ export class Workspace {
 
   /** Requests an agent of a research is dealing with for another, passed up if not dealt with in time. */
   private delegated = new Map<string, NodeJS.Timeout>();
+  /** Serializes side-channel approval evaluations per decider task (prevents Codex side-thread collisions). */
+  private sideApprovalQueue = new Map<string, Promise<void>>();
 
   /**
    * Who in a research deals first with what an agent asks or wants to do, up its tree: an experiment's agent asks
@@ -5127,8 +5353,104 @@ export class Workspace {
     return true;
   }
 
+  /** Tier-0: auto-allows safe read-only / static-check commands for team agents without interrupting the lead. */
+  private tryAutoApproveTeam(a: AttentionItem, asker: Task, forUser: boolean): boolean {
+    if (a.kind !== 'approval' || forUser || a.highRisk) return false;
+    const mode = asker.permissionMode ?? this.store.data.settings.permissionMode ?? 'auto';
+    if (mode === 'ask') return false;
+    const previews = a.preview ?? [];
+    if (!previews.length || previews.some((c) => c.type !== 'terminal')) return false;
+    const commands = previews
+      .map((c) => (c.type === 'terminal' ? ((c as { command?: string }).command ?? '').trim() : ''))
+      .filter(Boolean);
+    if (!commands.length) return false;
+    const programs = this.sessionPrograms(asker);
+    if (!commands.every((command) => autoAllow({ kind: 'execute', command }, mode, programs))) return false;
+    const opt = a.options?.find((o) => o.kind === 'allow_once') ?? a.options?.find((o) => !declinedOption(o));
+    if (!opt) return false;
+    const place = this.researchPlace(asker);
+    const node = place ? this.researchGet(place.id)?.nodes.find((n) => n.taskId === asker.taskId) : undefined;
+    a.delegatedTo = undefined;
+    if (place) {
+      this.recordResearchApproval(place.id, {
+        taskId: asker.taskId,
+        alias: asker.alias,
+        nodeId: node?.id,
+        nodeTitle: node?.title,
+        decidedBy: 'auto',
+        sideChannel: true,
+        kind: 'approval',
+        headline: a.headline,
+        details: commands.map((c) => `$ ${c}`).join('\n'),
+        decision: 'auto',
+        reason: 'Safe read-only or static-check command',
+      });
+    }
+    void this.respondAttention(a.id, opt.id).catch((e) => this.log('team auto-approve failed', a.id, e));
+    return true;
+  }
+
+  /** Tier-1: evaluates a permission request via the decider's read-only side channel so main chat stays clean. */
+  private trySideApprove(a: AttentionItem, asker: Task, to: Task, forUser: boolean, what: string, fallbackText: string): void {
+    const prev = this.sideApprovalQueue.get(to.taskId) ?? Promise.resolve();
+    const run = prev
+      .catch(() => {})
+      .then(async () => {
+        if (a.state !== 'open' || a.delegatedTo !== to.taskId) return;
+        const place = this.researchPlace(asker);
+        const doc = place ? this.researchGet(place.id) : null;
+        const node = doc?.nodes.find((n) => n.taskId === asker.taskId);
+        const notes = place ? this.researchNotes(place.id) : undefined;
+        const recentApprovals = place ? approvalSummaryForLead(this.researchApprovals(place.id).slice(-20), this.language()) : '';
+        const fallback = () => {
+          if (a.state !== 'open' || a.delegatedTo !== to.taskId) return;
+          void this.send(to.taskId, fallbackText, 'agent', { keepAsks: true }).then((r) => {
+            if (!r.ok) this.passFurther(a.id, `${to.alias} could not be told: ${r.error ?? ''}`);
+          });
+        };
+        try {
+          const live = this.live.get(to.taskId) ?? (await withTimeout(this.connect(to.taskId, true), 20_000));
+          if (!live.session.askSide) {
+            fallback();
+            return;
+          }
+          const lead = this.researchPlace(to)?.role === 'lead';
+          const upLabel = lead ? 'the user' : 'the team lead';
+          const prompt = [
+            'You are quietly reviewing a team member’s permission request on a read-only side channel (this will NOT appear in your main conversation).',
+            doc ? `Research: "${doc.title}" — Goal: ${doc.goal || '(none)'}` : '',
+            notes?.memory?.text.trim() ? `Team memory/rules:\n${clip(notes.memory.text.trim(), 1200)}` : '',
+            recentApprovals,
+            `Requester: ${asker.alias}${node ? ` (node "${node.title}")` : ''}`,
+            `Request:\n${clip(what, 1500)}`,
+            forUser ? `WARNING: This looks like something only ${upLabel} should decide (cost, external accounts, irreversible, or outside scope). Prefer "ask_user" unless already explicitly permitted in team memory.` : '',
+            `Policy: "allow" if within research scope and reversible; "deny" if unsafe/unnecessary (give a concise reason so the agent adjusts); "ask_user" to escalate to ${upLabel} if risky, irreversible, costly, or ambiguous.`,
+            'Reply ONLY with a single JSON object (no other text): {"decision":"allow"|"deny"|"ask_user","reason":"one short sentence"}',
+          ]
+            .filter(Boolean)
+            .join('\n\n');
+          const raw = await withTimeout(live.session.askSide(prompt, []), 45_000);
+          if (a.state !== 'open' || a.delegatedTo !== to.taskId) return;
+          const parsed = parseSideApprovalJson(raw);
+          if (!parsed) {
+            fallback();
+            return;
+          }
+          await this.researchApprove(to.taskId, a.id, parsed.decision, parsed.reason, { sideChannel: true });
+        } catch (error) {
+          this.log('side-channel approval fallback', to.alias, a.id, (error as Error).message);
+          fallback();
+        }
+      });
+    this.sideApprovalQueue.set(to.taskId, run);
+    void run.finally(() => {
+      if (this.sideApprovalQueue.get(to.taskId) === run) this.sideApprovalQueue.delete(to.taskId);
+    });
+  }
+
   /** Puts a request to an agent of the research (with how to deal with it) and starts its time. */
   private delegateTo(a: AttentionItem, asker: Task, to: Task, forUser: boolean): void {
+    if (this.tryAutoApproveTeam(a, asker, forUser)) return;
     a.delegatedTo = to.taskId;
     const zh = this.language() === 'zh';
     const place = this.researchPlace(asker);
@@ -5145,9 +5467,14 @@ export class Workspace {
         : zh
           ? `【提问 ${a.id}】${asker.alias}${title ? `（${title}）` : ''}在问：\n${clip(what, 1500)}${flag}\n\n能答就用 research_tell 回复 ${asker.alias}（算替用户答复了）；不是你能定的，用 research_approve（request "${a.id}"，decision ask_user）${up}；其实不是提问的，用 decision not_a_question 关掉。`
           : `[Question ${a.id}] ${asker.alias}${title ? ` (${title})` : ''} asks:\n${clip(what, 1500)}${flag}\n\nAnswer it with research_tell to ${asker.alias} (that answers it in the user's place); if it is not yours to decide, research_approve (request "${a.id}", decision ask_user) to ${up}; if it is not really a question, decision not_a_question closes it.`;
-    void this.send(to.taskId, text, 'agent', { keepAsks: true }).then((r) => {
-      if (!r.ok) this.passFurther(a.id, `${to.alias} could not be told: ${r.error ?? ''}`);
-    });
+    const useSideChannel = a.kind === 'approval' && (to.provider !== 'mock' || !!this.opts.sideApproval);
+    if (useSideChannel) {
+      this.trySideApprove(a, asker, to, forUser, what, text);
+    } else {
+      void this.send(to.taskId, text, 'agent', { keepAsks: true }).then((r) => {
+        if (!r.ok) this.passFurther(a.id, `${to.alias} could not be told: ${r.error ?? ''}`);
+      });
+    }
     this.armDelegation(a.id);
     this.changed();
   }
@@ -5179,14 +5506,55 @@ export class Workspace {
     this.changed();
   }
 
-  /** The decision of the research agent holding a request (research_approve). */
-  async researchApprove(holderTaskId: string, attentionId: string, decision: 'allow' | 'deny' | 'ask_user' | 'not_a_question', note?: string): Promise<string> {
+  /** The decision of the research agent holding a request (research_approve, or quiet side-channel review). */
+  async researchApprove(
+    holderTaskId: string,
+    attentionId: string,
+    decision: 'allow' | 'deny' | 'ask_user' | 'not_a_question',
+    note?: string,
+    opts?: { sideChannel?: boolean },
+  ): Promise<string> {
     const a = this.store.data.attention.find((x) => x.id === attentionId);
     if (!a || a.delegatedTo !== holderTaskId) throw new Error(`No request ${attentionId} waiting on you.`);
     if (a.state !== 'open') throw new Error(`Request ${attentionId} is already ${a.state}.`);
     const holder = this.findTask(holderTaskId);
+    const asker = this.findTask(a.taskId);
+    const place = asker ? this.researchPlace(asker) : undefined;
+    const node = place && asker ? this.researchGet(place.id)?.nodes.find((n) => n.taskId === asker.taskId) : undefined;
     const zh = this.language() === 'zh';
+    const logDecision = (dec: ResearchApprovalDecision) => {
+      if (!place || !asker) return;
+      const details =
+        a.kind === 'approval'
+          ? (a.preview ?? [])
+              .flatMap((c) => (c.type === 'terminal' ? [`$ ${(c as { command?: string }).command ?? ''}`] : c.type === 'diff' ? [`(${(c as { diff?: { path?: string } }).diff?.path ?? 'file'})`] : []))
+              .join('\n') || a.details
+          : a.details;
+      this.recordResearchApproval(place.id, {
+        taskId: asker.taskId,
+        alias: asker.alias,
+        nodeId: node?.id,
+        nodeTitle: node?.title,
+        decidedBy: holder?.alias ?? 'team',
+        decidedByTaskId: holderTaskId,
+        sideChannel: opts?.sideChannel,
+        kind: a.kind === 'question' ? 'question' : 'approval',
+        headline: a.headline,
+        ...(details ? { details } : {}),
+        decision: dec,
+        ...(note ? { reason: note } : {}),
+      });
+    };
     if (decision === 'ask_user') {
+      logDecision('ask_user');
+      if (opts?.sideChannel && holder) {
+        this.appendSystem(
+          holder.taskId,
+          zh
+            ? `旁路审批已上交：${asker?.alias ?? ''}「${clip(a.headline, 120)}」${note ? `（${note}）` : ''}`
+            : `Side-channel approval escalated: ${asker?.alias ?? ''} "${clip(a.headline, 120)}"${note ? ` (${note})` : ''}`,
+        );
+      }
       this.passFurther(attentionId, zh ? `${holder?.alias ?? ''} 往上交${note ? `：${note}` : ''}` : `${holder?.alias ?? ''} passed it on${note ? `: ${note}` : ''}`);
       return a.delegatedTo ? `Passed to ${this.findTask(a.delegatedTo)?.alias ?? 'the next agent up'}.` : 'Passed to the user.';
     }
@@ -5194,6 +5562,7 @@ export class Workspace {
       if (a.kind !== 'question') throw new Error(`Request ${attentionId} is a permission request: allow, deny or ask_user.`);
       clearTimeout(this.delegated.get(attentionId));
       this.delegated.delete(attentionId);
+      logDecision('not_a_question');
       this.closeAttention(a, 'resolved', `Not a question (${holder?.alias ?? 'its team'})${note ? `: ${clip(note, 120)}` : ''}`);
       this.changed();
       return 'Closed: not a question.';
@@ -5203,10 +5572,21 @@ export class Workspace {
     if (!opt) throw new Error(`Request ${attentionId} has no ${decision} option; use ask_user.`);
     clearTimeout(this.delegated.get(attentionId));
     this.delegated.delete(attentionId);
+    logDecision(decision);
     await this.respondAttention(attentionId, opt.id);
     this.appendSystem(a.taskId, zh ? `${holder?.alias ?? ''}${decision === 'allow' ? '批准' : '拒绝'}了：${clip(a.headline, 200)}${note ? `（${note}）` : ''}` : `${holder?.alias ?? ''} ${decision === 'allow' ? 'allowed' : 'denied'}: ${clip(a.headline, 200)}${note ? ` (${note})` : ''}`);
+    // Notable side-channel refusals leave a quiet 1-line memory note on the decider (never triggering a turn).
+    if (opts?.sideChannel && decision === 'deny' && holder) {
+      this.appendSystem(
+        holder.taskId,
+        zh
+          ? `旁路审批已拒绝：${asker?.alias ?? ''}「${clip(a.headline, 120)}」${note ? `（${note}）` : ''}`
+          : `Side-channel approval denied: ${asker?.alias ?? ''} "${clip(a.headline, 120)}"${note ? ` (${note})` : ''}`,
+      );
+    }
     // A refusal's reason reaches the agent, so it can do otherwise.
     if (decision === 'deny' && note) await this.send(a.taskId, zh ? `【来自 ${holder?.alias ?? '负责人'}】没有批准「${clip(a.headline, 120)}」：${note}` : `[From ${holder?.alias ?? 'the lead'}] Not allowed (${clip(a.headline, 120)}): ${note}`, 'agent', { keepAsks: true }).catch(() => {});
+    this.changed();
     return decision === 'allow' ? 'Allowed.' : 'Denied.';
   }
 
