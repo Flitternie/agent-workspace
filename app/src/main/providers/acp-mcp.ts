@@ -92,6 +92,26 @@ export interface McpBridge {
   close(): void;
 }
 
+/** Matches an app-served MCP tool name however the ACP CLI formats it (bare, prefixed, or "Run command: MCP Tool <name>"). */
+export function matchesOwnedTool(names: Set<string>, raw: string): boolean {
+  const n = raw.trim();
+  if (!n) return false;
+  for (const t of names) {
+    if (
+      n === t ||
+      n.endsWith(`_${t}`) ||
+      n.endsWith(`__${t}`) ||
+      n.endsWith(`/${t}`) ||
+      n.endsWith(`.${t}`) ||
+      n.endsWith(`:${t}`) ||
+      n.endsWith(` ${t}`)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Serves `tools` over 127.0.0.1 with a random token: what a bridge forwards to. */
 async function serveTools(tools: WorkspaceTool[]): Promise<{ port: number; token: string; owns: (name: string) => boolean; close: () => void }> {
   const token = randomBytes(24).toString('hex');
@@ -131,11 +151,7 @@ async function serveTools(tools: WorkspaceTool[]): Promise<{ port: number; token
   return {
     port,
     token,
-    owns: (name) => {
-      const n = name.trim();
-      for (const t of names) if (n === t || n.endsWith(`_${t}`) || n.endsWith(`__${t}`) || n.endsWith(`/${t}`) || n.endsWith(`.${t}`) || n.endsWith(`:${t}`)) return true;
-      return false;
-    },
+    owns: (name) => matchesOwnedTool(names, name),
     close: () => http.close(),
   };
 }
@@ -232,11 +248,7 @@ export function hostToolServer(tools: WorkspaceTool[], server: { command: string
   const names = new Set(tools.map((t) => t.name));
   return {
     server: { name: 'research', command: server.command, args: server.args, env: Object.entries(server.env).map(([name, value]) => ({ name, value })) },
-    owns: (name) => {
-      const n = name.trim();
-      for (const t of names) if (n === t || n.endsWith(`_${t}`) || n.endsWith(`__${t}`) || n.endsWith(`/${t}`) || n.endsWith(`.${t}`) || n.endsWith(`:${t}`)) return true;
-      return false;
-    },
+    owns: (name) => matchesOwnedTool(names, name),
     close: () => {},
   };
 }
