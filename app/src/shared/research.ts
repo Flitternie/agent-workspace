@@ -791,8 +791,8 @@ export function approvalSummaryForLead(records: ResearchApprovalRecord[], lang: 
   const recent = records.slice(-5);
   const lines = [
     zh
-      ? `近期团队审批记录（仅作历史参考；若用户最新发言或团队记忆末尾已更新授权，一律以最新授权为准；共 ${records.length} 条：批准 ${counts.allow}、自动放行 ${counts.auto}、拒绝 ${counts.deny}、升级给用户 ${counts.ask_user}）：`
-      : `Recent team approvals (historical reference ONLY — latest user instructions and newest team memory ALWAYS supersede older denials; ${records.length} total: ${counts.allow} allowed, ${counts.auto} auto-allowed, ${counts.deny} denied, ${counts.ask_user} escalated):`,
+      ? `近期团队审批摘要（共 ${records.length} 条：批准 ${counts.allow}、自动放行 ${counts.auto}、拒绝 ${counts.deny}、升级给用户 ${counts.ask_user}；完整记录可用 research_approvals 查询；仅作历史参考，以用户最新指示和最新记忆为准）：`
+      : `Recent team approvals (${records.length} total: ${counts.allow} allowed, ${counts.auto} auto-allowed, ${counts.deny} denied, ${counts.ask_user} escalated to user; query full history with research_approvals; historical reference only — latest user instructions always supersede older denials):`,
     ...recent.map((r) => `- [${r.at}] [${r.decision}] ${r.alias}${r.nodeTitle ? ` (${r.nodeTitle})` : ''}: ${r.headline.slice(0, 120)}${r.reason ? ` — ${r.reason.slice(0, 120)}` : ''}`),
   ];
   return lines.join('\n');

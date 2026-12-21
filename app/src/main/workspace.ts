@@ -5731,25 +5731,30 @@ export class Workspace {
           ...(doc?.leadTaskId && doc.leadTaskId !== to.taskId ? recentUserLines(doc.leadTaskId, 4) : []),
           ...(asker.taskId !== to.taskId && asker.taskId !== doc?.leadTaskId ? recentUserLines(asker.taskId, 3) : []),
         ];
-        const latestUserMsgAt = Math.max(
+        const latestLeadUserMsgAt = Math.max(
           0,
-          ...[to.taskId, doc?.leadTaskId, asker.taskId]
+          ...[to.taskId, doc?.leadTaskId]
             .filter((x): x is string => !!x)
             .flatMap((tid) =>
               this.store
                 .transcript(tid)
-                .filter((i) => i.role === 'user' && i.via !== 'agent' && i.text.trim())
+                .filter((i) => i.role === 'user' && i.via !== 'agent' && i.via !== 'initial' && i.text.trim())
                 .slice(-1)
                 .map((i) => Date.parse(i.createdAt) || 0),
             ),
         );
-        const userActiveRecently = latestUserMsgAt > 0 && Date.now() - latestUserMsgAt < 30 * 60_000;
+        const hadPriorDenyBeforeUserReply =
+          latestLeadUserMsgAt > 0 &&
+          !!place &&
+          this.researchApprovals(place.id).some((r) => r.decision === 'deny' && (Date.parse(r.at) || 0) <= latestLeadUserMsgAt);
         const cmdText = (a.preview ?? [])
           .filter((c): c is Extract<NonNullable<typeof a.preview>[number], { type: 'terminal' }> => c.type === 'terminal')
           .map((c) => (c.command ?? '').trim())
           .filter(Boolean)
           .join('\n');
         const destructive = isDestructiveCommand(cmdText || a.headline);
+        const externalMutation =
+          forUser || /\b(gdocs|gslides|gdrive|gmail|slack|notion|linear)\b|\bgh\s+(pr|issue|release)\b/i.test(`${a.headline}\n${cmdText}`);
         const leadCtx = recentLeadReplies(to.taskId, 2);
         const prompt = [
           'You are quietly reviewing a team member’s permission request on a read-only side channel (this will NOT appear in your main conversation).',
@@ -5825,10 +5830,10 @@ export class Workspace {
           return;
         }
         // Hard code-level guardrail: never let a background side-channel reviewer unilaterally hard-deny
-        // non-destructive requests that touch user-owned external resources (`forUser`) or arrive while the user
-        // is actively giving instructions in chat (last 30 min). Escalate via `ask_user` instead so the user
-        // retains final authority and can never be locked out of an action they just authorized.
-        if (parsed.decision === 'deny' && !destructive && (forUser || userActiveRecently)) {
+        // non-destructive requests that touch user-owned external resources (`externalMutation`) or repeat
+        // after a prior denial followed by fresh user instructions (`hadPriorDenyBeforeUserReply`).
+        // Escalate via `ask_user` instead so the user retains final authority and can never be locked out.
+        if (parsed.decision === 'deny' && !destructive && (externalMutation || hadPriorDenyBeforeUserReply)) {
           parsed = {
             decision: 'ask_user',
             reason: parsed.reason

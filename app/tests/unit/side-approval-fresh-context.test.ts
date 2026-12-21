@@ -58,7 +58,8 @@ describe('side-channel approval fresh context & MCP tool matching', () => {
     const summary = approvalSummaryForLead(recs, 'zh');
     expect(summary).not.toContain('old denied doc write');
     expect(summary).toContain('sync doc');
-    expect(summary).toContain('以最新授权为准');
+    expect(summary).toContain('research_approvals');
+    expect(summary).toContain('以用户最新指示');
   });
 
   it('feeds tail of memory.md, latest direct user messages, and { fresh: true } into side-channel review', async () => {
