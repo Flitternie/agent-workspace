@@ -31,7 +31,7 @@ describe('the coordinator and teams', () => {
     const data = ws.researchGet(p.projectId)!.nodes.find((n) => n.title === 'Data')!;
 
     const coord = Object.fromEntries(coordinatorTools(ws).map((t) => [t.name, t]));
-    expect(Object.keys(coord).sort()).toEqual(['research_attach', 'research_create', 'research_overview', 'research_read', 'research_settings', 'research_tell', 'research_usage']);
+    expect(Object.keys(coord).sort()).toEqual(['research_approvals', 'research_attach', 'research_create', 'research_overview', 'research_read', 'research_settings', 'research_tell', 'research_usage']);
 
     // No lead yet: telling the lead starts one, with the message.
     expect(await coord.research_tell.run({ message: 'Find what limits accuracy.' })).toMatch(/started .* as its lead/);
