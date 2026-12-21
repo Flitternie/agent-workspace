@@ -2,6 +2,13 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.26.0](https://github.com/Flitternie/agent-workspace/compare/v0.25.1...v0.26.0) (2026-12-21)
+
+
+### Features
+
+* smarter ACP auto-permissions, side-channel team approvals log, and long-running member cleanup & archiving ([#181](https://github.com/Flitternie/agent-workspace/issues/181)) ([c41f1dc](https://github.com/Flitternie/agent-workspace/commit/c41f1dca251d8111b7bffa098dbcc348ef5abc0b))
+
 ## [0.25.1](https://github.com/Flitternie/agent-workspace/compare/v0.25.0...v0.25.1) (2026-12-15)
 
 
