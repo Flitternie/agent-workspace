@@ -88,7 +88,7 @@ import { readResearch, sampleResearch, writeResearch, writeSampleNotes } from '.
 import { ResearchFiles } from './research-files';
 import { aboutPrefix, coordinatorTools, leadBrief, researchBrief, researchTools, roleInstructions } from './research-tools';
 import { moveClaudeSession } from './research-move';
-import { activeResearchTaskIds, approvalSummaryForLead, asksTo, aspectOf, childrenOf, formatValue, isResearchDir, nextResearchColor, parseResearchId, parseSideApprovalJson, removeNode, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, updateNode, type ResearchApprovalDecision, type ResearchApprovalRecord, type ResearchCleanupCandidate, type ResearchDoc, type ResearchNotes, type ResearchRetireResult, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
+import { activeResearchTaskIds, approvalDeltaForAgent, approvalSummaryForLead, asksTo, aspectOf, childrenOf, formatValue, isResearchDir, nextResearchColor, parseResearchId, parseSideApprovalJson, removeNode, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, updateNode, type ResearchApprovalDecision, type ResearchApprovalRecord, type ResearchCleanupCandidate, type ResearchDoc, type ResearchNotes, type ResearchRetireResult, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
 import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, sshRunInput, sshRunner, sshSpawn, unlockKeys, type SshHostEntry } from './util/ssh';
 import { settleStops } from './util/detached';
 import { monitorTools } from './monitor-tools';
@@ -1637,7 +1637,9 @@ export class Workspace {
     });
     // The lead before its first message: its session starts knowing it leads (roleInstructions).
     this.researchSave(projectId, { ...this.researchGet(projectId)!, leadTaskId: task.taskId, updatedAt: new Date().toISOString() });
-    const r = await this.send(task.taskId, `${this.researchWhere(projectId)}${leadBrief(doc, this.language(), message, this.researchNotes(projectId), this.researchApprovals(projectId))}`, 'initial');
+    const existingApprovals = this.researchApprovals(projectId);
+    if (existingApprovals.length) task.approvalSeenAt = existingApprovals.at(-1)!.at;
+    const r = await this.send(task.taskId, `${this.researchWhere(projectId)}${leadBrief(doc, this.language(), message, this.researchNotes(projectId), existingApprovals)}`, 'initial');
     if (!r.ok) throw new Error(r.error);
     return task;
   }
@@ -4260,6 +4262,19 @@ export class Workspace {
         task.pinsSeen = pinsSeenOf(activePins);
         task.pinsNeedReinject = false;
       }
+      // Side-channel team approval memory delta for leads & aspect managers (never shown in user chat UI).
+      let approvalBlock = '';
+      const prevApprovalSeenAt = task.approvalSeenAt;
+      if (!isSlash && !slash) {
+        const place = this.researchPlace(task);
+        if (place && (place.role === 'lead' || place.role === 'aspect')) {
+          const aDelta = approvalDeltaForAgent(this.researchApprovals(place.id), taskId, task.approvalSeenAt, place.role === 'lead', this.language());
+          if (aDelta) {
+            approvalBlock = aDelta.text;
+            task.approvalSeenAt = aDelta.latestAt;
+          }
+        }
+      }
       const item: TranscriptItem = {
         id: `u-${randomUUID()}`,
         taskId,
@@ -4289,7 +4304,7 @@ export class Workspace {
       // conversation is in, to read; the conversation here keeps the short name.
       const message = slash
         ? await this.expandAgentMentions(task, text.trim())
-        : [handover, update, pinBlock, ...ran, openNote, await this.expandAgentMentions(task, text)].filter(Boolean).join('\n\n');
+        : [handover, update, pinBlock, approvalBlock, ...ran, openNote, await this.expandAgentMentions(task, text)].filter(Boolean).join('\n\n');
       live.slashCommand = controlCommand ? `/${matchedCommand.name}` : undefined;
       live.slashPrevSummary = controlCommand ? task.summary : undefined;
       live.slashTurnSawReply = false;
@@ -4307,6 +4322,7 @@ export class Workspace {
           task.pinsSeen = prevPinsSeen;
           task.pinsNeedReinject = prevPinsNeedReinject;
         }
+        if (approvalBlock) task.approvalSeenAt = prevApprovalSeenAt;
         throw err;
       }
       if (!slash) this.shellOutput.delete(taskId);

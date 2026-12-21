@@ -797,3 +797,51 @@ export function approvalSummaryForLead(records: ResearchApprovalRecord[], lang: 
   ];
   return lines.join('\n');
 }
+
+/**
+ * Compact invisible delta of new side-channel approvals since `sinceIso` for a specific decider
+ * (team lead or aspect manager), injected ahead of its next main-thread message so it never loses
+ * memory of quiet approvals while keeping the user's chat clean.
+ */
+export function approvalDeltaForAgent(
+  records: ResearchApprovalRecord[],
+  taskId: string,
+  sinceIso: string | undefined,
+  isLead: boolean,
+  lang: 'en' | 'zh',
+): { text: string; latestAt: string } | null {
+  const matched = records.filter((r) => {
+    if (!r.sideChannel) return false;
+    if (sinceIso && r.at <= sinceIso) return false;
+    if (r.decidedByTaskId === taskId) return true;
+    // The team lead also stays aware of notable refusals/escalations made by subordinate aspect managers.
+    if (isLead && (r.decision === 'deny' || r.decision === 'ask_user')) return true;
+    return false;
+  });
+  if (!matched.length) return null;
+  const zh = lang === 'zh';
+  const counts = { allow: 0, auto: 0, deny: 0, ask_user: 0 };
+  for (const r of matched) {
+    if (r.decision === 'allow') counts.allow++;
+    else if (r.decision === 'auto') counts.auto++;
+    else if (r.decision === 'deny') counts.deny++;
+    else if (r.decision === 'ask_user') counts.ask_user++;
+  }
+  const notable = matched.filter((r) => r.decision === 'deny' || r.decision === 'ask_user').slice(-3);
+  const sample = notable.length ? notable : matched.slice(-2);
+  const parts = [
+    counts.allow ? (zh ? `批准 ${counts.allow}` : `${counts.allow} allowed`) : '',
+    counts.auto ? (zh ? `自动放行 ${counts.auto}` : `${counts.auto} auto-allowed`) : '',
+    counts.deny ? (zh ? `拒绝 ${counts.deny}` : `${counts.deny} denied`) : '',
+    counts.ask_user ? (zh ? `上交 ${counts.ask_user}` : `${counts.ask_user} escalated`) : '',
+  ]
+    .filter(Boolean)
+    .join(zh ? '、' : ', ');
+  const details = sample
+    .map((r) => `[${r.decision}] ${r.alias}${r.nodeTitle ? `(${r.nodeTitle})` : ''}: ${r.headline.slice(0, 80)}${r.reason ? ` — ${r.reason.slice(0, 80)}` : ''}`)
+    .join('; ');
+  const text = zh
+    ? `[后台旁路审批增量（仅作记忆参考，未显示在对话中）：自上次对话以来共 ${matched.length} 条（${parts}）；要点：${details}。完整记录可用 research_approvals 查询。]`
+    : `[Quiet side-channel approvals since your last turn (memory note, not shown in chat): ${matched.length} total (${parts}); highlights: ${details}. Query full history with research_approvals.]`;
+  return { text, latestAt: matched.at(-1)!.at };
+}

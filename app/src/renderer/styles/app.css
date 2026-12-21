@@ -9744,6 +9744,52 @@ button.subtask-row:hover {
   gap: 10px;
   min-width: 0;
 }
+.rs-approvals-scope {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+}
+.rs-scope-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+.rs-scope-btn:hover {
+  color: var(--text);
+}
+.rs-scope-btn.on {
+  background: var(--panel);
+  color: var(--text);
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.rs-approval-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text);
+}
+.rs-approval-party {
+  min-width: 0;
+}
+.rs-approval-arrow {
+  color: var(--text-3);
+  font-size: 11px;
+}
 .rs-approvals-bar {
   display: flex;
   align-items: center;
@@ -9848,6 +9894,7 @@ button.subtask-row:hover {
 }
 .rs-approval-at {
   flex-shrink: 0;
+  margin-left: auto;
 }
 .rs-approval-head {
   font-size: 12.5px;

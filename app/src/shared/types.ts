@@ -102,6 +102,8 @@ export interface Task {
   /** The memory this session has been given and at which version (its updatedAt), and what it said: what
    *  the next message brings it is the difference (new, changed, no longer applying). */
   memorySeen?: Record<string, { at: string; body: string }>;
+  /** Timestamp of the latest side-channel team approval already synced into this agent's main context. */
+  approvalSeenAt?: string;
   /** Mock-provider script name; ignored by native providers. */
   mockScript?: string;
   /** Started as a research's lead or an aspect's agent: it hands work out through the research (no hidden sub-agents). */

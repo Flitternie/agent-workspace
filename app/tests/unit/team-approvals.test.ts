@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { MockAdapter } from '../../src/main/providers/mock';
 import { researchTools, leadBrief } from '../../src/main/research-tools';
 import { Workspace } from '../../src/main/workspace';
-import { approvalSummaryForLead, parseApprovalsJsonl, parseSideApprovalJson } from '../../src/shared/research';
+import { approvalDeltaForAgent, approvalSummaryForLead, parseApprovalsJsonl, parseSideApprovalJson } from '../../src/shared/research';
 import type { ProviderSession } from '../../src/main/providers/types';
 
 const opened: Workspace[] = [];
@@ -228,6 +228,43 @@ describe('team side-channel approvals & approval log', () => {
     const brief = leadBrief(ws.researchGet(p.projectId)!, 'en', 'Status?', ws.researchNotes(p.projectId), ws.researchApprovals(p.projectId));
     expect(brief).toContain('Recent team approvals (3 total');
     expect(brief).toContain('research_approvals');
+
+    // 5b) Next main-thread message to lead invisibly injects a compact approval delta (not shown in UI transcript) and advances cursor
+    const sentToModel: string[] = [];
+    const origSend = leadLive.session.send.bind(leadLive.session);
+    leadLive.session.send = async (msg, opts) => {
+      sentToModel.push(msg);
+      return origSend(msg, opts);
+    };
+    await ws.send(lead.taskId, 'How is the experiment going?', 'text');
+    await until(() => !['running', 'starting'].includes(ws.snapshot().tasks.find((t) => t.taskId === lead.taskId)!.status));
+    expect(sentToModel).toHaveLength(1);
+    expect(sentToModel[0]).toContain('Quiet side-channel approvals since your last turn');
+    expect(sentToModel[0]).toContain('How is the experiment going?');
+    // User UI transcript ONLY shows the user's clean text (no invisible memory delta leaked into chat UI!)
+    const lastUserItem = ws.transcript(lead.taskId).filter((i) => i.role === 'user').at(-1)!;
+    expect(lastUserItem.text).toBe('How is the experiment going?');
+    // A second message with no new approvals does NOT re-inject the same delta
+    await ws.send(lead.taskId, 'And next steps?', 'text');
+    await until(() => !['running', 'starting'].includes(ws.snapshot().tasks.find((t) => t.taskId === lead.taskId)!.status));
+    expect(sentToModel).toHaveLength(2);
+    expect(sentToModel[1]).not.toContain('Quiet side-channel approvals since your last turn');
+    expect(sentToModel[1]).toBe('And next steps?');
+
+    // Also verify aspect-level vs lead-level scoping of approvalDeltaForAgent
+    const sampleRecs = [
+      { id: '1', at: '2026-01-01T00:01:00Z', taskId: 'exp1', alias: 'Maple', nodeId: 'e1', nodeTitle: 'SwiGLU', decidedBy: 'Willow', decidedByTaskId: 'asp1', sideChannel: true, kind: 'approval' as const, headline: 'Run eval', decision: 'allow' as const },
+      { id: '2', at: '2026-01-01T00:02:00Z', taskId: 'exp2', alias: 'Birch', nodeId: 'e2', nodeTitle: 'GeGLU', decidedBy: 'Willow', decidedByTaskId: 'asp1', sideChannel: true, kind: 'approval' as const, headline: 'Delete ckpt', decision: 'deny' as const, reason: 'Keep baseline' },
+    ];
+    const forAspect = approvalDeltaForAgent(sampleRecs, 'asp1', undefined, false, 'zh');
+    expect(forAspect?.text).toContain('共 2 条');
+    expect(forAspect?.latestAt).toBe('2026-01-01T00:02:00Z');
+    // Team lead sees subordinate's notable deny, not routine subordinate allow
+    const forLead = approvalDeltaForAgent(sampleRecs, 'lead1', undefined, true, 'zh');
+    expect(forLead?.text).toContain('共 1 条');
+    expect(forLead?.text).toContain('Delete ckpt');
+    // Unrelated aspect manager sees nothing
+    expect(approvalDeltaForAgent(sampleRecs, 'asp2', undefined, false, 'zh')).toBeNull();
 
     // 6) Fallback to main conversation when askSide returns non-JSON
     nextSideReply = 'Sorry, I cannot output JSON right now.';

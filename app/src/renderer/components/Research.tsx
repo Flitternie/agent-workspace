@@ -146,6 +146,7 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
   const [showArchived, setShowArchived] = useState(false);
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [nodeAction, setNodeAction] = useState<{ kind: 'retire' | 'delete'; node: ResearchNode; task?: Task } | null>(null);
+  const [approvalScope, setApprovalScope] = useState<'all' | 'selection'>('all');
   /** A tab opened (at the end, if it is not open) and shown, the column with it. Past 8 files the oldest goes. */
   const openRtab = (k: string) => {
     const cur = readRtabs();
@@ -163,10 +164,11 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
     openRtab(`file:${path}`);
   };
   const openTree = () => openRtab('files');
-  // A node picked in the graph is shown: its View comes up unless its Chat is showing.
+  // A node picked in the graph is shown: its View comes up unless Chat or Approvals is already showing.
   const picked = sel.join(',');
   useEffect(() => {
-    if (!picked || rActive === 'view' || rActive === 'chat') return;
+    setApprovalScope(picked ? 'selection' : 'all');
+    if (!picked || rActive === 'view' || rActive === 'chat' || rActive === 'approvals') return;
     openRtab('view');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [picked]);
@@ -499,7 +501,15 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
     <SidePanel
       tabs={tabs}
       title={tab === 'approvals' ? t('Approvals') : selected.length > 1 ? t('{n} selected', { n: selected.length }) : selected[0] ? selected[0].title : doc.title}
-      subtitle={tab === 'approvals' ? t('{n} records', { n: approvals.length }) : levelName(selected)}
+      subtitle={
+        tab === 'approvals'
+          ? selected.length > 0 && approvalScope === 'selection'
+            ? selected.length === 1
+              ? selected[0].title
+              : t('{n} selected', { n: selected.length })
+            : t('Full team')
+          : levelName(selected)
+      }
       label={t('Team details')}
       testId="research-panel"
       frame={{ width: shownW, maximized: panelMax, onToggleMax: () => setPanelMax(!panelMax), onClose: () => (setPanel(false), setPanelMax(false)) }}
@@ -515,6 +525,10 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
             />
           ) : tab === 'approvals' ? (
             <ApprovalsPanel
+              doc={doc}
+              selected={selected}
+              scope={selected.length ? approvalScope : 'all'}
+              onScope={setApprovalScope}
               records={approvals}
               onSelectNode={(id) => {
                 setSel([id]);
@@ -591,7 +605,10 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
         <div className="stage-actions">
           <button
             className="btn btn-sm btn-ghost"
-            onClick={() => openRtab('approvals')}
+            onClick={() => {
+              setApprovalScope('all');
+              openRtab('approvals');
+            }}
             title={t('View team approval log')}
             data-testid="research-approvals-open"
           >
@@ -2162,28 +2179,63 @@ export function NewResearchDialog({ snapshot, projectId: suggested, onClose, onC
 type ApprovalFilter = 'all' | 'allowed' | 'denied' | 'escalated';
 
 function ApprovalsPanel({
+  doc,
+  selected,
+  scope,
+  onScope,
   records,
   onSelectNode,
   onRefresh,
 }: {
+  doc: ResearchDoc;
+  selected: ResearchNode[];
+  scope: 'all' | 'selection';
+  onScope: (s: 'all' | 'selection') => void;
   records: ResearchApprovalRecord[];
   onSelectNode: (nodeId: string) => void;
   onRefresh: () => void;
 }) {
   const [filter, setFilter] = useState<ApprovalFilter>('all');
+
+  const scoped = useMemo(() => {
+    if (!selected.length) return records;
+    const nodeIds = new Set<string>(selected.map((n) => n.id));
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const n of doc.nodes) {
+        if (n.parent && nodeIds.has(n.parent) && !nodeIds.has(n.id)) {
+          nodeIds.add(n.id);
+          grew = true;
+        }
+      }
+    }
+    const taskIds = new Set<string>(
+      doc.nodes.filter((n) => nodeIds.has(n.id) && n.taskId).map((n) => n.taskId!),
+    );
+    return records.filter(
+      (r) =>
+        (r.nodeId && nodeIds.has(r.nodeId)) ||
+        taskIds.has(r.taskId) ||
+        (r.decidedByTaskId && taskIds.has(r.decidedByTaskId)),
+    );
+  }, [doc.nodes, selected, records]);
+
+  const activeBase = scope === 'selection' && selected.length > 0 ? scoped : records;
+
   const filtered = useMemo(() => {
-    const rev = [...records].reverse();
+    const rev = [...activeBase].reverse();
     if (filter === 'all') return rev;
     if (filter === 'allowed') return rev.filter((r) => r.decision === 'allow' || r.decision === 'auto');
     if (filter === 'denied') return rev.filter((r) => r.decision === 'deny');
     return rev.filter((r) => r.decision === 'ask_user');
-  }, [records, filter]);
+  }, [activeBase, filter]);
 
   const countOf = (f: ApprovalFilter) => {
-    if (f === 'all') return records.length;
-    if (f === 'allowed') return records.filter((r) => r.decision === 'allow' || r.decision === 'auto').length;
-    if (f === 'denied') return records.filter((r) => r.decision === 'deny').length;
-    return records.filter((r) => r.decision === 'ask_user').length;
+    if (f === 'all') return activeBase.length;
+    if (f === 'allowed') return activeBase.filter((r) => r.decision === 'allow' || r.decision === 'auto').length;
+    if (f === 'denied') return activeBase.filter((r) => r.decision === 'deny').length;
+    return activeBase.filter((r) => r.decision === 'ask_user').length;
   };
 
   const decisionLabel = (d: ResearchApprovalRecord['decision']) => {
@@ -2194,8 +2246,40 @@ function ApprovalsPanel({
     return t('Closed');
   };
 
+  const scopeLabel =
+    selected.length === 1
+      ? selected[0].type === 'experiment'
+        ? selected[0].title
+        : t('{title} & subtree', { title: selected[0].title })
+      : t('{n} selected', { n: selected.length });
+
+  const deciderNodeOf = (r: ResearchApprovalRecord): ResearchNode | undefined =>
+    r.decidedByTaskId ? doc.nodes.find((n) => n.taskId === r.decidedByTaskId) : undefined;
+
   return (
     <div className="rs-approvals" data-testid="research-approvals">
+      {selected.length > 0 ? (
+        <div className="rs-approvals-scope" role="group" aria-label={t('Approval scope')} data-testid="approvals-scope">
+          <button
+            className={`rs-scope-btn${scope === 'selection' ? ' on' : ''}`}
+            onClick={() => onScope('selection')}
+            aria-pressed={scope === 'selection'}
+            data-testid="approvals-scope-selection"
+          >
+            <span className="truncate">{scopeLabel}</span>
+            <span className="rs-filter-count">{scoped.length}</span>
+          </button>
+          <button
+            className={`rs-scope-btn${scope === 'all' ? ' on' : ''}`}
+            onClick={() => onScope('all')}
+            aria-pressed={scope === 'all'}
+            data-testid="approvals-scope-all"
+          >
+            <span>{t('Full team')}</span>
+            <span className="rs-filter-count">{records.length}</span>
+          </button>
+        </div>
+      ) : null}
       <div className="rs-approvals-bar">
         <div className="rs-approvals-filters" role="group" aria-label={t('Filter approvals')}>
           {(['all', 'allowed', 'denied', 'escalated'] as const).map((f) => {
@@ -2221,40 +2305,67 @@ function ApprovalsPanel({
       </div>
       {!filtered.length ? (
         <div className="rs-approvals-empty muted small" data-testid="research-approvals-empty">
-          {records.length
-            ? t('No approval records match this filter.')
-            : t('No team approvals yet. Routine approvals handled quietly by the lead or auto-rules are logged here instead of cluttering chat.')}
+          {scope === 'selection' && selected.length > 0 && records.length > 0
+            ? t('No approval records in this selection.')
+            : records.length
+              ? t('No approval records match this filter.')
+              : t('No team approvals yet. Routine approvals handled quietly by the lead or auto-rules are logged here instead of cluttering chat.')}
         </div>
       ) : (
         <div className="rs-approvals-list">
-          {filtered.map((r) => (
-            <div key={r.id} className={`rs-approval-item dec-${r.decision}`} data-testid="research-approval-item">
-              <div className="rs-approval-top">
-                <span className={`rs-approval-badge dec-${r.decision}`}>{decisionLabel(r.decision)}</span>
-                {r.sideChannel ? <span className="rs-approval-side" title={t('Evaluated on a read-only side channel without entering main chat')}>{t('Quiet')}</span> : null}
-                <span className="rs-approval-who truncate">
-                  <b>{r.alias}</b>
-                  {r.nodeId && r.nodeTitle ? (
-                    <>
-                      {' · '}
-                      <button className="link small" onClick={() => onSelectNode(r.nodeId!)}>
-                        {r.nodeTitle}
-                      </button>
-                    </>
-                  ) : null}
-                </span>
-                <span className="muted small rs-approval-at" title={r.at}>
-                  {timeAgo(r.at)}
-                </span>
+          {filtered.map((r) => {
+            const deciderNode = deciderNodeOf(r);
+            const isLeadDecider = !!r.decidedByTaskId && r.decidedByTaskId === doc.leadTaskId;
+            return (
+              <div key={r.id} className={`rs-approval-item dec-${r.decision}`} data-testid="research-approval-item">
+                <div className="rs-approval-top">
+                  <span className={`rs-approval-badge dec-${r.decision}`}>{decisionLabel(r.decision)}</span>
+                  {r.sideChannel ? <span className="rs-approval-side" title={t('Evaluated on a read-only side channel without entering main chat')}>{t('Quiet')}</span> : null}
+                  <span className="muted small rs-approval-at" title={r.at}>
+                    {timeAgo(r.at)}
+                  </span>
+                </div>
+                <div className="rs-approval-flow" data-testid="research-approval-flow">
+                  <span className="rs-approval-party">
+                    <b>{r.alias}</b>
+                    {r.nodeId && r.nodeTitle ? (
+                      <>
+                        {' ('}
+                        <button className="link small" onClick={() => onSelectNode(r.nodeId!)}>
+                          {r.nodeTitle}
+                        </button>
+                        {')'}
+                      </>
+                    ) : null}
+                  </span>
+                  <span className="rs-approval-arrow" aria-hidden>→</span>
+                  <span className="rs-approval-party">
+                    {r.decidedBy === 'auto' ? (
+                      <span className="muted">{t('auto rule')}</span>
+                    ) : (
+                      <>
+                        <b>{r.decidedBy}</b>
+                        {isLeadDecider ? (
+                          <span className="muted"> ({t('team lead')})</span>
+                        ) : deciderNode ? (
+                          <>
+                            {' ('}
+                            <button className="link small" onClick={() => onSelectNode(deciderNode.id)}>
+                              {deciderNode.title}
+                            </button>
+                            {')'}
+                          </>
+                        ) : null}
+                      </>
+                    )}
+                  </span>
+                </div>
+                <div className="rs-approval-head">{r.headline}</div>
+                {r.details ? <pre className="rs-approval-details">{r.details}</pre> : null}
+                {r.reason ? <div className="rs-approval-reason">{r.reason}</div> : null}
               </div>
-              <div className="rs-approval-head">{r.headline}</div>
-              {r.details ? <pre className="rs-approval-details">{r.details}</pre> : null}
-              {r.reason ? <div className="rs-approval-reason">{r.reason}</div> : null}
-              <div className="rs-approval-meta muted small">
-                {t('Decided by {who}', { who: r.decidedBy === 'auto' ? t('auto rule') : r.decidedBy })}
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
