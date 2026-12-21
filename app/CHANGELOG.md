@@ -2,6 +2,13 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.26.0](https://github.com/Flitternie/agent-workspace/compare/v0.25.2...v0.26.0) (2026-12-21)
+
+
+### Features
+
+* **acp:** align ACP auto-mode with Claude Code via worktree git sandbox, allow_always memory, and task-intent classifier ([#184](https://github.com/Flitternie/agent-workspace/issues/184)) ([6692801](https://github.com/Flitternie/agent-workspace/commit/6692801747c273c3163d6438ef21c427ef6eb928))
+
 ## [0.25.2](https://github.com/Flitternie/agent-workspace/compare/v0.25.1...v0.25.2) (2026-12-21)
 
 
