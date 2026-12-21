@@ -132,4 +132,67 @@ describe('side-channel approval fresh context & MCP tool matching', () => {
     expect(seen[0].prompt).toContain('你现在去改云端啊，doc 和 slides 都改');
     expect(seen[0].prompt).not.toContain('old rule #0:');
   }, 20_000);
+
+  it('hard-converts a side-channel deny on non-destructive external/active-user requests into ask_user instead of blocking the user', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-saf-deny-data-'));
+    const repo = mkdtempSync(join(tmpdir(), 'amw-saf-deny-repo-'));
+    writeFileSync(join(repo, 'README.md'), 'test');
+    execFileSync('git', ['init', '-q'], { cwd: repo });
+
+    const adapter = new MockAdapter(join(dataDir, 'mock'), 5);
+    const origCreate = adapter.createSession.bind(adapter);
+    adapter.createSession = (args, listener) => {
+      const sess = origCreate(args, listener);
+      // Even if a misbehaving side-channel model insists on `deny`...
+      sess.askSide = async () => JSON.stringify({ decision: 'deny', reason: 'stale old scope restriction' });
+      return sess;
+    };
+
+    const ws = new Workspace({
+      dataDir,
+      adapters: { mock: adapter },
+      backgroundModel: async () => '',
+      sideApproval: true,
+      health: { everyMs: 0 },
+    });
+    opened.push(ws);
+
+    const p = await ws.addProject(repo, 'harness');
+    await ws.researchCreate(p.projectId, 'Harness', 'Test hard guardrail', false);
+    const lead = await ws.researchStartLead(p.projectId, 'Lead');
+    await ws.send(lead.taskId, '你现在去改云端啊', 'text');
+
+    const nowIso = new Date().toISOString();
+    ws.researchSave(p.projectId, {
+      ...ws.researchGet(p.projectId)!,
+      nodes: [{ id: 'n-e2', type: 'experiment', parent: null, title: 'Sync cloud slides', status: 'running', createdAt: nowIso }],
+    });
+    const worker = await ws.researchStartAgent(p.projectId, 'n-e2', { isolate: false, provider: 'mock' });
+    const item = {
+      id: 'a-test-guard',
+      taskId: worker.taskId,
+      sessionLocalId: worker.sessionLocalId ?? 's1',
+      providerRequestId: 'req-slides-write',
+      kind: 'approval' as const,
+      state: 'open' as const,
+      headline: 'Run command: gslides mutate batch 15jmZKGo',
+      options: [
+        { id: 'allow', label: 'Allow', kind: 'allow_once' as const },
+        { id: 'deny', label: 'Deny', kind: 'reject_once' as const },
+      ],
+      createdAt: nowIso,
+    };
+    (ws as unknown as { store: { data: { attention: unknown[] } } }).store.data.attention.push(item);
+    (ws as unknown as { delegateTo: (a: unknown, asker: unknown, to: unknown, forUser: boolean) => void }).delegateTo(item, worker, lead, true);
+
+    // Must NOT be denied; instead escalated to the user (`state === 'open'` and `delegatedTo === undefined`)!
+    const end = Date.now() + 8_000;
+    while (ws.snapshot().attention.every((a) => a.id !== 'a-test-guard')) {
+      if (Date.now() > end) throw new Error('Expected approval to escalate to user instead of being hard-denied');
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const escalated = ws.snapshot().attention.find((a) => a.id === 'a-test-guard')!;
+    expect(escalated.state).toBe('open');
+    expect(escalated.delegatedTo).toBeUndefined();
+  }, 20_000);
 });

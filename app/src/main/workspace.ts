@@ -5729,7 +5729,27 @@ export class Workspace {
         const userCtx = [
           ...recentUserLines(to.taskId, 6),
           ...(doc?.leadTaskId && doc.leadTaskId !== to.taskId ? recentUserLines(doc.leadTaskId, 4) : []),
+          ...(asker.taskId !== to.taskId && asker.taskId !== doc?.leadTaskId ? recentUserLines(asker.taskId, 3) : []),
         ];
+        const latestUserMsgAt = Math.max(
+          0,
+          ...[to.taskId, doc?.leadTaskId, asker.taskId]
+            .filter((x): x is string => !!x)
+            .flatMap((tid) =>
+              this.store
+                .transcript(tid)
+                .filter((i) => i.role === 'user' && i.via !== 'agent' && i.text.trim())
+                .slice(-1)
+                .map((i) => Date.parse(i.createdAt) || 0),
+            ),
+        );
+        const userActiveRecently = latestUserMsgAt > 0 && Date.now() - latestUserMsgAt < 30 * 60_000;
+        const cmdText = (a.preview ?? [])
+          .filter((c): c is Extract<NonNullable<typeof a.preview>[number], { type: 'terminal' }> => c.type === 'terminal')
+          .map((c) => (c.command ?? '').trim())
+          .filter(Boolean)
+          .join('\n');
+        const destructive = isDestructiveCommand(cmdText || a.headline);
         const leadCtx = recentLeadReplies(to.taskId, 2);
         const prompt = [
           'You are quietly reviewing a team member’s permission request on a read-only side channel (this will NOT appear in your main conversation).',
@@ -5803,6 +5823,18 @@ export class Workspace {
         if (!parsed) {
           fallback(lastErr || 'no side-channel reviewer available');
           return;
+        }
+        // Hard code-level guardrail: never let a background side-channel reviewer unilaterally hard-deny
+        // non-destructive requests that touch user-owned external resources (`forUser`) or arrive while the user
+        // is actively giving instructions in chat (last 30 min). Escalate via `ask_user` instead so the user
+        // retains final authority and can never be locked out of an action they just authorized.
+        if (parsed.decision === 'deny' && !destructive && (forUser || userActiveRecently)) {
+          parsed = {
+            decision: 'ask_user',
+            reason: parsed.reason
+              ? `Side-channel wanted to deny (${parsed.reason}); escalating to user instead of hard-blocking.`
+              : 'Escalating to user instead of hard-blocking.',
+          };
         }
         try {
           await this.researchApprove(to.taskId, a.id, parsed.decision, parsed.reason, { sideChannel: true });
