@@ -840,8 +840,9 @@ export function approvalDeltaForAgent(
   const details = sample
     .map((r) => `[${r.decision}] ${r.alias}${r.nodeTitle ? `(${r.nodeTitle})` : ''}: ${r.headline.slice(0, 80)}${r.reason ? ` — ${r.reason.slice(0, 80)}` : ''}`)
     .join('; ');
-  const text = zh
-    ? `[后台旁路审批增量（仅作记忆参考，未显示在对话中）：自上次对话以来共 ${matched.length} 条（${parts}）；要点：${details}。完整记录可用 research_approvals 查询。]`
-    : `[Quiet side-channel approvals since your last turn (memory note, not shown in chat): ${matched.length} total (${parts}); highlights: ${details}. Query full history with research_approvals.]`;
+  const body = zh
+    ? `后台旁路审批增量（仅作记忆参考，未显示在对话中）：自上次对话以来共 ${matched.length} 条（${parts}）；要点：${details}。完整记录可用 research_approvals 查询。`
+    : `Quiet side-channel approvals since your last turn (memory note, not shown in chat): ${matched.length} total (${parts}); highlights: ${details}. Query full history with research_approvals.`;
+  const text = `<team-approvals-delta>\n${body}\n</team-approvals-delta>`;
   return { text, latestAt: matched.at(-1)!.at };
 }

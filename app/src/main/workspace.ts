@@ -5685,11 +5685,11 @@ export class Workspace {
         reason: 'Safe read-only or static-check command',
       });
     }
-    void this.respondAttention(a.id, opt.id).catch((e) => this.log('team auto-approve failed', a.id, e));
+    void this.respondAttention(a.id, opt.id, undefined, { silent: true }).catch((e) => this.log('team auto-approve failed', a.id, e));
     return true;
   }
 
-  /** Tier-1: evaluates a permission request via the decider's read-only side channel so main chat stays clean. */
+  /** Tier-1: evaluates a permission request via read-only side channel (session askSide -> background model) so main chat stays clean. */
   private trySideApprove(a: AttentionItem, asker: Task, to: Task, forUser: boolean, what: string, fallbackText: string): void {
     const prev = this.sideApprovalQueue.get(to.taskId) ?? Promise.resolve();
     const run = prev
@@ -5701,44 +5701,90 @@ export class Workspace {
         const node = doc?.nodes.find((n) => n.taskId === asker.taskId);
         const notes = place ? this.researchNotes(place.id) : undefined;
         const recentApprovals = place ? approvalSummaryForLead(this.researchApprovals(place.id).slice(-20), this.language()) : '';
-        const fallback = () => {
+        const fallback = (why: string) => {
+          console.warn('[amw] side-channel approval fell back to main chat:', to.alias, a.id, why);
           if (a.state !== 'open' || a.delegatedTo !== to.taskId) return;
           void this.send(to.taskId, fallbackText, 'agent', { keepAsks: true }).then((r) => {
             if (!r.ok) this.passFurther(a.id, `${to.alias} could not be told: ${r.error ?? ''}`);
           });
         };
+        const lead = this.researchPlace(to)?.role === 'lead';
+        const upLabel = lead ? 'the user' : 'the team lead';
+        const prompt = [
+          'You are quietly reviewing a team member’s permission request on a read-only side channel (this will NOT appear in your main conversation).',
+          doc ? `Research: "${doc.title}" — Goal: ${doc.goal || '(none)'}` : '',
+          notes?.memory?.text.trim() ? `Team memory/rules:\n${clip(notes.memory.text.trim(), 1200)}` : '',
+          recentApprovals,
+          `Requester: ${asker.alias}${node ? ` (node "${node.title}")` : ''}`,
+          `Request:\n${clip(what, 1500)}`,
+          forUser ? `WARNING: This looks like something only ${upLabel} should decide (cost, external accounts, irreversible, or outside scope). Prefer "ask_user" unless already explicitly permitted in team memory.` : '',
+          `Policy: "allow" if within research scope and reversible; "deny" if unsafe/unnecessary (give a concise reason so the agent adjusts); "ask_user" to escalate to ${upLabel} if risky, irreversible, costly, or ambiguous.`,
+          'Reply ONLY with a single JSON object (no other text): {"decision":"allow"|"deny"|"ask_user","reason":"one short sentence"}',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+        let parsed: { decision: 'allow' | 'deny' | 'ask_user'; reason?: string } | null = null;
+        let lastErr = '';
+        // 1) Try the decider's native read-only side channel (`askSide`).
         try {
           const live = this.live.get(to.taskId) ?? (await withTimeout(this.connect(to.taskId, true), 20_000));
-          if (!live.session.askSide) {
-            fallback();
-            return;
+          if (live.session.askSide) {
+            const raw = await withTimeout(live.session.askSide(prompt, []), 45_000);
+            parsed = parseSideApprovalJson(raw);
+            if (!parsed) lastErr = 'askSide did not return valid JSON';
+          } else {
+            lastErr = 'provider has no askSide';
           }
-          const lead = this.researchPlace(to)?.role === 'lead';
-          const upLabel = lead ? 'the user' : 'the team lead';
-          const prompt = [
-            'You are quietly reviewing a team member’s permission request on a read-only side channel (this will NOT appear in your main conversation).',
-            doc ? `Research: "${doc.title}" — Goal: ${doc.goal || '(none)'}` : '',
-            notes?.memory?.text.trim() ? `Team memory/rules:\n${clip(notes.memory.text.trim(), 1200)}` : '',
-            recentApprovals,
-            `Requester: ${asker.alias}${node ? ` (node "${node.title}")` : ''}`,
-            `Request:\n${clip(what, 1500)}`,
-            forUser ? `WARNING: This looks like something only ${upLabel} should decide (cost, external accounts, irreversible, or outside scope). Prefer "ask_user" unless already explicitly permitted in team memory.` : '',
-            `Policy: "allow" if within research scope and reversible; "deny" if unsafe/unnecessary (give a concise reason so the agent adjusts); "ask_user" to escalate to ${upLabel} if risky, irreversible, costly, or ambiguous.`,
-            'Reply ONLY with a single JSON object (no other text): {"decision":"allow"|"deny"|"ask_user","reason":"one short sentence"}',
-          ]
-            .filter(Boolean)
-            .join('\n\n');
-          const raw = await withTimeout(live.session.askSide(prompt, []), 45_000);
-          if (a.state !== 'open' || a.delegatedTo !== to.taskId) return;
-          const parsed = parseSideApprovalJson(raw);
-          if (!parsed) {
-            fallback();
-            return;
+        } catch (error) {
+          lastErr = (error as Error).message || String(error);
+          this.log('side-channel askSide failed, trying background reviewer', to.alias, a.id, lastErr);
+        }
+
+        // 2) Fallback side-channel reviewer via OpenAI or background CLI model (still 100% outside main chat!).
+        if (!parsed && a.state === 'open' && a.delegatedTo === to.taskId) {
+          const sys = 'You are a quiet read-only research team approval reviewer. Return only the requested JSON object.';
+          try {
+            if (this.opts.openai) {
+              const r = await withTimeout(
+                this.opts.openai.chatJson<{ decision?: string; reason?: string }>(
+                  sys,
+                  prompt,
+                  {
+                    type: 'object',
+                    properties: {
+                      decision: { type: 'string', enum: ['allow', 'deny', 'ask_user'] },
+                      reason: { type: 'string' },
+                    },
+                    required: ['decision', 'reason'],
+                    additionalProperties: false,
+                  },
+                  'team_side_approval',
+                ),
+                20_000,
+              );
+              parsed = parseSideApprovalJson(JSON.stringify(r));
+            } else {
+              const bgAsk = this.backgroundAsk();
+              if (bgAsk) {
+                const raw = await withTimeout(bgAsk(sys, prompt), 30_000);
+                parsed = parseSideApprovalJson(raw);
+              }
+            }
+          } catch (error) {
+            lastErr = `${lastErr ? `${lastErr}; ` : ''}background reviewer: ${(error as Error).message || String(error)}`;
           }
+        }
+
+        if (a.state !== 'open' || a.delegatedTo !== to.taskId) return;
+        if (!parsed) {
+          fallback(lastErr || 'no side-channel reviewer available');
+          return;
+        }
+        try {
           await this.researchApprove(to.taskId, a.id, parsed.decision, parsed.reason, { sideChannel: true });
         } catch (error) {
-          this.log('side-channel approval fallback', to.alias, a.id, (error as Error).message);
-          fallback();
+          fallback((error as Error).message || String(error));
         }
       });
     this.sideApprovalQueue.set(to.taskId, run);
@@ -5872,7 +5918,7 @@ export class Workspace {
     clearTimeout(this.delegated.get(attentionId));
     this.delegated.delete(attentionId);
     logDecision(decision);
-    await this.respondAttention(attentionId, opt.id);
+    await this.respondAttention(attentionId, opt.id, undefined, { silent: true });
     this.appendSystem(a.taskId, zh ? `${holder?.alias ?? ''}${decision === 'allow' ? '批准' : '拒绝'}了：${clip(a.headline, 200)}${note ? `（${note}）` : ''}` : `${holder?.alias ?? ''} ${decision === 'allow' ? 'allowed' : 'denied'}: ${clip(a.headline, 200)}${note ? ` (${note})` : ''}`);
     // Notable side-channel refusals leave a quiet 1-line memory note on the decider (never triggering a turn).
     if (opts?.sideChannel && decision === 'deny' && holder) {
@@ -5910,16 +5956,18 @@ export class Workspace {
     return item;
   }
 
-  private closeAttention(a: AttentionItem, state: AttentionItem['state'], resolution: string): void {
+  private closeAttention(a: AttentionItem, state: AttentionItem['state'], resolution: string, silent = false): void {
     const wasOpen = a.state === 'open';
+    const wasDelegated = !!a.delegatedTo;
     a.state = state;
     a.resolvedAt = now();
     a.resolution = resolution;
     // One state for every view: however it was settled (card, direct message, main agent),
     // the main agent's conversation records that it no longer waits on the user.
+    // Quiet team-internal approvals were never put to the user/main agent, so keep them out of main chat.
     const main = this.store.data.mainAgent;
     const worker = this.store.data.tasks.find((t) => t.taskId === a.taskId);
-    if (wasOpen && main && worker && (a.kind === 'question' || a.kind === 'approval'))
+    if (!silent && !wasDelegated && wasOpen && main && worker && (a.kind === 'question' || a.kind === 'approval'))
       this.appendSystem(main.taskId, `${worker.alias}'s request is settled: ${clip(resolution, 160)}`);
   }
 
@@ -6107,7 +6155,7 @@ export class Workspace {
     if (!now.includes(program)) task.allowPrograms = { session: task.sessionLocalId ?? '', programs: [...now, program] };
   }
 
-  async respondAttention(attentionId: string, decision?: string, answers?: Record<string, string>): Promise<void> {
+  async respondAttention(attentionId: string, decision?: string, answers?: Record<string, string>, opts?: { silent?: boolean }): Promise<void> {
     const a = this.store.data.attention.find((x) => x.id === attentionId);
     if (!a) throw new Error('Unknown attention item.');
     const answered = this.findTask(a.taskId);
@@ -6137,21 +6185,21 @@ export class Workspace {
       if (!a.options?.some((o) => o.id === decision)) throw new Error('Choose one of the provider-offered decisions.');
       await this.answerAway(answered, a.providerRequestId, decision!);
       const label = a.options.find((o) => o.id === decision)?.label ?? decision;
-      this.closeAttention(a, 'resolved', String(label));
+      this.closeAttention(a, 'resolved', String(label), !!opts?.silent);
       this.appendSystem(a.taskId, `Approval decision sent to ${providerName(answered.provider)} on ${answered.awayRun.host}: ${label}`, { decision: { kind: 'approval', label: clip(String(label), 200), about: clip(a.headline, 200) } });
       this.changed();
       return;
     }
     const live = this.live.get(a.taskId);
     if (!live || live.localId !== a.sessionLocalId) {
-      this.closeAttention(a, 'expired', 'The session that asked this is no longer connected.');
+      this.closeAttention(a, 'expired', 'The session that asked this is no longer connected.', !!opts?.silent);
       this.changed();
       throw new Error('That provider session is no longer connected; the request expired.');
     }
     if (a.kind === 'approval' && !a.options?.some((o) => o.id === decision)) throw new Error('Choose one of the provider-offered decisions.');
     await live.session.respond(a.providerRequestId, { decision, answers });
     const label = a.kind === 'approval' ? (a.options?.find((o) => o.id === decision)?.label ?? decision) : `Answered: ${clip(Object.values(answers ?? {}).join(', '), 80)}`;
-    this.closeAttention(a, 'resolved', String(label));
+    this.closeAttention(a, 'resolved', String(label), !!opts?.silent);
     const task = this.task(a.taskId);
     if (!this.hasOpenNative(a.taskId)) task.status = live.turnActive ? 'running' : task.status;
     // The decision as data too (the session map shows it), not only as words.

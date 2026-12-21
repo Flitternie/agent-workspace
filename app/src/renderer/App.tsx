@@ -203,6 +203,7 @@ export function App() {
   const [dialog, setDialog] = useState<'new' | 'import' | 'import-research' | null>(null);
   // A project's research page, and the project a new research is being started in.
   const [researchOf, setResearchOf] = useState<string | null>(null);
+  const [researchTabReq, setResearchTabReq] = useState<{ tab: 'view' | 'chat' | 'approvals'; nonce: number } | undefined>(undefined);
   /** The new-research dialog: open with a project suggested ('' for the most recent). */
   const [newResearchIn, setNewResearchIn] = useState<string | null>(null);
   // Settings is a tabbed page in the main area; the workspace sidebar stays live on the left.
@@ -529,9 +530,14 @@ export function App() {
             now={now}
             // An agent just made (a fork) may not be in the snapshot yet: opened once it is, not dropped.
             onOpen={(id) => (snapshot.tasks.some((x) => x.taskId === id) || snapshot.main?.taskId === id ? setFocusId(id) : setPendingFocus(id))}
+            onOpenResearchApprovals={(rid) => {
+              setFocusId(null);
+              setResearchOf(rid);
+              setResearchTabReq((cur) => ({ tab: 'approvals', nonce: (cur?.nonce ?? 0) + 1 }));
+            }}
           />
         ) : researchOf && snapshot.research.some((r) => r.id === researchOf) ? (
-          <ResearchView snapshot={snapshot} researchId={researchOf} onOpenAgent={setFocusId} />
+          <ResearchView snapshot={snapshot} researchId={researchOf} onOpenAgent={setFocusId} openTabRequest={researchTabReq} />
         ) : onboarding ? (
           <Onboarding snapshot={snapshot} now={now} onSettings={() => setSettingsOpen(true)} />
         ) : (

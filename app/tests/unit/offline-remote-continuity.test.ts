@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { readTranscriptEvents } from '../../src/main/away-run';
+import { cleanUserText } from '../../src/main/providers/user-text';
 import { MockAdapter } from '../../src/main/providers/mock';
+import { approvalDeltaForAgent } from '../../src/shared/research';
 import { createResearch, writeResearch } from '../../src/main/research';
 import { detachedSpawn, leaveRun, stopRun, type RemoteRunner } from '../../src/main/util/detached';
 import { Workspace } from '../../src/main/workspace';
@@ -105,6 +107,33 @@ describe('readTranscriptEvents (live catch-up parser)', () => {
 
     const msg = readTranscriptEvents('codex', JSON.stringify({ method: 'item/completed', params: { item: { type: 'agentMessage', text: 'Sweep complete.' } } }));
     expect(msg).toEqual([{ kind: 'assistant_text', text: 'Sweep complete.' }]);
+  });
+
+  it('strips <team-approvals-delta> and legacy bracket notes from replayed user messages', () => {
+    const delta = approvalDeltaForAgent(
+      [
+        {
+          id: 'ap-1',
+          at: '2026-12-21T08:00:00Z',
+          taskId: 't-exp',
+          alias: 'Exp',
+          decidedBy: 'Lead',
+          decidedByTaskId: 't-lead',
+          sideChannel: true,
+          kind: 'approval',
+          headline: 'Run pytest',
+          decision: 'allow',
+        },
+      ],
+      't-lead',
+      undefined,
+      true,
+      'zh',
+    );
+    expect(delta).toBeTruthy();
+    expect(cleanUserText(`${delta!.text}\n\n下一步怎么推进？`)).toBe('下一步怎么推进？');
+    expect(cleanUserText('[后台旁路审批增量（仅作记忆参考，未显示在对话中）：共 1 条]\n\n看看进度')).toBe('看看进度');
+    expect(cleanUserText('[Quiet side-channel approvals since your last turn (memory note, not shown in chat): 1 total]\n\nNext?')).toBe('Next?');
   });
 });
 
