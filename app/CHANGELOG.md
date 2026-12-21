@@ -2,6 +2,13 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.25.4](https://github.com/Flitternie/agent-workspace/compare/v0.25.3...v0.25.4) (2026-12-21)
+
+
+### Features
+
+* **runtime:** full offline SSH research continuity, host monitors, live catch-up, away briefing, and leak-free side-channel team approvals ([#188](https://github.com/Flitternie/agent-workspace/pull/188)) ([69692da](https://github.com/Flitternie/agent-workspace/commit/69692da7d3fa6a82212f4aa8c0e6d0dfdceef380))
+
 ## [0.25.3](https://github.com/Flitternie/agent-workspace/compare/v0.25.2...v0.25.3) (2026-12-21)
 
 
