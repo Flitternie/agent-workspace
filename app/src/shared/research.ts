@@ -787,13 +787,13 @@ export function approvalSummaryForLead(records: ResearchApprovalRecord[], lang: 
     else if (r.decision === 'deny') counts.deny++;
     else if (r.decision === 'ask_user') counts.ask_user++;
   }
-  const notable = records.filter((r) => r.decision === 'deny' || r.decision === 'ask_user').slice(-5);
-  const recent = notable.length ? notable : records.slice(-3);
+  // Show the latest chronological decisions (do NOT cherry-pick older denials, which can create a stale denial echo chamber).
+  const recent = records.slice(-5);
   const lines = [
     zh
-      ? `近期团队审批摘要（共 ${records.length} 条：批准 ${counts.allow}、自动放行 ${counts.auto}、拒绝 ${counts.deny}、升级给用户 ${counts.ask_user}；完整记录可用 research_approvals 查询）：`
-      : `Recent team approvals (${records.length} total: ${counts.allow} allowed, ${counts.auto} auto-allowed, ${counts.deny} denied, ${counts.ask_user} escalated to user; query full history with research_approvals):`,
-    ...recent.map((r) => `- [${r.decision}] ${r.alias}${r.nodeTitle ? ` (${r.nodeTitle})` : ''}: ${r.headline.slice(0, 120)}${r.reason ? ` — ${r.reason.slice(0, 120)}` : ''}`),
+      ? `近期团队审批记录（仅作历史参考；若用户最新发言或团队记忆末尾已更新授权，一律以最新授权为准；共 ${records.length} 条：批准 ${counts.allow}、自动放行 ${counts.auto}、拒绝 ${counts.deny}、升级给用户 ${counts.ask_user}）：`
+      : `Recent team approvals (historical reference ONLY — latest user instructions and newest team memory ALWAYS supersede older denials; ${records.length} total: ${counts.allow} allowed, ${counts.auto} auto-allowed, ${counts.deny} denied, ${counts.ask_user} escalated):`,
+    ...recent.map((r) => `- [${r.at}] [${r.decision}] ${r.alias}${r.nodeTitle ? ` (${r.nodeTitle})` : ''}: ${r.headline.slice(0, 120)}${r.reason ? ` — ${r.reason.slice(0, 120)}` : ''}`),
   ];
   return lines.join('\n');
 }

@@ -1261,42 +1261,51 @@ class CodexSession implements ProviderSession {
 
   /**
    * A side question, as Codex's /side does it: the conversation forked into an ephemeral, read-only
-   * side thread (once per session; later questions continue it), answered there while the main thread
-   * goes on undisturbed.
+   * side thread, answered there while the main thread goes on undisturbed.
+   * - Interactive `/btw` reuses a side thread only while the main thread has not advanced (`mainTurnSeq`).
+   * - One-off side-channel reviews (`opts.fresh === true`) ALWAYS fork a fresh ephemeral thread from the
+   *   latest main thread and never cache it, so new user instructions take effect immediately and prior
+   *   side-channel denials never accumulate into a stale echo chamber.
    */
-  private side?: { threadId: string; pending?: { resolve: (text: string) => void; reject: (e: Error) => void; text: string; timer: NodeJS.Timeout } };
+  private mainTurnSeq = 0;
+  private cachedSide?: { threadId: string; forkedAtTurn: number };
+  private sidePending = new Map<string, { resolve: (text: string) => void; reject: (e: Error) => void; text: string; timer: NodeJS.Timeout }>();
 
-  async askSide(question: string): Promise<string> {
+  async askSide(question: string, _history: Array<{ question: string; response: string }> = [], opts?: { fresh?: boolean }): Promise<string> {
     if (!this.server || !this.threadId) throw new Error('Codex session is not connected.');
-    if (!this.side) {
+    const fresh = !!opts?.fresh;
+    let threadId: string;
+    if (!fresh && this.cachedSide && this.cachedSide.forkedAtTurn === this.mainTurnSeq) {
+      threadId = this.cachedSide.threadId;
+    } else {
       const forked = rec(rec(await this.server.rpc('thread/fork', { threadId: this.threadId, ephemeral: true, sandbox: 'read-only', approvalPolicy: 'never', excludeTurns: true })).thread);
       if (!str(forked.id)) throw new Error('Codex did not open a side thread.');
-      this.side = { threadId: str(forked.id) };
+      threadId = str(forked.id);
+      if (!fresh) this.cachedSide = { threadId, forkedAtTurn: this.mainTurnSeq };
     }
-    const side = this.side;
-    if (side.pending) throw new Error('Still answering the previous side question.');
+    if (this.sidePending.has(threadId)) throw new Error('Still answering the previous side question.');
     return new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => {
-        side.pending = undefined;
+        this.sidePending.delete(threadId);
         reject(new Error('Codex did not answer the side question in time.'));
       }, 180_000);
-      side.pending = { resolve, reject, text: '', timer };
-      this.server!.rpc('turn/start', { threadId: side.threadId, input: [{ type: 'text', text: question, text_elements: [] }] }).catch((e: Error) => {
+      this.sidePending.set(threadId, { resolve, reject, text: '', timer });
+      this.server!.rpc('turn/start', { threadId, input: [{ type: 'text', text: question, text_elements: [] }] }).catch((e: Error) => {
         clearTimeout(timer);
-        side.pending = undefined;
+        this.sidePending.delete(threadId);
         reject(e);
       });
     });
   }
 
-  /** The side thread's own events: its answer, never the main conversation's. */
-  private sideNotification(method: string, p: Rec): void {
-    const pending = this.side?.pending;
+  /** A side thread's own events: its answer, never the main conversation's. */
+  private sideNotification(threadId: string, method: string, p: Rec): void {
+    const pending = this.sidePending.get(threadId);
     if (!pending) return;
     if (method === 'item/completed' && rec(p.item).type === 'agentMessage') pending.text = str(rec(p.item).text);
     if (method !== 'turn/completed') return;
     clearTimeout(pending.timer);
-    this.side!.pending = undefined;
+    this.sidePending.delete(threadId);
     const turn = rec(p.turn);
     if (str(turn.status) === 'failed') pending.reject(new Error(str(rec(turn.error).message) || 'Codex could not answer.'));
     else pending.resolve(pending.text.trim() || '(no answer)');
@@ -1304,14 +1313,16 @@ class CodexSession implements ProviderSession {
 
   private notification(method: string, p: Rec): void {
     if (process.env.AMW_DEBUG_CODEX) console.error('[codex]', method, method.includes('plan') ? JSON.stringify(p).slice(0, 300) : '');
-    if (this.side && p.threadId === this.side.threadId) return this.sideNotification(method, p);
-    if (p.threadId && this.subtasks.owns(str(p.threadId))) {
+    const notifThread = str(p.threadId);
+    if (notifThread && (this.sidePending.has(notifThread) || this.cachedSide?.threadId === notifThread)) return this.sideNotification(notifThread, method, p);
+    if (notifThread && this.subtasks.owns(notifThread)) {
       // A sub-agent's own thread: its tool calls are its steps, never the main conversation's.
       const title = (item: Record<string, unknown>) => (item.type === 'agentMessage' || item.type === 'userMessage' || item.type === 'reasoning' ? undefined : codexItem(item, { history: false, completed: false, cwd: this.args.cwd })?.tool?.title);
-      for (const e of this.subtasks.inner(str(p.threadId), method, p, title)) this.emit(e);
+      for (const e of this.subtasks.inner(notifThread, method, p, title)) this.emit(e);
       return;
     }
-    if (p.threadId && this.threadId && p.threadId !== this.threadId) return;
+    if (notifThread && this.threadId && notifThread !== this.threadId) return;
+    if (method === 'turn/started' || method === 'turn/completed') this.mainTurnSeq++;
     switch (method) {
       case 'remoteControl/status/changed': {
         // Sent at start-up too (disabled); only while this agent has it on.

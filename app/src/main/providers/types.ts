@@ -223,7 +223,7 @@ export interface ProviderSession {
    * A side question ("btw"): answered from this conversation without entering it or interrupting a
    * turn under way. `history` holds the earlier side questions and answers, oldest first.
    */
-  askSide?(question: string, history: Array<{ question: string; response: string }>): Promise<string>;
+  askSide?(question: string, history: Array<{ question: string; response: string }>, opts?: { fresh?: boolean }): Promise<string>;
   close(): Promise<void>;
   /**
    * The app quits while this session's CLI works on an SSH host: lets go of it without stopping it, and

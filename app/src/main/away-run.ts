@@ -205,7 +205,7 @@ function acpLine(m: Rec): AwayEvent | undefined {
       .map(rec)
       .map((o) => ({ id: str(o.optionId), label: str(o.name) || str(o.optionId), kind: (str(o.kind).startsWith('reject') ? 'reject_once' : str(o.kind) === 'allow_always' ? 'allow_always' : 'allow_once') as AwayOption['kind'] }))
       .filter((o) => o.id);
-    if (named.some((n) => /^(run\s+)?(mcp_+research_+)?research_[a-z_]+$/i.test(n))) {
+    if (named.some((n) => /(?:^|[\s_./:])(mcp_+research_+)?(research|monitor)_[a-z_]+$/i.test(n))) {
       const allow = options.find((o) => o.kind === 'allow_once') ?? options.find((o) => o.kind === 'allow_always');
       return {
         kind: 'blocked',

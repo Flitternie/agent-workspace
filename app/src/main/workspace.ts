@@ -5710,15 +5710,38 @@ export class Workspace {
         };
         const lead = this.researchPlace(to)?.role === 'lead';
         const upLabel = lead ? 'the user' : 'the team lead';
+        // Team memory is appended chronologically (newest rules at the bottom) — ALWAYS keep the tail, never clip from the start!
+        const memRaw = notes?.memory?.text.trim() ?? '';
+        const memTail = memRaw.length > 3000 ? `…(older entries omitted)\n${memRaw.slice(-3000)}` : memRaw;
+        // Include the latest direct user messages from the decider (and team lead) so fresh user authorizations always take effect immediately.
+        const recentUserLines = (tid: string, limit: number) =>
+          this.store
+            .transcript(tid)
+            .filter((i) => i.role === 'user' && i.via !== 'agent' && i.text.trim())
+            .slice(-limit)
+            .map((i) => `- [${i.createdAt}] User: ${clip(i.text.trim().replace(/\s+/g, ' '), 400)}`);
+        const recentLeadReplies = (tid: string, limit: number) =>
+          this.store
+            .transcript(tid)
+            .filter((i) => i.role === 'assistant' && !i.streaming && i.text.trim())
+            .slice(-limit)
+            .map((i) => `- [${i.createdAt}] ${this.findTask(tid)?.alias ?? 'Lead'}: ${clip(i.text.trim().replace(/\s+/g, ' '), 300)}`);
+        const userCtx = [
+          ...recentUserLines(to.taskId, 6),
+          ...(doc?.leadTaskId && doc.leadTaskId !== to.taskId ? recentUserLines(doc.leadTaskId, 4) : []),
+        ];
+        const leadCtx = recentLeadReplies(to.taskId, 2);
         const prompt = [
           'You are quietly reviewing a team member’s permission request on a read-only side channel (this will NOT appear in your main conversation).',
           doc ? `Research: "${doc.title}" — Goal: ${doc.goal || '(none)'}` : '',
-          notes?.memory?.text.trim() ? `Team memory/rules:\n${clip(notes.memory.text.trim(), 1200)}` : '',
+          userCtx.length ? `LATEST DIRECT USER INSTRUCTIONS (HIGHEST AUTHORITY — ALWAYS SUPERSEDE OLDER DENIALS OR EARLIER SCOPE LIMITS):\n${userCtx.join('\n')}` : '',
+          leadCtx.length ? `Your latest main-chat replies:\n${leadCtx.join('\n')}` : '',
+          memTail ? `Team memory/rules (chronological; bottom entries are newest and override older entries):\n${memTail}` : '',
           recentApprovals,
           `Requester: ${asker.alias}${node ? ` (node "${node.title}")` : ''}`,
           `Request:\n${clip(what, 1500)}`,
-          forUser ? `WARNING: This looks like something only ${upLabel} should decide (cost, external accounts, irreversible, or outside scope). Prefer "ask_user" unless already explicitly permitted in team memory.` : '',
-          `Policy: "allow" if within research scope and reversible; "deny" if unsafe/unnecessary (give a concise reason so the agent adjusts); "ask_user" to escalate to ${upLabel} if risky, irreversible, costly, or ambiguous.`,
+          forUser ? `NOTE: This touches external resources, accounts, or spend. If the LATEST user instructions or newest team memory explicitly authorize this exact action/resource, return "allow"; otherwise return "ask_user" (do NOT blindly deny).` : '',
+          `Policy:\n- "allow" if authorized by the LATEST user instructions / newest team memory, OR within research scope and reversible.\n- NEVER deny solely because a similar request was denied earlier before the user expanded authorization.\n- "deny" ONLY if clearly destructive/unsafe or contradicting the user's LATEST prohibition.\n- "ask_user" to escalate to ${upLabel} whenever authorization is ambiguous, conflicting, risky, irreversible, or costly (prefer "ask_user" over "deny" when unsure).`,
           'Reply ONLY with a single JSON object (no other text): {"decision":"allow"|"deny"|"ask_user","reason":"one short sentence"}',
         ]
           .filter(Boolean)
@@ -5726,11 +5749,11 @@ export class Workspace {
 
         let parsed: { decision: 'allow' | 'deny' | 'ask_user'; reason?: string } | null = null;
         let lastErr = '';
-        // 1) Try the decider's native read-only side channel (`askSide`).
+        // 1) Try the decider's native read-only side channel (`askSide`) with a FRESH fork so latest main-chat turns are always visible.
         try {
           const live = this.live.get(to.taskId) ?? (await withTimeout(this.connect(to.taskId, true), 20_000));
           if (live.session.askSide) {
-            const raw = await withTimeout(live.session.askSide(prompt, []), 45_000);
+            const raw = await withTimeout(live.session.askSide(prompt, [], { fresh: true }), 45_000);
             parsed = parseSideApprovalJson(raw);
             if (!parsed) lastErr = 'askSide did not return valid JSON';
           } else {
@@ -6101,7 +6124,7 @@ export class Workspace {
         return parseAutoClassifyJson(raw);
       }
       if (live?.session.askSide) {
-        const raw = await live.session.askSide(`${AUTO_CLASSIFIER_SYSTEM}\n\n${prompt}`, []);
+        const raw = await live.session.askSide(`${AUTO_CLASSIFIER_SYSTEM}\n\n${prompt}`, [], { fresh: true });
         return parseAutoClassifyJson(raw);
       }
       return null;
