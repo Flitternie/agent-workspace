@@ -152,6 +152,8 @@ export interface StartArgs {
   denyEdit?: string[];
   /** Folders it also works in besides its own (a research's scratch space): edits there count as in its workspace. */
   additionalDirectories?: string[];
+  /** Extra directories exposed to the CLI's terminal sandbox (e.g. a worktree's shared `.git` dir), NOT auto-allowed for direct file edit tools. */
+  sandboxDirs?: string[];
   /** Edits no files (a research's lead, unless the user asked it to do the work): looks, runs, hands out. */
   noEdits?: boolean;
   /** Programs whose commands the user allowed for this session (acp-approvals.ts), kept across reconnections. */

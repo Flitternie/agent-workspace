@@ -95,16 +95,80 @@ export function autoDevCommand(command: string): boolean {
   return hasAction;
 }
 
+/**
+ * Hard-stop destructive or irreversible commands that must NEVER be auto-approved (even if the
+ * user allowed `git` for the session, or when running the auto-mode LLM classifier).
+ */
+export function isDestructiveCommand(command: string): boolean {
+  const c = command.trim();
+  if (!c) return false;
+  // Privilege escalation, disk/system destruction, or sensitive credential exfiltration.
+  if (/(?:^|[;&|]\s*)(?:sudo|su|doas|mkfs(?:\.[a-z0-9]+)?|dd|shred|shutdown|reboot|halt|poweroff)\b/i.test(c)) return true;
+  if (/\bchmod\b[^\n;&|]*\b777\b/i.test(c)) return true;
+  if (/\b(?:curl|wget)\b[^\n;&|]*(?:\.ssh\/|\.env\b|id_rsa|id_ed25519|credentials|\.aws\/|\.netrc)/i.test(c)) return true;
+  // Destructive rm -rf targeting root, home, parent traversal, or system paths.
+  if (/\brm\b[^\n;&|]*-[a-zA-Z]*r[a-zA-Z]*f|\brm\b[^\n;&|]*-[a-zA-Z]*f[a-zA-Z]*r|\brm\b[^\n;&|]*--recursive[^\n;&|]*--force/i.test(c)) {
+    if (/(?:^|\s)(?:\/(?:\s|$|\*)|~(?:\/|\s|$)|\$HOME|\.\.(?:\/|\s|$)|\/(?:Users|home|etc|usr|var|System|Library|opt)\b)/.test(c)) return true;
+  }
+  // Parse segments when possible for precise git destructive subcommand detection.
+  const segments = splitSafeShell(c);
+  const checkGit = (words: string[]): boolean => {
+    const rest = words.filter((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
+    const head = rest[0]?.replace(/^.*\//, '');
+    if (head !== 'git') return false;
+    let idx = 1;
+    while (idx < rest.length) {
+      const w = rest[idx];
+      if (w === '-C' || w === '-c' || w === '--git-dir' || w === '--work-tree') {
+        idx += 2;
+        continue;
+      }
+      if (w.startsWith('-')) {
+        idx++;
+        continue;
+      }
+      break;
+    }
+    const sub = rest[idx];
+    const args = rest.slice(idx + 1);
+    if (!sub) return false;
+    if (sub === 'push') {
+      if (args.some((a) => a === '-f' || a === '--force' || a.startsWith('--force-with-lease') || a === '--delete' || a === '-d' || a === '--mirror' || a === '--prune' || a.startsWith('+') || a.startsWith(':'))) {
+        return true;
+      }
+    }
+    if (sub === 'reset' && args.some((a) => a === '--hard' || a === '--merge')) return true;
+    if (sub === 'clean' && args.some((a) => /^-[a-zA-Z]*f/.test(a) || a === '--force')) return true;
+    if (sub === 'branch' && args.some((a) => a === '-D' || a === '--delete' || a === '-d')) return true;
+    if (sub === 'tag' && args.some((a) => a === '-d' || a === '--delete')) return true;
+    if (sub === 'checkout' && args.some((a) => a === '--' || a === '-f' || a === '--force') && args.includes('.')) return true;
+    if (sub === 'restore' && args.includes('.')) return true;
+    if (sub === 'filter-branch' || sub === 'filter-repo') return true;
+    return false;
+  };
+  if (segments) {
+    if (segments.some(checkGit)) return true;
+  } else {
+    // Fallback regex for commands with shell constructs that splitSafeShell rejected.
+    if (/\bgit\b[^\n;&|]*\bpush\b[^\n;&|]*(?:\s-f\b|--force\b|--force-with-lease|--delete\b|--mirror\b)/i.test(c)) return true;
+    if (/\bgit\b[^\n;&|]*\breset\b[^\n;&|]*--hard\b/i.test(c)) return true;
+    if (/\bgit\b[^\n;&|]*\bclean\b[^\n;&|]*(?:\s-[a-zA-Z]*f|--force\b)/i.test(c)) return true;
+    if (/\bgit\b[^\n;&|]*\bbranch\b[^\n;&|]*\s-D\b/i.test(c)) return true;
+  }
+  return false;
+}
+
 export interface ToolAsked {
   kind?: string;
   command?: string;
 }
 
-/** Allowed without asking: what only looks (and standard local checks) in "auto"; a program allowed for this session, always. */
+/** Allowed without asking: what only looks (and standard local checks) in "auto"; a program allowed for this session, always (except destructive commands). */
 export function autoAllow(tool: ToolAsked | undefined, mode: PermissionMode, programs: Iterable<string>): boolean {
   if (!tool) return false;
   if (mode === 'auto' && (tool.kind === 'read' || tool.kind === 'search' || tool.kind === 'think' || tool.kind === 'fetch')) return true;
   if (tool.kind !== 'execute' || !tool.command) return false;
+  if (isDestructiveCommand(tool.command)) return false;
   if (mode === 'auto' && (readOnlyCommand(tool.command) || autoDevCommand(tool.command))) return true;
   const p = programOf(tool.command);
   return !!p && [...programs].includes(p);

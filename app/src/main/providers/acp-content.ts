@@ -232,13 +232,14 @@ const FIND_DANGEROUS = new Set(['-exec', '-execdir', '-ok', '-okdir', '-delete',
 
 /**
  * Splits a shell command into safe pipeline/chain segments (`|`, `&&`, `||`) while honoring quotes.
- * Returns `null` on any unsafe shell syntax: command/parameter substitution, subshells, semicolons,
- * background `&`, newlines, brace expansion, input redirection, or output redirection other than
+ * Allows newlines inside quotes (e.g. multiline `git commit -m "..."`) while rejecting unquoted
+ * newlines and unsafe shell syntax: command/parameter substitution, subshells, semicolons,
+ * background `&`, brace expansion, input redirection, or output redirection other than
  * `/dev/null` / `2>&1` / `1>&2`.
  */
 export function splitSafeShell(command: string): string[][] | null {
   const c = command.trim();
-  if (!c || /[\r\n]/.test(c)) return null;
+  if (!c) return null;
   const segments: string[][] = [];
   let words: string[] = [];
   let cur = '';
@@ -285,6 +286,7 @@ export function splitSafeShell(command: string): string[][] | null {
     }
 
     // Unquoted context
+    if (ch === '\r' || ch === '\n') return null;
     if (ch === "'" || ch === '"') {
       quote = ch;
       hasToken = true;

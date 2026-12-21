@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { allowedProgram, autoAllow, programOption, toolCommand } from './acp-approvals';
+import { allowedProgram, autoAllow, isDestructiveCommand, programOf, programOption, toolCommand } from './acp-approvals';
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants, existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -451,10 +451,10 @@ export class AcpAdapter implements ProviderAdapter {
     return mergeEnv(base, this.spec.env, extra);
   }
 
-  spawn(cwd: string, host?: string, extraEnv?: Record<string, string>): AcpConnection {
+  spawn(cwd: string, host?: string, extraEnv?: Record<string, string>, extraArgs: string[] = []): AcpConnection {
     const override = this.override();
     if (host) {
-      const argv = (override ?? [this.spec.command, ...this.spec.args]).map(shq).join(' ');
+      const argv = (override ?? [this.spec.command, ...this.spec.args, ...extraArgs]).map(shq).join(' ');
       // (The host's own value of a merged variable is not known here: ours, as given.)
       const env = Object.entries(this.agentEnv({}, extraEnv)).map(([k, v]) => `export ${k}=${shq(v)}; `).join('');
       // `cd -P`: a logical $PWD through a symlinked folder would make the agent's workspace root the link.
@@ -465,7 +465,7 @@ export class AcpAdapter implements ProviderAdapter {
     const argv = override ?? (() => {
       const exe = this.executable();
       if (!exe) throw new Error(`${this.spec.label} CLI not found on PATH.`);
-      return [exe, ...this.spec.args];
+      return [exe, ...this.spec.args, ...extraArgs];
     })();
     const [exe, ...args] = argv;
     const base = childEnv();
@@ -727,6 +727,8 @@ interface PendingPermission {
   rpcId: string | number;
   options: Array<{ optionId: string; name: string; kind: string }>;
   toolCallId?: string;
+  /** The shell command being requested (if execute), so native `allow_always` also teaches session program rules. */
+  command?: string;
   /** The folder its "allow this folder" option allows for the rest of the session. */
   folder?: string;
   /** A form (elicitation/create): its fields, answered by name. */
@@ -1009,7 +1011,12 @@ class AcpSession implements ProviderSession {
   async start(): Promise<void> {
     // The workspace skills, through the CLI's own configuration (acp-native.ts).
     const native = acpNative(this.adapter.spec, this.args.skills, this.adapter.versions.get(this.args.host ?? ''));
-    const conn = this.adapter.spawn(this.args.cwd, this.args.host, native.env);
+    // Antigravity (`agy acp --add-dir`) needs worktree shared `.git` dirs in its terminal sandbox so local git works without BypassSandbox.
+    const addDirs =
+      this.adapter.spec.id === 'antigravity' && this.args.sandboxDirs?.length
+        ? (await Promise.all(this.args.sandboxDirs.map((d) => this.adapter.physicalCwd(d, this.args.host)))).flatMap((d) => ['--add-dir', d])
+        : [];
+    const conn = this.adapter.spawn(this.args.cwd, this.args.host, native.env, addDirs);
     this.conn = conn;
     conn.onNotification = (method, p) => {
       if (method === 'session/update') this.update(p);
@@ -1052,8 +1059,8 @@ class AcpSession implements ProviderSession {
           : agyAppend
             ? { _meta: { antigravity: { systemPrompt: { append: instructions } } } }
             : {};
-      // Symlinks resolved here too, as the agent sees its folder.
-      const extra = await Promise.all([...native.additionalDirectories, ...(this.args.additionalDirectories ?? [])].map((d) => this.adapter.physicalCwd(d, this.args.host)));
+      // Symlinks resolved here too, as the agent sees its folder. Include sandboxDirs (e.g. worktree `.git`) for CLI sandbox access.
+      const extra = await Promise.all([...native.additionalDirectories, ...(this.args.additionalDirectories ?? []), ...(this.args.sandboxDirs ?? [])].map((d) => this.adapter.physicalCwd(d, this.args.host)));
       const dirs = sessionCaps.additionalDirectories && extra.length ? { additionalDirectories: [...new Set(extra)] } : {};
       const cwd = await this.adapter.physicalCwd(this.args.cwd, this.args.host);
       this.realCwd = cwd;
@@ -1462,6 +1469,12 @@ class AcpSession implements ProviderSession {
       response = { ...response, decision: (r.options.find((o) => o.kind === 'allow_once') ?? r.options.find((o) => o.kind.startsWith('allow')))?.optionId };
     }
     const chosen = r.options.find((o) => o.optionId === response.decision);
+    // When the user picks the CLI's own "allow always" for a safe command (e.g. Antigravity's narrow prefix rule),
+    // also remember the program for this session so flag/chain/multiline variations stop re-prompting.
+    if (!program && chosen?.kind === 'allow_always' && r.command && !isDestructiveCommand(r.command)) {
+      const p = programOf(r.command);
+      if (p) this.allowedPrograms.add(p);
+    }
     // Anything but an offered option is a refusal (the agent's own reject option, else "cancelled").
     const reject = r.options.find((o) => o.kind === 'reject_once') ?? r.options.find((o) => o.kind.startsWith('reject'));
     const pick = chosen ?? reject;
@@ -1619,7 +1632,7 @@ class AcpSession implements ProviderSession {
     // Never a whole disk or home folder at once.
     const folder = near && near !== '/' && near !== homedir() && !(this.args.host && /^\/(home|Users)\/[^/]+\/?$/.test(near)) ? near : undefined;
     const requestId = `acp-${String(rpcId)}-${toolCallId ?? randomUUID().slice(0, 6)}`;
-    this.requests.set(requestId, { rpcId, options, toolCallId, ...(folder ? { folder } : {}) });
+    this.requests.set(requestId, { rpcId, options, toolCallId, ...(asked.command ? { command: asked.command } : {}), ...(folder ? { folder } : {}) });
     const info = acpToolInfo(tool, this.workdir);
     this.emit({
       type: 'approvalRequested',
