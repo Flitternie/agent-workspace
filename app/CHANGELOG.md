@@ -2,6 +2,13 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.25.5](https://github.com/Flitternie/agent-workspace/compare/v0.25.4...v0.25.5) (2026-12-21)
+
+
+### Bug Fixes
+
+* **research:** fix stale Codex side-approval fork, tail-clip memory, inject latest user instructions, and match space-prefixed MCP tools ([#192](https://github.com/Flitternie/agent-workspace/issues/192)) ([419c270](https://github.com/Flitternie/agent-workspace/commit/419c270837d29b355acc3f9f12a615ef6b2644db))
+
 ## [0.25.4](https://github.com/Flitternie/agent-workspace/compare/v0.25.3...v0.25.4) (2026-12-21)
 
 
