@@ -2,6 +2,75 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.25.0](https://github.com/Flitternie/agent-workspace/compare/v0.25.3...v0.25.0) (2026-12-21)
+
+
+### Features
+
+* **acp:** align ACP auto-mode with Claude Code via worktree git sandbox, allow_always memory, and task-intent classifier ([#184](https://github.com/Flitternie/agent-workspace/issues/184)) ([6692801](https://github.com/Flitternie/agent-workspace/commit/6692801747c273c3163d6438ef21c427ef6eb928))
+* **agent-view:** files, previews and changes in a tabbed side column, remote included ([#141](https://github.com/Flitternie/agent-workspace/issues/141)) ([83f2f95](https://github.com/Flitternie/agent-workspace/commit/83f2f9536e112e1f63aa4f8b6634ad837c761d96))
+* **agent-view:** fork from a message, and from any point on SSH hosts ([#122](https://github.com/Flitternie/agent-workspace/issues/122)) ([cbf841a](https://github.com/Flitternie/agent-workspace/commit/cbf841ad852442727b85d9d129df4e57116156ab))
+* **agent-view:** render equations in replies, offline ([#114](https://github.com/Flitternie/agent-workspace/issues/114)) ([63055dd](https://github.com/Flitternie/agent-workspace/commit/63055dd5907c0f0d14f6c105742c25b57cdcacf2))
+* carry tool results when forking onto another CLI ([#98](https://github.com/Flitternie/agent-workspace/issues/98)) ([ed2c71a](https://github.com/Flitternie/agent-workspace/commit/ed2c71afdcd9eb63f41779a595ec57905028efe2))
+* **composer:** attach files as cards; files for agents on SSH hosts are uploaded there ([#165](https://github.com/Flitternie/agent-workspace/issues/165)) ([1a6e38c](https://github.com/Flitternie/agent-workspace/commit/1a6e38cb937eb68d039cc708b345c07a9823ff9a))
+* **composer:** refer an agent to another agent's conversation ([#101](https://github.com/Flitternie/agent-workspace/issues/101)) ([041e6f4](https://github.com/Flitternie/agent-workspace/commit/041e6f444702436fe54766135c5d6e2d30ab70ea))
+* **composer:** unified "/" command & skill menu across CLIs with result feedback ([#152](https://github.com/Flitternie/agent-workspace/issues/152)) ([49772ab](https://github.com/Flitternie/agent-workspace/commit/49772ab8dd92605022b4ce1c50107d81117fa13e))
+* **context:** add per-task Pinned Context with automatic compaction re-anchor ([#154](https://github.com/Flitternie/agent-workspace/issues/154)) ([9f14d9b](https://github.com/Flitternie/agent-workspace/commit/9f14d9b6cf9d66d85e7a2120e70ae1cfd182eeba))
+* Coordinator and team lead named apart; teams reached via their lead; new agents' CLI ([#163](https://github.com/Flitternie/agent-workspace/issues/163)) ([cff7a91](https://github.com/Flitternie/agent-workspace/commit/cff7a9147562b8e6155d1e9cf5e668d0a5624edc))
+* **files:** file tree uploads, downloads from SSH hosts, move, rename, new folders and delete ([#166](https://github.com/Flitternie/agent-workspace/issues/166)) ([0ecfb66](https://github.com/Flitternie/agent-workspace/commit/0ecfb669994dc9afdedb4c1a10c2c025e7700aa7))
+* fork conversations on SSH hosts onto another CLI, with worktrees on SSH hosts ([#103](https://github.com/Flitternie/agent-workspace/issues/103)) ([85ffa9d](https://github.com/Flitternie/agent-workspace/commit/85ffa9d69d7d49514944637c27ec60e6faaab1ac))
+* **model:** add stepped pill thinking-effort slider in ModelPicker ([#158](https://github.com/Flitternie/agent-workspace/issues/158)) ([a69f9bb](https://github.com/Flitternie/agent-workspace/commit/a69f9bb976c4127352c4ab49e6f1ec227a85048d))
+* **monitors:** watch any command's output live, with each agent ([#156](https://github.com/Flitternie/agent-workspace/issues/156)) ([d5a66a3](https://github.com/Flitternie/agent-workspace/commit/d5a66a3b73bdb4634ad3fc2711ce9dfe095f24a7))
+* one dropdown and menu look across skins; header info shown once ([#148](https://github.com/Flitternie/agent-workspace/issues/148)) ([96d7365](https://github.com/Flitternie/agent-workspace/commit/96d736517d181e2a2ccc7033757fafb83f81e66f))
+* **remote:** phone access (beta) with SSH agents reachable while the computer is away ([#169](https://github.com/Flitternie/agent-workspace/issues/169)) ([5e90b54](https://github.com/Flitternie/agent-workspace/commit/5e90b545fa56642962e6774d2aa3d4b69306c967))
+* **research:** files and previews in the research page's side column ([#142](https://github.com/Flitternie/agent-workspace/issues/142)) ([bf49315](https://github.com/Flitternie/agent-workspace/commit/bf493158b43b15e8cf6be5457538cbd6e4d511b8))
+* **research:** look after a research and serve its tools on its own machine ([#137](https://github.com/Flitternie/agent-workspace/issues/137)) ([58c6dcf](https://github.com/Flitternie/agent-workspace/commit/58c6dcf35b47501bd27526a392d965c626581fb8))
+* **research:** research pages where a project's agents run its research as a tree ([#104](https://github.com/Flitternie/agent-workspace/issues/104)) ([9c44a4f](https://github.com/Flitternie/agent-workspace/commit/9c44a4f275a83f9259b8f61695f40210b3163bb5))
+* **research:** route questions up the research tree; fewer Antigravity approvals ([#131](https://github.com/Flitternie/agent-workspace/issues/131)) ([18a7ac6](https://github.com/Flitternie/agent-workspace/commit/18a7ac66ea366bc1b0d558b3bb7d8a213ecccc36))
+* **research:** speak into the research page's box ([#108](https://github.com/Flitternie/agent-workspace/issues/108)) ([c67d9ae](https://github.com/Flitternie/agent-workspace/commit/c67d9aef7a9a9d7cf03030565fb60b08e769af73))
+* **settings,updater:** 8-tab paged Settings & skip older downloaded updates ([#160](https://github.com/Flitternie/agent-workspace/issues/160)) ([6a833da](https://github.com/Flitternie/agent-workspace/commit/6a833daedcbdbdfed1f7bda71e21543b3b9a0887))
+* show browser sign-ins a command waits on as a request with an Open button ([#90](https://github.com/Flitternie/agent-workspace/issues/90)) ([5c19907](https://github.com/Flitternie/agent-workspace/commit/5c19907d76476b99378ba7728cf2da7b42a4ec9f))
+* **sidebar:** archive single conversations into the Archived section ([#113](https://github.com/Flitternie/agent-workspace/issues/113)) ([bea0616](https://github.com/Flitternie/agent-workspace/commit/bea0616d57d9fa332fea74426800c3ce752e44e8))
+* **sidebar:** delete an agent with its worktree and saved conversation ([#126](https://github.com/Flitternie/agent-workspace/issues/126)) ([0d37c05](https://github.com/Flitternie/agent-workspace/commit/0d37c0519c6d1f090f7a25fcffbfcb6fc2d6615f))
+* smarter ACP auto-permissions, side-channel team approvals log, and long-running member cleanup & archiving ([#181](https://github.com/Flitternie/agent-workspace/issues/181)) ([c41f1dc](https://github.com/Flitternie/agent-workspace/commit/c41f1dca251d8111b7bffa098dbcc348ef5abc0b))
+* **ssh:** keep agents on SSH hosts working while the app is closed ([#124](https://github.com/Flitternie/agent-workspace/issues/124)) ([75c3001](https://github.com/Flitternie/agent-workspace/commit/75c300110320f953518ffe67615a02f5bbca57fe))
+* **team:** call research a team, in the README and the app ([#140](https://github.com/Flitternie/agent-workspace/issues/140)) ([8e1850b](https://github.com/Flitternie/agent-workspace/commit/8e1850be6c316b32bfa33da819fe7dab62b89de9))
+* **themes:** add Vibe create and edit studio for live hot-reloaded skins ([#153](https://github.com/Flitternie/agent-workspace/issues/153)) ([ea3f269](https://github.com/Flitternie/agent-workspace/commit/ea3f26915e1124db6c5ddd59be784425a1ee3b7b))
+* **themes:** headless skin SDK, built-in skins, and hot-pluggable skin packs ([#143](https://github.com/Flitternie/agent-workspace/issues/143)) ([1cca93f](https://github.com/Flitternie/agent-workspace/commit/1cca93f44c710288cd635cfcf4b93ba13f875ab6))
+* update the app from inside it ([#105](https://github.com/Flitternie/agent-workspace/issues/105)) ([47c8f31](https://github.com/Flitternie/agent-workspace/commit/47c8f31d05e7284ca82fa3ac5b0b6e44fc12cf0a))
+* **workspace:** project-level archiving & withdrawable mid-turn steers ([#155](https://github.com/Flitternie/agent-workspace/issues/155)) ([31c7dac](https://github.com/Flitternie/agent-workspace/commit/31c7dac62cfadb1077f3f5b962e011ecbeddfcb3))
+
+
+### Bug Fixes
+
+* **acp:** fold companion Other fields and respect optional question fields ([#175](https://github.com/Flitternie/agent-workspace/issues/175)) ([9b59b2d](https://github.com/Flitternie/agent-workspace/commit/9b59b2d5e0e5b7c58e0be7f007cda8f89cd7b76b))
+* **acp:** stream Antigravity subagent steps and results from transcript logs ([#177](https://github.com/Flitternie/agent-workspace/issues/177)) ([bed5d8e](https://github.com/Flitternie/agent-workspace/commit/bed5d8e288164ec86125698c1ea9b2c74b1259ae))
+* **agent-view:** keep following the end of the conversation while the agent works ([#100](https://github.com/Flitternie/agent-workspace/issues/100)) ([242b132](https://github.com/Flitternie/agent-workspace/commit/242b132e0601163bb4ff1a0d45c144990f14017a))
+* **agent-view:** list a written file once in its tool row ([#99](https://github.com/Flitternie/agent-workspace/issues/99)) ([7a68386](https://github.com/Flitternie/agent-workspace/commit/7a68386cd0c83ac11f499504c9a1acdce710e3f0))
+* **antigravity:** delete a conversation where sqlite has no FTS5 ([#129](https://github.com/Flitternie/agent-workspace/issues/129)) ([82d42cc](https://github.com/Flitternie/agent-workspace/commit/82d42cc0c343d91cd7f4b071df50a0f52e2c77c9))
+* **antigravity:** fewer approvals and history on the phone while away ([#172](https://github.com/Flitternie/agent-workspace/issues/172)) ([83ed46d](https://github.com/Flitternie/agent-workspace/commit/83ed46d2e386412cd16078a91835fa0b3a1e9a51))
+* **antigravity:** resolve symlinked project folders so Auto stops asking ([#110](https://github.com/Flitternie/agent-workspace/issues/110)) ([9913281](https://github.com/Flitternie/agent-workspace/commit/9913281c17d50ce6c0332366d83c963280fe0908))
+* **attention:** stop questions nobody needs to answer from piling up ([#127](https://github.com/Flitternie/agent-workspace/issues/127)) ([df93029](https://github.com/Flitternie/agent-workspace/commit/df930293184e55e866b379dea00e8c01611f2283))
+* harden security boundaries, fix runtime bugs and add PR CI ([#133](https://github.com/Flitternie/agent-workspace/issues/133)) ([70e6b12](https://github.com/Flitternie/agent-workspace/commit/70e6b120a54e739c56535ee5f5fb60ab2425850f))
+* **preview:** worktree previews, dark code highlighting, and unified control tokens ([#149](https://github.com/Flitternie/agent-workspace/issues/149)) ([a318a27](https://github.com/Flitternie/agent-workspace/commit/a318a2715e15278f06ec82093c95697f24156b41))
+* **research:** give agents on an SSH host their research tools after a restart ([#121](https://github.com/Flitternie/agent-workspace/issues/121)) ([e23e749](https://github.com/Flitternie/agent-workspace/commit/e23e7498df597d12fda1945db8ab6b185d356f06))
+* **research:** keep a research's agents on its page in every app ([#116](https://github.com/Flitternie/agent-workspace/issues/116)) ([4d8f10b](https://github.com/Flitternie/agent-workspace/commit/4d8f10b3cded7a90073654310e950602b43ada6d))
+* **settings:** read the saved OpenAI key without blocking the app ([#115](https://github.com/Flitternie/agent-workspace/issues/115)) ([6f66c9b](https://github.com/Flitternie/agent-workspace/commit/6f66c9b052e7fd709b115627bcc1785bccbf7047))
+* **ssh:** give Claude Code agents on SSH hosts the Artifact tool ([#136](https://github.com/Flitternie/agent-workspace/issues/136)) ([d532ab6](https://github.com/Flitternie/agent-workspace/commit/d532ab63eb0178f12ffc90ab99c38ffa6616954b))
+* **ui:** finished agents rise to the top; tool row actions stay on one line ([#151](https://github.com/Flitternie/agent-workspace/issues/151)) ([4b7601b](https://github.com/Flitternie/agent-workspace/commit/4b7601be39545b3aca877b4b9aafd31158001407))
+
+
+### Performance
+
+* **agent-view:** fetch each conversation's transcript once ([#119](https://github.com/Flitternie/agent-workspace/issues/119)) ([37a5806](https://github.com/Flitternie/agent-workspace/commit/37a58063b949ee08cf745c301587943463a53711))
+* use less power with a large workspace ([#171](https://github.com/Flitternie/agent-workspace/issues/171)) ([f31ee03](https://github.com/Flitternie/agent-workspace/commit/f31ee032cddd93e438d7093c274d15d92f96383b))
+* **window:** stay responsive on resize, zoom and display moves, and note long frames ([#139](https://github.com/Flitternie/agent-workspace/issues/139)) ([9786cc7](https://github.com/Flitternie/agent-workspace/commit/9786cc792beba34fa997be879acbbfb4faa9cc8f))
+
+
+### Miscellaneous
+
+* release 0.20.3 ([9191ba9](https://github.com/Flitternie/agent-workspace/commit/9191ba9f0438fed68ee0939cded0f2cfa3190337))
+
 ## [0.25.3](https://github.com/Flitternie/agent-workspace/compare/v0.25.2...v0.25.3) (2026-12-21)
 
 
