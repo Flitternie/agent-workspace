@@ -13,6 +13,8 @@ const DROP = [
   /<task-notification>[\s\S]*?<\/task-notification>/g,
   /<agent-workspace-retry>[\s\S]*?<\/agent-workspace-retry>/g,
   /<pinned-context>[\s\S]*?<\/pinned-context>/g,
+  /<team-approvals-delta>[\s\S]*?<\/team-approvals-delta>/g,
+  /^\[(?:后台旁路审批增量|Quiet side-channel approvals)[^\n]*\]\s*/gm,
 ];
 
 /** Returns the visible text of a user turn, or '' when it is only harness context. */

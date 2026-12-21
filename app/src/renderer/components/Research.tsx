@@ -81,7 +81,17 @@ const GRAPH_MIN = 360;
  * combinations, mutations and borrowed ideas drawn across. What is selected decides both the side
  * column (each level its own question) and who the box at the bottom talks to (its agent).
  */
-export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: WorkspaceSnapshot; researchId: string; onOpenAgent: (taskId: string) => void }) {
+export function ResearchView({
+  snapshot,
+  researchId,
+  onOpenAgent,
+  openTabRequest,
+}: {
+  snapshot: WorkspaceSnapshot;
+  researchId: string;
+  onOpenAgent: (taskId: string) => void;
+  openTabRequest?: { tab: 'view' | 'chat' | 'approvals'; nonce: number };
+}) {
   const summary = snapshot.research.find((r) => r.id === researchId);
   const project = snapshot.projects.find((p) => p.projectId === summary?.projectId);
   const [doc, setDoc] = useState<ResearchDoc | null | undefined>(undefined);
@@ -158,6 +168,12 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
     setRActive(k);
     setPanel(true);
   };
+  useEffect(() => {
+    if (!openTabRequest) return;
+    if (openTabRequest.tab === 'approvals') setApprovalScope('all');
+    openRtab(openTabRequest.tab);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openTabRequest?.nonce, researchId]);
   const setTab = (v: 'view' | 'chat') => openRtab(v);
   const openFile = (path: string, opts: { line?: number; diff?: boolean } = {}) => {
     setRpreview((p) => ({ path, line: opts.line, diff: opts.diff, git: opts.diff, nonce: (p?.nonce ?? 0) + 1 }));

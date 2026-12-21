@@ -13072,3 +13072,151 @@ body.mon-sorting * {
   display: flex;
   gap: 8px;
 }
+
+/* Catch-up briefing banner for remote work performed while the desktop app was closed */
+.away-briefing {
+  margin: 10px 16px 2px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  overflow: hidden;
+}
+.away-briefing-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  background: var(--panel-2);
+}
+.away-briefing-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.away-briefing-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+.away-briefing-host {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--text-2);
+  font-family: var(--mono, ui-monospace, monospace);
+}
+.away-briefing-since {
+  font-size: 12px;
+  color: var(--text-3);
+}
+.away-briefing-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.away-pill {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text-2);
+}
+.away-pill.tone-needs {
+  border-color: var(--needs-border);
+  background: var(--needs-bg);
+  color: var(--needs);
+  font-weight: 500;
+}
+.away-pill.tone-run {
+  border-color: color-mix(in srgb, var(--run) 35%, var(--border));
+  color: var(--run);
+}
+.away-pill.tone-ok {
+  border-color: color-mix(in srgb, var(--ok) 35%, var(--border));
+  color: var(--ok);
+}
+.away-briefing-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.away-briefing-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  padding: 12px;
+  border-top: 1px solid var(--border);
+}
+.away-briefing-sec-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-3);
+  margin-bottom: 6px;
+}
+.away-briefing-sec.tone-needs .away-briefing-sec-title {
+  color: var(--needs);
+}
+.away-briefing-sec.tone-run .away-briefing-sec-title {
+  color: var(--run);
+}
+.away-briefing-sec.tone-ok .away-briefing-sec-title {
+  color: var(--ok);
+}
+.away-briefing-count {
+  font-weight: 500;
+  opacity: 0.8;
+}
+.away-briefing-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.away-briefing-item {
+  font-size: 12px;
+  line-height: 1.4;
+}
+.away-briefing-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+}
+.away-briefing-link:hover .away-briefing-text {
+  text-decoration: underline;
+}
+.away-briefing-static {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.away-briefing-alias {
+  font-weight: 600;
+  flex: none;
+}
+.away-briefing-detail {
+  color: var(--text-3);
+  font-size: 11px;
+  margin-top: 1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

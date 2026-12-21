@@ -49,7 +49,21 @@ import { activeSlashCommand, composerMenu } from '../../shared/commandMenu';
 import { fileKey, readActive, readTabs, saveActive, savedPreview, savePreview, saveTabs, tabFile, tabTool, toolKey, withTab, type PreviewState, type TabKey, type ToolTab } from '../preview-store';
 import { draftText, setDraftText, useDraft } from '../drafts';
 
-export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapshot: WorkspaceSnapshot; task: Task; transcript: TranscriptItem[]; now: number; onOpen?: (taskId: string) => void }) {
+export function FocusView({
+  snapshot,
+  task,
+  transcript,
+  now,
+  onOpen,
+  onOpenResearchApprovals,
+}: {
+  snapshot: WorkspaceSnapshot;
+  task: Task;
+  transcript: TranscriptItem[];
+  now: number;
+  onOpen?: (taskId: string) => void;
+  onOpenResearchApprovals?: (researchId: string) => void;
+}) {
   /** An @name that is another agent (dropped from the sidebar), and that agent's name as shown. */
   const isAgentRef = (ref: string) => !!findAgentIn(snapshot.tasks, ref);
   const agentNamed = (ref: string) => {
@@ -82,6 +96,7 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
   const connected = snapshot.connectedTaskIds.includes(task.taskId);
   const session = snapshot.sessions.find((s) => s.localId === task.sessionLocalId);
   const project = snapshot.projects.find((p) => p.projectId === task.projectId);
+  const researchTeam = snapshot.research.find((r) => r.taskIds.includes(task.taskId));
   // The side column: the tabs the user opened (tools and files), one shown, or closed (its tabs kept). Per agent.
   const [tabs, setTabsState] = useState<TabKey[]>(() => readTabs(task.taskId));
   const [active, setActiveState] = useState<TabKey | null>(() => readActive(task.taskId));
@@ -554,6 +569,17 @@ export function FocusView({ snapshot, task, transcript, now, onOpen }: { snapsho
                 onToggle={() => toggleTool('memory')}
               />
               <PinChip task={task} open={sideKind === 'pins'} onToggle={() => toggleTool('pins')} />
+              {researchTeam && onOpenResearchApprovals ? (
+                <button
+                  type="button"
+                  className="meta-link"
+                  title={t('View team approval log')}
+                  onClick={() => onOpenResearchApprovals(researchTeam.id)}
+                  data-testid="focus-open-approvals"
+                >
+                  <Icon name="approve" size={12} /> {t('Approvals')}
+                </button>
+              ) : null}
               <UsageChips task={task} limits={snapshot.limits?.[accountKey(task)]} now={now} only={['tokens']} />
               {/* Its folder: a click opens it as a tree in the side column (under the composer instead, in skins that put it there). */}
               {/* (Not the coordinator's: it belongs to no project, and its folder is the app's own.) */}

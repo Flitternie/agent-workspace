@@ -1,6 +1,6 @@
 // What a research runtime sees of an agent's run on its machine (util/detached.ts keeps each run in
 // ~/.cache/agent-workspace/run/<id>: in, out, err, pid, exit, alive), and how it writes the agent a turn.
-import { closeSync, constants, existsSync, openSync, readFileSync, readSync, statSync, writeSync } from 'node:fs';
+import { closeSync, constants, existsSync, openSync, readFileSync, readSync, statSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { readLine, type RunProtocol } from '../main/away-run';
 import type { AgentLook, RunPhase } from '../shared/research-health';
@@ -97,5 +97,18 @@ export function writeToRun(dir: string, line: string): void {
     writeSync(fd, `${line}\n`);
   } finally {
     closeSync(fd);
+  }
+}
+
+/** Renews a run's host lease without touching `alive` (which tracks desktop app proximity / `appNear`). */
+export function renewLease(dir: string, now = Date.now()): void {
+  if (!existsSync(dir)) return;
+  const lease = join(dir, 'lease');
+  try {
+    const t = new Date(now);
+    if (existsSync(lease)) utimesSync(lease, t, t);
+    else writeFileSync(lease, '');
+  } catch {
+    // Best-effort lease renewal.
   }
 }

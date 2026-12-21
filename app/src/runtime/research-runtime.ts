@@ -20,7 +20,8 @@ import { join } from 'node:path';
 import type { RunProtocol } from '../main/away-run';
 import { RETRY_PROMPT, transientKind } from '../main/retry';
 import { HEALTH_DEFAULTS, judgeAgent, leadReport, type HealthConfig, type HealthFinding } from '../shared/research-health';
-import { lookAtRun, turnLine, writeToRun, type RunLook } from './look';
+import type { Monitor, MonitorReading } from '../shared/monitors';
+import { lookAtRun, renewLease, turnLine, writeToRun, type RunLook } from './look';
 import { HostResearch } from './host';
 import { serveTools } from './tools-http';
 import { attach, controlPath, DesktopLink } from './control';
@@ -65,6 +66,10 @@ export interface WatchFile {
   aliases?: string[];
   /** What a new agent starts with: CLI, permission mode, model per CLI. */
   defaults?: { provider?: import('../shared/types').AgentProvider; permissionMode?: import('../shared/types').PermissionMode; models?: Partial<Record<string, string>> };
+  /** Monitors belonging to this host, run locally by the runtime while the desktop app is away. */
+  monitors?: Monitor[];
+  /** Latest known readings for those monitors (so alerts already fired before closing are not repeated). */
+  monitorReadings?: Record<string, MonitorReading>;
 }
 
 interface State {
@@ -119,8 +124,12 @@ export function check(paths: Paths, now = Date.now(), host?: HostResearch): Heal
     if (r.plain) continue;
     const looks = new Map<string, RunLook>();
     for (const a of r.agents) {
-      if (a.runId && /^[0-9a-f-]{36}$/.test(a.runId)) looks.set(a.taskId, lookAtRun(join(paths.runs, a.runId), a.protocol, now));
-      else if (host && a.protocol === 'codex') {
+      if (a.runId && /^[0-9a-f-]{36}$/.test(a.runId)) {
+        const runDir = join(paths.runs, a.runId);
+        const look = lookAtRun(runDir, a.protocol, now);
+        if (look.running) renewLease(runDir, now);
+        looks.set(a.taskId, look);
+      } else if (host && a.protocol === 'codex') {
         // A Codex agent: its thread in Codex's daemon, as the runtime follows it (while the app is away).
         const d = host.daemonLook(a.taskId);
         if (d) looks.set(a.taskId, { ...d, running: true, appNear: !!host.link?.linked });
@@ -152,6 +161,7 @@ export function check(paths: Paths, now = Date.now(), host?: HostResearch): Heal
           writeToRun(join(paths.runs, a.runId!), turnLine(a.protocol, a.sessionId, RETRY_PROMPT, 2_000_000_000 + ++state.seq));
           state.continues[a.taskId] = (state.continues[a.taskId] ?? 0) + 1;
           finding.action = 'continued';
+          host?.recordActivity({ kind: 'retried', researchId: r.id, taskId: a.taskId, alias: a.alias, headline: finding.detail });
         } catch {
           /* told to the lead below */
         }
@@ -166,7 +176,10 @@ export function check(paths: Paths, now = Date.now(), host?: HostResearch): Heal
     if (untold.length && host && lead && appAway) {
       try {
         host.tell(lead.taskId, leadReport(untold, watch.language, true));
-        for (const f of untold) f.action = 'told-lead';
+        for (const f of untold) {
+          f.action = 'told-lead';
+          host.recordActivity({ kind: 'health', researchId: r.id, taskId: f.taskId, alias: f.alias, headline: `${f.kind}: ${f.detail}` });
+        }
       } catch {
         /* the app tells it when it is back */
       }
@@ -192,10 +205,13 @@ export function check(paths: Paths, now = Date.now(), host?: HostResearch): Heal
   return all;
 }
 
-/** Whether anything here is still to be looked after: a run of an agent in a research. */
+/** Whether anything here is still to be looked after: a run of an agent in a research, or an active monitor. */
 function anythingToWatch(paths: Paths): boolean {
   const watch = readJson<WatchFile | null>(join(paths.base, 'watch.json'), null);
-  return !!watch?.researches?.some((r) => r.agents.some((a) => a.runId && existsSync(join(paths.runs, a.runId))));
+  return !!(
+    watch?.researches?.some((r) => r.agents.some((a) => a.runId && existsSync(join(paths.runs, a.runId)))) ||
+    watch?.monitors?.some((m) => m.approved && !m.paused)
+  );
 }
 
 /** Runs until nothing is left to look after for an hour (the app starts it again when it connects). */

@@ -21,21 +21,25 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { AGENT_NAMES } from '../main/store';
+import { userDecides } from '../main/attention';
 import { appendApproval, readApprovals, readNotes, readResearch, writeNote, writeResearch } from '../main/research';
 import { researchBrief, researchTools, roleInstructions, type ResearchHost } from '../main/research-tools';
+import { monitorTools, type MonitorHost } from '../main/monitor-tools';
+import { MIN_INTERVAL_SEC, MonitorRunner, newMonitorId, runMonitorCommand } from '../main/monitors';
 import type { WorkspaceTool } from '../main/main-agent';
 import type { RunProtocol, ToolCallInRun } from '../main/away-run';
 import { aspectOf, asksTo, type ResearchApprovalRecord, type ResearchDoc, type ResearchNotes } from '../shared/research';
+import { mainRow, type Monitor, type MonitorAlert, type MonitorReading } from '../shared/monitors';
 import type { AgentProvider, CodingProvider, PermissionMode, Project, Task } from '../shared/types';
 import { RunFollower } from './follow';
 import { launch } from './launch';
 import { CodexDaemon } from './codex-daemon';
 import { codexPolicy, workspaceSandbox } from '../main/providers/codex';
 import { PY_BRIDGE, PY_BRIDGE_FILE } from '../main/providers/acp-mcp';
-import { turnLine, writeToRun } from './look';
+import { renewLease, turnLine, writeToRun } from './look';
 import type { Paths, WatchFile, WatchResearch } from './research-runtime';
 import { runtimeToolsEnv } from './tools-env';
-import { allowedProgram, autoAllow } from '../main/providers/acp-approvals';
+import { allowedProgram, autoAllow, isDestructiveCommand } from '../main/providers/acp-approvals';
 
 /** The app touches a run's `alive` while connected to it: it answers the run itself then. */
 const APP_NEAR_MS = 30_000;
@@ -71,6 +75,24 @@ export interface InboxItem {
   text?: string;
 }
 
+/** Structured event log recorded while the app is away, consumed on reconnect for the catch-up briefing. */
+export interface RuntimeActivity {
+  at: string;
+  kind: 'started' | 'completed' | 'approved' | 'denied' | 'ask_user' | 'retried' | 'health' | 'monitor_alert';
+  researchId?: string;
+  taskId?: string;
+  alias?: string;
+  decidedBy?: string;
+  headline?: string;
+  detail?: string;
+}
+
+/** Monitor additions/updates/deletions made on the host while the desktop app was away. */
+export interface HostMonitorChanges {
+  upserted: Monitor[];
+  deleted: string[];
+}
+
 type Rec = Record<string, unknown>;
 
 const readJson = <T>(file: string, fallback: T): T => {
@@ -85,7 +107,7 @@ const writeJson = (file: string, value: unknown) => {
   renameSync(`${file}.tmp`, file);
 };
 
-export class HostResearch implements ResearchHost {
+export class HostResearch implements ResearchHost, MonitorHost {
   /** The app's link: while it is linked, the app does what the runtime would do on its own. */
   link?: { linked: boolean };
   /** Codex's daemon here, followed while the app is away (its Codex agents' threads). */
@@ -95,16 +117,48 @@ export class HostResearch implements ResearchHost {
   private busy = new Set<string>();
   /** Messages waiting for their agent to be between turns. */
   private outbox: Array<{ taskId: string; text: string }>;
-  /** Permission requests already passed to a lead. */
+  /** Permission requests already passed to a lead or aspect. */
   private routed: Set<string>;
+  /** Last lease renewal timestamp per runId (throttled to ~60s). */
+  private leaseAt = new Map<string, number>();
+  /** Completed turn counts observed per taskId (to detect fresh turn completions). */
+  private seenTurns = new Map<string, number>();
+  /** Turn count at which a task last called research_tell (avoids duplicate auto-report on completion). */
+  private toldAtTurn = new Map<string, number>();
+  /** Local monitor runner active on the host while the desktop app is away. */
+  readonly monitorRunner: MonitorRunner;
+  private monitorsRestored = false;
+  private lastReadingsSave = 0;
 
   constructor(
     readonly paths: Paths,
     private watch: () => WatchFile | null,
-    private opts: { launchCommand?: (provider: AgentProvider) => string | undefined } = {},
+    private opts: {
+      launchCommand?: (provider: AgentProvider) => string | undefined;
+      monitorExec?: (command: string, o: { host?: string; cwd?: string; timeoutMs: number }) => Promise<{ code: number; stdout: string; stderr: string }>;
+    } = {},
   ) {
     this.outbox = readJson(join(paths.base, 'outbox.json'), []);
     this.routed = new Set(readJson<string[]>(join(paths.base, 'routed.json'), []));
+    this.monitorRunner = new MonitorRunner({
+      list: () => this.effectiveMonitors(),
+      exec: (command, o) =>
+        this.opts.monitorExec
+          ? this.opts.monitorExec(command, { cwd: o.cwd, timeoutMs: o.timeoutMs })
+          : runMonitorCommand(command, { cwd: o.cwd, timeoutMs: o.timeoutMs }),
+      onReading: () => this.saveMonitorReadingsSoon(),
+      onAlert: (m, alert, reading) => this.onHostMonitorAlert(m, alert, reading),
+    });
+  }
+
+  /** Appends one offline event for the desktop app's catch-up briefing on reconnect. */
+  recordActivity(ev: Omit<RuntimeActivity, 'at'>): void {
+    try {
+      mkdirSync(this.paths.base, { recursive: true });
+      appendFileSync(join(this.paths.base, 'activity.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), ...ev })}\n`);
+    } catch {
+      // Best-effort activity log.
+    }
   }
 
   // ------------------------------------------------------------------ what is here
@@ -172,37 +226,106 @@ export class HostResearch implements ResearchHost {
 
   /** Follows every run; where the app is away, answers its tool calls, passes its requests on, delivers its messages. */
   tick(): void {
-    // The app back: it follows the Codex threads itself.
+    // The app back: it follows the Codex threads and runs monitors itself.
     if (this.link?.linked) this.daemon.release();
+    const now = Date.now();
     for (const a of this.agents()) {
       if (this.onDaemon(a)) {
         if (this.link?.linked) continue;
         void this.daemon.follow(a.sessionId!).then(
           (t) => {
             for (const [key, req] of t.requests) this.passOn(a, key, req.headline);
+            this.maybeReportDone(a, t.completedTurns, t.phase, t.said);
           },
           () => {},
         );
         continue;
       }
       if (!a.runId || !existsSync(join(this.paths.runs, a.runId))) continue;
+      const runDir = join(this.paths.runs, a.runId);
+      // Renew lease without touching `alive` (so multi-day unattended studies never get reaped while appNear stays accurate).
+      if (!existsSync(join(runDir, 'exit')) && now - (this.leaseAt.get(a.runId) ?? 0) >= 60_000) {
+        renewLease(runDir, now);
+        this.leaseAt.set(a.runId, now);
+      }
       const f = this.follower(a.runId, a.protocol);
       f.poll();
-      if (this.appNear(a.runId)) continue;
+      if (this.appNear(a.runId)) {
+        // Keep baseline turn count synchronized while the app is online so re-entering away mode only notices new turns.
+        this.seenTurns.set(a.task.taskId, f.completedTurns);
+        continue;
+      }
       // An ACP CLI asking to run a research tool (served as its MCP server): allowed, as the app does.
       for (const [key, call] of f.calls) if (call.via === 'permit' && !this.busy.has(`${a.runId}:${key}`)) void this.answer(a.task.taskId, a.runId, f, key, call);
       for (const [key, req] of [...f.requests]) {
-        // What the app would allow without asking (acp-approvals.ts): allowed here too.
+        const cmd = req.request.tool?.command ?? req.request.headline;
+        const destructive = !!req.request.highRisk || isDestructiveCommand(cmd);
+        // What the app would allow without asking (acp-approvals.ts): allowed here too (never destructive/highRisk).
         const allow = req.request.options.find((o) => o.kind === 'allow_once') ?? req.request.options.find((o) => o.kind === 'allow_always' && !allowedProgram(o.id));
-        if (allow && autoAllow(req.request.tool, (a.task.permissionMode ?? this.watch()?.defaults?.permissionMode ?? 'auto') as PermissionMode, this.programsOf(a.task))) {
-          writeToRun(join(this.paths.runs, a.runId), req.request.answer(allow.id));
+        if (!destructive && allow && autoAllow(req.request.tool, (a.task.permissionMode ?? this.watch()?.defaults?.permissionMode ?? 'auto') as PermissionMode, this.programsOf(a.task))) {
+          writeToRun(runDir, req.request.answer(allow.id));
           f.markAnswered(key);
           continue;
         }
-        this.passOn(a, key, req.request.headline);
+        // Only genuinely highRisk requests bypass the team hierarchy; destructive-looking commands still go to the lead/aspect.
+        this.passOn(a, key, req.request.headline, !!req.request.highRisk);
       }
+      this.maybeReportDone(a, f.completedTurns, f.phase, f.said);
+    }
+    if (!this.link?.linked) {
+      this.syncMonitorsFromWatch();
+      this.monitorRunner.tick();
     }
     this.deliverQueued();
+  }
+
+  /**
+   * When a non-lead team member finishes a turn normally while the app is away, record completion for the briefing
+   * and notify its superior (parent aspect agent, else lead) if it did not already report via `research_tell`.
+   */
+  private maybeReportDone(
+    a: ReturnType<HostResearch['agents']>[number],
+    completedTurns: number,
+    phase: import('../shared/research-health').RunPhase,
+    said: string[],
+  ): void {
+    if (a.lead || a.research.plain) return;
+    const prev = this.seenTurns.get(a.task.taskId);
+    if (prev === undefined) {
+      this.seenTurns.set(a.task.taskId, completedTurns);
+      return;
+    }
+    if (completedTurns <= prev || phase !== 'idle') return;
+    this.seenTurns.set(a.task.taskId, completedTurns);
+    const lastSaid = (said.at(-1) ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    this.recordActivity({
+      kind: 'completed',
+      researchId: a.research.id,
+      taskId: a.task.taskId,
+      alias: a.task.alias,
+      headline: a.task.name || a.task.title || a.task.alias,
+      ...(lastSaid ? { detail: lastSaid } : {}),
+    });
+    // If the worker already called research_tell during this turn, avoid sending a duplicate completion ping.
+    if (this.toldAtTurn.get(a.task.taskId) === prev) return;
+    const doc = this.researchGet(a.research.id);
+    if (!doc) return;
+    const superior = this.approverOf(doc, a.research.id, a.task.taskId);
+    if (!superior) return;
+    const node = doc.nodes.find((n) => n.taskId === a.task.taskId);
+    const zh = this.lang() === 'zh';
+    const title = node?.title ? (zh ? `（${node.title}）` : ` (${node.title})`) : '';
+    const snippet = lastSaid ? (zh ? `\n最后回复：${lastSaid}` : `\nLast message: ${lastSaid}`) : '';
+    try {
+      this.tell(
+        superior.task.taskId,
+        zh
+          ? `【成员完成】${a.task.alias}${title} 已完成本轮工作（未主动汇报）。${snippet}\n请检查结果（research_read）并决定下一步推进。`
+          : `[Member finished] ${a.task.alias}${title} finished its turn without reporting back.${snippet}\nReview its output (research_read) and decide the next step.`,
+      );
+    } catch {
+      // Best-effort notification.
+    }
   }
 
   /** A Codex agent: its thread is in Codex's daemon here (no run of the app's). */
@@ -310,8 +433,33 @@ export class HostResearch implements ResearchHost {
     }
   }
 
-  /** A permission request of an agent here, passed to the research's lead (once) unless the research keeps them for the user. */
-  private passOn(a: ReturnType<HostResearch['agents']>[number], key: string, headline: string): void {
+  /**
+   * Who sits above `askerTaskId` (or `fromTaskId` when escalating) in `doc`:
+   * experiment → its aspect's agent → research lead → undefined (the user).
+   */
+  private approverOf(
+    doc: ResearchDoc,
+    researchId: string,
+    askerTaskId: string,
+    fromTaskId?: string,
+  ): ReturnType<HostResearch['agents']>[number] | undefined {
+    const node = doc.nodes.find((n) => n.taskId === askerTaskId);
+    const way = asksTo(doc, node);
+    if (way === 'user') return undefined;
+    const all = this.agents().filter((x) => x.research.id === researchId);
+    const usable = (taskId?: string) => (taskId && taskId !== askerTaskId ? all.find((x) => x.task.taskId === taskId && x.task.status !== 'failed') : undefined);
+    const lead = all.find((x) => x.lead && x.task.taskId !== askerTaskId && x.task.status !== 'failed');
+    const holderId = fromTaskId ?? askerTaskId;
+    const holderAgent = all.find((x) => x.task.taskId === holderId);
+    if (!holderAgent || holderAgent.lead) return undefined;
+    const holderNode = doc.nodes.find((n) => n.taskId === holderId);
+    if (holderNode?.type === 'aspect' || way === 'lead') return lead;
+    const aspect = node ? aspectOf(doc, node) : undefined;
+    return usable(aspect?.taskId) ?? lead;
+  }
+
+  /** A permission request of an agent here, passed up its research hierarchy (once) unless kept for the user. */
+  private passOn(a: ReturnType<HostResearch['agents']>[number], key: string, headline: string, highRisk = false): void {
     const id = `run:${a.task.taskId}:${key}`;
     // A plain agent (not in a team) has no lead: its requests wait for the user (the phone, or the app).
     if (this.routed.has(id) || a.lead || a.research.plain) return;
@@ -319,15 +467,47 @@ export class HostResearch implements ResearchHost {
     const node = doc?.nodes.find((n) => n.taskId === a.task.taskId);
     this.routed.add(id);
     writeJson(join(this.paths.base, 'routed.json'), [...this.routed].slice(-200));
-    if (!doc || asksTo(doc, node) === 'user') return;
-    const lead = this.agents().find((x) => x.research.id === a.research.id && x.lead);
-    if (!lead) return;
+    if (!doc || asksTo(doc, node) === 'user' || highRisk) {
+      if (highRisk) {
+        this.noteForApp({ researchId: a.research.id, kind: 'ask_user', taskId: a.task.taskId, request: id, text: headline });
+        this.recordActivity({ kind: 'ask_user', researchId: a.research.id, taskId: a.task.taskId, alias: a.task.alias, headline });
+      }
+      return;
+    }
+    let to = this.approverOf(doc, a.research.id, a.task.taskId);
+    if (!to) return;
+    const forUser = userDecides(headline);
+    const toNode = doc.nodes.find((n) => n.taskId === to!.task.taskId);
+    if (forUser && toNode?.type === 'aspect') to = this.approverOf(doc, a.research.id, a.task.taskId, to.task.taskId) ?? to;
     const zh = this.lang() === 'zh';
+    const up = to.lead ? (zh ? '交给用户' : 'leave it to the user') : zh ? '交给负责人' : 'pass it to the lead';
+    const flag = forUser ? (zh ? '（看起来需要用户决定：除非研究记忆中已明确允许，否则请往上交）' : ' (this looks like a user decision: escalate unless already allowed in team memory)') : '';
+    const where = node?.title ? (zh ? ` [节点：${node.title}]` : ` [node: ${node.title}]`) : '';
     this.tell(
-      lead.task.taskId,
+      to.task.taskId,
       zh
-        ? `【权限请求】${a.task.alias} 想要：${headline}。用 research_approve（request: "${id}"，decision: allow / deny / ask_user）决定；拿不准就交给用户（ask_user）。`
-        : `[Permission request] ${a.task.alias} wants to: ${headline}. Decide with research_approve (request: "${id}", decision: allow / deny / ask_user); when unsure, leave it to the user (ask_user).`,
+        ? `【权限请求】${a.task.alias} 想要：${headline}${where}${flag}。用 research_approve（request: "${id}"，decision: allow / deny / ask_user）决定；拿不准就 ask_user ${up}。`
+        : `[Permission request] ${a.task.alias} wants to: ${headline}${where}${flag}. Decide with research_approve (request: "${id}", decision: allow / deny / ask_user); when unsure, ask_user to ${up}.`,
+    );
+  }
+
+  /** Routes a newly created or modified monitor command from a team member to its superior for approval. */
+  private passOnMonitor(a: ReturnType<HostResearch['agents']>[number], m: Monitor): void {
+    const id = `mon:${m.id}`;
+    if (this.routed.has(id) || a.lead || a.research.plain) return;
+    const doc = this.researchGet(a.research.id);
+    if (!doc) return;
+    const to = this.approverOf(doc, a.research.id, a.task.taskId);
+    if (!to) return;
+    this.routed.add(id);
+    writeJson(join(this.paths.base, 'routed.json'), [...this.routed].slice(-200));
+    const zh = this.lang() === 'zh';
+    const up = to.lead ? (zh ? '交给用户' : 'leave it to the user') : zh ? '交给负责人' : 'pass it to the lead';
+    this.tell(
+      to.task.taskId,
+      zh
+        ? `【监控审批】${a.task.alias} 请求定时运行监控 "${m.title}"（每 ${m.intervalSec}s）：$ ${m.command}。用 research_approve（request: "${id}"，decision: allow / deny / ask_user）决定；拿不准就 ask_user ${up}。`
+        : `[Monitor approval] ${a.task.alias} wants to run monitor "${m.title}" every ${m.intervalSec}s: $ ${m.command}. Decide with research_approve (request: "${id}", decision: allow / deny / ask_user); when unsure, ask_user to ${up}.`,
     );
   }
 
@@ -399,6 +579,8 @@ export class HostResearch implements ResearchHost {
     if (!doc) throw new Error('The research is gone.');
     const node = doc.nodes.find((n) => n.taskId === a.task.taskId);
     const role = a.lead ? 'lead' : node?.type === 'experiment' ? 'experiment' : 'aspect';
+    const sandboxDirs = a.task.worktree?.parentRepo ? [`${a.task.worktree.parentRepo.replace(/\/+$/, '')}/.git`] : [];
+    const additionalDirectories = doc.policy?.extraDirs ?? [];
     const got = await launch(
       {
         provider: a.task.provider,
@@ -409,6 +591,8 @@ export class HostResearch implements ResearchHost {
         ...(a.sessionId ? { resume: a.sessionId } : {}),
         ...(a.task.model ? { model: a.task.model } : {}),
         permissionMode: (a.task.permissionMode ?? this.watch()?.defaults?.permissionMode ?? 'auto') as PermissionMode,
+        ...(additionalDirectories.length ? { additionalDirectories } : {}),
+        ...(sandboxDirs.length ? { sandboxDirs } : {}),
         tools: this.tools(a.task.taskId),
         command: this.opts.launchCommand?.(a.task.provider),
       },
@@ -423,7 +607,7 @@ export class HostResearch implements ResearchHost {
   // ------------------------------------------------------------------ tool calls
 
   tools(taskId: string): WorkspaceTool[] {
-    return researchTools(this, { kind: 'agent', taskId });
+    return [...researchTools(this, { kind: 'agent', taskId }), ...monitorTools(this, { kind: 'agent', taskId })];
   }
 
   list(taskId: string): Array<{ name: string; description: string; inputSchema: unknown }> {
@@ -479,6 +663,17 @@ export class HostResearch implements ResearchHost {
   async researchTell(fromTaskId: string | undefined, toTaskId: string, text: string): Promise<string> {
     const to = this.agent(toTaskId);
     if (!to) throw new Error('That agent is not in a research on this machine.');
+    if (fromTaskId) {
+      const fromAgent = this.agent(fromTaskId);
+      const turns = fromAgent
+        ? this.onDaemon(fromAgent)
+          ? (this.daemon.threads.get(fromAgent.sessionId!)?.completedTurns ?? 0)
+          : fromAgent.runId
+            ? this.follower(fromAgent.runId, fromAgent.protocol).completedTurns
+            : 0
+        : 0;
+      this.toldAtTurn.set(fromTaskId, turns);
+    }
     const from = fromTaskId ? this.agent(fromTaskId)?.task.alias : undefined;
     const zh = this.lang() === 'zh';
     const how = this.tell(toTaskId, `${from ? (zh ? `【来自 ${from}】` : `[From ${from}] `) : ''}${text}`);
@@ -527,8 +722,11 @@ export class HostResearch implements ResearchHost {
       const list0 = this.launched();
       list0.push({ researchId: id, task, runId: '', protocol: 'codex', sessionId: threadId, nodeId, createdAt: now });
       this.saveLaunched(list0);
+      this.recordActivity({ kind: 'started', researchId: id, taskId, alias, headline: node.title });
       return task;
     }
+    const sandboxDirs = worktree?.parentRepo ? [`${worktree.parentRepo.replace(/\/+$/, '')}/.git`] : [];
+    const additionalDirectories = linked.policy?.extraDirs ?? [];
     const got = await launch(
       {
         provider,
@@ -538,6 +736,8 @@ export class HostResearch implements ResearchHost {
         message: researchBrief(linked, node, lang, opts.message, notes),
         permissionMode: (this.watch()?.defaults?.permissionMode ?? 'auto') as PermissionMode,
         ...(this.watch()?.defaults?.models?.[provider] ? { model: this.watch()!.defaults!.models![provider] } : {}),
+        ...(additionalDirectories.length ? { additionalDirectories } : {}),
+        ...(sandboxDirs.length ? { sandboxDirs } : {}),
         tools: this.tools(taskId),
         command: this.opts.launchCommand?.(provider),
       },
@@ -550,6 +750,7 @@ export class HostResearch implements ResearchHost {
     const list = this.launched();
     list.push({ researchId: id, task, runId: got.runId, protocol: got.protocol, sessionId: got.sessionId, nodeId, createdAt: now });
     this.saveLaunched(list);
+    this.recordActivity({ kind: 'started', researchId: id, taskId, alias, headline: node.title });
     return task;
   }
 
@@ -698,22 +899,75 @@ export class HostResearch implements ResearchHost {
   }
 
   async researchApprove(holderTaskId: string, requestId: string, decision: 'allow' | 'deny' | 'ask_user' | 'not_a_question', note?: string): Promise<string> {
+    const zh0 = this.lang() === 'zh';
+    const by0 = this.agent(holderTaskId)?.task.alias ?? 'the lead';
+    // Offline monitor approval (`mon:<monitorId>`): allow activates the monitor on the host right away.
+    const monMatch = /^mon:(.+)$/.exec(requestId);
+    if (monMatch) {
+      const m = this.effectiveMonitors().find((x) => x.id === monMatch[1]);
+      if (!m) throw new Error('That monitor request is no longer waiting.');
+      const owner = m.taskId ? this.agent(m.taskId) : undefined;
+      const headline = `Monitor "${m.title}": $ ${m.command}`;
+      if (owner) {
+        try {
+          const doc = this.researchGet(owner.research.id);
+          const node = doc?.nodes.find((n) => n.taskId === owner.task.taskId);
+          appendApproval(this.project(owner.research), {
+            id: `ap-${randomUUID().slice(0, 8)}`,
+            at: new Date().toISOString(),
+            taskId: owner.task.taskId,
+            alias: owner.task.alias,
+            ...(node ? { nodeId: node.id, nodeTitle: node.title } : {}),
+            decidedBy: by0,
+            decidedByTaskId: holderTaskId,
+            kind: 'approval',
+            headline: headline.slice(0, 300),
+            decision,
+            ...(note ? { reason: note.slice(0, 400) } : {}),
+          });
+        } catch {
+          // Best-effort log on host.
+        }
+      }
+      if (decision === 'ask_user' || decision === 'not_a_question') {
+        const doc = owner ? this.researchGet(owner.research.id) : null;
+        const up = owner && doc ? this.approverOf(doc, owner.research.id, owner.task.taskId, holderTaskId) : undefined;
+        if (up && decision === 'ask_user') {
+          this.tell(
+            up.task.taskId,
+            zh0
+              ? `【监控审批（来自 ${by0} 转交）】${owner!.task.alias} 请求运行监控 "${m.title}"：$ ${m.command}${note ? `（说明：${note}）` : ''}。用 research_approve（request: "${requestId}"，decision: allow / deny / ask_user）决定。`
+              : `[Monitor approval (escalated by ${by0})] ${owner!.task.alias} wants to run monitor "${m.title}": $ ${m.command}${note ? ` (note: ${note})` : ''}. Decide with research_approve (request: "${requestId}", decision: allow / deny / ask_user).`,
+          );
+          return zh0 ? `已转交给 ${up.task.alias}。` : `Passed to ${up.task.alias}.`;
+        }
+        this.recordActivity({ kind: 'ask_user', researchId: owner?.research.id, taskId: owner?.task.taskId, alias: owner?.task.alias, decidedBy: by0, headline });
+        return zh0 ? '已留给用户：桌面端回来时会问用户。' : 'Left for the user: they are asked when the app is back.';
+      }
+      if (decision === 'allow') {
+        this.monitorUpdate(m.id, { approved: true }, 'user');
+        this.recordActivity({ kind: 'approved', researchId: owner?.research.id, taskId: owner?.task.taskId, alias: owner?.task.alias, decidedBy: by0, headline, ...(note ? { detail: note } : {}) });
+        return zh0 ? `已批准监控（${by0} 的决定）："${m.title}"，现在开始运行。` : `Allowed monitor (${by0}'s decision): "${m.title}", running now.`;
+      }
+      this.monitorDelete(m.id);
+      this.recordActivity({ kind: 'denied', researchId: owner?.research.id, taskId: owner?.task.taskId, alias: owner?.task.alias, decidedBy: by0, headline, ...(note ? { detail: note } : {}) });
+      return zh0 ? `已拒绝并移除监控（${by0} 的决定）："${m.title}"。` : `Denied and removed monitor (${by0}'s decision): "${m.title}".`;
+    }
+
     const m = /^run:([^:]+):(.+)$/.exec(requestId);
     const a = m ? this.agent(m[1]) : undefined;
-    const zh0 = this.lang() === 'zh';
     const recordHostApproval = (headline: string) => {
       if (!a) return;
       try {
         const doc = this.researchGet(a.research.id);
         const node = doc?.nodes.find((n) => n.taskId === a.task.taskId);
-        const by = this.agent(holderTaskId)?.task.alias ?? 'the lead';
         appendApproval(this.project(a.research), {
           id: `ap-${randomUUID().slice(0, 8)}`,
           at: new Date().toISOString(),
           taskId: a.task.taskId,
           alias: a.task.alias,
           ...(node ? { nodeId: node.id, nodeTitle: node.title } : {}),
-          decidedBy: by,
+          decidedBy: by0,
           decidedByTaskId: holderTaskId,
           kind: 'approval',
           headline: headline.slice(0, 300),
@@ -724,16 +978,33 @@ export class HostResearch implements ResearchHost {
         // Best-effort log on host.
       }
     };
+    const escalateOrLeave = (headline: string): string => {
+      if (a && decision === 'ask_user') {
+        const doc = this.researchGet(a.research.id);
+        const up = doc ? this.approverOf(doc, a.research.id, a.task.taskId, holderTaskId) : undefined;
+        if (up) {
+          this.tell(
+            up.task.taskId,
+            zh0
+              ? `【权限请求（来自 ${by0} 转交）】${a.task.alias} 想要：${headline}${note ? `（说明：${note}）` : ''}。用 research_approve（request: "${requestId}"，decision: allow / deny / ask_user）决定；拿不准就交给用户（ask_user）。`
+              : `[Permission request (escalated by ${by0})] ${a.task.alias} wants to: ${headline}${note ? ` (note: ${note})` : ''}. Decide with research_approve (request: "${requestId}", decision: allow / deny / ask_user); when unsure, leave it to the user (ask_user).`,
+          );
+          return zh0 ? `已转交给 ${up.task.alias}。` : `Passed to ${up.task.alias}.`;
+        }
+      }
+      if (a) {
+        this.noteForApp({ researchId: a.research.id, kind: 'ask_user', taskId: a.task.taskId, request: requestId, text: note });
+        this.recordActivity({ kind: 'ask_user', researchId: a.research.id, taskId: a.task.taskId, alias: a.task.alias, decidedBy: by0, headline, ...(note ? { detail: note } : {}) });
+      }
+      return zh0 ? '已留给用户：桌面端回来时会问用户。' : 'Left for the user: they are asked when the app is back.';
+    };
     if (m && a && this.onDaemon(a)) {
       const req = this.daemon.threads.get(a.sessionId!)?.requests.get(m[2]);
       if (!req) throw new Error('That request is no longer waiting.');
       recordHostApproval(req.headline);
-      if (decision === 'ask_user' || decision === 'not_a_question') {
-        this.noteForApp({ researchId: a.research.id, kind: 'ask_user', taskId: a.task.taskId, request: requestId, text: note });
-        return zh0 ? '已留给用户：桌面端回来时会问用户。' : 'Left for the user: they are asked when the app is back.';
-      }
+      if (decision === 'ask_user' || decision === 'not_a_question') return escalateOrLeave(req.headline);
       req.answer(decision === 'allow');
-      const by0 = this.agent(holderTaskId)?.task.alias ?? 'the lead';
+      this.recordActivity({ kind: decision === 'allow' ? 'approved' : 'denied', researchId: a.research.id, taskId: a.task.taskId, alias: a.task.alias, decidedBy: by0, headline: req.headline, ...(note ? { detail: note } : {}) });
       return zh0 ? `已${decision === 'allow' ? '允许' : '拒绝'}（${by0} 的决定）：${req.headline}` : `${decision === 'allow' ? 'Allowed' : 'Denied'} (${by0}'s decision): ${req.headline}`;
     }
     if (!m || !a?.runId) throw new Error('No such request waits here (requests are named like run:<agent>:<key>).');
@@ -741,18 +1012,158 @@ export class HostResearch implements ResearchHost {
     f.poll();
     const req = f.requests.get(m[2]);
     if (!req) throw new Error('That request is no longer waiting.');
-    const zh = this.lang() === 'zh';
     recordHostApproval(req.request.headline);
-    if (decision === 'ask_user' || decision === 'not_a_question') {
-      this.noteForApp({ researchId: a.research.id, kind: 'ask_user', taskId: a.task.taskId, request: requestId, text: note });
-      return zh ? '已留给用户：桌面端回来时会问用户。' : 'Left for the user: they are asked when the app is back.';
-    }
+    if (decision === 'ask_user' || decision === 'not_a_question') return escalateOrLeave(req.request.headline);
     const opts = req.request.options;
     const opt = decision === 'allow' ? (opts.find((o) => o.kind === 'allow_once') ?? opts.find((o) => o.kind === 'allow_always')) : opts.find((o) => o.kind === 'reject_once');
     writeToRun(join(this.paths.runs, a.runId), req.request.answer(opt?.id ?? (decision === 'allow' ? 'accept' : 'decline')));
     f.markAnswered(m[2]);
-    const by = this.agent(holderTaskId)?.task.alias ?? 'the lead';
-    return zh ? `已${decision === 'allow' ? '允许' : '拒绝'}（${by} 的决定）：${req.request.headline}` : `${decision === 'allow' ? 'Allowed' : 'Denied'} (${by}'s decision): ${req.request.headline}`;
+    this.recordActivity({ kind: decision === 'allow' ? 'approved' : 'denied', researchId: a.research.id, taskId: a.task.taskId, alias: a.task.alias, decidedBy: by0, headline: req.request.headline, ...(note ? { detail: note } : {}) });
+    return zh0 ? `已${decision === 'allow' ? '允许' : '拒绝'}（${by0} 的决定）：${req.request.headline}` : `${decision === 'allow' ? 'Allowed' : 'Denied'} (${by0}'s decision): ${req.request.headline}`;
+  }
+
+  // ------------------------------------------------------------------ MonitorHost (offline monitors on this machine)
+
+  private monitorChanges(): HostMonitorChanges {
+    return readJson<HostMonitorChanges>(join(this.paths.base, 'monitors.json'), { upserted: [], deleted: [] });
+  }
+
+  private saveMonitorChanges(changes: HostMonitorChanges): void {
+    mkdirSync(this.paths.base, { recursive: true });
+    writeJson(join(this.paths.base, 'monitors.json'), changes);
+  }
+
+  /** Effective list of monitors on this machine: desktop's watch.json merged with offline additions/edits/deletions. */
+  effectiveMonitors(): Monitor[] {
+    const changes = this.monitorChanges();
+    const deleted = new Set(changes.deleted);
+    const map = new Map<string, Monitor>();
+    for (const m of this.watch()?.monitors ?? []) if (!deleted.has(m.id)) map.set(m.id, m);
+    for (const m of changes.upserted) if (!deleted.has(m.id)) map.set(m.id, m);
+    return [...map.values()];
+  }
+
+  private syncMonitorsFromWatch(): void {
+    const saved = readJson<Record<string, MonitorReading>>(join(this.paths.base, 'monitor-readings.json'), {});
+    const fromWatch = this.watch()?.monitorReadings ?? {};
+    if (!this.monitorsRestored) {
+      this.monitorRunner.restore({ ...fromWatch, ...saved });
+      this.monitorsRestored = true;
+    } else if (Object.keys(fromWatch).length) {
+      this.monitorRunner.restore(fromWatch);
+    }
+  }
+
+  private saveMonitorReadingsSoon(force = false): void {
+    const now = Date.now();
+    if (!force && now - this.lastReadingsSave < 15_000) return;
+    this.lastReadingsSave = now;
+    try {
+      mkdirSync(this.paths.base, { recursive: true });
+      writeJson(join(this.paths.base, 'monitor-readings.json'), this.monitorRunner.persisted());
+    } catch {
+      // Best-effort persistence.
+    }
+  }
+
+  private onHostMonitorAlert(m: Monitor, alert: MonitorAlert, reading: MonitorReading): void {
+    this.saveMonitorReadingsSoon(true);
+    const owner = m.taskId ? this.agent(m.taskId) : undefined;
+    const main = mainRow(reading.view);
+    const value = main ? `${main.value}${main.max ? `/${main.max}` : ''}${main.unit ? ` ${main.unit}` : ''}` : '';
+    const what: Record<MonitorAlert, string> = {
+      done: 'has finished',
+      stalled: `has not changed for ${m.stallMin} minutes`,
+      failing: `failed ${reading.failures} times in a row`,
+      warn: 'reports a warning',
+      error: 'reports an error',
+    };
+    const detail = [value && `Latest value: ${value}.`, reading.error && `Error: ${reading.error}`, reading.view?.text && `Output:\n${reading.view.text}`].filter(Boolean).join('\n');
+    this.recordActivity({
+      kind: 'monitor_alert',
+      researchId: owner?.research.id,
+      taskId: m.taskId,
+      alias: owner?.task.alias,
+      headline: `${m.title} · ${alert}`,
+      ...(detail ? { detail: detail.slice(0, 300) } : {}),
+    });
+    if (!m.wake || !m.taskId || !owner) return;
+    try {
+      this.tell(m.taskId, `[Monitor "${m.title}"] It ${what[alert]}.${detail ? `\n${detail}` : ''}\nLook into it if it needs anything; otherwise carry on.`);
+    } catch {
+      // Best-effort wake.
+    }
+  }
+
+  monitorCreate(i: { title: string; command: string; host?: string; cwd?: string; intervalSec?: number; taskId?: string; stallMin?: number; wake?: boolean; by?: 'user' | 'agent'; caller?: string }): Monitor {
+    const owner = i.taskId ? this.agent(i.taskId) : undefined;
+    const host = this.watch()?.host;
+    const by = i.by ?? 'agent';
+    const m: Monitor = {
+      id: newMonitorId(),
+      title: i.title.trim().slice(0, 80) || 'Monitor',
+      command: i.command.trim(),
+      ...(host ? { host } : {}),
+      ...(i.cwd ?? owner?.task.cwd ? { cwd: i.cwd ?? owner?.task.cwd } : {}),
+      intervalSec: Math.max(MIN_INTERVAL_SEC, Math.round(i.intervalSec ?? 30)),
+      ...(i.taskId ? { taskId: i.taskId } : {}),
+      createdBy: by,
+      approved: by === 'user',
+      ...(i.stallMin !== undefined ? { stallMin: i.stallMin } : {}),
+      ...(i.wake ? { wake: true } : {}),
+      createdAt: new Date().toISOString(),
+    };
+    if (!m.command) throw new Error('A monitor needs a command.');
+    const changes = this.monitorChanges();
+    changes.deleted = changes.deleted.filter((id) => id !== m.id);
+    changes.upserted = [...changes.upserted.filter((x) => x.id !== m.id), m];
+    this.saveMonitorChanges(changes);
+    if (!m.approved && owner) this.passOnMonitor(owner, m);
+    if (m.approved) void this.monitorRunner.runOne(m);
+    return m;
+  }
+
+  monitorUpdate(id: string, patch: Partial<Monitor>, by: 'user' | 'agent' = 'user'): Monitor {
+    const existing = this.effectiveMonitors().find((x) => x.id === id);
+    if (!existing) throw new Error('No such monitor.');
+    const commandChanged = (patch.command !== undefined && patch.command.trim() !== existing.command) || ('cwd' in patch && patch.cwd !== existing.cwd);
+    const updated: Monitor = {
+      ...existing,
+      ...patch,
+      title: patch.title !== undefined ? patch.title.trim().slice(0, 80) || existing.title : existing.title,
+      command: patch.command !== undefined ? patch.command.trim() : existing.command,
+      intervalSec: patch.intervalSec !== undefined ? Math.max(MIN_INTERVAL_SEC, Math.round(patch.intervalSec)) : existing.intervalSec,
+    };
+    if (commandChanged) {
+      if (by === 'agent') updated.approved = false;
+      this.monitorRunner.forget(id);
+    }
+    const changes = this.monitorChanges();
+    changes.deleted = changes.deleted.filter((x) => x !== id);
+    changes.upserted = [...changes.upserted.filter((x) => x.id !== id), updated];
+    this.saveMonitorChanges(changes);
+    if (!updated.approved && commandChanged && updated.taskId) {
+      const owner = this.agent(updated.taskId);
+      if (owner) this.passOnMonitor(owner, updated);
+    }
+    if (updated.approved && !updated.paused && (commandChanged || patch.approved)) void this.monitorRunner.runOne(updated);
+    return updated;
+  }
+
+  monitorDelete(id: string): void {
+    const changes = this.monitorChanges();
+    changes.upserted = changes.upserted.filter((x) => x.id !== id);
+    if (!changes.deleted.includes(id)) changes.deleted.push(id);
+    this.saveMonitorChanges(changes);
+    this.monitorRunner.forget(id);
+  }
+
+  snapshot(): { monitors?: Monitor[]; monitorReadings?: Record<string, MonitorReading> } {
+    this.syncMonitorsFromWatch();
+    return {
+      monitors: this.effectiveMonitors(),
+      monitorReadings: Object.fromEntries(this.monitorRunner.readings),
+    };
   }
 
   transcriptText(taskId: string, limit: number): string {

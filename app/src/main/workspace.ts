@@ -8,6 +8,9 @@ import nodePath, { basename, dirname, join, posix, resolve, sep } from 'node:pat
 import type { ModelOption,
   AgentProvider,
   AttentionItem,
+  AwayBriefing,
+  AwayBriefingItem,
+  AwayRun,
   CoordinatorEntry,
   DispatchResult,
   FilePreview,
@@ -79,9 +82,10 @@ import { chapterDue, chapterStart, IDLE_NEW } from '../shared/chapters';
 import { browsePath, matchFiles, mentionText, splitMentions, type FileMatch } from '../shared/file-match';
 import { agentRefName, findAgentIn } from '../shared/agent-ref';
 import { peekRun, runAnswered, stopRun, writeRun, type RemoteRunner } from './util/detached';
-import { protocolOf, readLine, readOutput } from './away-run';
+import { protocolOf, readLine, readOutput, readTranscriptEvents } from './away-run';
 import { HEALTH_DEFAULTS, judgeAgent, leadReport, type AgentLook, type HealthConfig, type HealthFinding, type HealthKind } from '../shared/research-health';
 import type { WatchFile } from '../runtime/research-runtime';
+import type { RuntimeActivity } from '../runtime/host';
 import { clearRuntimeState, ensureBridge, hostRuntimeDir, hostRuntimeTools, ensureRuntimeAt, linkRuntime, readHealth, runtimeBundle, takeRuntimeState, writeWatch, type RuntimeLink } from './research-watch';
 import { MemoryWriteback, notesFor, ownerOf, plan as planWriteback, renderNotes, type BackupEntry, type TargetKind, type TargetState, type WriteResult } from './memory-writeback';
 import { parseRemoteScan, remoteScanScript, scanLocal, SkillLibrary, type FoundSkill } from './skills';
@@ -266,8 +270,18 @@ export class Workspace {
     // Questions an agent of a research was dealing with when the app quit: its time starts again.
     for (const a of this.store.data.attention) if (a.state === 'open' && a.kind === 'question' && a.delegatedTo) this.armDelegation(a.id);
     // Agents left working on their hosts when the app last quit: their runs are read again.
-    for (const t of this.store.data.tasks) if (t.awayRun) setTimeout(() => void this.watchAway(t.taskId), 0);
-    for (const t of this.store.data.tasks) if (t.onDaemon) setTimeout(() => void this.backFromDaemon(t.taskId), 0);
+    const leftHosts = new Set<string>();
+    for (const t of this.store.data.tasks) {
+      if (t.awayRun) {
+        leftHosts.add(t.awayRun.host);
+        setTimeout(() => void this.watchAway(t.taskId), 0);
+      }
+      if (t.onDaemon) {
+        leftHosts.add(t.onDaemon.host);
+        setTimeout(() => void this.backFromDaemon(t.taskId), 0);
+      }
+    }
+    if (leftHosts.size) this.ensureBriefing([...leftHosts]);
     this.migrateLabels();
     this.refreshSharedFolders();
     // Relabelling waits for the CLIs to be detected (refreshCapabilities), so the user's own Claude Code
@@ -278,6 +292,13 @@ export class Workspace {
     if (healthMs > 0) {
       this.healthTimer = setInterval(() => void this.checkHealth(), healthMs);
       this.healthTimer.unref?.();
+      // Catch up immediately on launch when there are remote projects/tasks rather than waiting for the first 5-min tick.
+      if (this.store.data.projects.some((p) => !!p.host) || this.store.data.tasks.some((t) => !!t.host)) {
+        const initial = setTimeout(() => {
+          if (!this.shuttingDown) void this.checkHealth();
+        }, 1500);
+        initial.unref?.();
+      }
     }
     this.idleSweep.unref?.();
     // Readings from before a restart: shown again, alerts already given not given again.
@@ -609,8 +630,12 @@ export class Workspace {
     const same = (a?: RemoteHostStatus) => !!a && JSON.stringify({ ...a, checkedAt: undefined }) === JSON.stringify({ ...status, checkedAt: undefined });
     if (this.enabledHosts().includes(host)) this.hostStatus.set(host, status);
     if (!quiet || !same(prev)) this.changed();
-    // A machine that just became reachable may hold user memory we have not seen.
-    if (status.ssh === 'ok' && prev?.ssh !== 'ok') void this.syncMemory();
+    // A machine that just became reachable may hold user memory, remote runtime activity, or paused monitors.
+    if (status.ssh === 'ok' && prev?.ssh !== 'ok') {
+      void this.syncMemory();
+      this.monitors.retryHost(host);
+      if ((this.opts.health?.everyMs ?? this.healthConfig().intervalMin * 60_000) > 0) void this.checkHealth();
+    }
     return status;
   }
 
@@ -668,7 +693,10 @@ export class Workspace {
     for (const t of this.awayTimers.values()) clearTimeout(t);
     this.awayTimers.clear();
     if (this.healthTimer) clearInterval(this.healthTimer);
+    for (const timer of this.watchTimers.values()) clearTimeout(timer);
+    this.watchTimers.clear();
     this.shuttingDown = true;
+    this.store.data.lastClosedAt = now();
     const sessions = [...this.live.entries()];
     this.live.clear();
     const leads: Array<[string, LiveSession]> = [];
@@ -687,11 +715,17 @@ export class Workspace {
       if (this.leadOnHost(taskId)) leads.push([taskId, l]);
       else await l.session.close().catch(() => {});
     }
-    // A research's lead on a host with agents still at work there is left too, between turns: the research
-    // runtime there tells it what goes wrong with them while the app is away.
+    // A research's lead on a host with agents still at work there (detached run OR Codex daemon) is left too,
+    // between turns: the research runtime there tells it what goes wrong or what needs approval while the app is away.
     for (const [taskId, l] of leads) {
       const place = this.researchPlace(this.findTask(taskId)!);
-      const busy = !!place && taskIdsOf(this.researchGet(place.id) ?? ({ nodes: [] } as unknown as ResearchDoc)).some((id) => id !== taskId && !!this.findTask(id)?.awayRun);
+      const busy =
+        !!place &&
+        taskIdsOf(this.researchGet(place.id) ?? ({ nodes: [] } as unknown as ResearchDoc)).some((id) => {
+          if (id === taskId) return false;
+          const peer = this.findTask(id);
+          return !!peer?.awayRun || !!peer?.onDaemon;
+        });
       if (busy && this.leaveRunning(taskId, l, true)) continue;
       await l.session.close().catch(() => {});
     }
@@ -709,6 +743,165 @@ export class Workspace {
 
   /** Runs left on hosts being read, by task. */
   private awayTimers = new Map<string, NodeJS.Timeout>();
+  /** Debounced watch.json sync timers per SSH host. */
+  private watchTimers = new Map<string, NodeJS.Timeout>();
+  /** Per-task incremental transcript counter for live catch-up of detached runs (`awayRun`). */
+  private awayTranscriptSeq = new Map<string, { seq: number; lastAssistantId?: string }>();
+  /** Accumulated "while you were away" briefing state for the current desktop session. */
+  private briefingState?: {
+    since: string;
+    hosts: Set<string>;
+    started: AwayBriefingItem[];
+    completed: AwayBriefingItem[];
+    approvals: AwayBriefingItem[];
+    alerts: AwayBriefingItem[];
+    seenKeys: Set<string>;
+  };
+  private briefingDismissed = false;
+
+  private ensureBriefing(hosts: string[] = []): NonNullable<Workspace['briefingState']> {
+    if (!this.briefingState) {
+      const oldest = this.store.data.tasks
+        .map((t) => t.awayRun?.since ?? t.onDaemon?.since)
+        .filter((s): s is string => !!s)
+        .sort()[0];
+      this.briefingState = {
+        since: this.store.data.lastClosedAt ?? oldest ?? now(),
+        hosts: new Set(hosts),
+        started: [],
+        completed: [],
+        approvals: [],
+        alerts: [],
+        seenKeys: new Set(),
+      };
+    } else {
+      for (const h of hosts) this.briefingState.hosts.add(h);
+    }
+    return this.briefingState;
+  }
+
+  private pushBriefing(
+    bucket: 'started' | 'completed' | 'approvals' | 'alerts',
+    key: string,
+    item: AwayBriefingItem,
+    host?: string,
+  ): void {
+    const b = this.ensureBriefing(host ? [host] : []);
+    if (b.seenKeys.has(`${bucket}:${key}`)) return;
+    b.seenKeys.add(`${bucket}:${key}`);
+    b[bucket].push(item);
+    if (b[bucket].length > 50) b[bucket].splice(0, b[bucket].length - 50);
+  }
+
+  dismissBriefing(): void {
+    this.briefingDismissed = true;
+    this.changed();
+  }
+
+  private buildBriefing(): AwayBriefing | undefined {
+    if (this.briefingDismissed || !this.briefingState) return undefined;
+    const b = this.briefingState;
+    const hosts = [...b.hosts];
+    const active: AwayBriefingItem[] = this.store.data.tasks
+      .filter((t) => !!t.host && (!!t.awayRun || !!t.onDaemon || (b.hosts.has(t.host) && t.status === 'running')))
+      .map((t) => ({
+        taskId: t.taskId,
+        alias: t.alias,
+        host: t.host,
+        researchId: this.researchPlace(t)?.id,
+        text: t.name || t.title || t.alias,
+        detail: t.summary || undefined,
+      }));
+    const waiting: AwayBriefingItem[] = this.store.data.attention
+      .filter((a) => a.state === 'open' && !a.delegatedTo && a.kind !== 'completion')
+      .flatMap((a) => {
+        const t = this.findTask(a.taskId);
+        if (!t?.host || !b.hosts.has(t.host)) return [];
+        return [{ at: a.createdAt, taskId: t.taskId, alias: t.alias, host: t.host, researchId: this.researchPlace(t)?.id, text: a.headline, kind: a.kind }];
+      });
+    const total = active.length + b.started.length + b.completed.length + b.approvals.length + waiting.length + b.alerts.length;
+    if (!total) return undefined;
+    return {
+      since: b.since,
+      hosts,
+      active,
+      started: b.started,
+      completed: b.completed,
+      approvals: b.approvals,
+      waiting,
+      alerts: b.alerts,
+    };
+  }
+
+  /** Debounced push of a host's watch.json whenever remote agents, researches, or monitors change. */
+  private scheduleWatchSync(host?: string): void {
+    if (!host || this.shuttingDown || !this.runtimeLinks.has(host)) return;
+    const prev = this.watchTimers.get(host);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      this.watchTimers.delete(host);
+      if (this.shuttingDown || !this.runtimeLinks.has(host)) return;
+      const researches = this.healthResearches().filter((r) => r.host === host);
+      if (!researches.length && !this.remoteHosts && !(this.store.data.monitors ?? []).some((m) => m.host === host)) return;
+      void writeWatch(this.runnerFor(host), this.watchFile(researches, host)).catch((error) => this.log('research runtime watch sync', host, error));
+    }, 2000);
+    timer.unref?.();
+    this.watchTimers.set(host, timer);
+  }
+
+  /** Streams incremental assistant/user/tool items parsed from an active detached run into the task's transcript. */
+  private ingestAwayTranscript(taskId: string, runId: string, protocol: AwayRun['protocol'], lines: string[]): void {
+    let state = this.awayTranscriptSeq.get(taskId);
+    if (!state) {
+      state = { seq: 0 };
+      this.awayTranscriptSeq.set(taskId, state);
+    }
+    const items = this.store.transcript(taskId);
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      for (const ev of readTranscriptEvents(protocol, line)) {
+        if (ev.kind === 'assistant_text') {
+          if (ev.append && state.lastAssistantId) {
+            const existing = items.find((x) => x.id === state!.lastAssistantId);
+            if (existing && existing.role === 'assistant') {
+              this.upsertTranscript(taskId, { ...existing, text: `${existing.text}${ev.text}`, streaming: true });
+              continue;
+            }
+          }
+          const id = `away:${runId}:a:${++state.seq}`;
+          state.lastAssistantId = ev.append ? id : undefined;
+          this.upsertTranscript(taskId, { id, taskId, role: 'assistant', text: ev.text, ...(ev.append ? { streaming: true } : {}), createdAt: now() });
+        } else if (ev.kind === 'user_text') {
+          state.lastAssistantId = undefined;
+          const id = `away:${runId}:u:${++state.seq}`;
+          this.upsertTranscript(taskId, { id, taskId, role: 'user', text: ev.text, via: 'agent', createdAt: now() });
+        } else if (ev.kind === 'tool_start') {
+          state.lastAssistantId = undefined;
+          const id = ev.callId ? `away:${runId}:t:${ev.callId}` : `away:${runId}:t:${++state.seq}`;
+          const tool: ToolCallInfo = {
+            name: ev.name,
+            title: ev.label,
+            kind: ev.toolKind,
+            locations: [],
+            content: ev.command ? [{ type: 'terminal', command: ev.command, output: '' }] : [],
+          };
+          this.upsertTranscript(taskId, { id, taskId, role: 'tool', text: '', toolLabel: ev.label, toolStatus: 'running', tool, createdAt: now() });
+        } else if (ev.kind === 'tool_end' && ev.callId) {
+          const id = `away:${runId}:t:${ev.callId}`;
+          const existing = items.find((x) => x.id === id && x.role === 'tool');
+          if (existing) {
+            const prevContent = existing.tool?.content ?? [];
+            const content = ev.output
+              ? prevContent.length === 1 && prevContent[0].type === 'terminal'
+                ? [{ ...prevContent[0], output: clipOutput(ev.output) }]
+                : [...prevContent, { type: 'text' as const, text: ev.output }]
+              : prevContent;
+            this.upsertTranscript(taskId, { ...existing, toolStatus: ev.status }, { content });
+          }
+        }
+      }
+    }
+  }
 
   private runnerFor(host: string): RemoteRunner {
     return this.opts.remoteRunner ? this.opts.remoteRunner(host) : sshRunner(host);
@@ -770,6 +963,7 @@ export class Workspace {
       task.summary = `${task.alias} finished on ${left.host} while the app was closed.`;
       task.updatedAt = now();
       this.appendSystem(taskId, task.summary);
+      this.pushBriefing('completed', `${taskId}:${left.since}`, { at: task.updatedAt, taskId, alias: task.alias, host: left.host, researchId: this.researchPlace(task)?.id, text: task.name || task.title || task.alias, detail: task.summary }, left.host);
     }
     this.store.save();
     this.changed();
@@ -796,12 +990,14 @@ export class Workspace {
     const read = readOutput(away.protocol, away.carry ?? '', state.output);
     away.offset = state.offset;
     away.carry = read.carry;
+    const completeLines = text.split('\n').slice(0, -1);
+    if (completeLines.length) this.ingestAwayTranscript(taskId, away.runId, away.protocol, completeLines);
     // What the runtime there answered while the app was away: research tool calls, and requests answered from a
     // phone. Those are not asked again.
     const needAnswered = read.events.some((e) => (e.kind === 'blocked' && e.key) || e.kind === 'request') || !!away.pending?.length;
     const answered = needAnswered ? await runAnswered(this.runnerFor(away.host), away.runId).catch(() => new Set<string>()) : new Set<string>();
     // Requests are kept as their lines, to be asked again after another restart.
-    for (const line of text.split('\n').slice(0, -1)) {
+    for (const line of completeLines) {
       const ev = line.trim() ? readLine(away.protocol, line) : undefined;
       if (ev?.kind === 'request' && !answered.has(ev.request.key) && !(away.pending ?? []).some((x) => x.key === ev.request.key)) (away.pending ??= []).push({ key: ev.request.key, line });
     }
@@ -834,7 +1030,7 @@ export class Workspace {
     if (away.idle) return void this.finishAway(taskId, 'idle');
     this.store.save();
     this.changed();
-    again(this.opts.awayPollMs ?? 10_000);
+    again(this.opts.awayPollMs ?? 3_000);
   }
 
   /** Each request a left run waits on, on the agent's card (once). */
@@ -885,7 +1081,10 @@ export class Workspace {
     const timer = this.awayTimers.get(taskId);
     if (timer) clearTimeout(timer);
     this.awayTimers.delete(taskId);
+    this.awayTranscriptSeq.delete(taskId);
     task.awayRun = undefined;
+    // Clear streaming flag on any live-caught-up away transcript bubbles before reconnect replaces history.
+    for (const it of this.store.transcript(taskId)) if (it.id.startsWith('away:') && it.streaming) it.streaming = false;
     for (const a of this.store.data.attention) if (a.taskId === taskId && a.state === 'open' && a.providerRequestId?.startsWith('away:')) this.closeAttention(a, 'expired', 'The run on the host ended.');
     await stopRun(this.runnerFor(away.host), away.runId);
     const note: Record<typeof why, string> = {
@@ -906,6 +1105,11 @@ export class Workspace {
     task.status = why === 'done' ? 'done' : why === 'failed' ? 'failed' : 'disconnected';
     task.summary = note[why];
     task.updatedAt = now();
+    if (why === 'done') {
+      this.pushBriefing('completed', `${taskId}:${away.runId}`, { at: task.updatedAt, taskId, alias: task.alias, host: away.host, researchId: this.researchPlace(task)?.id, text: task.name || task.title || task.alias, detail: detail ? clip(detail, 180) : undefined }, away.host);
+    } else if (why === 'failed' || why === 'exited' || why === 'gone') {
+      this.pushBriefing('alerts', `${taskId}:${away.runId}:${why}`, { at: task.updatedAt, taskId, alias: task.alias, host: away.host, researchId: this.researchPlace(task)?.id, text: note[why], kind: why }, away.host);
+    }
     this.changed();
     // Connected again in the background: its conversation, with what it did on the host, comes back into view
     // (the native history replaces what is shown, so the note follows it).
@@ -1191,6 +1395,8 @@ export class Workspace {
     this.researchFiles.saveDoc(projectId, doc);
     this.indexResearch(projectId, doc);
     if (before) this.reportUp(before, doc, by);
+    const p = this.store.data.projects.find((x) => x.projectId === parseResearchId(projectId).projectId);
+    if (p?.host) this.scheduleWatchSync(p.host);
     return doc;
   }
 
@@ -1888,6 +2094,7 @@ export class Workspace {
       preferredProvider: this.preferredProvider(),
       monitors: d.monitors ?? [],
       monitorReadings: Object.fromEntries(this.monitors.readings),
+      ...(this.buildBriefing() ? { awayBriefing: this.buildBriefing() } : {}),
     };
   }
 
@@ -2004,6 +2211,7 @@ export class Workspace {
     this.store.data.monitors = [...(this.store.data.monitors ?? []), m];
     this.changed();
     if (m.approved) void this.monitors.runOne(m);
+    if (m.host) this.scheduleWatchSync(m.host);
     return m;
   }
 
@@ -2023,6 +2231,7 @@ export class Workspace {
     }
     this.changed();
     if (m.approved && !m.paused && (commandChanged || patch.approved)) void this.monitors.runOne(m);
+    if (m.host) this.scheduleWatchSync(m.host);
     return m;
   }
 
@@ -2035,9 +2244,11 @@ export class Workspace {
   }
 
   monitorDelete(id: string): void {
+    const prev = (this.store.data.monitors ?? []).find((m) => m.id === id);
     this.store.data.monitors = (this.store.data.monitors ?? []).filter((m) => m.id !== id);
     this.monitors.forget(id);
     this.changed();
+    if (prev?.host) this.scheduleWatchSync(prev.host);
   }
 
   async monitorRunNow(id: string): Promise<MonitorReading> {
@@ -2179,6 +2390,9 @@ export class Workspace {
   private async syncRuntimes(read: boolean): Promise<void> {
     const byHost = new Map<string, ReturnType<Workspace['healthResearches']>>();
     for (const r of this.healthResearches()) if (r.host) byHost.set(r.host, [...(byHost.get(r.host) ?? []), r]);
+    // Hosts with active monitors also get their runtime synced so monitors keep running while the desktop app is away.
+    const enabled = new Set(this.enabledHosts());
+    for (const m of this.store.data.monitors ?? []) if (m.host && enabled.has(m.host) && !byHost.has(m.host)) byHost.set(m.host, []);
     // Remote access: every host with agents gets its runtime (a phone reaches them there while the app is away).
     if (this.remoteHosts) for (const host of this.remoteAgentHosts()) if (!byHost.has(host)) byHost.set(host, []);
     const bundle = runtimeBundle(this.opts.runtimeDir);
@@ -2214,8 +2428,10 @@ export class Workspace {
    * told what happened.
    */
   private async takeOver(host: string, runner: RemoteRunner): Promise<void> {
-    const { launched, inbox } = await takeRuntimeState(runner);
-    if (!launched.length && !inbox.length) return;
+    const { launched, inbox, activity, monitorChanges, monitorReadings } = await takeRuntimeState(runner);
+    const hasMonitorChanges = monitorChanges.upserted.length > 0 || monitorChanges.deleted.length > 0;
+    const hasMonitorReadings = Object.keys(monitorReadings).length > 0;
+    if (!launched.length && !inbox.length && !activity.length && !hasMonitorChanges && !hasMonitorReadings) return;
     const zh = this.language() === 'zh';
     const notes = new Map<string, string[]>();
     const say = (researchId: string, line: string) => notes.set(researchId, [...(notes.get(researchId) ?? []), line]);
@@ -2262,6 +2478,12 @@ export class Workspace {
           task.researchAgent = true;
           say(l.researchId, zh ? `开了 ${task.alias}（${task.name}）` : `started ${task.alias} (${task.name})`);
         }
+        this.pushBriefing(
+          'started',
+          `${task.taskId}:${l.createdAt}`,
+          { at: l.createdAt, taskId: task.taskId, alias: task.alias, host, researchId: l.plain ? undefined : l.researchId, text: task.name || task.title || task.alias },
+          host,
+        );
       }
       if (l.plain && !l.runId && !l.sessionId) {
         // Made from a phone, not given a message yet: an agent here that starts with its first one.
@@ -2297,13 +2519,54 @@ export class Workspace {
         this.log('research runtime inbox', item, error);
       }
     }
-    await clearRuntimeState(runner, taken, inbox.length);
+    // Merge offline monitor changes & readings gathered on the host while the desktop app was closed.
+    if (hasMonitorChanges) {
+      const deleted = new Set(monitorChanges.deleted);
+      let list = (this.store.data.monitors ?? []).filter((m) => !deleted.has(m.id));
+      for (const id of deleted) this.monitors.forget(id);
+      for (const up of monitorChanges.upserted) {
+        if (deleted.has(up.id)) continue;
+        const normalized = { ...up, host: up.host ?? host };
+        const idx = list.findIndex((m) => m.id === normalized.id);
+        if (idx === -1) list = [...list, normalized];
+        else list[idx] = normalized;
+      }
+      this.store.data.monitors = list;
+    }
+    if (hasMonitorReadings && this.monitors.mergeRemote(monitorReadings)) {
+      this.saveReadings();
+    }
+    // Feed structured offline activity into the catch-up briefing.
+    for (const ev of activity) this.ingestRuntimeActivity(host, ev);
+    await clearRuntimeState(runner, taken, inbox.length, { activityCount: activity.length, clearMonitors: hasMonitorChanges });
     for (const [researchId, lines] of notes) {
       const lead = this.researchGet(researchId)?.leadTaskId;
       if (lead && this.findTask(lead)) this.appendSystem(lead, (zh ? '桌面端不在时，团队在主机上：' : 'While the app was away, the team on the host: ') + lines.join(zh ? '；' : '; '));
     }
     this.store.save();
     this.changed();
+  }
+
+  private ingestRuntimeActivity(host: string, ev: RuntimeActivity): void {
+    const key = `${ev.at}:${ev.kind}:${ev.taskId ?? ''}:${ev.headline ?? ''}`;
+    const base: AwayBriefingItem = {
+      at: ev.at,
+      taskId: ev.taskId,
+      alias: ev.alias ?? (ev.taskId ? this.findTask(ev.taskId)?.alias : undefined),
+      host,
+      researchId: ev.researchId,
+      text: ev.headline || ev.alias || ev.kind,
+      detail: ev.detail,
+      kind: ev.kind,
+    };
+    if (ev.kind === 'started') this.pushBriefing('started', key, base, host);
+    else if (ev.kind === 'completed') this.pushBriefing('completed', key, base, host);
+    else if (ev.kind === 'approved' || ev.kind === 'denied') {
+      const label = ev.decidedBy ? `${ev.decidedBy} → ${ev.kind === 'approved' ? 'allowed' : 'denied'}` : ev.kind;
+      this.pushBriefing('approvals', key, { ...base, detail: ev.detail ? `${label}: ${ev.detail}` : label }, host);
+    } else if (ev.kind === 'health' || ev.kind === 'retried' || ev.kind === 'monitor_alert' || ev.kind === 'ask_user') {
+      this.pushBriefing('alerts', key, base, host);
+    }
   }
 
   /** What a host's runtime looks after: its researches' agents there, with their runs and sessions. */
@@ -2349,13 +2612,29 @@ export class Workspace {
       const sessionId = this.currentSession(t)?.nativeSessionId;
       return [{ taskId: t.taskId, alias: t.alias, protocol, ...(runId ? { runId } : {}), ...(sessionId ? { sessionId } : {}), ...(lead ? { lead: true } : {}), task: { ...t, awayRun: undefined, memorySeen: undefined, injectedMemoryIds: undefined, subtasks: undefined, usage: undefined } }];
     };
+    const targetHost = researches[0]?.host ?? host;
+    const hostMonitors = targetHost ? (d.monitors ?? []).filter((m) => m.host === targetHost) : [];
+    const persistedReadings = hostMonitors.length ? this.monitors.persisted() : {};
+    const hostReadings = Object.fromEntries(hostMonitors.flatMap((m) => (persistedReadings[m.id] ? [[m.id, persistedReadings[m.id]]] : [])));
+    const preferred = this.preferredProvider();
+    // Preserve the most recently used model per provider on this host so offline-spawned agents match user choices.
+    const hostModels: Partial<Record<string, string>> = {};
+    for (const t of [...d.tasks].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))) {
+      if (t.model && (!targetHost || t.host === targetHost) && !hostModels[t.provider]) hostModels[t.provider] = t.model;
+    }
     return {
       version: 1,
       language: this.language() === 'zh' ? 'zh' : 'en',
       config: this.healthConfig(),
-      ...(researches[0]?.host || host ? { host: researches[0]?.host ?? host } : {}),
+      ...(targetHost ? { host: targetHost } : {}),
       aliases: d.tasks.map((t) => t.alias),
-      defaults: { permissionMode: d.settings.permissionMode ?? 'auto' },
+      defaults: {
+        ...(preferred ? { provider: preferred } : {}),
+        permissionMode: d.settings.permissionMode ?? 'auto',
+        ...(Object.keys(hostModels).length ? { models: hostModels } : {}),
+      },
+      ...(hostMonitors.length ? { monitors: hostMonitors } : {}),
+      ...(Object.keys(hostReadings).length ? { monitorReadings: hostReadings } : {}),
       researches: [...researches.map((r): WatchFile['researches'][number] => ({
         id: r.id,
         dir: r.dir,
@@ -2420,7 +2699,12 @@ export class Workspace {
       return true;
     });
     if (!fresh.length) return;
-    for (const f of fresh) if (this.findTask(f.taskId)) this.health.set(f.taskId, { kind: f.kind, detail: f.detail, at: f.at });
+    for (const f of fresh) {
+      if (this.findTask(f.taskId)) this.health.set(f.taskId, { kind: f.kind, detail: f.detail, at: f.at });
+      if (fromHost && r.host) {
+        this.pushBriefing('alerts', `health:${f.taskId}:${f.key}`, { at: f.at, taskId: f.taskId, alias: f.alias, host: r.host, researchId: r.id, text: `${f.alias}: ${f.detail}`, kind: f.kind }, r.host);
+      }
+    }
     if (!fromHost && !r.host) {
       try {
         mkdirSync(join(r.dir, '.research'), { recursive: true });
@@ -3384,6 +3668,7 @@ export class Workspace {
       live.resumeNote = note;
       task.updatedAt = before.updatedAt;
       if (task.status === 'disconnected') task.status = 'idle';
+      if (task.host) this.scheduleWatchSync(task.host);
       this.changed();
       return live;
     }
@@ -3392,6 +3677,7 @@ export class Workspace {
     this.resolveConnectionErrors(taskId);
     if (task.status === 'starting') task.status = 'idle';
     task.summary = resumeId ? 'Session resumed with its previous conversation.' : task.summary;
+    if (task.host) this.scheduleWatchSync(task.host);
     this.changed();
     return live;
   }
@@ -5399,11 +5685,11 @@ export class Workspace {
         reason: 'Safe read-only or static-check command',
       });
     }
-    void this.respondAttention(a.id, opt.id).catch((e) => this.log('team auto-approve failed', a.id, e));
+    void this.respondAttention(a.id, opt.id, undefined, { silent: true }).catch((e) => this.log('team auto-approve failed', a.id, e));
     return true;
   }
 
-  /** Tier-1: evaluates a permission request via the decider's read-only side channel so main chat stays clean. */
+  /** Tier-1: evaluates a permission request via read-only side channel (session askSide -> background model) so main chat stays clean. */
   private trySideApprove(a: AttentionItem, asker: Task, to: Task, forUser: boolean, what: string, fallbackText: string): void {
     const prev = this.sideApprovalQueue.get(to.taskId) ?? Promise.resolve();
     const run = prev
@@ -5415,44 +5701,90 @@ export class Workspace {
         const node = doc?.nodes.find((n) => n.taskId === asker.taskId);
         const notes = place ? this.researchNotes(place.id) : undefined;
         const recentApprovals = place ? approvalSummaryForLead(this.researchApprovals(place.id).slice(-20), this.language()) : '';
-        const fallback = () => {
+        const fallback = (why: string) => {
+          console.warn('[amw] side-channel approval fell back to main chat:', to.alias, a.id, why);
           if (a.state !== 'open' || a.delegatedTo !== to.taskId) return;
           void this.send(to.taskId, fallbackText, 'agent', { keepAsks: true }).then((r) => {
             if (!r.ok) this.passFurther(a.id, `${to.alias} could not be told: ${r.error ?? ''}`);
           });
         };
+        const lead = this.researchPlace(to)?.role === 'lead';
+        const upLabel = lead ? 'the user' : 'the team lead';
+        const prompt = [
+          'You are quietly reviewing a team member’s permission request on a read-only side channel (this will NOT appear in your main conversation).',
+          doc ? `Research: "${doc.title}" — Goal: ${doc.goal || '(none)'}` : '',
+          notes?.memory?.text.trim() ? `Team memory/rules:\n${clip(notes.memory.text.trim(), 1200)}` : '',
+          recentApprovals,
+          `Requester: ${asker.alias}${node ? ` (node "${node.title}")` : ''}`,
+          `Request:\n${clip(what, 1500)}`,
+          forUser ? `WARNING: This looks like something only ${upLabel} should decide (cost, external accounts, irreversible, or outside scope). Prefer "ask_user" unless already explicitly permitted in team memory.` : '',
+          `Policy: "allow" if within research scope and reversible; "deny" if unsafe/unnecessary (give a concise reason so the agent adjusts); "ask_user" to escalate to ${upLabel} if risky, irreversible, costly, or ambiguous.`,
+          'Reply ONLY with a single JSON object (no other text): {"decision":"allow"|"deny"|"ask_user","reason":"one short sentence"}',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+        let parsed: { decision: 'allow' | 'deny' | 'ask_user'; reason?: string } | null = null;
+        let lastErr = '';
+        // 1) Try the decider's native read-only side channel (`askSide`).
         try {
           const live = this.live.get(to.taskId) ?? (await withTimeout(this.connect(to.taskId, true), 20_000));
-          if (!live.session.askSide) {
-            fallback();
-            return;
+          if (live.session.askSide) {
+            const raw = await withTimeout(live.session.askSide(prompt, []), 45_000);
+            parsed = parseSideApprovalJson(raw);
+            if (!parsed) lastErr = 'askSide did not return valid JSON';
+          } else {
+            lastErr = 'provider has no askSide';
           }
-          const lead = this.researchPlace(to)?.role === 'lead';
-          const upLabel = lead ? 'the user' : 'the team lead';
-          const prompt = [
-            'You are quietly reviewing a team member’s permission request on a read-only side channel (this will NOT appear in your main conversation).',
-            doc ? `Research: "${doc.title}" — Goal: ${doc.goal || '(none)'}` : '',
-            notes?.memory?.text.trim() ? `Team memory/rules:\n${clip(notes.memory.text.trim(), 1200)}` : '',
-            recentApprovals,
-            `Requester: ${asker.alias}${node ? ` (node "${node.title}")` : ''}`,
-            `Request:\n${clip(what, 1500)}`,
-            forUser ? `WARNING: This looks like something only ${upLabel} should decide (cost, external accounts, irreversible, or outside scope). Prefer "ask_user" unless already explicitly permitted in team memory.` : '',
-            `Policy: "allow" if within research scope and reversible; "deny" if unsafe/unnecessary (give a concise reason so the agent adjusts); "ask_user" to escalate to ${upLabel} if risky, irreversible, costly, or ambiguous.`,
-            'Reply ONLY with a single JSON object (no other text): {"decision":"allow"|"deny"|"ask_user","reason":"one short sentence"}',
-          ]
-            .filter(Boolean)
-            .join('\n\n');
-          const raw = await withTimeout(live.session.askSide(prompt, []), 45_000);
-          if (a.state !== 'open' || a.delegatedTo !== to.taskId) return;
-          const parsed = parseSideApprovalJson(raw);
-          if (!parsed) {
-            fallback();
-            return;
+        } catch (error) {
+          lastErr = (error as Error).message || String(error);
+          this.log('side-channel askSide failed, trying background reviewer', to.alias, a.id, lastErr);
+        }
+
+        // 2) Fallback side-channel reviewer via OpenAI or background CLI model (still 100% outside main chat!).
+        if (!parsed && a.state === 'open' && a.delegatedTo === to.taskId) {
+          const sys = 'You are a quiet read-only research team approval reviewer. Return only the requested JSON object.';
+          try {
+            if (this.opts.openai) {
+              const r = await withTimeout(
+                this.opts.openai.chatJson<{ decision?: string; reason?: string }>(
+                  sys,
+                  prompt,
+                  {
+                    type: 'object',
+                    properties: {
+                      decision: { type: 'string', enum: ['allow', 'deny', 'ask_user'] },
+                      reason: { type: 'string' },
+                    },
+                    required: ['decision', 'reason'],
+                    additionalProperties: false,
+                  },
+                  'team_side_approval',
+                ),
+                20_000,
+              );
+              parsed = parseSideApprovalJson(JSON.stringify(r));
+            } else {
+              const bgAsk = this.backgroundAsk();
+              if (bgAsk) {
+                const raw = await withTimeout(bgAsk(sys, prompt), 30_000);
+                parsed = parseSideApprovalJson(raw);
+              }
+            }
+          } catch (error) {
+            lastErr = `${lastErr ? `${lastErr}; ` : ''}background reviewer: ${(error as Error).message || String(error)}`;
           }
+        }
+
+        if (a.state !== 'open' || a.delegatedTo !== to.taskId) return;
+        if (!parsed) {
+          fallback(lastErr || 'no side-channel reviewer available');
+          return;
+        }
+        try {
           await this.researchApprove(to.taskId, a.id, parsed.decision, parsed.reason, { sideChannel: true });
         } catch (error) {
-          this.log('side-channel approval fallback', to.alias, a.id, (error as Error).message);
-          fallback();
+          fallback((error as Error).message || String(error));
         }
       });
     this.sideApprovalQueue.set(to.taskId, run);
@@ -5586,7 +5918,7 @@ export class Workspace {
     clearTimeout(this.delegated.get(attentionId));
     this.delegated.delete(attentionId);
     logDecision(decision);
-    await this.respondAttention(attentionId, opt.id);
+    await this.respondAttention(attentionId, opt.id, undefined, { silent: true });
     this.appendSystem(a.taskId, zh ? `${holder?.alias ?? ''}${decision === 'allow' ? '批准' : '拒绝'}了：${clip(a.headline, 200)}${note ? `（${note}）` : ''}` : `${holder?.alias ?? ''} ${decision === 'allow' ? 'allowed' : 'denied'}: ${clip(a.headline, 200)}${note ? ` (${note})` : ''}`);
     // Notable side-channel refusals leave a quiet 1-line memory note on the decider (never triggering a turn).
     if (opts?.sideChannel && decision === 'deny' && holder) {
@@ -5624,16 +5956,18 @@ export class Workspace {
     return item;
   }
 
-  private closeAttention(a: AttentionItem, state: AttentionItem['state'], resolution: string): void {
+  private closeAttention(a: AttentionItem, state: AttentionItem['state'], resolution: string, silent = false): void {
     const wasOpen = a.state === 'open';
+    const wasDelegated = !!a.delegatedTo;
     a.state = state;
     a.resolvedAt = now();
     a.resolution = resolution;
     // One state for every view: however it was settled (card, direct message, main agent),
     // the main agent's conversation records that it no longer waits on the user.
+    // Quiet team-internal approvals were never put to the user/main agent, so keep them out of main chat.
     const main = this.store.data.mainAgent;
     const worker = this.store.data.tasks.find((t) => t.taskId === a.taskId);
-    if (wasOpen && main && worker && (a.kind === 'question' || a.kind === 'approval'))
+    if (!silent && !wasDelegated && wasOpen && main && worker && (a.kind === 'question' || a.kind === 'approval'))
       this.appendSystem(main.taskId, `${worker.alias}'s request is settled: ${clip(resolution, 160)}`);
   }
 
@@ -5821,7 +6155,7 @@ export class Workspace {
     if (!now.includes(program)) task.allowPrograms = { session: task.sessionLocalId ?? '', programs: [...now, program] };
   }
 
-  async respondAttention(attentionId: string, decision?: string, answers?: Record<string, string>): Promise<void> {
+  async respondAttention(attentionId: string, decision?: string, answers?: Record<string, string>, opts?: { silent?: boolean }): Promise<void> {
     const a = this.store.data.attention.find((x) => x.id === attentionId);
     if (!a) throw new Error('Unknown attention item.');
     const answered = this.findTask(a.taskId);
@@ -5851,21 +6185,21 @@ export class Workspace {
       if (!a.options?.some((o) => o.id === decision)) throw new Error('Choose one of the provider-offered decisions.');
       await this.answerAway(answered, a.providerRequestId, decision!);
       const label = a.options.find((o) => o.id === decision)?.label ?? decision;
-      this.closeAttention(a, 'resolved', String(label));
+      this.closeAttention(a, 'resolved', String(label), !!opts?.silent);
       this.appendSystem(a.taskId, `Approval decision sent to ${providerName(answered.provider)} on ${answered.awayRun.host}: ${label}`, { decision: { kind: 'approval', label: clip(String(label), 200), about: clip(a.headline, 200) } });
       this.changed();
       return;
     }
     const live = this.live.get(a.taskId);
     if (!live || live.localId !== a.sessionLocalId) {
-      this.closeAttention(a, 'expired', 'The session that asked this is no longer connected.');
+      this.closeAttention(a, 'expired', 'The session that asked this is no longer connected.', !!opts?.silent);
       this.changed();
       throw new Error('That provider session is no longer connected; the request expired.');
     }
     if (a.kind === 'approval' && !a.options?.some((o) => o.id === decision)) throw new Error('Choose one of the provider-offered decisions.');
     await live.session.respond(a.providerRequestId, { decision, answers });
     const label = a.kind === 'approval' ? (a.options?.find((o) => o.id === decision)?.label ?? decision) : `Answered: ${clip(Object.values(answers ?? {}).join(', '), 80)}`;
-    this.closeAttention(a, 'resolved', String(label));
+    this.closeAttention(a, 'resolved', String(label), !!opts?.silent);
     const task = this.task(a.taskId);
     if (!this.hasOpenNative(a.taskId)) task.status = live.turnActive ? 'running' : task.status;
     // The decision as data too (the session map shows it), not only as words.

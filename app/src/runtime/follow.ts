@@ -30,6 +30,8 @@ export class RunFollower {
   activity?: { text: string; kind?: string };
   /** Its session id, as the CLI reported it (Claude Code's first output). */
   sessionId = '';
+  /** Increments each time a turn completes normally (`done` with `ok: true`). */
+  completedTurns = 0;
   private offset = -1;
   private carry = '';
   private answered = new Set<string>();
@@ -91,8 +93,11 @@ export class RunFollower {
     if (ev.kind === 'activity') {
       this.phase = 'working';
       this.activity = ev.tool ? { text: ev.text, kind: ev.tool } : undefined;
-    } else if (ev.kind === 'done') (this.phase = ev.ok ? 'idle' : 'failed'), (this.activity = undefined);
-    else if (ev.kind === 'request') {
+    } else if (ev.kind === 'done') {
+      this.phase = ev.ok ? 'idle' : 'failed';
+      this.activity = undefined;
+      if (ev.ok) this.completedTurns++;
+    } else if (ev.kind === 'request') {
       this.requests.set(ev.request.key, { key: ev.request.key, request: ev.request, since: Date.now() });
       this.phase = 'waiting';
     } else if (ev.kind === 'blocked' && ev.key) {
