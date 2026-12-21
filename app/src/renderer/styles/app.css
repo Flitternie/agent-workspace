@@ -9984,6 +9984,18 @@ button.subtask-row:hover {
   flex-wrap: wrap;
   gap: 6px;
 }
+.rs-cleanup-age {
+  margin-left: auto;
+}
+.rs-cleanup-group {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+  margin-top: 4px;
+}
+.rs-cleanup-note-warn {
+  color: var(--needs);
+}
 .rs-cleanup-tag {
   margin-left: auto;
   font-size: 10.5px;

@@ -145,7 +145,7 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
   const [quick, setQuick] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [cleanupOpen, setCleanupOpen] = useState(false);
-  const [nodeAction, setNodeAction] = useState<{ kind: 'retire' | 'delete'; node: ResearchNode; task?: Task } | null>(null);
+  const [nodeAction, setNodeAction] = useState<{ kind: 'release' | 'archive' | 'delete'; node: ResearchNode; task?: Task; idleSubtreeIds?: string[] } | null>(null);
   const [approvalScope, setApprovalScope] = useState<'all' | 'selection'>('all');
   /** A tab opened (at the end, if it is not open) and shown, the column with it. Past 8 files the oldest goes. */
   const openRtab = (k: string) => {
@@ -365,11 +365,58 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
         ],
       });
     }
-    if (task) {
+    if (task || n) items.push('-');
+    if (task && n) {
       const busyTask = task.status === 'running' || task.status === 'starting' || asking.has(task.taskId);
-      items.push('-', {
+      items.push({
+        id: 'node-release',
+        label: t('Release {alias} (keep results)', { alias: task.alias }),
+        icon: 'archive',
+        disabled: busyTask,
+        onSelect: () => setNodeAction({ kind: 'release', node: n, task }),
+      });
+    }
+    if (n) {
+      const idleSubtree = (() => {
+        if (n.archived) return [];
+        const ids = new Set<string>([n.id]);
+        let grew = true;
+        while (grew) {
+          grew = false;
+          for (const x of doc.nodes) if (x.parent && ids.has(x.parent) && !ids.has(x.id)) (ids.add(x.id), (grew = true));
+        }
+        return doc.nodes
+          .filter((x) => ids.has(x.id) && x.taskId && x.taskId !== doc.leadTaskId)
+          .filter((x) => {
+            const tk = taskOf(x.taskId);
+            return tk && tk.status !== 'running' && tk.status !== 'starting' && !asking.has(tk.taskId);
+          })
+          .map((x) => x.id);
+      })();
+      items.push({
+        id: 'node-archive',
+        label: n.archived ? t('Restore to graph') : t('Archive branch'),
+        icon: 'archive',
+        onSelect: () => {
+          if (!n.archived && idleSubtree.length > 0) {
+            setNodeAction({ kind: 'archive', node: n, task, idleSubtreeIds: idleSubtree });
+            return;
+          }
+          void call('research:save', {
+            researchId,
+            doc: {
+              ...doc,
+              nodes: doc.nodes.map((x) => (x.id === n.id ? { ...x, archived: n.archived ? undefined : true } : x)),
+              updatedAt: new Date().toISOString(),
+            },
+          }).catch((err) => setError(errorText(err)));
+        },
+      });
+    }
+    if (task) {
+      items.push({
         id: 'node-out',
-        label: t('Take {alias} out of the team', { alias: task.alias }),
+        label: t('Move {alias} to sidebar', { alias: task.alias }),
         onSelect: () =>
           void call('research:save', {
             researchId,
@@ -381,35 +428,11 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
             },
           }).catch((err) => setError(errorText(err))),
       });
-      if (n) {
-        items.push({
-          id: 'node-retire',
-          label: t('Retire {alias} (keep results)', { alias: task.alias }),
-          icon: 'archive',
-          disabled: busyTask,
-          onSelect: () => setNodeAction({ kind: 'retire', node: n, task }),
-        });
-      }
     }
     if (n) {
-      if (!task) items.push('-');
-      items.push({
-        id: 'node-archive',
-        label: n.archived ? t('Unarchive node') : t('Archive node'),
-        icon: 'archive',
-        onSelect: () =>
-          void call('research:save', {
-            researchId,
-            doc: {
-              ...doc,
-              nodes: doc.nodes.map((x) => (x.id === n.id ? { ...x, archived: n.archived ? undefined : true } : x)),
-              updatedAt: new Date().toISOString(),
-            },
-          }).catch((err) => setError(errorText(err))),
-      });
       items.push({
         id: 'node-delete',
-        label: task ? t('Delete node & member') : t('Delete node'),
+        label: t('Delete'),
         icon: 'trash',
         danger: true,
         onSelect: () => setNodeAction({ kind: 'delete', node: n, task }),
@@ -617,7 +640,7 @@ export function ResearchView({ snapshot, researchId, onOpenAgent }: { snapshot: 
           <button
             className="btn btn-sm btn-ghost"
             onClick={() => setCleanupOpen(true)}
-            title={t('Retire finished members and reclaim clean worktrees')}
+            title={t('Clean up finished agents and free disk space while keeping results')}
             data-testid="research-cleanup-open"
           >
             <Icon name="archive" size={13} /> {t('Clean up')}
@@ -1156,7 +1179,7 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
   const own = custom(n, { agent: agent?.alias, findings: n.findings?.length });
   return (
     <g className={`rg-node experiment ns-${st}${n.archived ? ' archived' : ''}${isSel ? ' sel' : ''}${isBest ? ' best' : ''}${waiting(n.taskId) ? ' waiting' : ''}`} transform={at} onClick={click} onDoubleClick={dbl} onContextMenu={(e) => onMenu(e, n)} data-testid="research-node" data-kind="experiment" data-title={n.title}>
-      {tip([`${isBest ? '★ ' : ''}${n.title}`, n.takeaway, statusName(st), n.value != null ? `${formatValue(metric, n.value)}${spread ? ` ± ${formatValue(metric, spread.sd)} (${spread.n})` : ''}${g != null ? ` · ${pct(g)}` : ''}` : '', agent ? `${agent.alias} · ${t(AGENT_STATUS[agent.status])}` : n.retiredAt ? t('Member retired · results kept') : '', n.findings?.at(-1) ? `◆ ${n.findings.at(-1)!.text}` : ''])}
+      {tip([`${isBest ? '★ ' : ''}${n.title}`, n.takeaway, statusName(st), n.value != null ? `${formatValue(metric, n.value)}${spread ? ` ± ${formatValue(metric, spread.sd)} (${spread.n})` : ''}${g != null ? ` · ${pct(g)}` : ''}` : '', agent ? `${agent.alias} · ${t(AGENT_STATUS[agent.status])}` : n.retiredAt ? t('Agent released · results kept') : '', n.findings?.at(-1) ? `◆ ${n.findings.at(-1)!.text}` : ''])}
       <rect className="box" width={W} height={H} rx={10} />
       <circle cx={14} cy={17} r={4.8} className={`st-${st}`} />
       <text x={25} y={21} className="t1">
@@ -1167,7 +1190,7 @@ function GraphNode({ it, doc, sel, select, toggleOpen, openNode, statusOf, taskO
         {n.value != null ? `${formatValue(metric, n.value)}${spread ? ` ±${formatValue(metric, spread.sd)}` : ''}` : st === 'running' ? '…' : ''}
       </text>
       <text x={12} y={41} className="t2">
-        {doing(agent) ? clipW(doing(agent), 34) : own != null ? clipW(own, 34) : n.takeaway ? clipW(n.takeaway, 34) : agent ? agent.alias : n.retiredAt ? t('Retired') : st === 'running' ? t('running') : t('no agent')}
+        {doing(agent) ? clipW(doing(agent), 34) : own != null ? clipW(own, 34) : n.takeaway ? clipW(n.takeaway, 34) : agent ? agent.alias : n.retiredAt ? t('Results kept') : st === 'running' ? t('running') : t('no agent')}
       </text>
       {doing(agent) || own != null || n.takeaway ? null : (
         <text x={W - 10} y={41} className={n.findings?.length ? 't-find' : `t2 ${g != null && g >= 0 ? 'gain' : 'loss'}`} textAnchor="end">
@@ -1271,10 +1294,10 @@ function NodeView({ ctx, node, onToggleArchive }: { ctx: Ctx; node?: ResearchNod
   const who = !node
     ? lead
     : node.type === 'experiment'
-      ? { task: ctx.taskOf(node.taskId), role: ctx.taskOf(node.taskId)?.worktree ? t('one variant, own worktree') : t('one variant'), none: node.retiredAt ? t('Member retired · results kept') : t('No agent on this one.') }
+      ? { task: ctx.taskOf(node.taskId), role: ctx.taskOf(node.taskId)?.worktree ? t('one variant, own worktree') : t('one variant'), none: node.retiredAt ? t('Agent released · results kept') : t('No agent on this one.') }
       : aspect?.combos
         ? { ...lead, none: t('The team lead looks after combinations across aspects.') }
-        : { task: ctx.taskOf(aspect?.taskId), role: node.type === 'aspect' ? t('owns this aspect') : t('owns "{aspect}"', { aspect: aspect?.title ?? '' }), none: node.retiredAt ? t('Member retired · results kept') : t('No agent yet: the first thing you say to it below starts one.') };
+        : { task: ctx.taskOf(aspect?.taskId), role: node.type === 'aspect' ? t('owns this aspect') : t('owns "{aspect}"', { aspect: aspect?.title ?? '' }), none: node.retiredAt ? t('Agent released · results kept') : t('No agent yet: the first thing you say to it below starts one.') };
   const asked = UI.questions?.[level]?.replaceAll('{title}', node?.title ?? doc.title);
   const question = asked ? asked : !node
     ? t('Which aspects move the end result?')
@@ -2372,16 +2395,14 @@ function ApprovalsPanel({
   );
 }
 
-// ------------------------------------------------------------------ member cleanup & single-node retire/delete modals
+// ------------------------------------------------------------------ streamlined cleanup & node action modals
 
 function CleanupModal({ researchId, onClose, onDone }: { researchId: string; onClose: () => void; onDone: () => void }) {
   const [loading, setLoading] = useState(true);
   const [candidates, setCandidates] = useState<ResearchCleanupCandidate[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [minIdleDays, setMinIdleDays] = useState<0 | 3 | 7 | 30>(0);
-  const [statusFilter, setStatusFilter] = useState<'all' | 'finished' | 'failed'>('all');
+  const [view, setView] = useState<'ready' | 'stale' | 'all'>('all');
   const [archiveNodes, setArchiveNodes] = useState(false);
-  const [forceWorktree, setForceWorktree] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<ResearchRetireResult | null>(null);
@@ -2392,7 +2413,7 @@ function CleanupModal({ researchId, onClose, onDone }: { researchId: string; onC
     void call('research:cleanupCandidates', { researchId })
       .then((list) => {
         setCandidates(list);
-        // Pre-select clean finished experiments only; dirty worktrees & idle aspects require explicit user opt-in.
+        // Pre-select safe finished experiments only; anything with unsaved code or aspect managers stays unchecked.
         setSelected(new Set(list.filter((c) => c.category === 'clean_experiment' && c.nodeStatus !== 'running').map((c) => c.nodeId)));
       })
       .catch((e) => setError(errorText(e)))
@@ -2401,20 +2422,17 @@ function CleanupModal({ researchId, onClose, onDone }: { researchId: string; onC
 
   useEffect(load, [researchId]);
 
-  const visible = useMemo(
-    () =>
-      candidates.filter((c) => {
-        if (c.idleDays < minIdleDays) return false;
-        if (statusFilter === 'finished' && (c.nodeType !== 'experiment' || c.nodeStatus === 'running' || c.nodeStatus === 'idea')) return false;
-        if (statusFilter === 'failed' && c.nodeStatus !== 'fail' && c.nodeStatus !== 'error') return false;
-        return true;
-      }),
-    [candidates, minIdleDays, statusFilter],
-  );
+  const activeCount = candidates.filter((c) => c.category === 'running_or_waiting').length;
+  const eligible = useMemo(() => candidates.filter((c) => c.category !== 'running_or_waiting'), [candidates]);
+  const visible = useMemo(() => {
+    if (view === 'ready') return eligible.filter((c) => c.category === 'clean_experiment');
+    if (view === 'stale') return eligible.filter((c) => c.idleDays >= 7);
+    return eligible;
+  }, [eligible, view]);
 
-  const eligibleVisible = visible.filter((c) => c.category !== 'running_or_waiting');
-  const chosenIds = eligibleVisible.filter((c) => selected.has(c.nodeId)).map((c) => c.nodeId);
-  const chosenDirty = eligibleVisible.filter((c) => selected.has(c.nodeId) && (c.uncommitted > 0 || c.unmerged > 0));
+  const readyList = visible.filter((c) => c.category === 'clean_experiment');
+  const cautionList = visible.filter((c) => c.category !== 'clean_experiment');
+  const chosenIds = visible.filter((c) => selected.has(c.nodeId)).map((c) => c.nodeId);
 
   const toggle = (nodeId: string) =>
     setSelected((cur) => {
@@ -2424,18 +2442,13 @@ function CleanupModal({ researchId, onClose, onDone }: { researchId: string; onC
       return next;
     });
 
-  const selectAllClean = () => {
-    setSelected(new Set(eligibleVisible.filter((c) => c.category === 'clean_experiment').map((c) => c.nodeId)));
-  };
-
-  const selectNone = () => setSelected(new Set());
-
-  const runRetire = async () => {
+  const runClean = async () => {
     if (!chosenIds.length) return;
     setBusy(true);
     setError('');
     try {
-      const res = await call('research:retire', { researchId, nodeIds: chosenIds, archiveNodes, forceWorktree: chosenDirty.length > 0 && forceWorktree });
+      // Bulk cleanup always preserves dirty worktrees on disk so users never lose unsaved code by accident.
+      const res = await call('research:retire', { researchId, nodeIds: chosenIds, archiveNodes, forceWorktree: false });
       setResult(res);
       onDone();
       load();
@@ -2446,107 +2459,116 @@ function CleanupModal({ researchId, onClose, onDone }: { researchId: string; onC
     }
   };
 
+  const renderRow = (c: ResearchCleanupCandidate) => {
+    const dirty = c.uncommitted > 0 || c.unmerged > 0;
+    const age = c.idleDays === 0 ? t('today') : t('{n}d ago', { n: c.idleDays });
+    const note = dirty
+      ? t('Has unsaved changes (folder will be kept)')
+      : c.category === 'idle_aspect'
+        ? t('Aspect manager')
+        : c.hasWorktree
+          ? t('Finished · clean folder will be removed')
+          : t('Finished');
+    return (
+      <label key={c.nodeId} className={`rs-cleanup-row${dirty ? ' dirty' : ''}`} data-testid="research-cleanup-row">
+        <input type="checkbox" checked={selected.has(c.nodeId)} onChange={() => toggle(c.nodeId)} />
+        <div className="rs-cleanup-main">
+          <div className="rs-cleanup-top">
+            <b>{c.alias}</b>
+            <span className="muted small">· {c.nodeTitle}</span>
+            <span className="muted small rs-cleanup-age">{age}</span>
+          </div>
+          <div className={`small ${dirty ? 'rs-cleanup-note-warn' : 'muted'}`}>{note}</div>
+        </div>
+      </label>
+    );
+  };
+
   return (
-    <Modal title={t('Clean up old members')} onClose={onClose}>
+    <Modal title={t('Clean up finished agents')} onClose={onClose}>
       <div className="rs-cleanup" data-testid="research-cleanup-modal">
         <div className="muted small">
-          {t('Retiring stops and removes old members and reclaims clean worktrees while keeping every node’s results, metrics, findings and provenance.')}
+          {t('Frees finished agents and clean worktree folders. Every result, metric and finding stays on the graph.')}
         </div>
-        <div className="rs-cleanup-filters">
-          <div className="rs-approvals-filters">
-            {([0, 3, 7, 30] as const).map((d) => (
-              <button key={d} className={`rs-filter-pill${minIdleDays === d ? ' on' : ''}`} onClick={() => setMinIdleDays(d)}>
-                {d === 0 ? t('Any age') : t('{n}d+ idle', { n: d })}
+        {eligible.length > 0 ? (
+          <div className="rs-cleanup-filters">
+            <div className="rs-approvals-filters">
+              {(['all', 'ready', 'stale'] as const).map((k) => (
+                <button key={k} className={`rs-filter-pill${view === k ? ' on' : ''}`} onClick={() => setView(k)}>
+                  {k === 'all' ? t('All') : k === 'ready' ? t('Ready to clean') : t('7d+ idle')}
+                </button>
+              ))}
+            </div>
+            <div className="rs-cleanup-quick">
+              <button
+                className="link small"
+                onClick={() =>
+                  setSelected(
+                    chosenIds.length === readyList.length && readyList.every((c) => selected.has(c.nodeId))
+                      ? new Set()
+                      : new Set(readyList.map((c) => c.nodeId)),
+                  )
+                }
+              >
+                {chosenIds.length ? t('Clear') : t('Select recommended')}
               </button>
-            ))}
+            </div>
           </div>
-          <div className="rs-approvals-filters">
-            {(['all', 'finished', 'failed'] as const).map((f) => (
-              <button key={f} className={`rs-filter-pill${statusFilter === f ? ' on' : ''}`} onClick={() => setStatusFilter(f)}>
-                {f === 'all' ? t('All') : f === 'finished' ? t('Finished experiments') : t('Failed / error')}
-              </button>
-            ))}
-          </div>
-          <div className="rs-cleanup-quick">
-            <button className="link small" onClick={selectAllClean}>
-              {t('Select clean')}
-            </button>
-            <button className="link small" onClick={selectNone}>
-              {t('Clear')}
-            </button>
-          </div>
-        </div>
+        ) : null}
 
         {result ? (
           <div className="rs-cleanup-result" data-testid="research-cleanup-result">
-            {t('Retired {n} member(s), removed {w} worktree(s)', {
+            {t('Cleaned up {n} agent(s), freed {w} folder(s)', {
               n: result.retired.length,
               w: result.retired.filter((r) => r.worktreeRemoved).length,
             })}
             {result.archivedCount ? ` · ${t('archived {n} node(s)', { n: result.archivedCount })}` : ''}
-            {result.skipped.length ? ` · ${t('skipped {n}', { n: result.skipped.length })}` : ''}
           </div>
         ) : null}
 
         {loading ? (
-          <div className="muted small pad">{t('Scanning team members and worktrees…')}</div>
+          <div className="muted small pad">{t('Checking agents and folders…')}</div>
         ) : !visible.length ? (
           <div className="muted small pad" data-testid="research-cleanup-empty">
-            {t('No matching members to clean up.')}
+            {t('Everything looks clean already.')}
           </div>
         ) : (
           <div className="rs-cleanup-list">
-            {visible.map((c) => {
-              const disabled = c.category === 'running_or_waiting';
-              const dirty = c.uncommitted > 0 || c.unmerged > 0;
-              return (
-                <label key={c.nodeId} className={`rs-cleanup-row${disabled ? ' disabled' : ''}${dirty ? ' dirty' : ''}`} data-testid="research-cleanup-row">
-                  <input type="checkbox" disabled={disabled} checked={!disabled && selected.has(c.nodeId)} onChange={() => toggle(c.nodeId)} />
-                  <div className="rs-cleanup-main">
-                    <div className="rs-cleanup-top">
-                      <b>{c.alias}</b>
-                      <span className="muted small">· {c.nodeTitle}</span>
-                      <span className={`rs-cleanup-tag cat-${c.category}`}>
-                        {c.category === 'clean_experiment'
-                          ? t('Clean')
-                          : c.category === 'dirty_experiment'
-                            ? t('{c} uncommitted · {m} unmerged', { c: c.uncommitted, m: c.unmerged })
-                            : c.category === 'idle_aspect'
-                              ? t('Aspect agent')
-                              : t('Running / waiting')}
-                      </span>
-                    </div>
-                    <div className="muted small">
-                      {levelLabel(c.nodeType)} · {statusName(c.nodeStatus)} · {c.idleDays === 0 ? t('active today') : t('idle {n}d', { n: c.idleDays })}
-                      {c.hasWorktree ? ` · ${t('own worktree')}` : ''}
-                    </div>
-                  </div>
-                </label>
-              );
-            })}
+            {readyList.length ? (
+              <>
+                <div className="rs-cleanup-group">{t('Ready to clean ({n})', { n: readyList.length })}</div>
+                {readyList.map(renderRow)}
+              </>
+            ) : null}
+            {cautionList.length ? (
+              <>
+                <div className="rs-cleanup-group">{t('Review before cleaning ({n})', { n: cautionList.length })}</div>
+                {cautionList.map(renderRow)}
+              </>
+            ) : null}
           </div>
         )}
 
-        <div className="rs-cleanup-opts">
-          <label className="check">
-            <input type="checkbox" checked={archiveNodes} onChange={(e) => setArchiveNodes(e.target.checked)} />
-            <span>{t('Also archive retired nodes (fold them out of the active graph)')}</span>
-          </label>
-          {chosenDirty.length > 0 ? (
-            <label className="check warn">
-              <input type="checkbox" checked={forceWorktree} onChange={(e) => setForceWorktree(e.target.checked)} />
-              <span>{t('Force delete {n} dirty worktree(s) (unchecked keeps them on disk)', { n: chosenDirty.length })}</span>
+        {activeCount > 0 ? (
+          <div className="muted small">{t('{n} active agent(s) are skipped automatically.', { n: activeCount })}</div>
+        ) : null}
+
+        {eligible.length > 0 ? (
+          <div className="rs-cleanup-opts">
+            <label className="check">
+              <input type="checkbox" checked={archiveNodes} onChange={(e) => setArchiveNodes(e.target.checked)} />
+              <span>{t('Also hide these nodes from the graph (archive)')}</span>
             </label>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
 
         {error ? <div className="error-text">{error}</div> : null}
         <div className="modal-foot">
           <button className="btn" onClick={onClose}>
             {t('Close')}
           </button>
-          <button className="btn btn-primary" disabled={busy || !chosenIds.length} onClick={() => void runRetire()} data-testid="research-cleanup-run">
-            {busy ? t('Retiring…') : t('Retire {n} member(s)', { n: chosenIds.length })}
+          <button className="btn btn-primary" disabled={busy || !chosenIds.length} onClick={() => void runClean()} data-testid="research-cleanup-run">
+            {busy ? t('Working…') : t('Clean up {n} agent(s)', { n: chosenIds.length })}
           </button>
         </div>
       </div>
@@ -2563,10 +2585,11 @@ function NodeActionModal({
 }: {
   researchId: string;
   doc: ResearchDoc;
-  action: { kind: 'retire' | 'delete'; node: ResearchNode; task?: Task };
+  action: { kind: 'release' | 'archive' | 'delete'; node: ResearchNode; task?: Task; idleSubtreeIds?: string[] };
   onClose: () => void;
   onDone: () => void;
 }) {
+  const [releaseOnArchive, setReleaseOnArchive] = useState(true);
   const [archiveNode, setArchiveNode] = useState(false);
   const [forceWorktree, setForceWorktree] = useState(false);
   const [dirtyInfo, setDirtyInfo] = useState<{ uncommitted: number; unmerged: number } | null>(null);
@@ -2574,13 +2597,14 @@ function NodeActionModal({
   const [error, setError] = useState('');
 
   useEffect(() => {
+    if (action.kind === 'archive') return;
     void call('research:cleanupCandidates', { researchId })
       .then((list) => {
         const hit = list.find((c) => c.nodeId === action.node.id);
         if (hit && (hit.uncommitted > 0 || hit.unmerged > 0)) setDirtyInfo({ uncommitted: hit.uncommitted, unmerged: hit.unmerged });
       })
       .catch(() => {});
-  }, [researchId, action.node.id]);
+  }, [researchId, action.node.id, action.kind]);
 
   const descendants = useMemo(() => {
     const ids = new Set<string>([action.node.id]);
@@ -2596,10 +2620,26 @@ function NodeActionModal({
     setBusy(true);
     setError('');
     try {
+      if (action.kind === 'archive') {
+        if (releaseOnArchive && action.idleSubtreeIds?.length) {
+          await call('research:retire', { researchId, nodeIds: action.idleSubtreeIds, forceWorktree: false });
+        }
+        const fresh = (await call('research:get', { researchId })) ?? doc;
+        await call('research:save', {
+          researchId,
+          doc: {
+            ...fresh,
+            nodes: fresh.nodes.map((x) => (x.id === action.node.id ? { ...x, archived: true } : x)),
+            updatedAt: new Date().toISOString(),
+          },
+        });
+        onDone();
+        return;
+      }
       const res = await call('research:retire', {
         researchId,
         nodeIds: [action.node.id],
-        archiveNodes: action.kind === 'retire' ? archiveNode : false,
+        archiveNodes: action.kind === 'release' ? archiveNode : false,
         deleteNodes: action.kind === 'delete',
         forceWorktree,
       });
@@ -2615,34 +2655,51 @@ function NodeActionModal({
     }
   };
 
+  const title =
+    action.kind === 'release'
+      ? t('Release {alias}', { alias: action.task?.alias ?? action.node.title })
+      : action.kind === 'archive'
+        ? t('Archive "{title}"', { title: action.node.title })
+        : t('Delete "{title}"', { title: action.node.title });
+
+  const idleCount = action.idleSubtreeIds?.length ?? 0;
+
   return (
-    <Modal title={action.kind === 'retire' ? t('Retire {alias}', { alias: action.task?.alias ?? action.node.title }) : t('Delete "{title}"', { title: action.node.title })} onClose={onClose}>
+    <Modal title={title} onClose={onClose}>
       <div className="rs-cleanup">
         <div className="small">
-          {action.kind === 'retire'
-            ? t('Stops and removes this agent and cleans up its worktree if clean. The node, metrics, findings and provenance stay on the tree.')
-            : descendants > 0
-              ? t('Deletes this node, its {n} child node(s), and any idle members attached to them.', { n: descendants })
-              : t('Deletes this node and any idle member attached to it.')}
+          {action.kind === 'release'
+            ? t('Stops and removes this agent and frees its folder if clean. Results and findings stay on the graph.')
+            : action.kind === 'archive'
+              ? t('Hides this branch from the active graph (you can restore it anytime from Archived). All results stay saved.')
+              : descendants > 0
+                ? t('Deletes this node, its {n} child node(s), and any idle agents attached to them.', { n: descendants })
+                : t('Deletes this node and any idle agent attached to it.')}
         </div>
+        {action.kind === 'archive' && idleCount > 0 ? (
+          <label className="check">
+            <input type="checkbox" checked={releaseOnArchive} onChange={(e) => setReleaseOnArchive(e.target.checked)} />
+            <span>{t('Also clean up {n} finished agent(s) under this branch', { n: idleCount })}</span>
+          </label>
+        ) : null}
         {dirtyInfo ? (
           <div className="rs-cleanup-warn small">
-            {t('Worktree has {c} uncommitted change(s) and {m} unmerged commit(s). By default it will be kept on disk.', {
+            {t('This folder has {c} uncommitted change(s) and {m} unmerged commit(s). By default it will be kept on disk.', {
               c: dirtyInfo.uncommitted,
               m: dirtyInfo.unmerged,
             })}
           </div>
         ) : null}
-        {action.kind === 'retire' ? (
+        {action.kind === 'release' ? (
           <label className="check">
             <input type="checkbox" checked={archiveNode} onChange={(e) => setArchiveNode(e.target.checked)} />
-            <span>{t('Also archive this node')}</span>
+            <span>{t('Also hide this node from the graph (archive)')}</span>
           </label>
         ) : null}
         {dirtyInfo ? (
           <label className="check warn">
             <input type="checkbox" checked={forceWorktree} onChange={(e) => setForceWorktree(e.target.checked)} />
-            <span>{t('Force delete dirty worktree (discard unsaved work)')}</span>
+            <span>{t('Force delete folder and discard unsaved changes')}</span>
           </label>
         ) : null}
         {error ? <div className="error-text">{error}</div> : null}
@@ -2651,7 +2708,7 @@ function NodeActionModal({
             {t('Cancel')}
           </button>
           <button className={`btn ${action.kind === 'delete' ? 'btn-danger' : 'btn-primary'}`} disabled={busy} onClick={() => void run()} data-testid="research-node-action-ok">
-            {busy ? t('Working…') : action.kind === 'retire' ? t('Retire') : t('Delete')}
+            {busy ? t('Working…') : action.kind === 'release' ? t('Release') : action.kind === 'archive' ? t('Archive') : t('Delete')}
           </button>
         </div>
       </div>
