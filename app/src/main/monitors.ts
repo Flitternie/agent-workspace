@@ -126,6 +126,27 @@ export class MonitorRunner {
     for (const [id, r] of Object.entries(saved)) if (!this.readings.has(id)) this.readings.set(id, { ...r, offline: false, history: (r.history ?? []).slice(-HISTORY) });
   }
 
+  /** Merges readings gathered on a host while the desktop app was away (only replacing older local readings). */
+  mergeRemote(remote: Record<string, MonitorReading>): boolean {
+    let changed = false;
+    for (const [id, r] of Object.entries(remote)) {
+      const cur = this.readings.get(id);
+      const rAt = Date.parse(r.at || '');
+      const cAt = cur ? Date.parse(cur.at || '') : -1;
+      if (cur && Number.isFinite(cAt) && (!Number.isFinite(rAt) || rAt <= cAt)) continue;
+      // Merge history points chronologically so sparklines bridge across the offline gap.
+      const combined = [...(cur?.history ?? []), ...(r.history ?? [])].sort((a, b) => a[0] - b[0]);
+      const deduped: Array<[number, number]> = [];
+      for (const pt of combined) {
+        if (!deduped.length || deduped[deduped.length - 1][0] !== pt[0]) deduped.push(pt);
+        else deduped[deduped.length - 1] = pt;
+      }
+      this.readings.set(id, { ...r, offline: false, history: deduped.slice(-HISTORY) });
+      changed = true;
+    }
+    return changed;
+  }
+
   /** What is worth keeping across a restart: each reading with the latest part of its history. */
   persisted(): Record<string, MonitorReading> {
     return Object.fromEntries([...this.readings].map(([id, r]) => [id, { ...r, history: r.history.slice(-KEEP_HISTORY) }]));

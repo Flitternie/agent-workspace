@@ -335,6 +335,7 @@ setInterval(() => {
 const handlers: { [C in IpcChannel]: Handler } = {
   'diag:stall': (i: Record<string, unknown>) => noteStall({ where: 'window', ...i }),
   'workspace:snapshot': () => workspace.snapshot(),
+  'briefing:dismiss': () => workspace.dismissBriefing(),
   'update:check': () => updater?.check(),
   'remote:status': () => remote?.status() ?? null,
   'remote:register': (i: { invite: string }) => remote!.register(i.invite),

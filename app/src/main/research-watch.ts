@@ -6,8 +6,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HealthFinding } from '../shared/research-health';
+import type { MonitorReading } from '../shared/monitors';
 import type { WatchFile } from '../runtime/research-runtime';
-import type { InboxItem, LaunchedAgent } from '../runtime/host';
+import type { HostMonitorChanges, InboxItem, LaunchedAgent, RuntimeActivity } from '../runtime/host';
 import type { RemoteRunner } from './util/detached';
 import { shq } from './util/ssh';
 import { PY_BRIDGE, PY_BRIDGE_FILE } from './providers/acp-mcp';
@@ -152,32 +153,68 @@ export async function writeWatch(runner: RemoteRunner, watch: WatchFile): Promis
 
 /**
  * What the runtime did while the app was away that the app takes over: the agents it started (or started again),
- * and what only the app can do. Taken: the files are emptied (the runtime keeps what it adds after).
+ * what only the app can do, offline activity events for the catch-up briefing, and offline monitor changes/readings.
  */
-export async function takeRuntimeState(runner: RemoteRunner): Promise<{ launched: LaunchedAgent[]; inbox: InboxItem[] }> {
+export async function takeRuntimeState(runner: RemoteRunner): Promise<{
+  launched: LaunchedAgent[];
+  inbox: InboxItem[];
+  activity: RuntimeActivity[];
+  monitorChanges: HostMonitorChanges;
+  monitorReadings: Record<string, MonitorReading>;
+}> {
   const mark = `__AMW_STATE_${Date.now()}__`;
-  const r = await runner.run(`cd ${DIR} 2>/dev/null || exit 0; cat launched.json 2>/dev/null; echo; echo ${mark}; cat inbox.jsonl 2>/dev/null`, 20_000);
-  const [a = '', b = ''] = r.stdout.split(`${mark}\n`);
+  const r = await runner.run(
+    [
+      `cd ${DIR} 2>/dev/null || exit 0`,
+      'cat launched.json 2>/dev/null; echo',
+      `echo ${mark}1; cat inbox.jsonl 2>/dev/null; echo`,
+      `echo ${mark}2; cat activity.jsonl 2>/dev/null; echo`,
+      `echo ${mark}3; cat monitors.json 2>/dev/null; echo`,
+      `echo ${mark}4; cat monitor-readings.json 2>/dev/null`,
+    ].join('\n'),
+    20_000,
+  );
+  const parts = r.stdout.split(new RegExp(`${mark}\\d\\n`));
+  const [a = '', b = '', c = '', d = '', e = ''] = parts;
   let launched: LaunchedAgent[] = [];
   try {
     launched = a.trim() ? (JSON.parse(a) as LaunchedAgent[]) : [];
   } catch {
     launched = [];
   }
-  const inbox = b
-    .split('\n')
-    .flatMap((l) => {
+  const parseLines = <T>(raw: string): T[] =>
+    raw.split('\n').flatMap((l) => {
       try {
-        return l.trim() ? [JSON.parse(l) as InboxItem] : [];
+        return l.trim() ? [JSON.parse(l) as T] : [];
       } catch {
         return [];
       }
     });
-  return { launched, inbox };
+  const inbox = parseLines<InboxItem>(b);
+  const activity = parseLines<RuntimeActivity>(c);
+  let monitorChanges: HostMonitorChanges = { upserted: [], deleted: [] };
+  try {
+    const parsed = d.trim() ? (JSON.parse(d) as Partial<HostMonitorChanges>) : undefined;
+    if (parsed) monitorChanges = { upserted: Array.isArray(parsed.upserted) ? parsed.upserted : [], deleted: Array.isArray(parsed.deleted) ? parsed.deleted : [] };
+  } catch {
+    monitorChanges = { upserted: [], deleted: [] };
+  }
+  let monitorReadings: Record<string, MonitorReading> = {};
+  try {
+    monitorReadings = e.trim() ? (JSON.parse(e) as Record<string, MonitorReading>) : {};
+  } catch {
+    monitorReadings = {};
+  }
+  return { launched, inbox, activity, monitorChanges, monitorReadings };
 }
 
-/** Forgets what the app has taken over (by run id; inbox entries up to `inboxCount`). */
-export async function clearRuntimeState(runner: RemoteRunner, runIds: string[], inboxCount: number): Promise<void> {
+/** Forgets what the app has taken over (by run id; inbox/activity entries up to their counts; monitor diffs). */
+export async function clearRuntimeState(
+  runner: RemoteRunner,
+  runIds: string[],
+  inboxCount: number,
+  opts: { activityCount?: number; clearMonitors?: boolean } = {},
+): Promise<void> {
   const keep = `python3 -c ${shq(`import json,sys
 try:
   l=json.load(open('launched.json'))
@@ -185,7 +222,17 @@ except Exception:
   l=[]
 gone=set(sys.argv[1:])
 json.dump([x for x in l if (x.get('runId') or x.get('sessionId') or (x.get('task') or {}).get('taskId')) not in gone], open('launched.json.tmp','w'))`)} ${runIds.map(shq).join(' ')} && mv launched.json.tmp launched.json`;
-  await runner.run(`cd ${DIR} 2>/dev/null || exit 0; ${runIds.length ? keep : 'true'}; ${inboxCount ? `tail -n +${inboxCount + 1} inbox.jsonl > inbox.jsonl.tmp 2>/dev/null; mv inbox.jsonl.tmp inbox.jsonl; rm -f programs.json` : 'true'}`, 20_000);
+  const activityCount = opts.activityCount ?? 0;
+  await runner.run(
+    [
+      `cd ${DIR} 2>/dev/null || exit 0`,
+      runIds.length ? keep : 'true',
+      inboxCount ? `tail -n +${inboxCount + 1} inbox.jsonl > inbox.jsonl.tmp 2>/dev/null; mv inbox.jsonl.tmp inbox.jsonl; rm -f programs.json` : 'true',
+      activityCount ? `tail -n +${activityCount + 1} activity.jsonl > activity.jsonl.tmp 2>/dev/null; mv activity.jsonl.tmp activity.jsonl` : 'true',
+      opts.clearMonitors ? 'rm -f monitors.json' : 'true',
+    ].join('; '),
+    20_000,
+  );
 }
 
 /** What the runtime wrote to research folders' health logs since `offset` (bytes), in one round trip. */

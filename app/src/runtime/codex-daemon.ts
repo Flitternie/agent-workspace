@@ -88,6 +88,8 @@ export class DaemonThread {
   said: string[] = [];
   /** What it is doing now: the step under way (a command, file changes). */
   activity?: { text: string; kind?: string };
+  /** Increments each time a turn completes without failing. */
+  completedTurns = 0;
   private turnId?: string;
 
   constructor(
@@ -110,6 +112,7 @@ export class DaemonThread {
       const turn = rec(p.turn);
       const failed = str(turn.status) === 'failed';
       this.phase = failed ? 'failed' : 'idle';
+      if (!failed) this.completedTurns++;
       this.error = failed ? str(rec(turn.error).message) || 'the turn failed' : undefined;
       this.turnId = undefined;
     } else if (method === 'item/completed' && str(rec(p.item).type) === 'agentMessage') {

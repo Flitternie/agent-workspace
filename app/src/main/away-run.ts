@@ -9,7 +9,7 @@
 //   acp     Agent Client Protocol (OpenCode, Antigravity): a result with a stopReason ends the prompt;
 //           session/request_permission asks.
 
-import type { AgentProvider } from '../shared/types';
+import type { AgentProvider, ToolCallInfo } from '../shared/types';
 import { elicitationApproval } from './providers/codex';
 import { allowedProgram, programOption, toolCommand, type ToolAsked } from './providers/acp-approvals';
 
@@ -259,4 +259,107 @@ export function readOutput(protocol: RunProtocol, carry: string, output: string)
   const rest = lines.pop() ?? '';
   const events = lines.map((l) => (l.trim() ? readLine(protocol, l) : undefined)).filter((e): e is AwayEvent => !!e);
   return { events, carry: rest };
+}
+
+/** Incremental transcript updates parsed from a detached run's output while it is still running. */
+export type AwayTranscriptEvent =
+  | { kind: 'assistant_text'; text: string; append?: boolean }
+  | { kind: 'user_text'; text: string }
+  | { kind: 'tool_start'; callId?: string; name: string; label: string; toolKind: ToolCallInfo['kind']; command?: string }
+  | { kind: 'tool_end'; callId?: string; status: 'completed' | 'failed'; output?: string };
+
+function asToolKind(k: string): ToolCallInfo['kind'] {
+  if (k === 'read' || k === 'edit' || k === 'delete' || k === 'move' || k === 'search' || k === 'execute' || k === 'think' || k === 'fetch') return k;
+  return 'other';
+}
+
+/** Extracts live transcript entries from one JSON line of a detached run's stdout (for live catch-up before the turn ends). */
+export function readTranscriptEvents(protocol: RunProtocol, line: string): AwayTranscriptEvent[] {
+  let m: Rec;
+  try {
+    m = rec(JSON.parse(line));
+  } catch {
+    return [];
+  }
+  const out: AwayTranscriptEvent[] = [];
+  if (protocol === 'claude') {
+    const type = str(m.type);
+    if (type === 'assistant') {
+      for (const b of arr(rec(m.message).content).map(rec)) {
+        if (b.type === 'text' && str(b.text).trim()) out.push({ kind: 'assistant_text', text: str(b.text) });
+        else if (b.type === 'tool_use') {
+          const name = str(b.name) || 'tool';
+          const input = rec(b.input);
+          const cmd = str(input.command);
+          const what = cmd || str(input.file_path) || str(input.pattern) || str(input.url) || str(input.query);
+          out.push({
+            kind: 'tool_start',
+            ...(str(b.id) ? { callId: str(b.id) } : {}),
+            name,
+            label: `${name}${what ? `: ${clip(what, 120)}` : ''}`,
+            toolKind: asToolKind(claudeToolKind(name)),
+            ...(cmd ? { command: cmd } : {}),
+          });
+        }
+      }
+    } else if (type === 'user') {
+      const content = rec(m.message).content;
+      if (typeof content === 'string' && content.trim()) {
+        out.push({ kind: 'user_text', text: content.trim() });
+      } else {
+        for (const b of arr(content).map(rec)) {
+          if (b.type === 'tool_result' && str(b.tool_use_id)) {
+            const raw = typeof b.content === 'string' ? b.content : arr(b.content).map((x) => str(rec(x).text)).filter(Boolean).join('\n');
+            out.push({ kind: 'tool_end', callId: str(b.tool_use_id), status: b.is_error === true ? 'failed' : 'completed', ...(raw ? { output: clip(raw, 2000) } : {}) });
+          } else if (b.type === 'text' && str(b.text).trim()) {
+            out.push({ kind: 'user_text', text: str(b.text).trim() });
+          }
+        }
+      }
+    }
+    return out;
+  }
+  if (protocol === 'codex') {
+    const method = str(m.method);
+    const item = rec(rec(m.params).item);
+    const t = str(item.type);
+    const id = str(item.id) || undefined;
+    if (method === 'item/started') {
+      if (t === 'commandExecution') {
+        const cmd = str(item.command);
+        out.push({ kind: 'tool_start', ...(id ? { callId: id } : {}), name: 'Bash', label: `Run: ${clip(cmd || '(command)', 120)}`, toolKind: 'execute', ...(cmd ? { command: cmd } : {}) });
+      } else if (t === 'fileChange') {
+        out.push({ kind: 'tool_start', ...(id ? { callId: id } : {}), name: 'Edit', label: 'Editing files', toolKind: 'edit' });
+      }
+    } else if (method === 'item/completed') {
+      if (t === 'agentMessage' && str(item.text).trim()) out.push({ kind: 'assistant_text', text: str(item.text) });
+      else if (t === 'commandExecution' || t === 'fileChange') {
+        const failed = str(item.status) === 'failed' || (typeof item.exitCode === 'number' && item.exitCode !== 0);
+        const output = str(item.aggregatedOutput) || str(item.output);
+        out.push({ kind: 'tool_end', ...(id ? { callId: id } : {}), status: failed ? 'failed' : 'completed', ...(output ? { output: clip(output, 2000) } : {}) });
+      }
+    }
+    return out;
+  }
+  // ACP (Antigravity, OpenCode, …)
+  if (str(m.method) === 'session/update') {
+    const u = rec(rec(m.params).update);
+    const kind = str(u.sessionUpdate);
+    if (kind === 'agent_message_chunk') {
+      const text = str(rec(u.content).text);
+      if (text) out.push({ kind: 'assistant_text', text, append: true });
+    } else if (kind === 'tool_call') {
+      const callId = str(u.toolCallId) || undefined;
+      const toolKind = asToolKind(str(u.kind));
+      const cmd = toolKind === 'execute' ? toolCommand({ title: str(u.title), rawInput: u.rawInput }) : undefined;
+      out.push({ kind: 'tool_start', ...(callId ? { callId } : {}), name: str(u.name) || str(u.title) || 'tool', label: clip(str(u.title) || 'Using a tool', 120), toolKind, ...(cmd ? { command: cmd } : {}) });
+    } else if (kind === 'tool_call_update') {
+      const callId = str(u.toolCallId) || undefined;
+      const status = str(u.status);
+      if (status === 'completed' || status === 'failed') {
+        out.push({ kind: 'tool_end', ...(callId ? { callId } : {}), status });
+      }
+    }
+  }
+  return out;
 }

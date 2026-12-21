@@ -51,6 +51,8 @@ export interface WorkspaceData {
   /** Research health: how far each health log was read (`host\0folder`), and the problems reported per agent. */
   healthOffsets?: Record<string, number>;
   healthReported?: Record<string, string[]>;
+  /** When the desktop app was last shut down (used to frame the "while you were away" briefing on reconnect). */
+  lastClosedAt?: string;
 }
 
 const empty = (): WorkspaceData => ({

@@ -6,7 +6,7 @@
 //   acp     ACP JSON-RPC (OpenCode, Antigravity), with the research tools likewise (mcpServers)
 // (A Codex agent starts as a thread in Codex's own daemon instead: codex-daemon.ts.)
 import { spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ACP_AGENTS } from '../shared/acp-agents';
@@ -49,9 +49,21 @@ export interface LaunchSpec {
   resume?: string;
   model?: string;
   permissionMode?: PermissionMode;
+  /** Extra directories the research policy permits (also exposed to ACP sessions). */
+  additionalDirectories?: string[];
+  /** Directories exposed to the CLI terminal sandbox only (e.g. worktree parent `.git`), never auto-approved for edits. */
+  sandboxDirs?: string[];
   tools: WorkspaceTool[];
   /** A command line used in place of the CLI's own (tests). */
   command?: string;
+}
+
+function realOrSame(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
 }
 
 export interface Launched {
@@ -80,7 +92,12 @@ function commandFor(spec: LaunchSpec): string {
   }
   const acp = ACP_AGENTS.find((a) => a.id === spec.provider);
   if (!acp) throw new Error(`${spec.provider} cannot be started from the research runtime.`);
-  return `${cd}exec ${[acp.command, ...acp.args].map(shq).join(' ')}`;
+  // Antigravity (`agy acp --add-dir`) needs worktree shared `.git` dirs in its terminal sandbox so local git works without prompts.
+  const addDirs =
+    spec.provider === 'antigravity' && spec.sandboxDirs?.length
+      ? [...new Set(spec.sandboxDirs.map(realOrSame))].flatMap((d) => ['--add-dir', d])
+      : [];
+  return `${cd}exec ${[acp.command, ...acp.args, ...addDirs].map(shq).join(' ')}`;
 }
 
 /** Waits for a JSON-RPC response (by id) from the run. */
@@ -131,9 +148,13 @@ export async function launch(spec: LaunchSpec, runsDir: string, follow: (runId: 
 
   // ACP: the research tools through the bridge (to our tool server, by the agent's id); its role with the brief.
   write({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } });
-  await response(f, '1');
+  const initRes = await response(f, '1');
+  const sessionCaps = ((initRes.agentCapabilities as Record<string, unknown> | undefined)?.sessionCapabilities as Record<string, unknown> | undefined) ?? {};
+  const extraDirs = [...new Set([...(spec.additionalDirectories ?? []), ...(spec.sandboxDirs ?? [])].map(realOrSame))];
+  const dirs = sessionCaps.additionalDirectories && extraDirs.length ? { additionalDirectories: extraDirs } : {};
   const mcpServers = !spec.tools.length ? [] : [{ name: 'research', command: 'python3', args: [bridgePath()], env: [{ name: 'AMW_TASK_ID', value: spec.taskId }, ...Object.entries(runtimeToolsEnv()).map(([name, value]) => ({ name, value }))] }];
-  write({ jsonrpc: '2.0', id: 2, method: spec.resume ? 'session/load' : 'session/new', params: spec.resume ? { sessionId: spec.resume, cwd: spec.cwd, mcpServers } : { cwd: spec.cwd, mcpServers } });
+  const cwd = realOrSame(spec.cwd);
+  write({ jsonrpc: '2.0', id: 2, method: spec.resume ? 'session/load' : 'session/new', params: spec.resume ? { sessionId: spec.resume, cwd, mcpServers, ...dirs } : { cwd, mcpServers, ...dirs } });
   const got = await response(f, '2', 180_000);
   const sessionId = spec.resume ?? String(got.sessionId ?? '');
   if (!sessionId) throw new Error('The CLI did not start a session.');

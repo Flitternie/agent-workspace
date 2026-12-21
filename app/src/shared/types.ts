@@ -375,6 +375,30 @@ export interface DaemonLeft {
   since: string;
 }
 
+/** One item in the "while you were away" catch-up briefing shown when the app reconnects to remote hosts. */
+export interface AwayBriefingItem {
+  at?: string;
+  taskId?: string;
+  alias?: string;
+  host?: string;
+  researchId?: string;
+  text: string;
+  detail?: string;
+  kind?: string;
+}
+
+/** Structured summary of remote work that ran while the desktop app was closed. */
+export interface AwayBriefing {
+  since: string;
+  hosts: string[];
+  active: AwayBriefingItem[];
+  started: AwayBriefingItem[];
+  completed: AwayBriefingItem[];
+  approvals: AwayBriefingItem[];
+  waiting: AwayBriefingItem[];
+  alerts: AwayBriefingItem[];
+}
+
 export interface TranscriptItem {
   /** Stable id (provider item id where available) used for upsert / dedup. */
   id: string;
@@ -828,6 +852,8 @@ export interface WorkspaceSnapshot {
   /** What is kept an eye on (shared/monitors.ts), and each one's latest reading by id. */
   monitors?: import('./monitors').Monitor[];
   monitorReadings?: Record<string, import('./monitors').MonitorReading>;
+  /** Catch-up briefing of what happened on remote SSH hosts while the desktop app was away. */
+  awayBriefing?: AwayBriefing;
 }
 
 export interface DispatchResult {

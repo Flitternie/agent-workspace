@@ -4,6 +4,7 @@ import { isAcpProvider } from '../shared/acp-agents';
 import { archivedProjectIds, fillSlots, IDLE_AFTER_MS, OVERVIEW_SLOTS, overviewCandidates, slotsFor, teams, visibleOrder } from '../shared/agent-order';
 import { call, errorText } from './api';
 import { AgentCard } from './components/AgentCard';
+import { AwayBriefingBanner } from './components/AwayBriefing';
 import { savePreview } from './preview-store';
 import { SideSlot } from './side-slot';
 import { Icon } from './components/bits';
@@ -570,6 +571,14 @@ export function App() {
               </div>
             </header>
             {error ? <div className="error-text pad">{error}</div> : null}
+            {snapshot.awayBriefing ? (
+              <AwayBriefingBanner
+                briefing={snapshot.awayBriefing}
+                onOpenTask={(id) => setFocusId(id)}
+                onOpenResearch={(id) => (setFocusId(null), setResearchOf(id))}
+                onDismiss={() => void call('briefing:dismiss', {}).catch(() => {})}
+              />
+            ) : null}
             {snapshot.tasks.length === 0 ? (
               <div className="empty">
                 <div className="empty-card">
