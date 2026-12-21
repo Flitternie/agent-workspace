@@ -86,7 +86,59 @@ export interface ResearchNode {
   /** Experiment: when its result was recorded. */
   resultAt?: string;
   findings?: ResearchFinding[];
+  /** Hidden from the active graph & health checks by default, keeping history/results intact. */
+  archived?: boolean;
+  /** When its agent was retired (unlinked & cleaned up) while keeping results and provenance. */
+  retiredAt?: string;
   createdAt: string;
+}
+
+export type ResearchApprovalDecision = 'allow' | 'deny' | 'ask_user' | 'not_a_question' | 'auto';
+
+/** One team approval decision kept in .research/approvals.jsonl so routine approvals do not clutter chat. */
+export interface ResearchApprovalRecord {
+  id: string;
+  at: string;
+  taskId: string;
+  alias: string;
+  nodeId?: string;
+  nodeTitle?: string;
+  decidedBy: string;
+  decidedByTaskId?: string;
+  sideChannel?: boolean;
+  kind: 'approval' | 'question';
+  headline: string;
+  details?: string;
+  decision: ResearchApprovalDecision;
+  reason?: string;
+}
+
+export type CleanupCandidateCategory = 'clean_experiment' | 'dirty_experiment' | 'idle_aspect' | 'running_or_waiting';
+
+export interface ResearchCleanupCandidate {
+  nodeId: string;
+  nodeType: ResearchNodeType;
+  nodeTitle: string;
+  nodeStatus: ResearchStatus;
+  archived?: boolean;
+  taskId: string;
+  alias: string;
+  provider: AgentProvider;
+  taskStatus: string;
+  lastActivityAt: string;
+  idleDays: number;
+  hasWorktree: boolean;
+  worktreePath?: string;
+  uncommitted: number;
+  unmerged: number;
+  category: CleanupCandidateCategory;
+}
+
+export interface ResearchRetireResult {
+  retired: Array<{ nodeId: string; alias: string; worktreeRemoved: boolean; worktreeKept?: string }>;
+  skipped: Array<{ nodeId: string; alias?: string; reason: string }>;
+  archivedCount: number;
+  deletedCount: number;
 }
 
 /** An end-to-end run or an ablation: the evidence for which aspects matter. */
@@ -360,12 +412,14 @@ export interface GraphLayout {
 
 export const GRAPH = { nodeW: 216, nodeH: 54, colGap: 268, rowGap: 68 } as const;
 
-/** What the graph is laid out by, beyond its depth: who is at work, and whether only that is shown. */
+/** What the graph is laid out by, beyond its depth: who is at work, whether only that is shown, and whether archived nodes stay hidden. */
 export interface GraphActivity {
   /** Nodes with something going on (an agent running or waiting on the user), and their ancestors. */
   active: ReadonlySet<string>;
   /** Only what is going on. */
   only?: boolean;
+  /** Hide archived nodes (and their subtrees). */
+  hideArchived?: boolean;
 }
 
 /**
@@ -381,11 +435,12 @@ export function layoutGraph(doc: ResearchDoc, depth: GraphDepth, opened: Readonl
   const build = (kind: GraphItem['kind'], id: string, node: ResearchNode | undefined, d: number): GraphItem => {
     const item: GraphItem = { kind, id, node, depth: d, x: 0, y: 0, children: [] };
     const live = (n: ResearchNode) => !!activity?.active.has(n.id);
-    const shown = (n: ResearchNode) => !activity?.only || live(n);
+    const visible = (n: ResearchNode) => !activity?.hideArchived || !n.archived;
+    const shown = (n: ResearchNode) => visible(n) && (!activity?.only || live(n));
     if (kind === 'goal') for (const a of childrenOf(doc, null).filter(shown)) item.children.push(build('aspect', a.id, a, d + 1));
     if (kind === 'aspect' && (depth !== 'aspect' || activity?.only)) for (const m of childrenOf(doc, id).filter(shown)) item.children.push(build('method', m.id, m, d + 1));
     if (kind === 'method') {
-      const exps = childrenOf(doc, id);
+      const exps = childrenOf(doc, id).filter(visible);
       if (depth === 'experiment' || opened.has(id)) for (const e of exps.filter(shown)) item.children.push(build('experiment', e.id, e, d + 1));
       else {
         for (const e of exps.filter(live)) item.children.push(build('experiment', e.id, e, d + 1));
@@ -617,4 +672,176 @@ export function mergeResearch(base: ResearchDoc, mine: ResearchDoc, theirs: Rese
     evidence: mergeById(base.evidence, mine.evidence, theirs.evidence),
     updatedAt: [mine.updatedAt, theirs.updatedAt].sort().at(-1)!,
   } as ResearchDoc;
+}
+
+// ------------------------------------------------------------------ archiving & approval log helpers
+
+/** True if this node or any of its ancestors is archived. */
+export function isArchived(doc: ResearchDoc, node: ResearchNode): boolean {
+  return ancestry(doc, node).some((a) => !!a.archived);
+}
+
+/** Task ids of the lead and all non-archived nodes (archived subtrees are excluded from health checks). */
+export function activeResearchTaskIds(doc: ResearchDoc): string[] {
+  return [...new Set([doc.leadTaskId, ...doc.nodes.filter((n) => !isArchived(doc, n)).map((n) => n.taskId)].filter((x): x is string => !!x))];
+}
+
+const VALID_APPROVAL_DECISIONS = new Set<ResearchApprovalDecision>(['allow', 'deny', 'ask_user', 'not_a_question', 'auto']);
+
+/** Parses .research/approvals.jsonl safely, skipping malformed lines. */
+export function parseApprovalsJsonl(text: string): ResearchApprovalRecord[] {
+  const out: ResearchApprovalRecord[] = [];
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const raw = JSON.parse(trimmed) as Partial<ResearchApprovalRecord>;
+      if (!raw || typeof raw !== 'object') continue;
+      if (typeof raw.id !== 'string' || typeof raw.at !== 'string' || typeof raw.taskId !== 'string' || typeof raw.alias !== 'string') continue;
+      if (!VALID_APPROVAL_DECISIONS.has(raw.decision as ResearchApprovalDecision)) continue;
+      out.push({
+        id: raw.id,
+        at: raw.at,
+        taskId: raw.taskId,
+        alias: raw.alias,
+        ...(typeof raw.nodeId === 'string' ? { nodeId: raw.nodeId } : {}),
+        ...(typeof raw.nodeTitle === 'string' ? { nodeTitle: raw.nodeTitle } : {}),
+        decidedBy: typeof raw.decidedBy === 'string' ? raw.decidedBy : 'auto',
+        ...(typeof raw.decidedByTaskId === 'string' ? { decidedByTaskId: raw.decidedByTaskId } : {}),
+        ...(raw.sideChannel ? { sideChannel: true } : {}),
+        kind: raw.kind === 'question' ? 'question' : 'approval',
+        headline: typeof raw.headline === 'string' ? raw.headline : '',
+        ...(typeof raw.details === 'string' ? { details: raw.details } : {}),
+        decision: raw.decision as ResearchApprovalDecision,
+        ...(typeof raw.reason === 'string' ? { reason: raw.reason } : {}),
+      });
+    } catch {
+      // Ignore truncated or malformed JSONL lines.
+    }
+  }
+  return out;
+}
+
+/**
+ * Extracts a strict side-channel approval decision JSON object from an LLM side-question reply.
+ * Returns null if the reply does not contain a valid `{"decision": "allow"|"deny"|"ask_user", ...}` object.
+ */
+export function parseSideApprovalJson(raw: string): { decision: 'allow' | 'deny' | 'ask_user'; reason?: string } | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/```(?:json)?\s*/gi, '').replace(/```/g, '').trim();
+  const tryParse = (s: string): { decision: 'allow' | 'deny' | 'ask_user'; reason?: string } | null => {
+    try {
+      const parsed = JSON.parse(s) as { decision?: unknown; reason?: unknown };
+      if (!parsed || typeof parsed !== 'object') return null;
+      if (parsed.decision !== 'allow' && parsed.decision !== 'deny' && parsed.decision !== 'ask_user') return null;
+      const reason = typeof parsed.reason === 'string' && parsed.reason.trim() ? parsed.reason.trim().slice(0, 400) : undefined;
+      return { decision: parsed.decision, ...(reason ? { reason } : {}) };
+    } catch {
+      return null;
+    }
+  };
+  const direct = tryParse(cleaned);
+  if (direct) return direct;
+  // Scan for the last balanced JSON object in case the model added a short lead-in.
+  let end = cleaned.lastIndexOf('}');
+  while (end >= 0) {
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    let start = -1;
+    for (let i = end; i >= 0; i--) {
+      const ch = cleaned[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') inStr = true;
+      else if (ch === '}') depth++;
+      else if (ch === '{') {
+        depth--;
+        if (depth === 0) {
+          start = i;
+          break;
+        }
+      }
+    }
+    if (start >= 0) {
+      const hit = tryParse(cleaned.slice(start, end + 1));
+      if (hit) return hit;
+    }
+    end = cleaned.lastIndexOf('}', end - 1);
+  }
+  return null;
+}
+
+/** Compact summary of team approval records for the lead's brief / memory context. */
+export function approvalSummaryForLead(records: ResearchApprovalRecord[], lang: 'en' | 'zh'): string {
+  if (!records.length) return '';
+  const zh = lang === 'zh';
+  const counts = { allow: 0, auto: 0, deny: 0, ask_user: 0 };
+  for (const r of records) {
+    if (r.decision === 'allow') counts.allow++;
+    else if (r.decision === 'auto') counts.auto++;
+    else if (r.decision === 'deny') counts.deny++;
+    else if (r.decision === 'ask_user') counts.ask_user++;
+  }
+  const notable = records.filter((r) => r.decision === 'deny' || r.decision === 'ask_user').slice(-5);
+  const recent = notable.length ? notable : records.slice(-3);
+  const lines = [
+    zh
+      ? `近期团队审批摘要（共 ${records.length} 条：批准 ${counts.allow}、自动放行 ${counts.auto}、拒绝 ${counts.deny}、升级给用户 ${counts.ask_user}；完整记录可用 research_approvals 查询）：`
+      : `Recent team approvals (${records.length} total: ${counts.allow} allowed, ${counts.auto} auto-allowed, ${counts.deny} denied, ${counts.ask_user} escalated to user; query full history with research_approvals):`,
+    ...recent.map((r) => `- [${r.decision}] ${r.alias}${r.nodeTitle ? ` (${r.nodeTitle})` : ''}: ${r.headline.slice(0, 120)}${r.reason ? ` — ${r.reason.slice(0, 120)}` : ''}`),
+  ];
+  return lines.join('\n');
+}
+
+/**
+ * Compact invisible delta of new side-channel approvals since `sinceIso` for a specific decider
+ * (team lead or aspect manager), injected ahead of its next main-thread message so it never loses
+ * memory of quiet approvals while keeping the user's chat clean.
+ */
+export function approvalDeltaForAgent(
+  records: ResearchApprovalRecord[],
+  taskId: string,
+  sinceIso: string | undefined,
+  isLead: boolean,
+  lang: 'en' | 'zh',
+): { text: string; latestAt: string } | null {
+  const matched = records.filter((r) => {
+    if (!r.sideChannel) return false;
+    if (sinceIso && r.at <= sinceIso) return false;
+    if (r.decidedByTaskId === taskId) return true;
+    // The team lead also stays aware of notable refusals/escalations made by subordinate aspect managers.
+    if (isLead && (r.decision === 'deny' || r.decision === 'ask_user')) return true;
+    return false;
+  });
+  if (!matched.length) return null;
+  const zh = lang === 'zh';
+  const counts = { allow: 0, auto: 0, deny: 0, ask_user: 0 };
+  for (const r of matched) {
+    if (r.decision === 'allow') counts.allow++;
+    else if (r.decision === 'auto') counts.auto++;
+    else if (r.decision === 'deny') counts.deny++;
+    else if (r.decision === 'ask_user') counts.ask_user++;
+  }
+  const notable = matched.filter((r) => r.decision === 'deny' || r.decision === 'ask_user').slice(-3);
+  const sample = notable.length ? notable : matched.slice(-2);
+  const parts = [
+    counts.allow ? (zh ? `批准 ${counts.allow}` : `${counts.allow} allowed`) : '',
+    counts.auto ? (zh ? `自动放行 ${counts.auto}` : `${counts.auto} auto-allowed`) : '',
+    counts.deny ? (zh ? `拒绝 ${counts.deny}` : `${counts.deny} denied`) : '',
+    counts.ask_user ? (zh ? `上交 ${counts.ask_user}` : `${counts.ask_user} escalated`) : '',
+  ]
+    .filter(Boolean)
+    .join(zh ? '、' : ', ');
+  const details = sample
+    .map((r) => `[${r.decision}] ${r.alias}${r.nodeTitle ? `(${r.nodeTitle})` : ''}: ${r.headline.slice(0, 80)}${r.reason ? ` — ${r.reason.slice(0, 80)}` : ''}`)
+    .join('; ');
+  const text = zh
+    ? `[后台旁路审批增量（仅作记忆参考，未显示在对话中）：自上次对话以来共 ${matched.length} 条（${parts}）；要点：${details}。完整记录可用 research_approvals 查询。]`
+    : `[Quiet side-channel approvals since your last turn (memory note, not shown in chat): ${matched.length} total (${parts}); highlights: ${details}. Query full history with research_approvals.]`;
+  return { text, latestAt: matched.at(-1)!.at };
 }

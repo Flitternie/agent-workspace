@@ -157,31 +157,256 @@ export function acpPlan(entries: unknown): PlanEntry[] {
     .map((e) => ({ content: str(e.content), status: e.status === 'completed' ? 'completed' : e.status === 'in_progress' ? 'in_progress' : 'pending' }));
 }
 
-const READ_ONLY = new Set(['echo', 'printf', 'ls', 'pwd', 'cat', 'head', 'tail', 'wc', 'grep', 'rg', 'which', 'whoami', 'date', 'file', 'stat', 'du', 'df', 'tree', 'uname', 'true']);
-const READ_ONLY_GIT = new Set(['status', 'diff', 'log', 'show', 'branch', 'rev-parse', 'ls-files', 'blame', 'remote']);
-const unquote = (w: string) => w.replace(/^(['"])(.*)\1$/, '$2');
+const READ_ONLY = new Set([
+  'echo',
+  'printf',
+  'ls',
+  'pwd',
+  'cat',
+  'head',
+  'tail',
+  'wc',
+  'grep',
+  'rg',
+  'which',
+  'whoami',
+  'date',
+  'file',
+  'stat',
+  'du',
+  'df',
+  'tree',
+  'uname',
+  'true',
+  'false',
+  'sort',
+  'uniq',
+  'cut',
+  'tr',
+  'realpath',
+  'dirname',
+  'basename',
+  'readlink',
+  'ps',
+  'pgrep',
+  'lsof',
+  'diff',
+  'cmp',
+  'comm',
+  'shasum',
+  'sha256sum',
+  'md5',
+  'md5sum',
+  'jq',
+  'id',
+  'hostname',
+  'uptime',
+  'nl',
+  'fold',
+  'rev',
+  'paste',
+  'column',
+]);
+const READ_ONLY_GIT = new Set([
+  'status',
+  'diff',
+  'log',
+  'show',
+  'branch',
+  'rev-parse',
+  'ls-files',
+  'blame',
+  'remote',
+  'describe',
+  'shortlog',
+  'rev-list',
+  'merge-base',
+  'cat-file',
+  'ls-tree',
+  'check-ignore',
+]);
+const READ_ONLY_GH_TOP = new Set(['pr', 'issue', 'run', 'release', 'repo', 'workflow']);
+const READ_ONLY_GH_SUB = new Set(['view', 'list', 'status', 'diff', 'checks']);
+const VERSION_PROGS = new Set(['node', 'npm', 'pnpm', 'yarn', 'bun', 'python', 'python3', 'uv', 'pytest', 'cargo', 'rustc', 'go', 'java', 'javac', 'adb', 'tsc', 'git', 'gh', 'docker', 'kubectl']);
+const FIND_DANGEROUS = new Set(['-exec', '-execdir', '-ok', '-okdir', '-delete', '-fls', '-fprint', '-fprint0', '-fprintf']);
 
 /**
- * A command that only looks (for "Decide automatically" on an agent without permission modes of its
- * own): one plain read-only command (or git subcommand), no shell syntax that could chain, redirect
- * or substitute anything. Everything else is for the user.
+ * Splits a shell command into safe pipeline/chain segments (`|`, `&&`, `||`) while honoring quotes.
+ * Returns `null` on any unsafe shell syntax: command/parameter substitution, subshells, semicolons,
+ * background `&`, newlines, brace expansion, input redirection, or output redirection other than
+ * `/dev/null` / `2>&1` / `1>&2`.
  */
-export function readOnlyCommand(command: string): boolean {
+export function splitSafeShell(command: string): string[][] | null {
   const c = command.trim();
-  if (!c || /[;&|<>`$(){}\\\r\n*?]/.test(c)) return false;
-  const words = (c.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(unquote);
-  const [head, sub, ...rest] = words;
-  if (!head || head === 'find') return false;
+  if (!c || /[\r\n]/.test(c)) return null;
+  const segments: string[][] = [];
+  let words: string[] = [];
+  let cur = '';
+  let hasToken = false;
+  let quote: "'" | '"' | null = null;
+
+  const pushWord = () => {
+    if (hasToken) {
+      words.push(cur);
+      cur = '';
+      hasToken = false;
+    }
+  };
+  const pushSegment = () => {
+    pushWord();
+    if (!words.length) return false;
+    segments.push(words);
+    words = [];
+    return true;
+  };
+
+  for (let i = 0; i < c.length; i++) {
+    const ch = c[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+        continue;
+      }
+      if (ch === '`' || (ch === '$' && (c[i + 1] === '(' || c[i + 1] === '{'))) return null;
+      if (ch === '\\') {
+        const next = c[i + 1];
+        if (next === undefined) return null;
+        cur += next;
+        i++;
+        continue;
+      }
+      cur += ch;
+      continue;
+    }
+
+    // Unquoted context
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      pushWord();
+      continue;
+    }
+    if (ch === '`' || ch === ';' || ch === '(' || ch === ')' || ch === '{' || ch === '}' || ch === '<' || ch === '\\') return null;
+    if (ch === '$' && (c[i + 1] === '(' || c[i + 1] === '{')) return null;
+
+    // Safe null / stderr redirections only: 2>/dev/null, 1>/dev/null, >/dev/null, &>/dev/null, 2>&1, 1>&2
+    if (ch === '>' || ((ch === '1' || ch === '2' || ch === '&') && c[i + 1] === '>' && !hasToken)) {
+      const rest = c.slice(i);
+      const redir = /^(?:(?:[12&])?>\s*\/dev\/null|2>&1|1>&2)(?=$|\s|[|&])/.exec(rest);
+      if (!redir) return null;
+      pushWord();
+      i += redir[0].length - 1;
+      continue;
+    }
+
+    if (ch === '|') {
+      if (!pushSegment()) return null;
+      if (c[i + 1] === '|') i++;
+      continue;
+    }
+    if (ch === '&') {
+      if (c[i + 1] !== '&') return null;
+      if (!pushSegment()) return null;
+      i++;
+      continue;
+    }
+
+    cur += ch;
+    hasToken = true;
+  }
+  if (quote !== null) return null;
+  if (!pushSegment()) return null;
+  return segments;
+}
+
+/** A single safe `cd <dir>` prefix inside a chain (`cd app && ...`). */
+export function isSafeCdSegment(words: string[]): boolean {
+  if (words[0] !== 'cd') return false;
+  if (words.length === 2) return !words[1].startsWith('-');
+  if (words.length === 3 && words[1] === '--') return !!words[2];
+  return false;
+}
+
+/** Whether a single tokenized command segment only inspects and never mutates or executes arbitrary code. */
+export function isReadOnlySegment(words: string[]): boolean {
+  const [rawHead, ...afterHead] = words;
+  if (!rawHead) return false;
+  const head = rawHead.replace(/^.*\//, '');
   // `env` with arguments launches an arbitrary command; bare `env` only prints environment variables.
   if (head === 'env') return words.length === 1;
-  if (head === 'rg' && words.some((w) => w === '--pre' || w.startsWith('--pre=') || w === '--pre-glob' || w.startsWith('--pre-glob='))) return false;
+  if (head === 'find') return !afterHead.some((w) => FIND_DANGEROUS.has(w));
+  if (head === 'sed') {
+    // Allow `sed -n '<range>p' <file>` inspection only (never in-place `-i` or write/exec scripts).
+    if (afterHead.some((w) => w === '-i' || w.startsWith('-i') || w === '--in-place' || w.startsWith('--in-place='))) return false;
+    if (!afterHead.includes('-n')) return false;
+    const script = afterHead.find((w) => !w.startsWith('-'));
+    return !!script && /^\d+(?:,\d+|,\$)?p$/.test(script);
+  }
+  if (head === 'rg' && afterHead.some((w) => w === '--pre' || w.startsWith('--pre=') || w === '--pre-glob' || w.startsWith('--pre-glob='))) return false;
+  if (VERSION_PROGS.has(head) && afterHead.length === 1 && (afterHead[0] === '--version' || afterHead[0] === '-v' || afterHead[0] === '-V' || afterHead[0] === 'version')) return true;
   if (head === 'git') {
-    if (!sub || !READ_ONLY_GIT.has(sub)) return false;
-    if (words.some((w) => w === '-c' || w === '-o' || /^--(output|exec|ext-diff|textconv|git-dir)/.test(w))) return false;
+    // Allow leading safe global flags (`-C <dir>`, `--no-pager`, `-P`) before the subcommand.
+    let idx = 0;
+    while (idx < afterHead.length) {
+      const w = afterHead[idx];
+      if (w === '-C') {
+        if (idx + 1 >= afterHead.length) return false;
+        idx += 2;
+        continue;
+      }
+      if (w === '--no-pager' || w === '-P') {
+        idx++;
+        continue;
+      }
+      break;
+    }
+    const sub = afterHead[idx];
+    const rest = afterHead.slice(idx + 1);
+    if (!sub) return false;
+    if (words.some((w) => w === '-c' || w === '-o' || /^--(output|exec|ext-diff|textconv|git-dir|work-tree|config-env|exec-path)/.test(w))) return false;
+    if (sub === 'stash') return rest.length >= 1 && rest[0] === 'list';
+    if (sub === 'worktree') return rest.length >= 1 && rest[0] === 'list';
+    if (sub === 'tag') return rest.length === 0 || rest.every((w) => w === '-l' || w === '--list' || w.startsWith('--sort=') || w.startsWith('-n'));
+    if (!READ_ONLY_GIT.has(sub)) return false;
     if (sub === 'branch' && rest.some((w) => /^-(d|D|m|M|c|C|f|u)$/.test(w) || /^--(delete|move|copy|force|set-upstream|unset-upstream|edit-description)/.test(w) || (!w.startsWith('-') && !rest.some((f) => f === '--list' || f === '-l'))))
       return false;
     if (sub === 'remote' && rest.some((w) => !w.startsWith('-') && w !== 'show' && w !== 'get-url')) return false;
     return true;
   }
+  if (head === 'gh') {
+    const [top, sub] = afterHead;
+    if (top === 'auth' && sub === 'status') return true;
+    if (top && sub && READ_ONLY_GH_TOP.has(top) && READ_ONLY_GH_SUB.has(sub)) return !afterHead.some((w) => w === '-w' || w === '--web');
+    return false;
+  }
   return READ_ONLY.has(head);
+}
+
+/**
+ * A command that only looks (for "Decide automatically"): one or more chained/piped read-only
+ * inspection commands (optionally preceded by `cd <dir>` and with `/dev/null` or `2>&1` stderr
+ * redirects), with no shell syntax that could write files, substitute commands or run anything else.
+ */
+export function readOnlyCommand(command: string): boolean {
+  const segments = splitSafeShell(command);
+  if (!segments) return false;
+  let hasAction = false;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (isSafeCdSegment(seg)) {
+      if (i === segments.length - 1) return false;
+      continue;
+    }
+    if (!isReadOnlySegment(seg)) return false;
+    hasAction = true;
+  }
+  return hasAction;
 }

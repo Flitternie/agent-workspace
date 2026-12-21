@@ -1602,10 +1602,15 @@ class AcpSession implements ProviderSession {
       return void this.conn?.reply(rpcId, { outcome: choice ? { outcome: 'selected', optionId: choice.optionId } : { outcome: 'cancelled' } });
     }
     const edits = tool.kind === 'edit' ? editPaths(tool) : [];
-    const inAllowed = edits.length > 0 && edits.every((path) => [...this.allowedFolders].some((f) => inside(path, f)));
-    // What only looks (in "auto"), and commands of a program the user allowed for this session (acp-approvals.ts).
+    const mode = this.args.permissionMode ?? 'auto';
+    const allowedRoots = [
+      ...this.allowedFolders,
+      ...(mode !== 'ask' ? (this.args.additionalDirectories ?? []) : []),
+    ];
+    const inAllowed = edits.length > 0 && edits.every((path) => allowedRoots.some((f) => inside(path, f)));
+    // What only looks (and standard local checks in "auto"), and commands of a program the user allowed for this session (acp-approvals.ts).
     const asked = { kind: tool.kind, command: tool.kind === 'execute' ? toolCommand(tool) : undefined };
-    const byRule = autoAllow(asked, this.args.permissionMode ?? 'auto', this.allowedPrograms);
+    const byRule = autoAllow(asked, mode, this.allowedPrograms);
     if (allow && (ours || inAllowed || this.autoAllowed(tool) || byRule)) return void this.conn?.reply(rpcId, { outcome: { outcome: 'selected', optionId: allow.optionId } });
     const program = allow ? programOption(asked, options.some((o) => o.kind === 'allow_always')) : undefined;
     // An edit outside its folder, and the agent offers no "always" (Antigravity): the app offers the folder for this session.

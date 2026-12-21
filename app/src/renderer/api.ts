@@ -1,7 +1,7 @@
 import type { FileDiff } from '../shared/content';
 import type { GitChange } from '../shared/types';
 import type { MapGrouping } from '../shared/session-map';
-import type { ResearchDoc, ResearchNotes } from '../shared/research';
+import type { ResearchApprovalRecord, ResearchCleanupCandidate, ResearchDoc, ResearchNotes, ResearchRetireResult } from '../shared/research';
 import type { FileMatch } from '../shared/file-match';
 import type { AppActionEvent, IpcChannel, IpcInput } from '../shared/ipc';
 import type { FoundSkill, LibrarySkill } from '../shared/skills';
@@ -70,6 +70,9 @@ export interface Outputs {
   'research:create': ResearchDoc;
   'research:message': { taskId: string; alias: string };
   'research:notes': ResearchNotes;
+  'research:approvals': ResearchApprovalRecord[];
+  'research:cleanupCandidates': ResearchCleanupCandidate[];
+  'research:retire': ResearchRetireResult;
   'research:view': void;
   'research:html': string;
   'research:dissolve': { kept: string };

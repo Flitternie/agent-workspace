@@ -1,13 +1,14 @@
 // A project's research, kept in its repository: <root>/.research/research.json (it travels with the
 // code; git history keeps what was pruned). Read and written here; the page edits a copy and saves it.
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Project } from '../shared/types';
-import { emptyResearch, normalizeResearch, type ResearchDoc, type ResearchNode, type ResearchNote, type ResearchNotes } from '../shared/research';
+import { emptyResearch, normalizeResearch, parseApprovalsJsonl, type ResearchApprovalRecord, type ResearchDoc, type ResearchNode, type ResearchNote, type ResearchNotes } from '../shared/research';
 import { atomicWrite } from './store';
 
 const DIR = '.research';
 const FILE = 'research.json';
+const APPROVALS_FILE = 'approvals.jsonl';
 const README = `# .research
 
 The research tree Agent Workspace shows for this project: aspects, the methods tried in each, their
@@ -79,6 +80,28 @@ export function writeNote(project: Project, scope: string, text: string): void {
   const file = noteFile(project, scope);
   mkdirSync(join(file, '..'), { recursive: true });
   atomicWrite(file, text.endsWith('\n') ? text : `${text}\n`);
+}
+
+export function approvalsFile(project: Project): string {
+  return join(project.rootPath, DIR, APPROVALS_FILE);
+}
+
+export function readApprovals(project: Project): ResearchApprovalRecord[] {
+  if (project.host) return [];
+  const file = approvalsFile(project);
+  if (!existsSync(file)) return [];
+  try {
+    return parseApprovalsJsonl(readFileSync(file, 'utf8')).slice(-500);
+  } catch {
+    return [];
+  }
+}
+
+export function appendApproval(project: Project, record: ResearchApprovalRecord): void {
+  local(project);
+  const dir = join(project.rootPath, DIR);
+  mkdirSync(dir, { recursive: true });
+  appendFileSync(approvalsFile(project), `${JSON.stringify(record)}\n`);
 }
 
 export function createResearch(project: Project, title: string, goal: string, sample: boolean, lang: 'en' | 'zh'): ResearchDoc {

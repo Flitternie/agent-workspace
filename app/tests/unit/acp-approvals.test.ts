@@ -39,4 +39,43 @@ describe('approvals the app answers for an ACP agent', () => {
     expect(JSON.parse(ev.request.answer(`${ALLOW_PROGRAM}npm`)).result.outcome).toEqual({ outcome: 'selected', optionId: 'ok' });
     expect(JSON.parse(ev.request.answer('no')).result.outcome).toEqual({ outcome: 'selected', optionId: 'no' });
   });
+
+  it('auto-allows safe read-only pipelines, cd &&, git -C, safe find, gh queries, fetch, and static checks in auto mode', () => {
+    for (const cmd of [
+      'rg "foo|bar" src | head -n 40',
+      'cd app && git -C . status --short 2>/dev/null',
+      'find app/src -maxdepth 3 -type f | sort | head -n 20',
+      'du -sh /tmp/amw-* 2>/dev/null || true',
+      'sed -n "1,80p" app/src/main/index.ts',
+      'gh pr list -R Flitternie/agent-workspace --state open',
+      'gh issue view 174 --comments',
+      'node --version',
+      'cd app && tsc --noEmit -p tsconfig.json 2>&1 | tail -n 30',
+      'ruff check src/',
+      'cargo check',
+      'go vet ./...',
+    ]) {
+      expect(autoAllow({ kind: 'execute', command: cmd }, 'auto', []), cmd).toBe(true);
+    }
+    expect(autoAllow({ kind: 'fetch' }, 'auto', [])).toBe(true);
+    expect(autoAllow({ kind: 'fetch' }, 'ask', [])).toBe(false);
+
+    // Session-allowed program works through `cd &&` and read-only pipes too.
+    expect(programOf('cd app && pytest tests/a.py 2>&1 | tail -n 30')).toBe('pytest');
+    expect(autoAllow({ kind: 'execute', command: 'cd app && pytest tests/a.py 2>&1 | tail -n 30' }, 'auto', ['pytest'])).toBe(true);
+
+    // Dangerous mutations, substitutions, and redirections remain strictly rejected.
+    for (const cmd of [
+      'find . -exec rm {} +',
+      'sed -i "s/a/b/" foo.txt',
+      'gh pr merge 174 --squash',
+      'git status > /tmp/out.txt',
+      'rg foo src | sh',
+      'cd app && npm test && rm -rf dist',
+      'eslint --fix src/',
+      'echo "$(id)" | cat',
+    ]) {
+      expect(autoAllow({ kind: 'execute', command: cmd }, 'auto', ['npm', 'pytest']), cmd).toBe(false);
+    }
+  });
 });

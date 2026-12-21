@@ -8,6 +8,7 @@ import {
   taskIdsOf,
   addFinding,
   addNode,
+  approvalSummaryForLead,
   aspectOf,
   bestExperiment,
   childrenOf,
@@ -24,7 +25,9 @@ import {
   DEFAULT_MODE,
   asksTo,
   type AsksTo,
+  type ResearchApprovalRecord,
   type ResearchMode,
+  type ResearchRetireResult,
   updateNode,
   type ResearchDoc,
   type ResearchNode,
@@ -61,6 +64,10 @@ export interface ResearchHost {
   researchSwitchAgent(id: string, taskId: string, provider: CodingProvider): Promise<Task>;
   /** The lead's decision on a permission request of one of its agents, delegated to it. */
   researchApprove(holderTaskId: string, attentionId: string, decision: 'allow' | 'deny' | 'ask_user' | 'not_a_question', note?: string): Promise<string>;
+  /** Recorded approval decisions for this research (.research/approvals.jsonl). */
+  researchApprovals?(projectId: string): ResearchApprovalRecord[];
+  /** Retires one or more non-running members (keeps results & findings, removes clean worktrees). */
+  researchRetire?(projectId: string, opts: { nodeIds: string[]; forceWorktree?: boolean; archiveNodes?: boolean; deleteNodes?: boolean }): Promise<ResearchRetireResult>;
   /** A conversation as text (its recent items): for the lead bringing conversations into the research. */
   transcriptText(taskId: string, limit: number): string;
   researchNotes(projectId: string): ResearchNotes;
@@ -184,8 +191,8 @@ export function roleInstructions(doc: ResearchDoc, role: 'lead' | 'aspect' | 'ex
     role === 'experiment' ? '' : rules(role, lang),
     role === 'lead' && asksTo(doc) !== 'user'
       ? zh
-        ? '这个研究里各 agent 的权限请求由你决定（会以「【权限请求 …】」发给你）：在研究范围内、可恢复的操作用 research_approve 批准；不合理的拒绝并说明理由；有风险、不可逆、超出研究范围或要花钱的交给用户（ask_user）。尽快处理，对方在等。'
-        : 'You decide this research’s agents’ permission requests (they reach you as "[Permission request …]"): allow what is within the research and can be undone, with research_approve; deny what makes no sense, saying why; pass to the user (ask_user) what is risky, irreversible, outside the research or spends money. Decide promptly: the agent waits.'
+        ? '这个研究里各 agent 的权限请求会优先在后台旁路完成审批，不占用你和用户的主对话，并记入团队审批记录（随时可用 research_approvals 查询审批过什么、拒绝过什么）。如果某条请求回退到对话里（以「【权限请求 …】」发给你）：在研究范围内、可恢复的操作用 research_approve 批准；不合理的拒绝并说明理由；有风险、不可逆、超出研究范围或要花钱的交给用户（ask_user）。尽快处理，对方在等。'
+        : 'Permission requests from this research’s agents are evaluated quietly on a side channel first (kept out of your main conversation with the user) and logged to the team approval log (query what was allowed/denied/escalated anytime with research_approvals). If a request falls back into chat as "[Permission request …]": allow what is within the research and can be undone with research_approve; deny what makes no sense, saying why; pass to the user (ask_user) what is risky, irreversible, outside the research or spends money. Decide promptly: the agent waits.'
       : '',
     role === 'lead' && asksTo(doc) === 'lead'
       ? zh
@@ -207,9 +214,10 @@ export function roleInstructions(doc: ResearchDoc, role: 'lead' | 'aspect' | 'ex
     .join('\n\n');
 }
 
-export function leadBrief(doc: ResearchDoc, lang: 'en' | 'zh', message?: string, notes?: ResearchNotes): string {
+export function leadBrief(doc: ResearchDoc, lang: 'en' | 'zh', message?: string, notes?: ResearchNotes, approvals?: ResearchApprovalRecord[]): string {
   const zh = lang === 'zh';
   const empty = !doc.nodes.length;
+  const approvalNote = approvals?.length ? approvalSummaryForLead(approvals, lang) : '';
   return [
     zh ? `你是研究「${doc.title}」的负责人。目标：${doc.goal || '（还没写）'}` : `You lead the research "${doc.title}". Goal: ${doc.goal || '(not written yet)'}`,
     zh
@@ -225,6 +233,7 @@ export function leadBrief(doc: ResearchDoc, lang: 'en' | 'zh', message?: string,
     modeText(doc.policy?.mode, lang),
     empty ? (zh ? '现在树还是空的。' : 'The tree is empty so far.') : '',
     notes?.summary ? (zh ? `目前的总结：\n${excerpt(notes.summary.text)}` : `The summary so far:\n${excerpt(notes.summary.text)}`) : '',
+    approvalNote,
     message ?? '',
   ]
     .filter(Boolean)
@@ -289,18 +298,19 @@ export function treeText(doc: ResearchDoc, taskName: (taskId?: string) => string
   const c = contributions(doc).filter((x) => x.estimate != null);
   if (c.length) out.push(`Which aspects matter (from ablations): ${c.map((x) => `${x.aspect.title} ${x.estimate! >= 0 ? '+' : ''}${formatValue(doc.endMetric, x.estimate!)} (${x.evidence} ablation${x.evidence === 1 ? '' : 's'})`).join('; ')}`);
   for (const e of doc.evidence) out.push(`  evidence [${e.kind}] ${e.title}: ${e.value} (${e.delta >= 0 ? '+' : ''}${e.delta})`);
-  const agent = (n: ResearchNode) => (n.taskId ? ` · agent ${taskName(n.taskId) ?? n.taskId}` : '');
+  const agent = (n: ResearchNode) => (n.taskId ? ` · agent ${taskName(n.taskId) ?? n.taskId}` : n.retiredAt ? ' · retired' : '');
+  const arch = (n: ResearchNode) => (n.archived ? ' [archived]' : '');
   for (const a of childrenOf(doc, null)) {
     const m = a.metric;
-    out.push(`[${a.id}] aspect "${a.title}"${a.combos ? ' (combinations across aspects, validated end to end)' : ''} · validated by ${m ? `${m.name}, ${m.higherIsBetter ? 'higher' : 'lower'} is better${m.baseline != null ? `, start ${m.baseline}` : ''}${m.noise ? `, noise ±${m.noise}` : ''}` : 'judgement'}${a.metrics?.length ? ` · also watched: ${a.metrics.map((x) => x.name).join(', ')}` : ''}${agent(a)}`);
+    out.push(`[${a.id}] aspect "${a.title}"${arch(a)}${a.combos ? ' (combinations across aspects, validated end to end)' : ''} · validated by ${m ? `${m.name}, ${m.higherIsBetter ? 'higher' : 'lower'} is better${m.baseline != null ? `, start ${m.baseline}` : ''}${m.noise ? `, noise ±${m.noise}` : ''}` : 'judgement'}${a.metrics?.length ? ` · also watched: ${a.metrics.map((x) => x.name).join(', ')}` : ''}${agent(a)}`);
     for (const meth of childrenOf(doc, a.id)) {
       const best = bestExperiment(doc, meth);
       const links = (meth.links ?? []).map((l) => `${l.kind} from [${l.from}]`).join(', ');
-      out.push(`  [${meth.id}] method "${meth.title}" · ${methodStatus(doc, meth)}${best ? ` · best ${formatValue(m, best.value)} (${best.title})` : ''}${links ? ` · ${links}` : ''}${meth.design ? ` · design: ${meth.design.replace(/\n/g, ' ')}` : ''}`);
+      out.push(`  [${meth.id}] method "${meth.title}"${arch(meth)} · ${methodStatus(doc, meth)}${best ? ` · best ${formatValue(m, best.value)} (${best.title})` : ''}${links ? ` · ${links}` : ''}${meth.design ? ` · design: ${meth.design.replace(/\n/g, ' ')}` : ''}`);
       for (const e of childrenOf(doc, meth.id)) {
         const st = e.runs && e.runs.length > 1 ? runStats(e.runs) : undefined;
         const others = Object.entries(e.values ?? {}).map(([k, v]) => `${k} ${v}`).join(', ');
-        out.push(`    [${e.id}] experiment "${e.title}" · ${e.status}${e.value != null ? ` ${formatValue(m, e.value)}` : ''}${st ? ` ± ${formatValue(m, st.sd)} (${st.n} runs)` : ''}${others ? ` · ${others}` : ''}${agent(e)}`);
+        out.push(`    [${e.id}] experiment "${e.title}"${arch(e)} · ${e.status}${e.value != null ? ` ${formatValue(m, e.value)}` : ''}${st ? ` ± ${formatValue(m, st.sd)} (${st.n} runs)` : ''}${others ? ` · ${others}` : ''}${agent(e)}`);
         for (const f of e.findings ?? []) out.push(`      finding: ${f.text}`);
       }
     }
@@ -608,6 +618,68 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
       },
     },
     {
+      name: 'research_approvals',
+      description: 'Queries the team’s approval log (.research/approvals.jsonl): what permission requests were allowed, auto-allowed, denied, or escalated to the user (including side-channel decisions that stayed out of your main conversation). Use this to recall prior approval decisions and reasons.',
+      schema: z.object({
+        ...projectArg,
+        decision: z.enum(['all', 'allow', 'deny', 'ask_user', 'auto']).optional().describe('Filter by decision (default: all).'),
+        agent: z.string().max(200).optional().describe('Filter by requesting agent alias or node title (substring match).'),
+        limit: z.number().int().min(1).max(100).optional().describe('How many most recent entries to return (default 20).'),
+      }),
+      run: async (a) => {
+        const { projectId } = await load(a.project);
+        const all = host.researchApprovals?.(projectId) ?? [];
+        if (!all.length) return 'No approval records yet for this research.';
+        const wantDecision = a.decision && a.decision !== 'all' ? String(a.decision) : undefined;
+        const wantAgent = a.agent ? String(a.agent).trim().toLowerCase() : undefined;
+        const filtered = all.filter((r) => {
+          if (wantDecision && r.decision !== wantDecision) return false;
+          if (wantAgent && !r.alias.toLowerCase().includes(wantAgent) && !(r.nodeTitle ?? '').toLowerCase().includes(wantAgent)) return false;
+          return true;
+        });
+        const limit = typeof a.limit === 'number' ? a.limit : 20;
+        const slice = filtered.slice(-limit).reverse();
+        if (!slice.length) return `No matching approval records (${all.length} total).`;
+        const lines = slice.map(
+          (r) =>
+            `[${r.at.slice(0, 19).replace('T', ' ')}] ${r.decision.toUpperCase()}${r.sideChannel ? ' (side)' : ''} · ${r.alias}${r.nodeTitle ? ` (${r.nodeTitle})` : ''} · by ${r.decidedBy}: ${r.headline}${r.reason ? ` — ${r.reason}` : ''}`,
+        );
+        return `Showing ${slice.length} of ${filtered.length} matching approval record${filtered.length === 1 ? '' : 's'} (${all.length} total):\n${lines.join('\n')}`;
+      },
+    },
+    {
+      name: 'research_retire',
+      description: 'Retires finished experiment members (the lead’s): stops and removes each selected experiment’s agent and deletes its worktree ONLY if clean (no uncommitted or unmerged changes), while keeping the experiment node, metrics, findings, takeaway and provenance on the tree. Never touches running agents or dirty worktrees.',
+      schema: z.object({
+        ...projectArg,
+        node_ids: z.array(z.string()).min(1).max(50).describe('Experiment node ids to retire.'),
+        archive: z.boolean().optional().describe('Also archive the retired experiment nodes so they stay folded out of the active graph.'),
+      }),
+      run: async (a) => {
+        const { projectId, doc } = await load(a.project);
+        if (!full(doc)) throw new Error('Only the research’s lead retires finished members.');
+        if (!host.researchRetire) throw new Error('Member retirement is not available here.');
+        const ids = (a.node_ids as string[]).map((id) => {
+          const n = nodeIn(doc, id);
+          if (n.type !== 'experiment') throw new Error(`[${n.id}] "${n.title}" is ${n.type === 'aspect' ? 'an aspect' : 'a method'}; research_retire only retires finished experiments.`);
+          if (n.status === 'running') throw new Error(`[${n.id}] "${n.title}" is still marked running.`);
+          return n.id;
+        });
+        const res = await host.researchRetire(projectId, { nodeIds: ids, forceWorktree: false, archiveNodes: !!a.archive });
+        const parts: string[] = [];
+        if (res.retired.length) {
+          parts.push(
+            `Retired ${res.retired.length}: ${res.retired.map((r) => `${r.alias} [${r.nodeId}]${r.worktreeRemoved ? ' (worktree removed)' : r.worktreeKept ? ` (worktree kept: ${r.worktreeKept})` : ''}`).join(', ')}.`,
+          );
+        }
+        if (res.skipped.length) {
+          parts.push(`Skipped ${res.skipped.length}: ${res.skipped.map((s) => `[${s.nodeId}] ${s.reason}`).join('; ')}.`);
+        }
+        if (res.archivedCount) parts.push(`Archived ${res.archivedCount} node${res.archivedCount === 1 ? '' : 's'}.`);
+        return parts.join(' ') || 'Nothing retired.';
+      },
+    },
+    {
       name: 'research_memory',
       description: 'The research’s own memory (memory.md in .research/): rules, definitions and decisions the user set that hold for this research only (e.g. how a label is defined, what not to do, where things go). Every agent of the research is given it whole. The lead keeps it: add one entry, or rewrite it whole (markdown). With nothing given it returns it.',
       schema: z.object({ ...projectArg, add: z.string().max(2000).optional().describe('One entry to add (a line, with why if it matters).'), markdown: z.string().max(20_000).optional().describe('The whole memory, replacing it.') }),
@@ -753,13 +825,13 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
     },
     {
       name: 'research_update',
-      description: 'Changes a node: its title or design, its takeaway (what it comes to so far, in one short line: the graph shows it on the node, so keep it current as results come in), notes that a method borrows an idea from another, or removes it (with everything under it; git history keeps it).',
-      schema: z.object({ ...projectArg, node_id: z.string(), title: z.string().min(1).max(200).optional(), design: z.string().max(4000).optional(), takeaway: z.string().max(200).optional().describe('One short line: what this aspect, method or experiment comes to so far ("" to clear).'), borrows_from: z.string().optional(), note: z.string().max(300).optional(), noise: z.number().min(0).optional().describe('An aspect: how noisy one run is, as the user says (0 to forget it).'), remove: z.boolean().optional() }),
+      description: 'Changes a node: its title or design, its takeaway (what it comes to so far, in one short line: the graph shows it on the node, so keep it current as results come in), notes that a method borrows an idea from another, archives/unarchives it (keeping results while hiding old branches from the active graph), or removes it (with everything under it; git history keeps it).',
+      schema: z.object({ ...projectArg, node_id: z.string(), title: z.string().min(1).max(200).optional(), design: z.string().max(4000).optional(), takeaway: z.string().max(200).optional().describe('One short line: what this aspect, method or experiment comes to so far ("" to clear).'), borrows_from: z.string().optional(), note: z.string().max(300).optional(), noise: z.number().min(0).optional().describe('An aspect: how noisy one run is, as the user says (0 to forget it).'), archived: z.boolean().optional().describe('Archive (true) or unarchive (false) this node and its subtree.'), remove: z.boolean().optional() }),
       run: async (a) => {
         const { projectId, doc } = await load(a.project);
         const n = nodeIn(doc, a.node_id);
         // An aspect's own agent keeps its aspect's takeaway; anything else about an aspect is the lead's.
-        const onlyTakeaway = a.takeaway !== undefined && !a.title && a.design === undefined && !a.remove && !a.borrows_from && typeof a.noise !== 'number';
+        const onlyTakeaway = a.takeaway !== undefined && !a.title && a.design === undefined && !a.remove && !a.borrows_from && typeof a.noise !== 'number' && typeof a.archived !== 'boolean';
         if (n.type === 'aspect' && !full(doc) && !(onlyTakeaway && me(doc)?.id === n.id)) throw new Error('Only the research’s lead changes aspects.');
         mayChange(doc, n);
         if (a.remove) {
@@ -769,6 +841,7 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
         let next = doc;
         if (a.title || a.design !== undefined) next = updateNode(next, n.id, { ...(a.title ? { title: String(a.title) } : {}), ...(a.design !== undefined ? { design: String(a.design) || undefined } : {}) });
         if (a.takeaway !== undefined) next = updateNode(next, n.id, { takeaway: String(a.takeaway).trim() || undefined });
+        if (typeof a.archived === 'boolean') next = updateNode(next, n.id, { archived: a.archived || undefined });
         if (typeof a.noise === 'number') {
           if (n.type !== 'aspect' || !n.metric) throw new Error('Noise belongs to an aspect with a metric.');
           next = updateNode(next, n.id, { metric: { ...n.metric, noise: a.noise || undefined } });
@@ -921,7 +994,7 @@ export { routeFor };
  * 'main' caller stays the app's own full access.)
  */
 export function coordinatorTools(host: ResearchHost): WorkspaceTool[] {
-  const keep = new Set(['research_overview', 'research_read', 'research_usage', 'research_settings', 'research_create', 'research_attach']);
+  const keep = new Set(['research_overview', 'research_read', 'research_usage', 'research_settings', 'research_create', 'research_attach', 'research_approvals']);
   const all = researchTools(host, { kind: 'main' });
   const overview = all.find((t) => t.name === 'research_overview')!;
   const projectArg = (overview.schema.shape as Record<string, z.ZodTypeAny>).project;

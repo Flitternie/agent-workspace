@@ -64,6 +64,8 @@ const researchNode = z.object({
   provenance: z
     .object({ commit: short.optional(), branch: short.optional(), dirty: z.boolean().optional(), cwd: z.string().max(2000).optional(), host: short.optional(), command: z.string().max(2000).optional(), log: z.string().max(2000).optional(), at: z.string().max(40) })
     .optional(),
+  archived: z.boolean().optional(),
+  retiredAt: z.string().max(40).optional(),
   createdAt: z.string().max(40),
 });
 const researchDoc = z.object({
@@ -86,6 +88,15 @@ export const ipcSchemas = {
   'research:get': z.object({ researchId: id }),
   'research:save': z.object({ researchId: id, doc: researchDoc }),
   'research:notes': z.object({ researchId: id }),
+  'research:approvals': z.object({ researchId: id }),
+  'research:cleanupCandidates': z.object({ researchId: id }),
+  'research:retire': z.object({
+    researchId: id,
+    nodeIds: z.array(id).min(1).max(500),
+    forceWorktree: z.boolean().optional(),
+    archiveNodes: z.boolean().optional(),
+    deleteNodes: z.boolean().optional(),
+  }),
   'research:message': z
     .object({ researchId: id, nodeIds: z.array(id).max(200), text, images: z.array(imageRef).max(10).optional() })
     .refine((v) => v.text.trim() || v.images?.length, { message: 'Nothing to send.' }),
