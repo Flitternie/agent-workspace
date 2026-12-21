@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { allowedProgram, autoAllow } from './providers/acp-approvals';
+import { allowedProgram, autoAllow, isDestructiveCommand, programOf } from './providers/acp-approvals';
+import { AUTO_CLASSIFIER_SCHEMA, AUTO_CLASSIFIER_SYSTEM, buildAutoClassifyPrompt, parseAutoClassifyJson, type AutoClassifyInput } from './providers/acp-classifier';
 import { z } from 'zod';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -194,6 +195,8 @@ export interface WorkspaceOptions {
   aspectDelegateMs?: number;
   /** Enables side-channel approval evaluation even for the mock provider (for unit tests). */
   sideApproval?: boolean;
+  /** Optional override for the ACP Auto-Mode intent classifier (for deterministic unit tests). */
+  autoClassifier?: (input: AutoClassifyInput) => Promise<{ decision: 'allow' | 'ask'; reason?: string } | null>;
   /** How commands reach an SSH host for runs left there (tests: a local shell). Default: ssh. */
   remoteRunner?: (host: string) => RemoteRunner;
   /** How often a run left on a host is read while the app is back (ms). */
@@ -3273,6 +3276,13 @@ export class Workspace {
     // Files attached for an agent on a host wait in one folder there, which its CLI may read without asking.
     const uploads = task.host && !isMain ? await this.uploadsFolderOn(task.host) : undefined;
     const extraDirs = [...(place && doc?.policy?.extraDirs?.length ? doc.policy.extraDirs : []), ...(uploads ? [uploads] : [])];
+    // Git worktrees point their `.git` file at the main repository's `.git` dir outside the worktree;
+    // exposing that `.git` dir to the CLI's terminal sandbox (without auto-allowing direct file edits)
+    // lets local git commands run natively inside Antigravity's sandbox without BypassSandbox prompts.
+    const sandboxDirs =
+      !isMain && task.worktree?.parentRepo
+        ? [task.host ? `${task.worktree.parentRepo.replace(/\/+$/, '')}/.git` : join(task.worktree.parentRepo, '.git')]
+        : [];
     const roleText = place && doc ? roleInstructions(doc, place.role, task.taskId, this.language(), this.researchNotes(place.id)) : undefined;
     const history: TranscriptItem[] = [];
     let replaying = true;
@@ -3305,6 +3315,7 @@ export class Workspace {
         // Folders its research works in besides its own (scratch space on another disk).
         // and the host's uploads folder (attached files).
         ...(extraDirs.length ? { additionalDirectories: extraDirs } : {}),
+        ...(sandboxDirs.length ? { sandboxDirs } : {}),
         ...(this.sessionPrograms(task).length ? { allowPrograms: this.sessionPrograms(task) } : {}),
         ...(inResearch ? { denyEdit: ['**/.research/**', ...(task.researchAgent || manages || this.inAnyResearch(task.taskId) ? ['~/.claude/projects/**/memory/**', '~/.claude/**/CLAUDE.md', '~/.codex/**', '~/.gemini/**', '~/.config/opencode/**'] : [])] } : {}),
         skills,
@@ -4832,23 +4843,8 @@ export class Workspace {
         task.summary = `${RETRY_LABEL[event.kind]}, retrying (attempt ${event.attempt}${event.maxAttempts ? `/${event.maxAttempts}` : ''})`;
         break;
       case 'approvalRequested':
-        if (!this.findOpenByRequest(taskId, event.requestId)) {
-          this.addAttention({
-            taskId,
-            sessionLocalId,
-            providerRequestId: event.requestId,
-            kind: 'approval',
-            headline: clip(event.headline, 200),
-            details: event.details,
-            options: event.options,
-            highRisk: event.highRisk,
-            toolCallId: event.toolCallId,
-            preview: event.preview,
-          });
-        }
-        if (event.toolCallId) this.markTool(taskId, event.toolCallId, 'awaiting_approval');
-        task.status = 'waiting_for_user';
-        task.summary = `Waiting for your approval: ${clip(event.headline, 140)}`;
+        if (this.tryAutoClassifyApproval(task, sessionLocalId, event)) break;
+        this.enqueueApprovalAttention(task, sessionLocalId, event);
         break;
       case 'userInputRequested':
         if (!this.findOpenByRequest(taskId, event.requestId)) {
@@ -4867,6 +4863,7 @@ export class Workspace {
         task.summary = `Asked: ${clip(event.headline, 160)}`;
         break;
       case 'requestResolved': {
+        this.classifyingApprovals.delete(event.requestId);
         const a = this.findOpenByRequest(taskId, event.requestId);
         if (a) this.closeAttention(a, 'expired', `Withdrawn by the provider (${event.reason}).`);
         if (!this.hasOpenNative(taskId) && live.turnActive) task.status = 'running';
@@ -5654,6 +5651,166 @@ export class Workspace {
   }
 
   /** Answers a native approval / question through the provider's own request id. */
+  /** Pending ACP Auto-Mode classifier evaluations keyed by provider requestId (prevents duplicate runs & cancels cleanly). */
+  private classifyingApprovals = new Set<string>();
+  /** User-approved action summaries per task session, fed into the ACP Auto-Mode classifier so follow-ups auto-approve. */
+  private sessionApproved = new Map<string, { session: string; items: string[] }>();
+
+  private sessionApprovedItems(task: Task): string[] {
+    const rec = this.sessionApproved.get(task.taskId);
+    return rec && rec.session === (task.sessionLocalId ?? '') ? rec.items : [];
+  }
+
+  private recordSessionApproval(task: Task, summary: string): void {
+    const clean = clip(summary.replace(/\s+/g, ' ').trim(), 180);
+    if (!clean) return;
+    const prev = this.sessionApprovedItems(task);
+    const next = [...prev.filter((x) => x !== clean), clean].slice(-10);
+    this.sessionApproved.set(task.taskId, { session: task.sessionLocalId ?? '', items: next });
+  }
+
+  private enqueueApprovalAttention(
+    task: Task,
+    sessionLocalId: string,
+    event: Extract<ProviderEvent, { type: 'approvalRequested' }>,
+  ): void {
+    if (!this.findOpenByRequest(task.taskId, event.requestId)) {
+      this.addAttention({
+        taskId: task.taskId,
+        sessionLocalId,
+        providerRequestId: event.requestId,
+        kind: 'approval',
+        headline: clip(event.headline, 200),
+        details: event.details,
+        options: event.options,
+        highRisk: event.highRisk,
+        toolCallId: event.toolCallId,
+        preview: event.preview,
+      });
+    }
+    if (event.toolCallId) this.markTool(task.taskId, event.toolCallId, 'awaiting_approval');
+    task.status = 'waiting_for_user';
+    task.summary = `Waiting for your approval: ${clip(event.headline, 140)}`;
+  }
+
+  /**
+   * Claude-Code-style Auto-Mode classifier for ACP agents (Antigravity, OpenCode, etc.):
+   * when an ACP agent in `auto` mode asks permission for a non-destructive command/edit,
+   * evaluates task alignment and safety asynchronously using a fast model before prompting the user.
+   * Fails closed (prompts the user) on any ambiguity, high risk, timeout, or error.
+   */
+  private tryAutoClassifyApproval(
+    task: Task,
+    sessionLocalId: string,
+    event: Extract<ProviderEvent, { type: 'approvalRequested' }>,
+  ): boolean {
+    if (!isAcpProvider(task.provider)) return false;
+    if (this.permissionModeOf(task) !== 'auto') return false;
+    if (event.highRisk) return false;
+    if (this.findOpenByRequest(task.taskId, event.requestId) || this.classifyingApprovals.has(event.requestId)) return false;
+    const allowOpt =
+      event.options.find((o) => o.kind === 'allow_once') ??
+      event.options.find((o) => o.kind === 'allow_always' && !allowedProgram(o.id));
+    if (!allowOpt) return false;
+
+    const commands = (event.preview ?? [])
+      .filter((c): c is Extract<NonNullable<typeof event.preview>[number], { type: 'terminal' }> => c.type === 'terminal')
+      .map((c) => (c.command ?? '').trim())
+      .filter(Boolean);
+    const command = commands.join('\n') || undefined;
+    // Hard safety guard: never even consult the classifier on destructive commands.
+    if (commands.some((c) => isDestructiveCommand(c)) || isDestructiveCommand(event.headline)) return false;
+
+    const diffPaths = (event.preview ?? [])
+      .filter((c): c is Extract<NonNullable<typeof event.preview>[number], { type: 'diff' }> => c.type === 'diff')
+      .map((c) => c.diff.path)
+      .filter(Boolean);
+
+    const live = this.live.get(task.taskId);
+    const bgAsk = this.backgroundAsk();
+    const hasBackend = !!(this.opts.autoClassifier || this.opts.openai || bgAsk || live?.session.askSide);
+    if (!hasBackend) return false;
+
+    const place = this.researchPlace(task);
+    const doc = place ? this.researchGet(place.id) : null;
+    const recentUserMessages = this.store
+      .transcript(task.taskId)
+      .filter((i) => i.role === 'user' && i.via !== 'agent' && i.text.trim())
+      .map((i) => i.text.trim())
+      .slice(-3);
+
+    const input: AutoClassifyInput = {
+      cwd: task.cwd,
+      ...(task.worktree?.branch ? { worktreeBranch: task.worktree.branch } : {}),
+      ...(place && doc?.policy?.extraDirs?.length ? { additionalDirectories: doc.policy.extraDirs } : {}),
+      recentUserMessages,
+      recentlyApproved: this.sessionApprovedItems(task),
+      headline: event.headline,
+      ...(command ? { command } : {}),
+      ...(event.details ? { details: event.details } : {}),
+      ...(diffPaths.length ? { diffPaths } : {}),
+    };
+
+    const runClassify = async (): Promise<{ decision: 'allow' | 'ask'; reason?: string } | null> => {
+      if (this.opts.autoClassifier) return this.opts.autoClassifier(input);
+      const prompt = buildAutoClassifyPrompt(input);
+      if (this.opts.openai) {
+        return this.opts.openai.chatJson<{ decision: 'allow' | 'ask'; reason?: string }>(
+          AUTO_CLASSIFIER_SYSTEM,
+          prompt,
+          AUTO_CLASSIFIER_SCHEMA as unknown as Record<string, unknown>,
+          'acp_auto_approval',
+        );
+      }
+      if (bgAsk) {
+        const raw = await bgAsk(AUTO_CLASSIFIER_SYSTEM, prompt);
+        return parseAutoClassifyJson(raw);
+      }
+      if (live?.session.askSide) {
+        const raw = await live.session.askSide(`${AUTO_CLASSIFIER_SYSTEM}\n\n${prompt}`, []);
+        return parseAutoClassifyJson(raw);
+      }
+      return null;
+    };
+
+    this.classifyingApprovals.add(event.requestId);
+    void withTimeout(runClassify(), 12_000)
+      .then(async (verdict) => {
+        if (!this.classifyingApprovals.has(event.requestId)) return;
+        this.classifyingApprovals.delete(event.requestId);
+        const curLive = this.live.get(task.taskId);
+        if (!curLive || curLive.localId !== sessionLocalId) return;
+        if (verdict?.decision === 'allow') {
+          try {
+            await curLive.session.respond(event.requestId, { decision: allowOpt.id });
+            const zh = this.language() === 'zh';
+            this.appendSystem(
+              task.taskId,
+              zh
+                ? `自动模式已放行：${clip(event.headline, 140)}${verdict.reason ? `（${verdict.reason}）` : ''}`
+                : `Auto-allowed: ${clip(event.headline, 140)}${verdict.reason ? ` (${verdict.reason})` : ''}`,
+            );
+            this.changed();
+            return;
+          } catch (err) {
+            this.log('acp auto-classifier respond failed', task.alias, event.requestId, (err as Error).message);
+          }
+        }
+        this.enqueueApprovalAttention(task, sessionLocalId, event);
+        this.changed();
+      })
+      .catch((err) => {
+        if (!this.classifyingApprovals.has(event.requestId)) return;
+        this.classifyingApprovals.delete(event.requestId);
+        const curLive = this.live.get(task.taskId);
+        if (!curLive || curLive.localId !== sessionLocalId) return;
+        this.log('acp auto-classifier fallback to user', task.alias, event.requestId, (err as Error).message);
+        this.enqueueApprovalAttention(task, sessionLocalId, event);
+        this.changed();
+      });
+    return true;
+  }
+
   /** The programs the user allowed for the agent's current session (none once it is in another session). */
   private sessionPrograms(task: Task): string[] {
     return task.allowPrograms && task.allowPrograms.session === task.sessionLocalId ? task.allowPrograms.programs : [];
@@ -5671,9 +5828,24 @@ export class Workspace {
     if (answered) this.touched(answered);
     if (a.state !== 'open') throw new Error(`This request is already ${a.state}.`);
     if (!a.providerRequestId) throw new Error('This report is answered by replying to the agent.');
+    const chosenOpt = a.kind === 'approval' ? a.options?.find((o) => o.id === decision) : undefined;
     // "Allow git commands for this session": kept with the agent (its run on a host, and after a reconnection, keep it).
+    // Also capture native CLI `allow_always` options on safe commands (e.g. Antigravity's narrow prefix allow)
+    // and record user-approved actions for the ACP Auto-Mode classifier.
     const program = allowedProgram(decision);
-    if (program && answered && a.options?.some((o) => o.id === decision)) this.allowProgram(answered, program);
+    if (program && answered && chosenOpt) this.allowProgram(answered, program);
+    if (a.kind === 'approval' && answered && chosenOpt && !declinedOption(chosenOpt)) {
+      const cmd = (a.preview ?? [])
+        .filter((c): c is Extract<NonNullable<typeof a.preview>[number], { type: 'terminal' }> => c.type === 'terminal')
+        .map((c) => (c.command ?? '').trim())
+        .filter(Boolean)
+        .join(' && ');
+      this.recordSessionApproval(answered, cmd ? `$ ${cmd}` : a.headline);
+      if (!program && chosenOpt.kind === 'allow_always' && cmd && !isDestructiveCommand(cmd)) {
+        const p = programOf(cmd);
+        if (p) this.allowProgram(answered, p);
+      }
+    }
     // A request of a run left on its host while the app was closed: answered in that run.
     if (a.providerRequestId.startsWith('away:') && answered?.awayRun) {
       if (!a.options?.some((o) => o.id === decision)) throw new Error('Choose one of the provider-offered decisions.');
