@@ -32,6 +32,7 @@ import { MainLanes, MainLanesMini } from './MainLanes';
 import { mainLanes } from '../../shared/main-lanes';
 import { chapters } from '../../shared/chapters';
 import { sessionMap, type MapGrouping } from '../../shared/session-map';
+import { partitionApprovalTurns } from '../../shared/research';
 import { sessionChanges, turnChanges } from '../turn-changes';
 import { ChangesPanel, type FilesFilter } from './ChangesPanel';
 import { SideTabs, type SideTabSpec, type ToolChoice } from './SideTabs';
@@ -707,7 +708,15 @@ export function FocusView({
             ) : null}
             <PreviewContext.Provider value={previewCtx}>
               <ErrorBoundary compact resetKey={task.taskId}>
-                <Transcript items={transcript} main={isMainAgent(task)} task={task} snapshot={snapshot} onForkFrom={forkable ? forkFrom : undefined} onPinned={() => openTool('pins')} />
+                <Transcript
+                  items={transcript}
+                  main={isMainAgent(task)}
+                  task={task}
+                  snapshot={snapshot}
+                  onForkFrom={forkable ? forkFrom : undefined}
+                  onPinned={() => openTool('pins')}
+                  onOpenApprovals={researchTeam && onOpenResearchApprovals ? () => onOpenResearchApprovals(researchTeam.id) : undefined}
+                />
               </ErrorBoundary>
             </PreviewContext.Provider>
             {/* Requests wait at the end of the conversation, where the agent asked, above the reply box. */}
@@ -1141,7 +1150,23 @@ function TaskName({ task, tasks, snapshot }: { task: Task; tasks: Task[]; snapsh
 
 // Memoized: resizing the window (or the side column) re-renders the view on every frame; the
 // conversation itself only when what it shows changes.
-const Transcript = memo(function Transcript({ items, main, task, snapshot, onForkFrom, onPinned }: { items: TranscriptItem[]; main?: boolean; task: Task; snapshot: WorkspaceSnapshot; onForkFrom?: (prompt: string) => void; onPinned?: () => void }) {
+const Transcript = memo(function Transcript({
+  items,
+  main,
+  task,
+  snapshot,
+  onForkFrom,
+  onPinned,
+  onOpenApprovals,
+}: {
+  items: TranscriptItem[];
+  main?: boolean;
+  task: Task;
+  snapshot: WorkspaceSnapshot;
+  onForkFrom?: (prompt: string) => void;
+  onPinned?: () => void;
+  onOpenApprovals?: () => void;
+}) {
   const commands = useMemo(() => commandsFor(snapshot.commands, task), [snapshot.commands, task]);
   // A fork starts before one of the user's prompts after the first (the first is a new agent).
   const firstPrompt = items.find((x) => x.role === 'user')?.id;
@@ -1536,8 +1561,40 @@ const Transcript = memo(function Transcript({ items, main, task, snapshot, onFor
     >
       <div className="transcript-inner" ref={inner}>
         {items.length === 0 ? <div className="muted pad">{t('No messages yet.')}</div> : null}
-        {turns.map((turn, i) => {
+        {partitionApprovalTurns(turns).map((part) => {
           const entries = (list: TranscriptItem[]) => groupNotices(groupTranscript(list, main), main).map(renderEntry);
+          if (part.kind === 'approvals') {
+            return (
+              <details key={`ap-${part.turns[0]?.user?.id ?? part.startIndex}`} className="turn-fold approval-turns-fold" data-testid="approval-turns-fold">
+                <summary>
+                  <Icon name="chevron" size={11} />
+                  <Icon name="approve" size={12} />
+                  <span>{t(part.turns.length === 1 ? '{n} team approval hidden from chat' : '{n} team approvals hidden from chat', { n: part.turns.length })}</span>
+                  {onOpenApprovals ? (
+                    <button
+                      type="button"
+                      className="link small approval-turns-link"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onOpenApprovals();
+                      }}
+                    >
+                      {t('Approvals')}
+                    </button>
+                  ) : null}
+                </summary>
+                <div className="turn-steps">
+                  {part.turns.map((turn, j) => (
+                    <Fragment key={turn.user?.id ?? `ap-${part.startIndex}-${j}`}>
+                      {entries([...(turn.user ? [turn.user] : []), ...turn.steps, ...(turn.final ? [turn.final] : [])].sort((x, y) => order.get(x.id)! - order.get(y.id)!))}
+                    </Fragment>
+                  ))}
+                </div>
+              </details>
+            );
+          }
+          const { turn, index: i } = part;
           if (!foldsTurn(turn, i, turns.length, snapshot.settings.openTurns ?? OPEN_TURNS)) return <Fragment key={turn.user?.id ?? `t${i}`}>{entries([...(turn.user ? [turn.user] : []), ...turn.steps, ...(turn.final ? [turn.final] : [])].sort((x, y) => order.get(x.id)! - order.get(y.id)!))}</Fragment>;
           // An earlier turn: the message, what the agent did folded into one line, and its answer.
           return (

@@ -83,7 +83,12 @@ describe('approvals the app answers for an ACP agent', () => {
     const multiCommit = 'git commit -m "feat: add classifier\n\nDetailed body line."';
     expect(programOf(multiCommit)).toBe('git');
     expect(autoAllow({ kind: 'execute', command: multiCommit }, 'auto', ['git'])).toBe(true);
-    // Unquoted newline (command injection) stays rejected
+    // Multi-line scripts of pure read-only commands auto-allow cleanly, while mixed destructive lines stay rejected.
+    const multiReadOnly = 'echo "=== ROUND2 ==="\nls -la /mnt/sdd2/data\nsha256sum /mnt/sdd2/data/a.bin';
+    expect(autoAllow({ kind: 'execute', command: multiReadOnly }, 'auto', [])).toBe(true);
+    expect(autoAllow({ kind: 'execute', command: 'echo hi\nsudo rm -rf /' }, 'auto', [])).toBe(false);
+    expect(isDestructiveCommand('echo hi\nsudo apt install foo')).toBe(true);
+    // Unquoted newline followed by a dangerous command stays rejected
     expect(programOf('git status\nrm -rf /')).toBeUndefined();
     expect(autoAllow({ kind: 'execute', command: 'git status\nrm -rf /' }, 'auto', ['git'])).toBe(false);
 

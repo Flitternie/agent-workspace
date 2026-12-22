@@ -7073,6 +7073,18 @@ button.subtask-row:hover {
 .turn-fold[open] > summary .icon {
   transform: rotate(90deg);
 }
+.approval-turns-fold[open] > summary .icon:not(:first-child) {
+  transform: none;
+}
+.approval-turns-fold {
+  margin: 2px 0;
+}
+.approval-turns-fold > summary {
+  opacity: 0.85;
+}
+.approval-turns-link {
+  margin-left: 4px;
+}
 .turn-fold-failed {
   width: 6px;
   height: 6px;

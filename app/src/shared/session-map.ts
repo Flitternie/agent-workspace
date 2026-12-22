@@ -1,4 +1,5 @@
 import type { Task, TranscriptItem } from './types';
+import { isDelegatedApprovalPrompt } from './research';
 
 // A session's history as tasks, not messages: a task is a run of consecutive turns (a user message and
 // what followed) working toward one goal. Which turns go together, and what each task is called, is a
@@ -82,7 +83,7 @@ export interface MapGrouping {
 }
 
 /** The grouping prompt's version (bump when what it asks for changes). */
-export const GROUPING_VERSION = 4;
+export const GROUPING_VERSION = 5;
 
 /** Structure only, until the model's grouping: a pause this long starts a new task. */
 export const PAUSE_MS = 45 * 60_000;
@@ -110,9 +111,18 @@ interface Turn {
 
 export function turnsOf(items: TranscriptItem[]): Turn[] {
   const turns: Turn[] = [];
+  let skippingApproval = false;
   for (const item of items) {
-    if (item.role === 'user') turns.push({ user: item, items: [item] });
-    else turns.at(-1)?.items.push(item);
+    if (item.role === 'user') {
+      if (isDelegatedApprovalPrompt(item.text)) {
+        skippingApproval = true;
+        continue;
+      }
+      skippingApproval = false;
+      turns.push({ user: item, items: [item] });
+    } else if (!skippingApproval) {
+      turns.at(-1)?.items.push(item);
+    }
   }
   return turns;
 }

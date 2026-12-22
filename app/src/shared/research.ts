@@ -867,3 +867,46 @@ export function approvalDeltaForAgent(
   const text = `<team-approvals-delta>\n${body}\n</team-approvals-delta>`;
   return { text, latestAt: matched.at(-1)!.at };
 }
+
+/**
+ * Whether a user transcript item is an injected team permission/monitor approval prompt
+ * (from legacy main-chat delegation or offline non-side-channel runtime).
+ */
+export function isDelegatedApprovalPrompt(text: string): boolean {
+  return /^(?:【(?:权限请求|监控审批)(?:[^】]*)】|\[(?:Permission request|Monitor approval)[^\]]*\])/.test(text.trim());
+}
+
+/** Whether a parsed conversation turn is a delegated team approval exchange (prompt + tool calls + decision reply). */
+export function isApprovalTurn(turn: { user?: { role: string; text: string }; steps?: Array<{ role: string; via?: string }> }): boolean {
+  if (!turn.user || turn.user.role !== 'user') return false;
+  if (!isDelegatedApprovalPrompt(turn.user.text)) return false;
+  // Never fold away a turn if the user directly typed a steering message inside it.
+  if (turn.steps?.some((s) => s.role === 'user' && s.via !== 'agent')) return false;
+  return true;
+}
+
+/** Partitions turns so consecutive delegated approval turns collapse cleanly out of the main conversation flow. */
+export function partitionApprovalTurns<T extends { user?: { role: string; text: string }; steps?: Array<{ role: string; via?: string }> }>(
+  turns: T[],
+): Array<{ kind: 'turn'; turn: T; index: number } | { kind: 'approvals'; turns: T[]; startIndex: number }> {
+  const out: Array<{ kind: 'turn'; turn: T; index: number } | { kind: 'approvals'; turns: T[]; startIndex: number }> = [];
+  let buf: T[] = [];
+  let startIndex = 0;
+  const flush = () => {
+    if (!buf.length) return;
+    out.push({ kind: 'approvals', turns: buf, startIndex });
+    buf = [];
+  };
+  for (let i = 0; i < turns.length; i++) {
+    const turn = turns[i];
+    if (isApprovalTurn(turn)) {
+      if (!buf.length) startIndex = i;
+      buf.push(turn);
+    } else {
+      flush();
+      out.push({ kind: 'turn', turn, index: i });
+    }
+  }
+  flush();
+  return out;
+}
