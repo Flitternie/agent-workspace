@@ -14,6 +14,7 @@ import {
   childrenOf,
   contributions,
   formatValue,
+  isArchived,
   judge,
   methodStatus,
   moveNode,
@@ -70,8 +71,8 @@ export interface ResearchHost {
   researchApprovals?(projectId: string): ResearchApprovalRecord[];
   /** Inspects team members (idle days, worktree status, cleanup category) excluding the lead. */
   researchCleanupCandidates?(projectId: string): Promise<ResearchCleanupCandidate[]>;
-  /** Retires one or more non-running members (keeps results & findings, removes clean worktrees). */
-  researchRetire?(projectId: string, opts: { nodeIds: string[]; forceWorktree?: boolean; archiveNodes?: boolean; deleteNodes?: boolean }): Promise<ResearchRetireResult>;
+  /** Retires one or more non-running members (or running ones when stopRunning is true); keeps results & findings, removes clean worktrees. */
+  researchRetire?(projectId: string, opts: { nodeIds: string[]; forceWorktree?: boolean; archiveNodes?: boolean; deleteNodes?: boolean; stopRunning?: boolean }): Promise<ResearchRetireResult>;
   /** A conversation as text (its recent items): for the lead bringing conversations into the research. */
   transcriptText(taskId: string, limit: number): string;
   researchNotes(projectId: string): ResearchNotes;
@@ -308,7 +309,7 @@ export function treeText(doc: ResearchDoc, taskName: (taskId?: string) => string
   if (c.length) out.push(`Which aspects matter (from ablations): ${c.map((x) => `${x.aspect.title} ${x.estimate! >= 0 ? '+' : ''}${formatValue(doc.endMetric, x.estimate!)} (${x.evidence} ablation${x.evidence === 1 ? '' : 's'})`).join('; ')}`);
   for (const e of doc.evidence) out.push(`  evidence [${e.kind}] ${e.title}: ${e.value} (${e.delta >= 0 ? '+' : ''}${e.delta})`);
   const agent = (n: ResearchNode) => (n.taskId ? ` · agent ${taskName(n.taskId) ?? n.taskId}` : n.retiredAt ? ' · retired' : '');
-  const arch = (n: ResearchNode) => (n.archived ? ' [archived]' : '');
+  const arch = (n: ResearchNode) => (isArchived(doc, n) ? ' [archived]' : '');
   for (const a of childrenOf(doc, null)) {
     const m = a.metric;
     out.push(`[${a.id}] aspect "${a.title}"${arch(a)}${a.combos ? ' (combinations across aspects, validated end to end)' : ''} · validated by ${m ? `${m.name}, ${m.higherIsBetter ? 'higher' : 'lower'} is better${m.baseline != null ? `, start ${m.baseline}` : ''}${m.noise ? `, noise ±${m.noise}` : ''}` : 'judgement'}${a.metrics?.length ? ` · also watched: ${a.metrics.map((x) => x.name).join(', ')}` : ''}${agent(a)}`);
@@ -715,19 +716,23 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
             : m.uncommitted > 0 || m.unmerged > 0
               ? `worktree dirty (${m.uncommitted} uncommitted, ${m.unmerged} unmerged)`
               : 'worktree clean';
-          return `[${m.nodeId}] ${m.nodeType} "${m.nodeTitle}"${m.archived ? ' [archived]' : ''} · ${m.alias} (${m.provider}) · ${m.category} · ${m.taskStatus} · idle ${m.idleDays}d · ${wt}`;
+          const node = doc.nodes.find((x) => x.id === m.nodeId);
+          const asp = node && node.type !== 'aspect' ? aspectOf(doc, node) : undefined;
+          const under = asp ? ` (aspect "${asp.title}")` : '';
+          return `[${m.nodeId}] ${m.nodeType} "${m.nodeTitle}"${under}${m.archived ? ' [archived]' : ''} · result:${m.nodeStatus} · ${m.alias} (${m.provider}) · ${m.category} · task:${m.taskStatus} · idle ${m.idleDays}d · ${wt}`;
         });
         return `${summary}:\n${lines.join('\n')}`;
       },
     },
     {
       name: 'research_retire',
-      description: 'Retires finished experiment members or idle aspect members (the lead’s): stops and removes each selected member’s agent and deletes its worktree ONLY if clean (no uncommitted or unmerged changes), while keeping all nodes, metrics, findings, takeaway and provenance on the tree. Pass include_subtree: true on an aspect or method to retire all finished/idle members under it in one call. Never touches running/waiting agents, the lead, or dirty worktrees.',
+      description: 'Retires finished/abandoned experiment members or idle aspect members (the lead’s): stops and removes each selected member’s agent and deletes its worktree ONLY if clean (no uncommitted or unmerged changes), while keeping all nodes, metrics, findings, takeaway and provenance on the tree. Pass include_subtree: true on an aspect or method to retire all members under it in one call. By default never touches actively running/waiting agents; pass stop_running: true only when explicitly abandoning a stuck or cancelled branch. Never touches the lead or dirty worktrees.',
       schema: z.object({
         ...projectArg,
-        node_ids: z.array(z.string()).min(1).max(50).describe('Node ids to retire (finished experiments, idle aspects, or with include_subtree: true an aspect/method whose finished members should be retired).'),
+        node_ids: z.array(z.string()).min(1).max(50).describe('Node ids to retire (finished/abandoned experiments, idle aspects, or with include_subtree: true an aspect/method whose members should be retired).'),
         archive: z.boolean().optional().describe('Also archive the retired nodes (or the whole branch when include_subtree is true and nothing under it is still running) so they fold out of the active graph.'),
-        include_subtree: z.boolean().optional().describe('Expand aspect/method ids to include all non-running member agents under them.'),
+        include_subtree: z.boolean().optional().describe('Expand aspect/method ids to include all member agents under them.'),
+        stop_running: z.boolean().optional().describe('Stop and retire members even if their task is still running or waiting for input (default false; use only when explicitly abandoning a stuck or cancelled direction). Dirty worktrees are still preserved.'),
       }),
       run: async (a) => {
         const { projectId, doc } = await load(a.project);
@@ -748,6 +753,7 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
           return [...out];
         };
         const includeSubtree = !!a.include_subtree;
+        const stopRunning = !!a.stop_running;
         const retireIds: string[] = [];
         const archiveRoots: Array<{ rootId: string; memberIds: string[] }> = [];
         for (const rawId of a.node_ids as string[]) {
@@ -763,17 +769,14 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
             if (a.archive) archiveRoots.push({ rootId: n.id, memberIds: members });
           } else {
             if (n.type === 'method') {
-              throw new Error(`[${n.id}] "${n.title}" is a method and has no agent of its own; pass include_subtree: true to retire finished experiments under it.`);
-            }
-            if (n.type === 'experiment' && n.status === 'running') {
-              throw new Error(`[${n.id}] "${n.title}" is still marked running.`);
+              throw new Error(`[${n.id}] "${n.title}" is a method and has no agent of its own; pass include_subtree: true to retire experiments under it.`);
             }
             retireIds.push(n.id);
           }
         }
         const uniqueRetire = [...new Set(retireIds)];
         const res = uniqueRetire.length
-          ? await host.researchRetire(projectId, { nodeIds: uniqueRetire, forceWorktree: false, archiveNodes: !!a.archive })
+          ? await host.researchRetire(projectId, { nodeIds: uniqueRetire, forceWorktree: false, archiveNodes: !!a.archive, stopRunning })
           : { retired: [], skipped: [], archivedCount: 0, deletedCount: 0 };
         let extraArchived = 0;
         if (a.archive && archiveRoots.length) {

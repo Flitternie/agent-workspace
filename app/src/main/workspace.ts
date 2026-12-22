@@ -1403,11 +1403,11 @@ export class Workspace {
     if (n && !same(n.session)) this.researchSave(place.id, updateNode(doc, n.id, { session: ref }));
   }
 
-  researchSave(projectId: string, doc: ResearchDoc, by?: string): ResearchDoc {
+  researchSave(projectId: string, doc: ResearchDoc, by?: string, opts?: { silent?: boolean }): ResearchDoc {
     const before = this.researchGet(projectId);
     this.researchFiles.saveDoc(projectId, doc);
     this.indexResearch(projectId, doc);
-    if (before) this.reportUp(before, doc, by);
+    if (before && !opts?.silent) this.reportUp(before, doc, by);
     const p = this.store.data.projects.find((x) => x.projectId === parseResearchId(projectId).projectId);
     if (p?.host) this.scheduleWatchSync(p.host);
     return doc;
@@ -1559,7 +1559,7 @@ export class Workspace {
    */
   async researchRetire(
     researchIdVal: string,
-    opts: { nodeIds: string[]; forceWorktree?: boolean; archiveNodes?: boolean; deleteNodes?: boolean },
+    opts: { nodeIds: string[]; forceWorktree?: boolean; archiveNodes?: boolean; deleteNodes?: boolean; stopRunning?: boolean },
   ): Promise<ResearchRetireResult> {
     await this.researchReady(researchIdVal);
     let doc = this.researchGet(researchIdVal);
@@ -1644,12 +1644,13 @@ export class Workspace {
         })
         .filter((x): x is { nodeId: string; task: Task } => !!x);
 
-      const busy = targetTasks.find((x) => isTaskBusy(x.task));
+      const busy = !opts.stopRunning ? targetTasks.find((x) => isTaskBusy(x.task)) : undefined;
       if (busy) {
         skipped.push({ nodeId, alias: busy.task.alias, reason: 'still running or waiting for input' });
         continue;
       }
 
+      const wasFailed = targetTasks.some((x) => x.task.status === 'failed');
       for (const { nodeId: subId, task } of targetTasks) await cleanupTask(subId, task);
 
       if (opts.deleteNodes) {
@@ -1660,6 +1661,7 @@ export class Workspace {
         doc = updateNode(doc, nodeId, {
           taskId: undefined,
           session: undefined,
+          ...(n.status === 'running' ? { status: wasFailed ? 'error' : 'unclear' } : {}),
           ...(hadTask ? { retiredAt: now() } : {}),
           ...(opts.archiveNodes ? { archived: true } : {}),
         });
@@ -1667,7 +1669,7 @@ export class Workspace {
       }
     }
 
-    this.researchSave(researchIdVal, doc);
+    this.researchSave(researchIdVal, doc, undefined, { silent: true });
     this.refreshSharedFolders();
     this.store.save();
     this.changed();

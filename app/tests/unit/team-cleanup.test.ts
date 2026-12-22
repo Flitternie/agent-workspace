@@ -247,4 +247,72 @@ describe('long-running team member cleanup, retire, archiving & resurrection fix
     expect(ws.researchGet(p.projectId)!.nodes.find((n) => n.id === oldAsp.id)!.archived).toBeUndefined();
     expect(activeResearchTaskIds(ws.researchGet(p.projectId)!)).toContain(oldAgent.taskId);
   });
+
+  it('retires zombie running nodes (failed/stopped without recording) and stops stuck abandoned branches when stop_running is set', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-clean-zombie-'));
+    const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(join(dataDir, 'mock'), 5) }, noMonitors: true });
+    opened.push(ws);
+    const p = await ws.addProject(gitRepo(), 'lab');
+    await ws.researchCreate(p.projectId, 'Abandoned Study', 'Goal', false);
+    const lead = await ws.researchStartLead(p.projectId, 'Lead.');
+    await until(() => !['running', 'starting'].includes(ws.snapshot().tasks.find((t) => t.taskId === lead.taskId)!.status));
+    const asLead = Object.fromEntries(researchTools(ws, { kind: 'agent', taskId: lead.taskId }).map((t) => [t.name, t]));
+
+    await asLead.research_add.run({ type: 'aspect', title: 'Abandoned Branch' });
+    const asp = ws.researchGet(p.projectId)!.nodes[0];
+    await asLead.research_add.run({ type: 'method', parent_id: asp.id, title: 'Dead End' });
+    const meth = ws.researchGet(p.projectId)!.nodes.find((n) => n.type === 'method')!;
+    await asLead.research_try.run({ method_id: meth.id, variants: [{ title: 'Zombie Run' }, { title: 'Stuck Run' }] });
+    const [eZombie, eStuck] = ws.researchGet(p.projectId)!.nodes.filter((n) => n.type === 'experiment');
+    await until(() =>
+      [eZombie, eStuck].every((e) => !['running', 'starting'].includes(ws.snapshot().tasks.find((t) => t.taskId === e.taskId)!.status)),
+    );
+
+    // Simulate a crashed zombie experiment (node still says `running`, task already `failed`)
+    // and a stuck abandoned experiment (`waiting_for_user` with dirty worktree).
+    const store = (ws as unknown as { store: { data: { tasks: Array<{ taskId: string; status: string }>; attention: Array<Record<string, unknown>> } } }).store;
+    store.data.tasks.find((t) => t.taskId === eZombie.taskId)!.status = 'failed';
+    store.data.tasks.find((t) => t.taskId === eStuck.taskId)!.status = 'waiting_for_user';
+    store.data.attention.push({
+      id: 'att-stuck',
+      taskId: eStuck.taskId,
+      kind: 'approval',
+      state: 'open',
+      headline: 'Stuck permission',
+      createdAt: new Date().toISOString(),
+    });
+    const stuckTask = ws.snapshot().tasks.find((t) => t.taskId === eStuck.taskId)!;
+    writeFileSync(join(stuckTask.worktree!.path, 'draft.py'), '# draft\n');
+
+    // research_members exposes parent aspect + node result status + task status
+    const report = await asLead.research_members.run({});
+    expect(report).toContain('aspect "Abandoned Branch"');
+    expect(report).toContain('result:running');
+    expect(report).toContain('task:failed');
+
+    // 1) Zombie node retires cleanly even though node.status was still 'running', and clears ghost running status to 'error'
+    const zRes = await asLead.research_retire.run({ node_ids: [eZombie.id], archive: true });
+    expect(zRes).toContain('Retired 1');
+    const afterZ = ws.researchGet(p.projectId)!.nodes.find((n) => n.id === eZombie.id)!;
+    expect(afterZ.status).toBe('error');
+    expect(afterZ.retiredAt).toBeTruthy();
+    expect(afterZ.archived).toBe(true);
+
+    // 2) Default retire skips the stuck waiting_for_user branch and does not archive the parent
+    const skipRes = await asLead.research_retire.run({ node_ids: [asp.id], include_subtree: true, archive: true });
+    expect(skipRes).toContain('Skipped 1');
+    expect(ws.researchGet(p.projectId)!.nodes.find((n) => n.id === asp.id)!.archived).toBeUndefined();
+
+    // 3) Explicit stop_running: true stops & retires the stuck abandoned branch, clears its open attention, archives the branch,
+    //    AND still preserves the dirty worktree on disk!
+    const stopRes = await asLead.research_retire.run({ node_ids: [asp.id], include_subtree: true, archive: true, stop_running: true });
+    expect(stopRes).toContain('Retired 1');
+    expect(stopRes).toContain('worktree kept: 1 uncommitted');
+    expect(ws.snapshot().tasks.find((t) => t.taskId === eStuck.taskId)).toBeUndefined();
+    expect(ws.snapshot().attention.some((a) => a.id === 'att-stuck')).toBe(false);
+    expect(existsSync(stuckTask.worktree!.path)).toBe(true);
+    const afterStop = ws.researchGet(p.projectId)!;
+    expect(afterStop.nodes.find((n) => n.id === asp.id)!.archived).toBe(true);
+    expect(afterStop.nodes.find((n) => n.id === eStuck.id)!.status).toBe('unclear');
+  });
 });
