@@ -74,13 +74,11 @@ git config commit.template .gitmessage
 
 ## Releases
 
-Releases are cut by [release-please](https://github.com/googleapis/release-please-action):
+Releases are triggered by pushing a `vX.Y.Z` tag:
 
-1. Every merge to `main` updates a release PR, **chore: release vX.Y.Z**. It holds the next version (from the `feat`, `fix` and breaking changes merged since the last release), the version bump in `app/package.json` and `package-lock.json`, and the new section of `app/CHANGELOG.md`.
-2. Merging that PR tags `vX.Y.Z` and creates the GitHub release with the changelog as its notes.
-3. The same workflow builds the macOS DMG and the Windows installer and attaches them to the release.
-
-Don't change the version by hand. To release, merge the release PR.
+1. Bump the version in `app/package.json` and `app/package-lock.json` (and update `app/CHANGELOG.md` if needed) via a `chore: release vX.Y.Z` PR merged to `main`.
+2. Push tag `vX.Y.Z` (and optionally create or edit the GitHub release with curated release notes).
+3. The Release workflow verifies the tag, builds the macOS DMG and Windows installer, and attaches them to the GitHub release.
 
 ## Tests
 
