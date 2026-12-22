@@ -17,6 +17,8 @@ const CLIENT_INFO = { name: 'agent_workspace_runtime', title: 'Agent Workspace r
 /** A permission request a thread waits on: what it is, and how to answer it. */
 export interface DaemonRequest {
   key: string;
+  kind: 'execute' | 'edit';
+  command?: string;
   headline: string;
   answer: (allow: boolean) => void;
 }
@@ -123,10 +125,14 @@ export class DaemonThread {
     } else if ((method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') && (typeof m.id === 'number' || typeof m.id === 'string')) {
       const id = m.id;
       const key = `codex:${String(id)}`;
+      const isCmd = method.includes('command');
+      const command = isCmd ? str(p.command).trim() || undefined : undefined;
       this.phase = 'waiting';
       this.requests.set(key, {
         key,
-        headline: method.includes('command') ? `Run command: ${str(p.command) || '(command)'}` : 'Apply file changes',
+        kind: isCmd ? 'execute' : 'edit',
+        ...(command ? { command } : {}),
+        headline: isCmd ? `Run command: ${command || '(command)'}` : 'Apply file changes',
         answer: (allow) => {
           this.conn.write({ id, result: { decision: allow ? 'accept' : 'decline' } });
           this.requests.delete(key);
@@ -158,11 +164,28 @@ export class CodexDaemon {
   private conn?: Conn;
   readonly threads = new Map<string, DaemonThread>();
   private resuming = new Map<string, Promise<DaemonThread>>();
+  private sidePending = new Map<string, { resolve: (text: string) => void; reject: (e: Error) => void; text: string; timer: NodeJS.Timeout }>();
+
+  private handleSide(threadId: string, method: string, p: Rec): boolean {
+    const pending = this.sidePending.get(threadId);
+    if (!pending) return false;
+    if (method === 'item/completed' && str(rec(p.item).type) === 'agentMessage') pending.text = str(rec(p.item).text);
+    if (method !== 'turn/completed') return true;
+    clearTimeout(pending.timer);
+    this.sidePending.delete(threadId);
+    const turn = rec(p.turn);
+    if (str(turn.status) === 'failed') pending.reject(new Error(str(rec(turn.error).message) || 'Codex side turn failed.'));
+    else pending.resolve(pending.text.trim() || '(no answer)');
+    return true;
+  }
 
   private async connection(): Promise<Conn> {
     if (this.conn && !this.conn.closed) return this.conn;
     const conn = new Conn();
     conn.onMessage = (m) => {
+      const p = rec(m.params);
+      const tid = str(p.threadId);
+      if (tid && this.handleSide(tid, str(m.method), p)) return;
       for (const t of this.threads.values()) t.handle(m);
     };
     await conn.hello();
@@ -170,6 +193,34 @@ export class CodexDaemon {
     this.resuming.clear();
     this.conn = conn;
     return conn;
+  }
+
+  /** Evaluates a quiet read-only side question on a fresh ephemeral fork of `threadId`, leaving main chat untouched. */
+  async askSide(threadId: string, question: string, timeoutMs = 90_000): Promise<string> {
+    const conn = await this.connection();
+    const forked = rec(
+      rec(
+        await conn.rpc(
+          'thread/fork',
+          { threadId, ephemeral: true, sandbox: 'read-only', approvalPolicy: 'never', excludeTurns: true },
+          Math.min(timeoutMs, 30_000),
+        ),
+      ).thread,
+    );
+    const sideId = str(forked.id);
+    if (!sideId) throw new Error('Codex daemon did not open a side thread.');
+    return new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.sidePending.delete(sideId);
+        reject(new Error('Codex daemon side review timed out.'));
+      }, timeoutMs);
+      this.sidePending.set(sideId, { resolve, reject, text: '', timer });
+      conn.rpc('turn/start', { threadId: sideId, input: [{ type: 'text', text: question, text_elements: [] }] }, Math.min(timeoutMs, 30_000)).catch((e: Error) => {
+        clearTimeout(timer);
+        this.sidePending.delete(sideId);
+        reject(e);
+      });
+    });
   }
 
   /** Follows a thread (resuming it on the daemon: its live turn, and what it waits on, come here). */
@@ -208,6 +259,11 @@ export class CodexDaemon {
 
   /** Lets go of every thread (the app is back: it follows them). They go on in the daemon. */
   release(): void {
+    for (const p of this.sidePending.values()) {
+      clearTimeout(p.timer);
+      p.reject(new Error('Codex daemon connection released.'));
+    }
+    this.sidePending.clear();
     this.conn?.close();
     this.conn = undefined;
     this.threads.clear();

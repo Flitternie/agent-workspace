@@ -28,7 +28,7 @@ import { monitorTools, type MonitorHost } from '../main/monitor-tools';
 import { MIN_INTERVAL_SEC, MonitorRunner, newMonitorId, runMonitorCommand } from '../main/monitors';
 import type { WorkspaceTool } from '../main/main-agent';
 import type { RunProtocol, ToolCallInRun } from '../main/away-run';
-import { aspectOf, asksTo, type ResearchApprovalRecord, type ResearchDoc, type ResearchNotes } from '../shared/research';
+import { approvalSummaryForLead, aspectOf, asksTo, parseSideApprovalJson, type ResearchApprovalDecision, type ResearchApprovalRecord, type ResearchDoc, type ResearchNotes } from '../shared/research';
 import { mainRow, type Monitor, type MonitorAlert, type MonitorReading } from '../shared/monitors';
 import type { AgentProvider, CodingProvider, PermissionMode, Project, Task } from '../shared/types';
 import { RunFollower } from './follow';
@@ -129,6 +129,8 @@ export class HostResearch implements ResearchHost, MonitorHost {
   readonly monitorRunner: MonitorRunner;
   private monitorsRestored = false;
   private lastReadingsSave = 0;
+  /** Serialized side-channel approval queue per decider taskId (keeps Codex offline approvals out of main chat). */
+  private sideApprovalQueue = new Map<string, Promise<void>>();
 
   constructor(
     readonly paths: Paths,
@@ -234,7 +236,18 @@ export class HostResearch implements ResearchHost, MonitorHost {
         if (this.link?.linked) continue;
         void this.daemon.follow(a.sessionId!).then(
           (t) => {
-            for (const [key, req] of t.requests) this.passOn(a, key, req.headline);
+            const mode = (a.task.permissionMode ?? this.watch()?.defaults?.permissionMode ?? 'auto') as PermissionMode;
+            for (const [key, req] of [...t.requests]) {
+              const cmd = req.command ?? req.headline;
+              const destructive = isDestructiveCommand(cmd);
+              const tool = req.kind === 'execute' ? { kind: 'execute', command: req.command } : { kind: 'edit' };
+              if (!destructive && autoAllow(tool, mode, this.programsOf(a.task))) {
+                req.answer(true);
+                this.appendHostApproval(a, 'auto', undefined, req.headline, 'auto', 'Safe read-only or static-check command', true);
+                continue;
+              }
+              this.passOn(a, key, req.headline, false, req.command);
+            }
             this.maybeReportDone(a, t.completedTurns, t.phase, t.said);
           },
           () => {},
@@ -265,10 +278,11 @@ export class HostResearch implements ResearchHost, MonitorHost {
         if (!destructive && allow && autoAllow(req.request.tool, (a.task.permissionMode ?? this.watch()?.defaults?.permissionMode ?? 'auto') as PermissionMode, this.programsOf(a.task))) {
           writeToRun(runDir, req.request.answer(allow.id));
           f.markAnswered(key);
+          this.appendHostApproval(a, 'auto', undefined, req.request.headline, 'auto', 'Safe read-only or static-check command', true);
           continue;
         }
         // Only genuinely highRisk requests bypass the team hierarchy; destructive-looking commands still go to the lead/aspect.
-        this.passOn(a, key, req.request.headline, !!req.request.highRisk);
+        this.passOn(a, key, req.request.headline, !!req.request.highRisk, req.request.tool?.command);
       }
       this.maybeReportDone(a, f.completedTurns, f.phase, f.said);
     }
@@ -458,8 +472,119 @@ export class HostResearch implements ResearchHost, MonitorHost {
     return usable(aspect?.taskId) ?? lead;
   }
 
+  /** Best-effort helper to append one decision record to the research's `.research/approvals.jsonl`. */
+  private appendHostApproval(
+    a: ReturnType<HostResearch['agents']>[number],
+    decidedBy: string,
+    decidedByTaskId: string | undefined,
+    headline: string,
+    decision: ResearchApprovalDecision,
+    reason?: string,
+    sideChannel?: boolean,
+  ): void {
+    try {
+      const doc = this.researchGet(a.research.id);
+      const node = doc?.nodes.find((n) => n.taskId === a.task.taskId);
+      appendApproval(this.project(a.research), {
+        id: `ap-${randomUUID().slice(0, 8)}`,
+        at: new Date().toISOString(),
+        taskId: a.task.taskId,
+        alias: a.task.alias,
+        ...(node ? { nodeId: node.id, nodeTitle: node.title } : {}),
+        decidedBy,
+        ...(decidedByTaskId ? { decidedByTaskId } : {}),
+        ...(sideChannel ? { sideChannel: true } : {}),
+        kind: 'approval',
+        headline: headline.slice(0, 300),
+        decision,
+        ...(reason ? { reason: reason.slice(0, 400) } : {}),
+      });
+    } catch {
+      // Best-effort log on host.
+    }
+  }
+
+  /**
+   * Quiet offline side-channel approval on a Codex daemon thread (ephemeral read-only fork).
+   * Keeps the lead's main conversation completely clean while the desktop app is closed; if the
+   * side channel fails, escalates cleanly to the user queue without injecting into main chat.
+   */
+  private tryDaemonSideApprove(
+    a: ReturnType<HostResearch['agents']>[number],
+    to: ReturnType<HostResearch['agents']>[number],
+    requestId: string,
+    headline: string,
+    command: string | undefined,
+    forUser: boolean,
+  ): void {
+    const prev = this.sideApprovalQueue.get(to.task.taskId) ?? Promise.resolve();
+    const run = prev
+      .catch(() => {})
+      .then(async () => {
+        if (!to.sessionId) return;
+        const doc = this.researchGet(a.research.id);
+        const node = doc?.nodes.find((n) => n.taskId === a.task.taskId);
+        const notes = this.researchNotes(a.research.id);
+        const recentApprovals = approvalSummaryForLead(this.researchApprovals(a.research.id).slice(-20), this.lang());
+        const memRaw = notes.memory?.text.trim() ?? '';
+        const memTail = memRaw.length > 3000 ? `…(older entries omitted)\n${memRaw.slice(-3000)}` : memRaw;
+        const upLabel = to.lead ? 'the user' : 'the team lead';
+        const what = command && !headline.includes(command) ? `${headline}\n$ ${command}` : headline;
+        const prompt = [
+          'You are quietly reviewing a team member’s permission request on a read-only side channel while the desktop app is offline (this will NOT appear in your main conversation).',
+          doc ? `Research: "${doc.title}" — Goal: ${doc.goal || '(none)'}` : '',
+          memTail ? `Team memory/rules (chronological; bottom entries are newest and override older entries):\n${memTail}` : '',
+          recentApprovals,
+          `Requester: ${a.task.alias}${node ? ` (node "${node.title}")` : ''}`,
+          `Request:\n${what.slice(0, 1500)}`,
+          forUser ? 'NOTE: This touches external resources, accounts, or spend. If the newest team memory explicitly authorizes this exact action/resource, return "allow"; otherwise return "ask_user" (do NOT blindly deny).' : '',
+          `Policy:\n- "allow" if authorized by newest team memory, OR within research scope and reversible.\n- "deny" ONLY if clearly destructive/unsafe or contradicting the user's latest prohibition.\n- "ask_user" to escalate to ${upLabel} whenever authorization is ambiguous, conflicting, risky, irreversible, or costly.`,
+          'Reply ONLY with a single JSON object (no other text): {"decision":"allow"|"deny"|"ask_user","reason":"one short sentence"}',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+        const destructive = isDestructiveCommand(command || headline);
+        const externalMutation = forUser || /\b(gdocs|gslides|gdrive|gmail|slack|notion|linear)\b|\bgh\s+(pr|issue|release)\b/i.test(`${headline}\n${command ?? ''}`);
+        let parsed: { decision: 'allow' | 'deny' | 'ask_user'; reason?: string } | null = null;
+        let lastErr = '';
+        try {
+          const raw = await this.daemon.askSide(to.sessionId, prompt, 90_000);
+          parsed = parseSideApprovalJson(raw);
+          if (!parsed) lastErr = 'side review did not return valid JSON';
+        } catch (error) {
+          lastErr = (error as Error).message || String(error);
+        }
+        if (!parsed) {
+          const reason = `Offline side-channel unavailable (${lastErr.slice(0, 140)}); left for manual approval.`;
+          try {
+            await this.researchApprove(to.task.taskId, requestId, 'ask_user', reason, { sideChannel: true });
+          } catch {
+            this.appendHostApproval(a, to.task.alias, to.task.taskId, headline, 'ask_user', reason, true);
+            this.noteForApp({ researchId: a.research.id, kind: 'ask_user', taskId: a.task.taskId, request: requestId, text: reason });
+            this.recordActivity({ kind: 'ask_user', researchId: a.research.id, taskId: a.task.taskId, alias: a.task.alias, decidedBy: to.task.alias, headline, detail: reason });
+          }
+          return;
+        }
+        if (parsed.decision === 'deny' && !destructive && externalMutation) {
+          parsed = {
+            decision: 'ask_user',
+            reason: parsed.reason ? `Side-channel wanted to deny (${parsed.reason}); escalating to user instead of hard-blocking.` : 'Escalating to user instead of hard-blocking.',
+          };
+        }
+        try {
+          await this.researchApprove(to.task.taskId, requestId, parsed.decision, parsed.reason, { sideChannel: true });
+        } catch {
+          // Request may have already been answered or expired while reviewing.
+        }
+      });
+    this.sideApprovalQueue.set(to.task.taskId, run);
+    void run.finally(() => {
+      if (this.sideApprovalQueue.get(to.task.taskId) === run) this.sideApprovalQueue.delete(to.task.taskId);
+    });
+  }
+
   /** A permission request of an agent here, passed up its research hierarchy (once) unless kept for the user. */
-  private passOn(a: ReturnType<HostResearch['agents']>[number], key: string, headline: string, highRisk = false): void {
+  private passOn(a: ReturnType<HostResearch['agents']>[number], key: string, headline: string, highRisk = false, command?: string): void {
     const id = `run:${a.task.taskId}:${key}`;
     // A plain agent (not in a team) has no lead: its requests wait for the user (the phone, or the app).
     if (this.routed.has(id) || a.lead || a.research.plain) return;
@@ -479,6 +604,10 @@ export class HostResearch implements ResearchHost, MonitorHost {
     const forUser = userDecides(headline);
     const toNode = doc.nodes.find((n) => n.taskId === to!.task.taskId);
     if (forUser && toNode?.type === 'aspect') to = this.approverOf(doc, a.research.id, a.task.taskId, to.task.taskId) ?? to;
+    if (this.onDaemon(to) && to.sessionId) {
+      this.tryDaemonSideApprove(a, to, id, headline, command, forUser);
+      return;
+    }
     const zh = this.lang() === 'zh';
     const up = to.lead ? (zh ? '交给用户' : 'leave it to the user') : zh ? '交给负责人' : 'pass it to the lead';
     const flag = forUser ? (zh ? '（看起来需要用户决定：除非研究记忆中已明确允许，否则请往上交）' : ' (this looks like a user decision: escalate unless already allowed in team memory)') : '';
@@ -898,7 +1027,7 @@ export class HostResearch implements ResearchHost, MonitorHost {
     return r ? readApprovals(this.project(r)) : [];
   }
 
-  async researchApprove(holderTaskId: string, requestId: string, decision: 'allow' | 'deny' | 'ask_user' | 'not_a_question', note?: string): Promise<string> {
+  async researchApprove(holderTaskId: string, requestId: string, decision: 'allow' | 'deny' | 'ask_user' | 'not_a_question', note?: string, meta?: { sideChannel?: boolean }): Promise<string> {
     const zh0 = this.lang() === 'zh';
     const by0 = this.agent(holderTaskId)?.task.alias ?? 'the lead';
     // Offline monitor approval (`mon:<monitorId>`): allow activates the monitor on the host right away.
@@ -958,31 +1087,17 @@ export class HostResearch implements ResearchHost, MonitorHost {
     const a = m ? this.agent(m[1]) : undefined;
     const recordHostApproval = (headline: string) => {
       if (!a) return;
-      try {
-        const doc = this.researchGet(a.research.id);
-        const node = doc?.nodes.find((n) => n.taskId === a.task.taskId);
-        appendApproval(this.project(a.research), {
-          id: `ap-${randomUUID().slice(0, 8)}`,
-          at: new Date().toISOString(),
-          taskId: a.task.taskId,
-          alias: a.task.alias,
-          ...(node ? { nodeId: node.id, nodeTitle: node.title } : {}),
-          decidedBy: by0,
-          decidedByTaskId: holderTaskId,
-          kind: 'approval',
-          headline: headline.slice(0, 300),
-          decision,
-          ...(note ? { reason: note.slice(0, 400) } : {}),
-        });
-      } catch {
-        // Best-effort log on host.
-      }
+      this.appendHostApproval(a, by0, holderTaskId, headline, decision, note, meta?.sideChannel);
     };
-    const escalateOrLeave = (headline: string): string => {
+    const escalateOrLeave = (headline: string, command?: string): string => {
       if (a && decision === 'ask_user') {
         const doc = this.researchGet(a.research.id);
         const up = doc ? this.approverOf(doc, a.research.id, a.task.taskId, holderTaskId) : undefined;
         if (up) {
+          if (this.onDaemon(up) && up.sessionId) {
+            this.tryDaemonSideApprove(a, up, requestId, headline, command, userDecides(headline));
+            return zh0 ? `已转交给 ${up.task.alias}（旁路审批）。` : `Passed to ${up.task.alias} (side-channel).`;
+          }
           this.tell(
             up.task.taskId,
             zh0
@@ -1002,7 +1117,7 @@ export class HostResearch implements ResearchHost, MonitorHost {
       const req = this.daemon.threads.get(a.sessionId!)?.requests.get(m[2]);
       if (!req) throw new Error('That request is no longer waiting.');
       recordHostApproval(req.headline);
-      if (decision === 'ask_user' || decision === 'not_a_question') return escalateOrLeave(req.headline);
+      if (decision === 'ask_user' || decision === 'not_a_question') return escalateOrLeave(req.headline, req.command);
       req.answer(decision === 'allow');
       this.recordActivity({ kind: decision === 'allow' ? 'approved' : 'denied', researchId: a.research.id, taskId: a.task.taskId, alias: a.task.alias, decidedBy: by0, headline: req.headline, ...(note ? { detail: note } : {}) });
       return zh0 ? `已${decision === 'allow' ? '允许' : '拒绝'}（${by0} 的决定）：${req.headline}` : `${decision === 'allow' ? 'Allowed' : 'Denied'} (${by0}'s decision): ${req.headline}`;
@@ -1013,7 +1128,7 @@ export class HostResearch implements ResearchHost, MonitorHost {
     const req = f.requests.get(m[2]);
     if (!req) throw new Error('That request is no longer waiting.');
     recordHostApproval(req.request.headline);
-    if (decision === 'ask_user' || decision === 'not_a_question') return escalateOrLeave(req.request.headline);
+    if (decision === 'ask_user' || decision === 'not_a_question') return escalateOrLeave(req.request.headline, req.request.tool?.command);
     const opts = req.request.options;
     const opt = decision === 'allow' ? (opts.find((o) => o.kind === 'allow_once') ?? opts.find((o) => o.kind === 'allow_always')) : opts.find((o) => o.kind === 'reject_once');
     writeToRun(join(this.paths.runs, a.runId), req.request.answer(opt?.id ?? (decision === 'allow' ? 'accept' : 'decline')));

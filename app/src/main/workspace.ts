@@ -5709,7 +5709,7 @@ export class Workspace {
   }
 
   /** Tier-1: evaluates a permission request via read-only side channel (session askSide -> background model) so main chat stays clean. */
-  private trySideApprove(a: AttentionItem, asker: Task, to: Task, forUser: boolean, what: string, fallbackText: string): void {
+  private trySideApprove(a: AttentionItem, asker: Task, to: Task, forUser: boolean, what: string): void {
     const prev = this.sideApprovalQueue.get(to.taskId) ?? Promise.resolve();
     const run = prev
       .catch(() => {})
@@ -5720,12 +5720,32 @@ export class Workspace {
         const node = doc?.nodes.find((n) => n.taskId === asker.taskId);
         const notes = place ? this.researchNotes(place.id) : undefined;
         const recentApprovals = place ? approvalSummaryForLead(this.researchApprovals(place.id).slice(-20), this.language()) : '';
-        const fallback = (why: string) => {
-          console.warn('[amw] side-channel approval fell back to main chat:', to.alias, a.id, why);
+        // Never pollute the lead's main conversation when side-channel review fails: escalate cleanly
+        // (up the hierarchy or to the user's Pending Approvals queue) and record the escalation in approvals.jsonl.
+        const escalateCleanly = (why: string) => {
+          console.warn('[amw] side-channel approval unavailable; escalating cleanly without touching main chat:', to.alias, a.id, why);
           if (a.state !== 'open' || a.delegatedTo !== to.taskId) return;
-          void this.send(to.taskId, fallbackText, 'agent', { keepAsks: true }).then((r) => {
-            if (!r.ok) this.passFurther(a.id, `${to.alias} could not be told: ${r.error ?? ''}`);
-          });
+          const zh = this.language() === 'zh';
+          const reason = zh
+            ? `旁路审批暂不可用（${clip(why, 140)}），已转交人工审批`
+            : `Side-channel approval unavailable (${clip(why, 140)}); escalated for manual review`;
+          if (place) {
+            this.recordResearchApproval(place.id, {
+              taskId: asker.taskId,
+              alias: asker.alias,
+              nodeId: node?.id,
+              nodeTitle: node?.title,
+              decidedBy: to.alias,
+              decidedByTaskId: to.taskId,
+              sideChannel: true,
+              kind: 'approval',
+              headline: a.headline,
+              details: clip(what, 1500),
+              decision: 'ask_user',
+              reason,
+            });
+          }
+          this.passFurther(a.id, reason);
         };
         const lead = this.researchPlace(to)?.role === 'lead';
         const upLabel = lead ? 'the user' : 'the team lead';
@@ -5795,9 +5815,9 @@ export class Workspace {
         let lastErr = '';
         // 1) Try the decider's native read-only side channel (`askSide`) with a FRESH fork so latest main-chat turns are always visible.
         try {
-          const live = this.live.get(to.taskId) ?? (await withTimeout(this.connect(to.taskId, true), 20_000));
+          const live = this.live.get(to.taskId) ?? (await withTimeout(this.connect(to.taskId, true), 25_000));
           if (live.session.askSide) {
-            const raw = await withTimeout(live.session.askSide(prompt, [], { fresh: true }), 45_000);
+            const raw = await withTimeout(live.session.askSide(prompt, [], { fresh: true }), 90_000);
             parsed = parseSideApprovalJson(raw);
             if (!parsed) lastErr = 'askSide did not return valid JSON';
           } else {
@@ -5828,13 +5848,13 @@ export class Workspace {
                   },
                   'team_side_approval',
                 ),
-                20_000,
+                25_000,
               );
               parsed = parseSideApprovalJson(JSON.stringify(r));
             } else {
               const bgAsk = this.backgroundAsk();
               if (bgAsk) {
-                const raw = await withTimeout(bgAsk(sys, prompt), 30_000);
+                const raw = await withTimeout(bgAsk(sys, prompt), 45_000);
                 parsed = parseSideApprovalJson(raw);
               }
             }
@@ -5845,7 +5865,7 @@ export class Workspace {
 
         if (a.state !== 'open' || a.delegatedTo !== to.taskId) return;
         if (!parsed) {
-          fallback(lastErr || 'no side-channel reviewer available');
+          escalateCleanly(lastErr || 'no side-channel reviewer available');
           return;
         }
         // Hard code-level guardrail: never let a background side-channel reviewer unilaterally hard-deny
@@ -5863,7 +5883,7 @@ export class Workspace {
         try {
           await this.researchApprove(to.taskId, a.id, parsed.decision, parsed.reason, { sideChannel: true });
         } catch (error) {
-          fallback((error as Error).message || String(error));
+          escalateCleanly((error as Error).message || String(error));
         }
       });
     this.sideApprovalQueue.set(to.taskId, run);
@@ -5893,7 +5913,7 @@ export class Workspace {
           : `[Question ${a.id}] ${asker.alias}${title ? ` (${title})` : ''} asks:\n${clip(what, 1500)}${flag}\n\nAnswer it with research_tell to ${asker.alias} (that answers it in the user's place); if it is not yours to decide, research_approve (request "${a.id}", decision ask_user) to ${up}; if it is not really a question, decision not_a_question closes it.`;
     const useSideChannel = a.kind === 'approval' && (to.provider !== 'mock' || !!this.opts.sideApproval);
     if (useSideChannel) {
-      this.trySideApprove(a, asker, to, forUser, what, text);
+      this.trySideApprove(a, asker, to, forUser, what);
     } else {
       void this.send(to.taskId, text, 'agent', { keepAsks: true }).then((r) => {
         if (!r.ok) this.passFurther(a.id, `${to.alias} could not be told: ${r.error ?? ''}`);

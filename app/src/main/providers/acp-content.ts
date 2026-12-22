@@ -231,11 +231,12 @@ const VERSION_PROGS = new Set(['node', 'npm', 'pnpm', 'yarn', 'bun', 'python', '
 const FIND_DANGEROUS = new Set(['-exec', '-execdir', '-ok', '-okdir', '-delete', '-fls', '-fprint', '-fprint0', '-fprintf']);
 
 /**
- * Splits a shell command into safe pipeline/chain segments (`|`, `&&`, `||`) while honoring quotes.
- * Allows newlines inside quotes (e.g. multiline `git commit -m "..."`) while rejecting unquoted
- * newlines and unsafe shell syntax: command/parameter substitution, subshells, semicolons,
- * background `&`, brace expansion, input redirection, or output redirection other than
- * `/dev/null` / `2>&1` / `1>&2`.
+ * Splits a shell command into safe pipeline/chain segments (`|`, `&&`, `||`, or unquoted `\n`)
+ * while honoring quotes. Allows newlines inside quotes (e.g. multiline `git commit -m "..."`)
+ * and multi-line lists of simple commands (e.g. `echo ...\nls -la\nsha256sum ...`) while rejecting
+ * carriage returns `\r` and unsafe shell syntax: command/parameter substitution, subshells,
+ * semicolons, background `&`, brace expansion, input redirection, or output redirection other
+ * than `/dev/null` / `2>&1` / `1>&2`.
  */
 export function splitSafeShell(command: string): string[][] | null {
   const c = command.trim();
@@ -244,6 +245,7 @@ export function splitSafeShell(command: string): string[][] | null {
   let words: string[] = [];
   let cur = '';
   let hasToken = false;
+  let expectSegment = false;
   let quote: "'" | '"' | null = null;
 
   const pushWord = () => {
@@ -286,10 +288,18 @@ export function splitSafeShell(command: string): string[][] | null {
     }
 
     // Unquoted context
-    if (ch === '\r' || ch === '\n') return null;
+    if (ch === '\r') return null;
+    if (ch === '\n') {
+      if (expectSegment) return null;
+      if (hasToken || words.length) {
+        if (!pushSegment()) return null;
+      }
+      continue;
+    }
     if (ch === "'" || ch === '"') {
       quote = ch;
       hasToken = true;
+      expectSegment = false;
       continue;
     }
     if (/\s/.test(ch)) {
@@ -311,22 +321,25 @@ export function splitSafeShell(command: string): string[][] | null {
 
     if (ch === '|') {
       if (!pushSegment()) return null;
+      expectSegment = true;
       if (c[i + 1] === '|') i++;
       continue;
     }
     if (ch === '&') {
       if (c[i + 1] !== '&') return null;
       if (!pushSegment()) return null;
+      expectSegment = true;
       i++;
       continue;
     }
 
     cur += ch;
     hasToken = true;
+    expectSegment = false;
   }
-  if (quote !== null) return null;
-  if (!pushSegment()) return null;
-  return segments;
+  if (quote !== null || expectSegment) return null;
+  if (hasToken || words.length) pushSegment();
+  return segments.length ? segments : null;
 }
 
 /** A single safe `cd <dir>` prefix inside a chain (`cd app && ...`). */

@@ -471,4 +471,145 @@ describe.runIf(process.platform !== 'win32')('offline remote continuity (P0 + P1
     // Wait for turn completion to confirm clean wrap-up.
     await until(() => !ws.snapshot().tasks.find((t) => t.taskId === 't-live')?.awayRun, 'awayRun completes', 12_000);
   }, 30_000);
+
+  it('auto-allows safe read-only daemon commands and routes offline Codex approvals via side channel without polluting main chat', async () => {
+    const { paths } = makeEnvRunner();
+    mkdirSync(paths.base, { recursive: true });
+    mkdirSync(paths.runs, { recursive: true });
+    const repo = mkdtempSync(join(tmpdir(), 'amw-daemon-side-'));
+    const project = { projectId: 'p-d1', name: 'harness', rootPath: repo, createdAt: '', updatedAt: '' } as unknown as Project;
+    const nowIso = new Date().toISOString();
+    const doc = createResearch(project, 'Harness', 'Test offline side approvals', false, 'zh');
+    doc.leadTaskId = 't-lead';
+    doc.nodes.push({ id: 'n-e1', type: 'experiment', parent: null, title: 'Worker', status: 'running', taskId: 't-worker', createdAt: nowIso });
+    writeResearch(project, doc);
+
+    const watch: WatchFile = {
+      version: 1,
+      language: 'zh',
+      defaults: { permissionMode: 'auto' },
+      researches: [
+        {
+          id: 'p-d1',
+          projectId: 'p-d1',
+          project: 'harness',
+          dir: repo,
+          agents: [
+            {
+              taskId: 't-lead',
+              alias: '小朱6',
+              protocol: 'codex',
+              sessionId: 'thr-lead',
+              lead: true,
+              task: { taskId: 't-lead', alias: '小朱6', provider: 'codex', cwd: repo, status: 'idle', projectId: 'p-d1' } as Task,
+            },
+            {
+              taskId: 't-worker',
+              alias: '小谢6',
+              protocol: 'codex',
+              sessionId: 'thr-worker',
+              lead: false,
+              task: { taskId: 't-worker', alias: '小谢6', provider: 'codex', cwd: repo, status: 'running', projectId: 'p-d1' } as Task,
+            },
+          ],
+        },
+      ],
+    };
+
+    const host = new HostResearch(paths, () => watch);
+    const told: Array<{ taskId: string; text: string }> = [];
+    host.tell = (taskId, text) => {
+      told.push({ taskId, text });
+      return 'sent';
+    };
+
+    const answers: Array<{ key: string; allow: boolean }> = [];
+    const requests = new Map<string, { key: string; kind: 'execute' | 'edit'; command?: string; headline: string; answer: (allow: boolean) => void }>();
+    const fakeWorkerThread = {
+      threadId: 'thr-worker',
+      phase: 'waiting' as const,
+      lastAt: Date.now(),
+      requests,
+      said: [] as string[],
+      completedTurns: 0,
+      idle: false,
+    };
+    const fakeLeadThread = {
+      threadId: 'thr-lead',
+      phase: 'idle' as const,
+      lastAt: Date.now(),
+      requests: new Map(),
+      said: [] as string[],
+      completedTurns: 0,
+      idle: true,
+    };
+    host.daemon.threads.set('thr-worker', fakeWorkerThread as never);
+    host.daemon.threads.set('thr-lead', fakeLeadThread as never);
+    host.daemon.follow = async (tid: string) => (tid === 'thr-worker' ? fakeWorkerThread : fakeLeadThread) as never;
+
+    let sideReply: string | Error = '{"decision":"allow","reason":"Within experiment scope"}';
+    const sideCalls: string[] = [];
+    host.daemon.askSide = async (tid: string, prompt: string) => {
+      sideCalls.push(`${tid}:${prompt.slice(0, 60)}`);
+      if (sideReply instanceof Error) throw sideReply;
+      return sideReply;
+    };
+
+    // 1) Multi-line pure read-only command auto-approves at Tier-0 without calling askSide or tell()
+    requests.set('codex:1', {
+      key: 'codex:1',
+      kind: 'execute',
+      command: 'echo "=== ROUND2 ==="\nls -la /tmp\nsha256sum /tmp/a',
+      headline: 'Run command: echo "=== ROUND2 ==="',
+      answer: (allow) => {
+        answers.push({ key: 'codex:1', allow });
+        requests.delete('codex:1');
+      },
+    });
+    host.tick();
+    await until(() => answers.some((a) => a.key === 'codex:1'), 'tier-0 auto-approve on daemon');
+    expect(answers[0]).toEqual({ key: 'codex:1', allow: true });
+    expect(sideCalls).toHaveLength(0);
+    expect(told).toHaveLength(0);
+
+    // 2) Non-trivial command goes through daemon.askSide on the lead thread, never main chat tell()
+    requests.set('codex:2', {
+      key: 'codex:2',
+      kind: 'execute',
+      command: 'python3 run_migration.py --workers 4',
+      headline: 'Run command: python3 run_migration.py --workers 4',
+      answer: (allow) => {
+        answers.push({ key: 'codex:2', allow });
+        requests.delete('codex:2');
+      },
+    });
+    host.tick();
+    await until(() => answers.some((a) => a.key === 'codex:2'), 'side-channel approval on daemon');
+    expect(answers.find((a) => a.key === 'codex:2')).toEqual({ key: 'codex:2', allow: true });
+    expect(sideCalls).toHaveLength(1);
+    expect(told).toHaveLength(0);
+    expect(host.researchApprovals('p-d1').some((r) => r.decision === 'allow' && r.sideChannel && r.decidedBy === '小朱6')).toBe(true);
+
+    // 3) Side-channel failure escalates to inbox/user without polluting main chat tell()
+    sideReply = new Error('side fork timed out');
+    requests.set('codex:3', {
+      key: 'codex:3',
+      kind: 'execute',
+      command: 'python3 deploy.py',
+      headline: 'Run command: python3 deploy.py',
+      answer: (allow) => {
+        answers.push({ key: 'codex:3', allow });
+        requests.delete('codex:3');
+      },
+    });
+    host.tick();
+    await until(() => host.researchApprovals('p-d1').some((r) => r.decision === 'ask_user' && r.headline.includes('deploy.py')), 'offline escalation logged');
+    expect(told).toHaveLength(0);
+    const inbox = readFileSync(join(paths.base, 'inbox.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { kind: string; request?: string });
+    expect(inbox.some((i) => i.kind === 'ask_user' && i.request === 'run:t-worker:codex:3')).toBe(true);
+  });
 });

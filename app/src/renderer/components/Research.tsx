@@ -17,6 +17,7 @@ import {
   experimentStatus,
   formatValue,
   GRAPH,
+  isDelegatedApprovalPrompt,
   layoutGraph,
   ancestry,
   methodStatus,
@@ -1937,13 +1938,12 @@ function MultiPanel({ ctx, nodes }: { ctx: Ctx; nodes: ResearchNode[] }) {
 // ------------------------------------------------------------------ the column's conversation with an agent
 
 /** Messages between a research's agents and the app's own notes to them: a line, not a message. */
-const NOTE = /^(【来自 [^】]+】|\[From [^\]]+\]|【权限请求 |\[Permission request |【提问 |\[Question |「[^」]+」(里有实验出结果了|的结论更新了|的笔记更新了|这一批)|Results came in under|The takeaway of|The notes for|All \d+ experiments of|研究方式改了|How this research runs has changed)/;
-const APPROVAL_NOTE = /^(【权限请求 |\[Permission request )/;
+const NOTE = /^(【来自 [^】]+】|\[From [^\]]+\]|【权限请求|\[Permission request|【监控审批|\[Monitor approval|【提问 |\[Question |「[^」]+」(里有实验出结果了|的结论更新了|的笔记更新了|这一批)|Results came in under|The takeaway of|The notes for|All \d+ experiments of|研究方式改了|How this research runs has changed)/;
 
 /**
  * The conversation with the agent over the selection, as chat only: what the user said and what the agent
- * replied (no tool calls, no thinking); messages from other agents and the app's notes as short lines; the
- * first, long brief folded. Written to from the box below.
+ * replied (no tool calls, no thinking); messages from other agents and the app's notes as short lines;
+ * delegated team approval exchanges collapsed into a single quiet link; the first, long brief folded.
  */
 function AgentChat({ ctx, task, none, onOpenApprovals }: { ctx: Ctx; task?: Task; none: string; onOpenApprovals?: () => void }) {
   const [items, setItems] = useState<TranscriptItem[]>([]);
@@ -1968,9 +1968,41 @@ function AgentChat({ ctx, task, none, onOpenApprovals }: { ctx: Ctx; task?: Task
     if (task?.unread) void call('task:viewed', { taskId: task.taskId }).catch(() => {});
   }, [task?.taskId, task?.unread]);
   const shown = items.filter((i) => (i.role === 'user' || i.role === 'assistant') && i.text?.trim());
+  // Group consecutive delegated approval turns (injected approval prompt + lead's assistant reply)
+  // into a single quiet link to Approvals so approval decisions never clutter the chat column.
+  const entries = useMemo(() => {
+    const out: Array<{ kind: 'item'; item: TranscriptItem; index: number } | { kind: 'approvals'; key: string; count: number }> = [];
+    let approvalCount = 0;
+    let approvalKey = '';
+    let inApprovalTurn = false;
+    const flushApprovals = () => {
+      if (!approvalCount) return;
+      out.push({ kind: 'approvals', key: approvalKey, count: approvalCount });
+      approvalCount = 0;
+      approvalKey = '';
+    };
+    shown.forEach((i, index) => {
+      if (i.role === 'user') {
+        if (isDelegatedApprovalPrompt(i.text)) {
+          if (!approvalCount) approvalKey = `ap-${i.id}`;
+          approvalCount += 1;
+          inApprovalTurn = true;
+          return;
+        }
+        inApprovalTurn = false;
+        flushApprovals();
+        out.push({ kind: 'item', item: i, index });
+      } else if (!inApprovalTurn) {
+        flushApprovals();
+        out.push({ kind: 'item', item: i, index });
+      }
+    });
+    flushApprovals();
+    return out;
+  }, [shown]);
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' });
-  }, [shown.length, task?.taskId]);
+  }, [entries.length, task?.taskId]);
   if (!task) return <div className="rs-agent none muted">{none}</div>;
   const working = ['running', 'starting'].includes(task.status);
   return (
@@ -1985,7 +2017,19 @@ function AgentChat({ ctx, task, none, onOpenApprovals }: { ctx: Ctx; task?: Task
           {t('Open the whole conversation')}
         </button>
       </div>
-      {shown.map((i, n) => {
+      {entries.map((entry) => {
+        if (entry.kind === 'approvals')
+          return (
+            <div key={entry.key} className="rs-chat-note" data-testid="research-chat-approval-fold">
+              <span>{t(entry.count === 1 ? '{n} team approval hidden from chat' : '{n} team approvals hidden from chat', { n: entry.count })}</span>
+              {onOpenApprovals ? (
+                <button className="link small rs-chat-note-link" onClick={onOpenApprovals}>
+                  {t('Approvals')}
+                </button>
+              ) : null}
+            </div>
+          );
+        const { item: i, index: n } = entry;
         if (i.role === 'user' && n === 0 && i.text.length > 400)
           return (
             <button key={i.id} className="rs-chat-brief" onClick={() => setBriefOpen(!briefOpen)} data-testid="research-chat-brief">
@@ -1996,11 +2040,6 @@ function AgentChat({ ctx, task, none, onOpenApprovals }: { ctx: Ctx; task?: Task
           return (
             <div key={i.id} className="rs-chat-note" data-testid="research-chat-note">
               <span>{i.text.replace(/\s+/g, ' ').slice(0, 220)}</span>
-              {APPROVAL_NOTE.test(i.text.trim()) && onOpenApprovals ? (
-                <button className="link small rs-chat-note-link" onClick={onOpenApprovals}>
-                  {t('Approvals')}
-                </button>
-              ) : null}
             </div>
           );
         return (

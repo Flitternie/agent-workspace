@@ -1771,6 +1771,8 @@ export const zh: Record<string, string> = {
   'Last used': '最近使用',
   'Approvals': '审批记录',
   'View team approval log': '查看团队审批记录',
+  '{n} team approval hidden from chat': '已收起 {n} 条团队审批记录',
+  '{n} team approvals hidden from chat': '已收起 {n} 条团队审批记录',
   'Full team': '全团队',
   'Approval scope': '审批范围',
   '{title} & subtree': '{title} 及子节点',

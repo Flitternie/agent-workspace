@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { MockAdapter } from '../../src/main/providers/mock';
 import { researchTools, leadBrief } from '../../src/main/research-tools';
 import { Workspace } from '../../src/main/workspace';
-import { approvalDeltaForAgent, approvalSummaryForLead, parseApprovalsJsonl, parseSideApprovalJson } from '../../src/shared/research';
+import { approvalDeltaForAgent, approvalSummaryForLead, isApprovalTurn, isDelegatedApprovalPrompt, parseApprovalsJsonl, parseSideApprovalJson, partitionApprovalTurns } from '../../src/shared/research';
 import type { ProviderSession } from '../../src/main/providers/types';
 
 const opened: Workspace[] = [];
@@ -266,7 +266,8 @@ describe('team side-channel approvals & approval log', () => {
     // Unrelated aspect manager sees nothing
     expect(approvalDeltaForAgent(sampleRecs, 'asp2', undefined, false, 'zh')).toBeNull();
 
-    // 6) Fallback to main conversation when askSide returns non-JSON
+    // 6) When askSide returns non-JSON (and no background reviewer succeeds), escalate cleanly to
+    // the user's Pending Approvals queue WITHOUT polluting the lead's main conversation!
     nextSideReply = 'Sorry, I cannot output JSON right now.';
     await main.research_add.run({ type: 'aspect', title: 'Fallback' });
     const fbAspectId = ws.researchGet(p.projectId)!.nodes.find((n) => n.title === 'Fallback')!.id;
@@ -279,6 +280,39 @@ describe('team side-channel approvals & approval log', () => {
     });
     await main.research_attach.run({ as: 'aspect_agent', node_id: fbAspectId, agent: w4.alias });
     await ws.send(w4.taskId, 'run custom', 'text');
-    await until(() => ws.transcript(lead.taskId).some((i) => i.role === 'user' && i.text.includes('Permission request') && i.text.includes('make custom-step')));
+    await until(() => ws.snapshot().attention.some((a) => a.taskId === w4.taskId && a.state === 'open' && !a.delegatedTo));
+    expect(ws.transcript(lead.taskId).some((i) => i.role === 'user' && (i.text.includes('Permission request') || i.text.includes('权限请求')))).toBe(false);
+    expect(ws.researchApprovals(p.projectId).some((r) => r.taskId === w4.taskId && r.decision === 'ask_user' && r.sideChannel)).toBe(true);
+  });
+
+  it('recognizes and collapses delegated approval turns out of main conversation flow', () => {
+    expect(isDelegatedApprovalPrompt('【权限请求 a-76ef48a6】小谢6 想要：ls')).toBe(true);
+    expect(isDelegatedApprovalPrompt('【权限请求】小谢6 想要：ls')).toBe(true);
+    expect(isDelegatedApprovalPrompt('【权限请求（来自 小张 转交）】小谢6 想要：ls')).toBe(true);
+    expect(isDelegatedApprovalPrompt('【监控审批】小谢6 请求运行监控')).toBe(true);
+    expect(isDelegatedApprovalPrompt('[Permission request a-123] Maple wants to run x')).toBe(true);
+    expect(isDelegatedApprovalPrompt('[Permission request] Maple wants to run x')).toBe(true);
+    expect(isDelegatedApprovalPrompt('[Monitor approval] Maple wants to run monitor')).toBe(true);
+    expect(isDelegatedApprovalPrompt('请你看一下权限请求有没有问题')).toBe(false);
+
+    const turns = [
+      { user: { role: 'user', text: '继续推进实验' }, steps: [] },
+      { user: { role: 'user', text: '【权限请求 a-1】小谢6 想要：echo hi' }, steps: [] },
+      { user: { role: 'user', text: '【权限请求】小谢6 想要：ls' }, steps: [] },
+      { user: { role: 'user', text: '看一下最新结果' }, steps: [] },
+      // A turn where the user directly steered must NOT be hidden.
+      { user: { role: 'user', text: '【权限请求 a-2】小谢6 想要：ls' }, steps: [{ role: 'user', via: 'text' }] },
+    ];
+    expect(isApprovalTurn(turns[0])).toBe(false);
+    expect(isApprovalTurn(turns[1])).toBe(true);
+    expect(isApprovalTurn(turns[4])).toBe(false);
+
+    const parts = partitionApprovalTurns(turns);
+    expect(parts).toHaveLength(4);
+    expect(parts[0]).toMatchObject({ kind: 'turn', index: 0 });
+    expect(parts[1]).toMatchObject({ kind: 'approvals', startIndex: 1 });
+    if (parts[1].kind === 'approvals') expect(parts[1].turns).toHaveLength(2);
+    expect(parts[2]).toMatchObject({ kind: 'turn', index: 3 });
+    expect(parts[3]).toMatchObject({ kind: 'turn', index: 4 });
   });
 });

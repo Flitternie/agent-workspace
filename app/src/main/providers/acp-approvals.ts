@@ -103,7 +103,7 @@ export function isDestructiveCommand(command: string): boolean {
   const c = command.trim();
   if (!c) return false;
   // Privilege escalation, disk/system destruction, or sensitive credential exfiltration.
-  if (/(?:^|[;&|]\s*)(?:sudo|su|doas|mkfs(?:\.[a-z0-9]+)?|dd|shred|shutdown|reboot|halt|poweroff)\b/i.test(c)) return true;
+  if (/(?:^|[;&|\n]\s*)(?:sudo|su|doas|mkfs(?:\.[a-z0-9]+)?|dd|shred|shutdown|reboot|halt|poweroff)\b/i.test(c)) return true;
   if (/\bchmod\b[^\n;&|]*\b777\b/i.test(c)) return true;
   if (/\b(?:curl|wget)\b[^\n;&|]*(?:\.ssh\/|\.env\b|id_rsa|id_ed25519|credentials|\.aws\/|\.netrc)/i.test(c)) return true;
   // Destructive rm -rf targeting root, home, parent traversal, or system paths.
