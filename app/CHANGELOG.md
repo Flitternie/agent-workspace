@@ -2,12 +2,17 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
-## [0.26.0](https://github.com/Flitternie/agent-workspace/compare/v0.25.5...v0.26.0) (2026-12-23)
+## [0.25.6](https://github.com/Flitternie/agent-workspace/compare/v0.25.5...v0.25.6) (2026-12-23)
 
 
 ### Features
 
 * **overview,research:** customizable Overview blocks (pinning, drag-and-drop reordering, and hiding unpinned team members from Overview & Away Briefing), unified team pending approvals queue with one-click Approve all, and lead self-governance MCP tools (`research_members`, enhanced `research_retire` with aspect/subtree/zombie/`stop_running` support, and lossless tree reorganization via `research_update(parent)`) ([#197](https://github.com/Flitternie/agent-workspace/pull/197)) ([fc64da1](https://github.com/Flitternie/agent-workspace/commit/fc64da1))
+
+
+### Bug Fixes
+
+* **research:** keep team permission approvals out of main conversation history online (no main-chat fallback when side-channel review fails, Tier-0 auto-allow for multi-line pure read-only shell scripts), offline (Codex daemon Tier-0 auto-allow and ephemeral read-only `thread/fork` side-channel approvals), and in chat UI (collapse legacy delegated approval turns with a direct link to Approvals) ([#199](https://github.com/Flitternie/agent-workspace/pull/199)) ([1b9ede1](https://github.com/Flitternie/agent-workspace/commit/1b9ede1))
 
 ## [0.25.5](https://github.com/Flitternie/agent-workspace/compare/v0.25.4...v0.25.5) (2026-12-22)
 
