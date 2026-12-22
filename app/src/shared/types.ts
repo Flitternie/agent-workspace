@@ -622,6 +622,10 @@ export interface Settings {
   onboarding?: { started?: boolean; dismissed?: boolean; voiceSkipped?: boolean; remoteSkipped?: boolean; languageChosen?: boolean };
   /** Overview tiles: 1, 2, 4, 6 or 9; unset or 0 = automatic (every agent that is busy or recently was). */
   overviewSlots?: number;
+  /** Task IDs explicitly pinned to the Overview by the user (always shown, including team members). */
+  overviewPinned?: string[];
+  /** Custom tile order in the Overview (task IDs), updated when the user drags tiles to rearrange them. */
+  overviewOrder?: string[];
   /** When true every voice route needs a click, even if high confidence. */
   alwaysConfirmVoice: boolean;
   /** Open the mic on launch, like joining a call. */

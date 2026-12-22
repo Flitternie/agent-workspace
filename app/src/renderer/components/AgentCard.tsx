@@ -9,12 +9,15 @@ import { CardMonitors } from './Monitors';
 import { Alias, Icon, labelOf, liveSubtasks, ProviderTag, StatusDot, SubtaskDots, SubtaskThread, warningText } from './bits';
 import { RetryNotice } from './Retry';
 import { t } from '../i18n';
-import { AttachmentStrip, mentionPath, removeFileCard, useAttachments, withFiles } from './Attachments';
+import { AGENT_DRAG, AttachmentStrip, mentionPath, removeFileCard, useAttachments, withFiles } from './Attachments';
 import { agentMention, fileCards } from './Mentions';
 import { mentionText } from '../../shared/file-match';
 import { useDraft } from '../drafts';
 import { menuAt, useContextMenu } from './ContextMenu';
 import { agentMenuItems, EditableAgentName, type AgentField, RemoveAgentDialog } from './AgentMenu';
+
+/** Drag MIME type for reordering blocks inside the Overview grid. */
+export const OVERVIEW_TILE_DRAG = 'application/x-amw-overview-tile';
 
 /** One participant tile in the meeting-style Overview. */
 export function AgentCard({
@@ -27,6 +30,16 @@ export function AgentCard({
   tasks,
   flash,
   selected,
+  pinned,
+  onTogglePin,
+  dragging,
+  pinDropTarget,
+  onDragStartTile,
+  onDragOverTile,
+  onDropTile,
+  onDragEndTile,
+  onDragOverPinTarget,
+  onDropSidebarAgent,
   onSelect,
   onOpen,
   onOpenSubtask,
@@ -44,6 +57,16 @@ export function AgentCard({
   tasks: Task[];
   flash: boolean;
   selected: boolean;
+  pinned?: boolean;
+  onTogglePin?: () => void;
+  dragging?: boolean;
+  pinDropTarget?: boolean;
+  onDragStartTile?: () => void;
+  onDragOverTile?: () => void;
+  onDropTile?: () => void;
+  onDragEndTile?: () => void;
+  onDragOverPinTarget?: () => void;
+  onDropSidebarAgent?: (taskId: string) => void;
   onSelect: () => void;
   onOpen: () => void;
   onOpenSubtask: (taskId: string, subtaskId: string) => void;
@@ -51,6 +74,7 @@ export function AgentCard({
   /** For the remove confirmation (whether its CLI's conversations can be continued here). */
   snapshot: Pick<WorkspaceSnapshot, 'capabilities' | 'monitors' | 'monitorReadings'>;
 }) {
+  const articleRef = useRef<HTMLElement>(null);
   // The same unsent message as on the agent's page: started here, finished there, or the other way round.
   const [draft, setDraft] = useDraft(task.taskId);
   // Sub-agents unfold inside the card, above its activity; folded by default.
@@ -92,16 +116,79 @@ export function AgentCard({
 
   return (
     <article
-      className={`tile status-${task.status}${needs ? ' needs' : ''}${highRisk ? ' high-risk' : ''}${flash ? ' flash' : ''}${selected ? ' selected' : ''}`}
+      ref={articleRef}
+      className={`tile status-${task.status}${needs ? ' needs' : ''}${highRisk ? ' high-risk' : ''}${flash ? ' flash' : ''}${selected ? ' selected' : ''}${pinned ? ' pinned' : ''}${dragging ? ' dragging' : ''}${pinDropTarget ? ' pin-drop-target' : ''}`}
       data-testid="agent-card"
       data-alias={task.alias}
+      data-pinned={pinned ? 'true' : undefined}
       aria-selected={selected}
       title={selected ? t('Selected — messages without a name go here. Double-click to open.') : undefined}
       // Click selects (the voice/typed default target); double-click opens. Controls inside keep their own clicks.
       onClick={(e) => !isControl(e.target) && onSelect()}
       onDoubleClick={(e) => !isControl(e.target) && onOpen()}
+      onDragOver={(e) => {
+        if (onDragOverTile && e.dataTransfer.types.includes(OVERVIEW_TILE_DRAG)) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          onDragOverTile();
+        } else if (onDropSidebarAgent && e.dataTransfer.types.includes(AGENT_DRAG) && !(e.target instanceof Element && e.target.closest('.tile-composer'))) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          onDragOverPinTarget?.();
+        }
+      }}
+      onDrop={(e) => {
+        if (onDropTile && e.dataTransfer.types.includes(OVERVIEW_TILE_DRAG)) {
+          e.preventDefault();
+          e.stopPropagation();
+          onDropTile();
+        } else if (onDropSidebarAgent && e.dataTransfer.types.includes(AGENT_DRAG) && !(e.target instanceof Element && e.target.closest('.tile-composer'))) {
+          const agentId = e.dataTransfer.getData(AGENT_DRAG);
+          if (agentId) {
+            e.preventDefault();
+            e.stopPropagation();
+            onDropSidebarAgent(agentId);
+          }
+        }
+      }}
     >
-      <header className="tile-head" onContextMenu={(e) => renaming || menu.open(menuAt(e, agentMenuItems(task, { onRename: setRenaming, onOpen, onRemove: () => setRemoving(true) })))}>
+      <header
+        className={`tile-head${onDragStartTile && !renaming ? ' tile-draggable' : ''}`}
+        draggable={!renaming && !!onDragStartTile}
+        onDragStart={(e) => {
+          if (!onDragStartTile || renaming || isControl(e.target)) {
+            e.preventDefault();
+            return;
+          }
+          e.dataTransfer.setData(OVERVIEW_TILE_DRAG, task.taskId);
+          e.dataTransfer.effectAllowed = 'move';
+          if (articleRef.current) {
+            e.dataTransfer.setDragImage(articleRef.current, Math.min(56, Math.round(articleRef.current.offsetWidth / 2)), 28);
+          }
+          onDragStartTile();
+        }}
+        onDragEnd={() => onDragEndTile?.()}
+        onContextMenu={(e) =>
+          renaming ||
+          menu.open(
+            menuAt(
+              e,
+              agentMenuItems(task, {
+                onRename: setRenaming,
+                onOpen,
+                onRemove: () => setRemoving(true),
+                pinned,
+                onTogglePin,
+              }),
+            ),
+          )
+        }
+      >
+        {onDragStartTile ? (
+          <span className="tile-grip" title={t('Drag to reorder')} aria-hidden>
+            <Icon name="grip" size={13} />
+          </span>
+        ) : null}
         <Alias alias={task.alias} size="md" />
         <div className="tile-ident">
           <div className="tile-name">
@@ -117,6 +204,22 @@ export function AgentCard({
         </div>
         <SubtaskDots subtasks={liveSubtasks(task)} open={subOpen} onToggle={() => setSubOpen((o) => !o)} />
         <StatusDot status={task.status} connected={connected} />
+        {onTogglePin ? (
+          <button
+            type="button"
+            className={`icon-btn tile-pin-btn${pinned ? ' on' : ''}`}
+            aria-label={pinned ? t('Unpin from Overview') : t('Pin to Overview')}
+            aria-pressed={!!pinned}
+            title={pinned ? t('Pinned to Overview — click to unpin') : t('Pin to Overview')}
+            data-testid="tile-pin-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              onTogglePin();
+            }}
+          >
+            <Icon name="pin" size={13} />
+          </button>
+        ) : null}
         <button className="icon-btn" aria-label={t('Open')} title={t('Open (⌘1–9)')} onClick={onOpen}>
           <Icon name="expand" />
         </button>

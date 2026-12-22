@@ -19,7 +19,7 @@ import { AgentMemoryPanel, MemoryChip, RememberButton, RememberDialog } from './
 import { estimateTokens, PinChip, PinDialog, PinnedContextPanel } from './PinnedContext';
 import { extractTranscriptSelection, formatTranscriptItemsForPin } from '../pin-selection';
 import { menuAt, useContextMenu } from './ContextMenu';
-import { agentMenuItems, canFork, EditableAgentName, RemoveAgentDialog, type AgentField } from './AgentMenu';
+import { agentMenuItems, canFork, EditableAgentName, isOverviewPinned, RemoveAgentDialog, toggleOverviewPin, type AgentField } from './AgentMenu';
 import { RetryNotice } from './Retry';
 import { UsageChips } from './SessionUsage';
 import { FindBar } from './FindBar';
@@ -1116,7 +1116,20 @@ function TaskName({ task, tasks, snapshot }: { task: Task; tasks: Task[]; snapsh
       className={`task-name${editing ? ' editing' : ''}`}
       data-testid="focus-title"
       onDoubleClick={() => editing || setEditing('name')}
-      onContextMenu={(e) => editing || menu.open(menuAt(e, agentMenuItems(task, { onRename: setEditing, onRemove: () => setRemoving(true) })))}
+      onContextMenu={(e) =>
+        editing ||
+        menu.open(
+          menuAt(
+            e,
+            agentMenuItems(task, {
+              onRename: setEditing,
+              onRemove: () => setRemoving(true),
+              pinned: isOverviewPinned(snapshot.settings, task.taskId),
+              onTogglePin: () => void toggleOverviewPin(snapshot, task.taskId).catch(() => {}),
+            }),
+          ),
+        )
+      }
       title={editing ? undefined : t('Double-click to rename')}
     >
       <EditableAgentName task={task} tasks={tasks} editing={editing} onDone={() => setEditing(null)} />

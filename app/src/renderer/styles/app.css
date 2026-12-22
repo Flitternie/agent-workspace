@@ -13220,3 +13220,176 @@ body.mon-sorting * {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Overview customizable blocks: pin badges, drag handles, and drop targets. */
+.tile-head.tile-draggable {
+  cursor: grab;
+}
+.tile-head.tile-draggable:active {
+  cursor: grabbing;
+}
+.tile-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  opacity: 0.45;
+  margin-left: -4px;
+  margin-right: -4px;
+  flex: none;
+  transition: opacity 120ms var(--ease);
+}
+.tile-head:hover .tile-grip,
+.tile.dragging .tile-grip {
+  opacity: 0.9;
+}
+.tile-pin-btn {
+  opacity: 0.35;
+  transition:
+    opacity 120ms var(--ease),
+    color 120ms var(--ease);
+}
+.tile-head:hover .tile-pin-btn,
+.tile-pin-btn:focus-visible,
+.tile-pin-btn.on {
+  opacity: 1;
+}
+.tile-pin-btn.on {
+  color: var(--accent);
+}
+.tile.dragging {
+  opacity: 0.45;
+  border-style: dashed;
+  border-color: var(--accent);
+}
+.tile.pin-drop-target {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.gallery.drag-pin-over,
+.overview-quiet.drag-pin-over {
+  outline: 2px dashed var(--accent);
+  outline-offset: -8px;
+  background: var(--accent-soft);
+}
+.overview-quiet {
+  flex-direction: column;
+  gap: 6px;
+}
+.row-pin-mark {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent);
+  opacity: 0.85;
+  flex: none;
+}
+
+/* Unified pending team approvals queue inside Research › Approvals */
+.rs-approvals-btn.has-pending {
+  color: var(--needs);
+  border-color: var(--needs-border);
+  background: var(--needs-soft, color-mix(in srgb, var(--needs) 10%, transparent));
+}
+.rs-pending-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px;
+  min-height: 17px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--needs);
+  color: #fff;
+  line-height: 1;
+  flex: none;
+}
+.rs-pending-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--needs-border);
+  background: color-mix(in srgb, var(--needs) 5%, var(--panel));
+}
+.rs-pending-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.rs-pending-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--needs);
+}
+.rs-pending-batch {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.rs-approve-risk-btn {
+  border-color: var(--risk-border);
+  color: var(--risk);
+}
+.rs-approve-risk-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--risk) 10%, transparent);
+}
+.rs-pending-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rs-pending-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--panel);
+}
+.rs-pending-card.high-risk {
+  border-color: var(--risk-border);
+  box-shadow: 0 0 0 1px var(--risk-border);
+}
+.rs-pending-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+}
+.rs-pending-who {
+  min-width: 0;
+  flex: 1;
+}
+.rs-pending-headline {
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 1.4;
+  word-break: break-word;
+}
+.rs-approvals-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-3);
+  margin-top: 2px;
+}
+.rs-approvals-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}

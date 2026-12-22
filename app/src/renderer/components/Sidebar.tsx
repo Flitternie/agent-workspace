@@ -12,7 +12,7 @@ import { call, errorText } from '../api';
 import { RESEARCH_COLORS, researchColor, type ResearchDoc, type ResearchSummary } from '../../shared/research';
 import { Modal } from './Dialogs';
 import { InlineEdit, menuAt, menuKey, useContextMenu, type MenuItem } from './ContextMenu';
-import { agentMenuItems, canFork, EditableAgentName, type AgentField, RemoveAgentDialog } from './AgentMenu';
+import { agentMenuItems, canFork, EditableAgentName, isOverviewPinned, type AgentField, RemoveAgentDialog, toggleOverviewPin } from './AgentMenu';
 import { ForkDialog } from './Dialogs';
 import { UpdateNotice } from './Update';
 import { ResearchFolderField } from './ResearchFolderField';
@@ -73,7 +73,7 @@ export function Sidebar({
   toggle: (team: Team) => void;
   /** The research whose page is open (its id), and opening one; starting one ('' = the project is chosen in the dialog). */
   researchOpen?: string | null;
-  onOpenResearch: (researchId: string) => void;
+  onOpenResearch: (researchId: string, opts?: { approvals?: boolean }) => void;
   onNewResearch: (projectId: string) => void;
 }) {
   const micMode = snapshot.settings.micMode ?? 'open';
@@ -151,15 +151,48 @@ export function Sidebar({
         })),
     ];
   };
-  const researchMenuItems = (r: ResearchSummary): Array<MenuItem | '-'> => [
-    { id: 'rename', label: tr('Rename…'), icon: 'pencil', onSelect: () => setDlg({ kind: 'rename', research: r }) },
-    { id: 'colour', label: tr('Colour…'), onSelect: () => setDlg({ kind: 'colour', research: r }) },
-    ...(r.atRoot
-      ? [{ id: 'move-agents', label: tr('Move its agents into its folder ({n})', { n: r.atRoot }), onSelect: () => void call('research:moveAgents', { researchId: r.id }).catch(() => {}) } satisfies MenuItem]
-      : []),
-    '-',
-    { id: 'dissolve', label: tr('Dissolve…'), icon: 'trash', onSelect: () => setDlg({ kind: 'dissolve', research: r }) },
-  ];
+  const researchMenuItems = (r: ResearchSummary): Array<MenuItem | '-'> => {
+    const pinnedSet = new Set(snapshot.settings.overviewPinned ?? []);
+    const lead = r.leadTaskId ? snapshot.tasks.find((t) => t.taskId === r.leadTaskId) : undefined;
+    const members = r.taskIds
+      .filter((id) => id !== r.leadTaskId)
+      .map((id) => snapshot.tasks.find((t) => t.taskId === id))
+      .filter((t): t is Task => !!t);
+    const pinItems: Array<MenuItem | '-'> = [];
+    if (lead) {
+      const leadPinned = pinnedSet.has(lead.taskId);
+      pinItems.push({
+        id: 'pin-lead',
+        label: leadPinned ? tr('Unpin lead from Overview') : tr('Pin lead to Overview'),
+        icon: 'pin',
+        onSelect: () => void toggleOverviewPin(snapshot, lead.taskId).catch(() => {}),
+      });
+    }
+    if (members.length) {
+      pinItems.push({
+        id: 'pin-members',
+        label: tr('Pin member to Overview'),
+        icon: 'pin',
+        items: members.map((m) => ({
+          id: `pin-member-${m.taskId}`,
+          label: displayName(m),
+          checked: pinnedSet.has(m.taskId),
+          onSelect: () => void toggleOverviewPin(snapshot, m.taskId).catch(() => {}),
+        })),
+      });
+    }
+    return [
+      ...pinItems,
+      ...(pinItems.length ? (['-'] as const) : []),
+      { id: 'rename', label: tr('Rename…'), icon: 'pencil', onSelect: () => setDlg({ kind: 'rename', research: r }) },
+      { id: 'colour', label: tr('Colour…'), onSelect: () => setDlg({ kind: 'colour', research: r }) },
+      ...(r.atRoot
+        ? [{ id: 'move-agents', label: tr('Move its agents into its folder ({n})', { n: r.atRoot }), onSelect: () => void call('research:moveAgents', { researchId: r.id }).catch(() => {}) } satisfies MenuItem]
+        : []),
+      '-',
+      { id: 'dissolve', label: tr('Dissolve…'), icon: 'trash', onSelect: () => setDlg({ kind: 'dissolve', research: r }) },
+    ];
+  };
   // Agents whose sub-agents are unfolded (folded by default; the marks go when the turn ends).
   const [subOpen, setSubOpen] = useState<Set<string>>(new Set());
   const toggleSub = (id: string, open?: boolean) =>
@@ -186,15 +219,15 @@ export function Sidebar({
   // project holding several repositories may have one per repository (kept in its folder).
   const researchesOf = (projectId: string) => snapshot.research.filter((r) => r.projectId === projectId);
   const researchOf = (projectId: string) => researchesOf(projectId)[0];
-  const researchRows = (projectId: string) => researchesOf(projectId).map(researchRow);
-  const researchRow = (r: (typeof snapshot.research)[number]) => {
+  const researchRows = (projectId: string) => researchesOf(projectId).map((r) => researchRow(r));
+  const researchRow = (r: (typeof snapshot.research)[number], opts?: { openApprovals?: boolean }) => {
     const ids = new Set(r.taskIds);
     const running = snapshot.tasks.filter((x) => ids.has(x.taskId) && (x.status === 'running' || x.status === 'starting')).length;
     const waiting = new Set(snapshot.attention.filter((a) => a.state === 'open' && a.kind !== 'completion' && ids.has(a.taskId)).map((a) => a.taskId)).size;
     const on = researchOpen === r.id;
     return (
-      <div key={`research-${r.id}`} className={`agent-item${on ? ' active' : ''}`}>
-        <button className={`agent-row research-row${on ? ' active' : ''}${waiting ? ' needs' : ''}`} onClick={() => onOpenResearch(r.id)} onContextMenu={(e) => menu.open(menuAt(e, researchMenuItems(r)))} data-testid="research-row" title={tr('Team: {title}', { title: r.title })}>
+      <div key={`${opts?.openApprovals ? 'needs-' : ''}research-${r.id}`} className={`agent-item${on ? ' active' : ''}`}>
+        <button className={`agent-row research-row${on ? ' active' : ''}${waiting ? ' needs' : ''}`} onClick={() => onOpenResearch(r.id, opts?.openApprovals ? { approvals: true } : undefined)} onContextMenu={(e) => menu.open(menuAt(e, researchMenuItems(r)))} data-testid="research-row" title={tr('Team: {title}', { title: r.title })}>
           <span className="alias alias-sm research-mark" style={{ background: researchColor(r) }} aria-hidden data-skin-slot="sidebar-avatar">
             <Icon name="team" size={12} />
           </span>
@@ -332,8 +365,16 @@ export function Sidebar({
     const subs = opts.needs ? undefined : liveSubtasks(t);
     const unfolded = !!subs?.length && subOpen.has(t.taskId);
     const field = editingField(t, !!opts.needs);
+    const pinned = isOverviewPinned(snapshot.settings, t.taskId);
     const items = () => [
-      ...agentMenuItems(t, { onRename: (f) => setEditing({ taskId: t.taskId, field: f, needs: !!opts.needs }), onOpen: () => onSelect(t.taskId), onFork: canFork(snapshot, t) ? () => setForking(t) : undefined, onRemove: () => setRemoving(t) }),
+      ...agentMenuItems(t, {
+        onRename: (f) => setEditing({ taskId: t.taskId, field: f, needs: !!opts.needs }),
+        onOpen: () => onSelect(t.taskId),
+        onFork: canFork(snapshot, t) ? () => setForking(t) : undefined,
+        onRemove: () => setRemoving(t),
+        pinned,
+        onTogglePin: () => void toggleOverviewPin(snapshot, t.taskId).catch(() => {}),
+      }),
       ...researchItems(t),
     ];
     const cls = `agent-row status-${t.status}${t.taskId === focusId ? ' active' : ''}${pending.length ? ' needs' : ''}${opts.needs ? ' compact' : ''}${picked.has(t.taskId) ? ' picked' : ''}`;
@@ -344,6 +385,11 @@ export function Sidebar({
           <span className="agent-row-name">
             <EditableAgentName task={t} tasks={snapshot.tasks} editing={field} onDone={() => setEditing(null)} />
             {n && !field ? <span className="kbd-hint" data-skin-slot="kbd-hints">⌘{n}</span> : null}
+            {pinned && !field ? (
+              <span className="row-pin-mark" title={tr('Pinned to Overview')} aria-label={tr('Pinned to Overview')} data-testid="row-pin-mark">
+                <Icon name="pin" size={10} />
+              </span>
+            ) : null}
             <span className={`status status-${dotStatus(t, archivedProjects.has(t.projectId))}`} data-testid="row-dot" data-dot={dotStatus(t, archivedProjects.has(t.projectId))}>
               <span className="dot" aria-label={tr(STATUS_LABEL[t.status])} />
             </span>
@@ -469,8 +515,8 @@ export function Sidebar({
               {tr('Needs you')} <span className="count">{waitingAgents.length + waitingResearch.length}</span>
             </span>
           </div>
-          {/* A research's agents are on its page, not each in the list: one row for the research. */}
-          {waitingResearch.map(researchRow)}
+          {/* A research's agents are on its page, not each in the list: one row for the research (opens straight to its pending approvals). */}
+          {waitingResearch.map((r) => researchRow(r, { openApprovals: true }))}
           {waitingAgents.map((t) => row(t, { project: projectName(t.projectId), needs: true }))}
         </div>
       ) : null}

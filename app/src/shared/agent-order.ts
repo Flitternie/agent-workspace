@@ -182,36 +182,135 @@ export function visibleOrder(list: Team[], expanded: (team: Team) => boolean): T
   return list.filter(expanded).flatMap((team) => team.members);
 }
 
-/** Agents the Overview may show: waiting, working, unread or failed, or active within RECENT_MS; most urgent first. */
-export function overviewCandidates(tasks: Task[], open: AttentionItem[], now: number, archivedProjects?: ReadonlySet<string>): Task[] {
-  return rank(tasks, open).filter((t) => !isSetAside(t, open, archivedProjects) && (tierOf(t, open) <= 2 || now - activeAt(t) < RECENT_MS));
+/** Task IDs of non-lead team members (agents belonging to an active research team other than its lead). */
+export function researchMemberIds(
+  research: ReadonlyArray<{ projectId?: string; taskIds: string[]; leadTaskId?: string }>,
+  tasks?: ReadonlyArray<Pick<Task, 'taskId' | 'projectId' | 'researchAgent'>>,
+): Set<string> {
+  const leads = new Set(research.map((r) => r.leadTaskId).filter((x): x is string => !!x));
+  const members = new Set<string>();
+  const researchProjects = new Set(research.map((r) => r.projectId).filter((x): x is string => !!x));
+  for (const r of research) {
+    for (const id of r.taskIds) {
+      if (!leads.has(id)) members.add(id);
+    }
+  }
+  if (tasks) {
+    for (const t of tasks) {
+      if (t.researchAgent && researchProjects.has(t.projectId) && !leads.has(t.taskId)) {
+        members.add(t.taskId);
+      }
+    }
+  }
+  return members;
+}
+
+/**
+ * Predicate for whether a task (or an away-briefing item) should appear in the Overview.
+ * Non-lead research team members stay inside their team page unless explicitly pinned to the Overview.
+ */
+export function overviewVisibility(
+  research: ReadonlyArray<{ id: string; projectId?: string; taskIds: string[]; leadTaskId?: string }>,
+  pinnedIds?: ReadonlySet<string>,
+  tasks?: ReadonlyArray<Pick<Task, 'taskId' | 'projectId' | 'researchAgent'>>,
+): (taskId?: string, researchId?: string) => boolean {
+  const leads = new Set(research.map((r) => r.leadTaskId).filter((x): x is string => !!x));
+  const members = researchMemberIds(research, tasks);
+  const activeResearches = new Set(research.map((r) => r.id));
+  return (taskId?: string, researchId?: string) => {
+    if (!taskId) return true;
+    if (pinnedIds?.has(taskId)) return true;
+    if (leads.has(taskId)) return true;
+    if (members.has(taskId)) return false;
+    if (researchId && activeResearches.has(researchId)) return false;
+    return true;
+  };
+}
+
+/** Move `fromId` to the position currently occupied by `toId` (no-op if either is missing or equal). */
+export function reorderIds(ids: ReadonlyArray<string>, fromId: string, toId: string): string[] {
+  if (fromId === toId) return [...ids];
+  const from = ids.indexOf(fromId);
+  const to = ids.indexOf(toId);
+  if (from === -1 || to === -1) return [...ids];
+  const next = [...ids];
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
+  return next;
+}
+
+/**
+ * Agents the Overview may show: explicitly pinned agents (unless archived), plus waiting, working,
+ * unread, failed or recently active agents excluding unpinned research team members; most urgent first.
+ */
+export function overviewCandidates(
+  tasks: Task[],
+  open: AttentionItem[],
+  now: number,
+  archivedProjects?: ReadonlySet<string>,
+  opts?: { pinnedIds?: ReadonlySet<string>; hiddenMemberIds?: ReadonlySet<string> },
+): Task[] {
+  const pinnedIds = opts?.pinnedIds;
+  const hiddenMemberIds = opts?.hiddenMemberIds;
+  return rank(tasks, open).filter((t) => {
+    if (isSetAside(t, open, archivedProjects)) return false;
+    if (pinnedIds?.has(t.taskId)) return true;
+    if (hiddenMemberIds?.has(t.taskId)) return false;
+    return tierOf(t, open) <= 2 || now - activeAt(t) < RECENT_MS;
+  });
 }
 
 /**
  * Which agents get the Overview's `slots` tiles, in which positions. Tiles stay where they were:
  * a shown agent leaves only when it is no longer a candidate, or when a candidate of a strictly
  * more urgent tier needs its place (the least urgent tile gives way). `keep` (the selected tile)
- * never gives way. New agents fill free positions in priority order.
+ * and pinned tiles never give way. When `customOrder` is set, shown tiles follow the user's dragged order.
  */
-export function fillSlots(previous: string[], candidates: Task[], open: AttentionItem[], slots: number, keep?: string | null): string[] {
+export function fillSlots(
+  previous: string[],
+  candidates: Task[],
+  open: AttentionItem[],
+  slots: number,
+  keep?: string | null,
+  opts?: { pinnedIds?: ReadonlySet<string>; customOrder?: ReadonlyArray<string> },
+): string[] {
+  const pinned = opts?.pinnedIds;
+  const customOrder = opts?.customOrder;
   const tier = new Map(candidates.map((t) => [t.taskId, tierOf(t, open)]));
   const order = new Map(candidates.map((t, i) => [t.taskId, i]));
+  const isPinned = (id: string) => !!pinned?.has(id);
+  const pinnedCandidates = pinned ? candidates.filter((t) => pinned.has(t.taskId)) : [];
+  const effectiveSlots = Math.max(slots, pinnedCandidates.length);
   // Positions as they were; an agent that is no longer a candidate leaves a gap for a newcomer.
-  const shown: Array<string | null> = previous.map((id) => (tier.has(id) ? id : null));
+  const seed = previous.length ? previous : customOrder?.length ? [...customOrder] : [];
+  const shown: Array<string | null> = seed.map((id) => (tier.has(id) ? id : null));
   const present = () => shown.filter((id): id is string => !!id);
-  // Least urgent shown tile that may give way (never the kept one).
+  // Least urgent shown tile that may give way (never a pinned tile or the kept one).
   const weakest = () =>
     present()
-      .filter((id) => id !== keep)
+      .filter((id) => id !== keep && !isPinned(id))
       .sort((a, b) => tier.get(b)! - tier.get(a)! || order.get(b)! - order.get(a)!)[0];
-  while (present().length > slots) {
+  while (present().length > effectiveSlots) {
     const w = weakest();
     if (!w) break;
     shown[shown.indexOf(w)] = null;
   }
+  // Pinned candidates always get a tile first, displacing the weakest unpinned tile if needed.
+  for (const t of pinnedCandidates) {
+    if (shown.includes(t.taskId)) continue;
+    if (present().length < effectiveSlots) {
+      const gap = shown.indexOf(null);
+      if (gap === -1) shown.push(t.taskId);
+      else shown[gap] = t.taskId;
+      continue;
+    }
+    const w = weakest();
+    if (w) shown[shown.indexOf(w)] = t.taskId;
+    else shown.push(t.taskId);
+  }
   for (const t of candidates) {
     if (shown.includes(t.taskId)) continue;
-    if (present().length < slots) {
+    if (present().length < effectiveSlots) {
       const gap = shown.indexOf(null);
       if (gap === -1) shown.push(t.taskId);
       else shown[gap] = t.taskId;
@@ -220,10 +319,38 @@ export function fillSlots(previous: string[], candidates: Task[], open: Attentio
     const w = weakest();
     if (w && tier.get(t.taskId)! < tier.get(w)!) shown[shown.indexOf(w)] = t.taskId;
   }
-  return present();
+  const result = present();
+  if (!customOrder?.length) return result;
+  const rankIdx = new Map(customOrder.map((id, i) => [id, i]));
+  return [...result].sort((a, b) => {
+    const ia = rankIdx.get(a);
+    const ib = rankIdx.get(b);
+    if (ia !== undefined && ib !== undefined) return ia - ib;
+    if (ia !== undefined) return -1;
+    if (ib !== undefined) return 1;
+    return result.indexOf(a) - result.indexOf(b);
+  });
 }
 
-/** Tiles for a layout: the automatic one shows every candidate, up to nine. */
-export function slotsFor(layout: number | undefined, candidates: number): number {
-  return layout ? layout : Math.min(Math.max(candidates, 0), 9);
+/** Tiles for a layout: the automatic one shows every candidate, up to nine (or more if pinned). */
+export function slotsFor(layout: number | undefined, candidates: number, pinned = 0): number {
+  return layout ? Math.max(layout, pinned) : Math.max(pinned, Math.min(Math.max(candidates, 0), 9));
+}
+
+/**
+ * Picks the safest single-request allow option for batch approving a native permission prompt.
+ * Prefers `allow_once`, skips session/program-wide rules when a one-shot allow exists, and returns
+ * undefined for non-approval items (questions, sign-ins, errors) or items without allow options.
+ */
+export function pickBatchAllowOption(
+  item: Pick<AttentionItem, 'kind' | 'providerRequestId' | 'options'>,
+): NonNullable<AttentionItem['options']>[number] | undefined {
+  if (item.kind !== 'approval' || !item.providerRequestId || !item.options?.length) return undefined;
+  const isReject = (o: NonNullable<AttentionItem['options']>[number]) =>
+    o.kind ? o.kind.startsWith('reject') : /deny|decline|reject/i.test(o.id);
+  return (
+    item.options.find((o) => o.kind === 'allow_once') ??
+    item.options.find((o) => !isReject(o) && o.kind !== 'allow_always' && !o.id.startsWith('amw-allow-program:')) ??
+    item.options.find((o) => !isReject(o))
+  );
 }

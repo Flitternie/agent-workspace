@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fillSlots, IDLE_AFTER_MS, isSetAside, needsYou, overviewCandidates, rank, RECENT_MS, slotsFor, teams, tierOf, visibleOrder } from '../../src/shared/agent-order';
+import { fillSlots, IDLE_AFTER_MS, isSetAside, needsYou, overviewCandidates, overviewVisibility, pickBatchAllowOption, rank, RECENT_MS, reorderIds, researchMemberIds, slotsFor, teams, tierOf, visibleOrder } from '../../src/shared/agent-order';
 import type { AttentionItem, Task } from '../../src/shared/types';
 
 const NOW = Date.parse('2026-11-14T12:00:00Z');
@@ -173,5 +173,114 @@ describe('agent order', () => {
     expect(teams([two], projects, [], NOW, 24 * H)[0].idle.map((t) => t.taskId)).toEqual(['two']);
     const old = task('old');
     expect(teams([old], projects, [], NOW, Infinity)[0].members.map((t) => t.taskId)).toEqual(['old']);
+  });
+
+  it('hides unpinned research team members from Overview and away briefing while keeping leads, standalone agents, and manually pinned members', () => {
+    const research = [
+      { id: 'r1', leadTaskId: 'lead1', taskIds: ['lead1', 'aspect1', 'exp1'] },
+      { id: 'r2', taskIds: ['exp2'] },
+    ];
+    const hidden = researchMemberIds(research);
+    expect([...hidden].sort()).toEqual(['aspect1', 'exp1', 'exp2']);
+
+    const tasks = [
+      task('lead1', { status: 'running', statusSince: ago(2 * H) }),
+      task('aspect1', { status: 'running', statusSince: ago(3 * H) }),
+      task('exp1', { status: 'running', statusSince: ago(4 * H) }),
+      task('exp2', { status: 'running', statusSince: ago(5 * H) }),
+      task('solo', { status: 'running', statusSince: ago(1 * H) }),
+      task('stalePinned', { status: 'idle', updatedAt: ago(RECENT_MS * 10) }),
+    ];
+
+    // Default (nothing pinned): only lead + standalone show; non-lead members stay in their team page.
+    expect(overviewCandidates(tasks, [], NOW, undefined, { hiddenMemberIds: hidden }).map((t) => t.taskId)).toEqual(['lead1', 'solo']);
+
+    // Pinning a specific team member and an idle standalone agent brings both into Overview.
+    const pinned = new Set(['exp1', 'stalePinned']);
+    expect(overviewCandidates(tasks, [], NOW, undefined, { pinnedIds: pinned, hiddenMemberIds: hidden }).map((t) => t.taskId)).toEqual(['exp1', 'lead1', 'solo', 'stalePinned']);
+
+    // Away-briefing visibility follows the exact same rule, including newly spawned members carrying researchId.
+    const visDefault = overviewVisibility(research);
+    expect(visDefault('lead1', 'r1')).toBe(true);
+    expect(visDefault('solo')).toBe(true);
+    expect(visDefault(undefined, 'r1')).toBe(true); // host/monitor alert without a member taskId
+    expect(visDefault('aspect1', 'r1')).toBe(false);
+    expect(visDefault('exp1', 'r1')).toBe(false);
+    expect(visDefault('newlySpawnedMember', 'r1')).toBe(false);
+
+    const visPinned = overviewVisibility(research, pinned);
+    expect(visPinned('exp1', 'r1')).toBe(true);
+    expect(visPinned('aspect1', 'r1')).toBe(false);
+  });
+
+  it('protects pinned tiles from eviction and preserves custom drag-reordered block layout', () => {
+    const a = task('a', { status: 'running', statusSince: ago(4 * H) });
+    const b = task('b', { status: 'running', statusSince: ago(3 * H) });
+    const c = task('c', { status: 'running', statusSince: ago(2 * H) });
+    const d = task('d', { status: 'idle', updatedAt: ago(RECENT_MS * 10) });
+    const open = [ask('c', 'question', 1)];
+
+    // Even when `d` is idle and `c` is waiting, pinning `d` guarantees it gets a tile and is never evicted.
+    const pinned = new Set(['d']);
+    const candidates = overviewCandidates([a, b, c, d], open, NOW, undefined, { pinnedIds: pinned });
+    expect(fillSlots(['a', 'b'], candidates, open, slotsFor(2, candidates.length, 1), null, { pinnedIds: pinned })).toEqual(['c', 'd']);
+
+    // If the user pins more items than the layout slot count, all pinned items still appear.
+    const threePinned = new Set(['a', 'b', 'd']);
+    const cand3 = overviewCandidates([a, b, c, d], open, NOW, undefined, { pinnedIds: threePinned });
+    const shown3 = fillSlots([], cand3, open, slotsFor(2, cand3.length, 3), null, { pinnedIds: threePinned });
+    expect(shown3).toHaveLength(3);
+    expect(new Set(shown3)).toEqual(threePinned);
+
+    // Drag-reordering updates block order and persists across fills / reloads.
+    const reordered = reorderIds(['c', 'a', 'b', 'd'], 'd', 'c');
+    expect(reordered).toEqual(['d', 'c', 'a', 'b']);
+    expect(fillSlots([], candidates, open, 4, null, { pinnedIds: pinned, customOrder: reordered })).toEqual(['d', 'c', 'a', 'b']);
+    // Even after a reload with empty `previous`, custom order is restored cleanly.
+    expect(fillSlots([], candidates, open, 4, null, { pinnedIds: pinned, customOrder: ['b', 'd', 'a'] })).toEqual(['b', 'd', 'a', 'c']);
+  });
+
+  it('picks the safest single-request allow option for batch approving team requests across CLIs', () => {
+    // Claude / Codex / ACP native approval: prefers allow_once over allow_always or amw-allow-program.
+    expect(
+      pickBatchAllowOption({
+        kind: 'approval',
+        providerRequestId: 'req-1',
+        options: [
+          { id: 'allow-always', label: 'Always allow', kind: 'allow_always' },
+          { id: 'amw-allow-program:git', label: 'Allow git', kind: 'allow_always' },
+          { id: 'accept', label: 'Allow once', kind: 'allow_once' },
+          { id: 'decline', label: 'Deny', kind: 'reject_once' },
+        ],
+      })?.id,
+    ).toBe('accept');
+
+    // Legacy options without explicit `kind`: picks non-reject option cleanly.
+    expect(
+      pickBatchAllowOption({
+        kind: 'approval',
+        providerRequestId: 'req-2',
+        options: [
+          { id: 'deny', label: 'Deny' },
+          { id: 'allow', label: 'Allow' },
+        ],
+      })?.id,
+    ).toBe('allow');
+
+    // Questions, sign-ins, and non-native approvals are never batch-approved.
+    expect(
+      pickBatchAllowOption({
+        kind: 'question',
+        providerRequestId: 'req-3',
+        options: [{ id: 'a', label: 'Option A', kind: 'allow_once' }],
+      }),
+    ).toBeUndefined();
+    expect(
+      pickBatchAllowOption({
+        kind: 'approval',
+        providerRequestId: undefined,
+        options: [{ id: 'accept', label: 'Allow once', kind: 'allow_once' }],
+      }),
+    ).toBeUndefined();
   });
 });

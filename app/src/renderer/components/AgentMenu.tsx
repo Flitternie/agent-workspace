@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ALIAS_PROBLEM_TEXT, aliasProblem } from '../../shared/agent-name';
-import type { Task, WorkspaceSnapshot } from '../../shared/types';
+import type { Settings, Task, WorkspaceSnapshot } from '../../shared/types';
 import { call } from '../api';
 import { t } from '../i18n';
 import { InlineEdit, type MenuItem } from './ContextMenu';
@@ -9,6 +9,26 @@ import { AgentName, isMainAgent, labelOf } from './bits';
 
 /** Which of an agent's names is being edited in place. */
 export type AgentField = 'alias' | 'name';
+
+export function isOverviewPinned(settings: Pick<Settings, 'overviewPinned'> | undefined, taskId: string): boolean {
+  return !!settings?.overviewPinned?.includes(taskId);
+}
+
+/** Pin or unpin an agent in the Overview, pruning stale IDs and unarchiving if explicitly pinned. */
+export async function toggleOverviewPin(
+  snapshot: Pick<WorkspaceSnapshot, 'settings' | 'tasks'>,
+  taskId: string,
+  pin?: boolean,
+): Promise<void> {
+  const live = new Set(snapshot.tasks.map((x) => x.taskId));
+  const cur = (snapshot.settings.overviewPinned ?? []).filter((id) => live.has(id));
+  const want = pin ?? !cur.includes(taskId);
+  const next = want ? (cur.includes(taskId) ? cur : [...cur, taskId]) : cur.filter((id) => id !== taskId);
+  if (want && snapshot.tasks.find((x) => x.taskId === taskId)?.setAside) {
+    await call('task:setAside', { taskId, on: false }).catch(() => {});
+  }
+  await call('settings:update', { overviewPinned: next });
+}
 
 /** The renderer's check of a new agent name (the main process checks it again). */
 export function aliasCheck(tasks: ReadonlyArray<Task>, taskId: string): (v: string) => string | null {
@@ -38,13 +58,22 @@ export function canFork(snapshot: WorkspaceSnapshot, task: Task): boolean {
  */
 export function agentMenuItems(
   task: Task,
-  opts: { onRename: (field: AgentField) => void; onOpen?: () => void; onFork?: () => void; onRemove?: () => void },
+  opts: { onRename: (field: AgentField) => void; onOpen?: () => void; onFork?: () => void; onRemove?: () => void; pinned?: boolean; onTogglePin?: () => void },
 ): Array<MenuItem | '-'> {
   if (isMainAgent(task)) return opts.onOpen ? [{ id: 'open', label: t('Open'), icon: 'expand', onSelect: opts.onOpen }] : [];
-  const items: Array<MenuItem | '-'> = [
+  const items: Array<MenuItem | '-'> = [];
+  if (opts.onTogglePin) {
+    items.push({
+      id: 'pin-overview',
+      label: opts.pinned ? t('Unpin from Overview') : t('Pin to Overview'),
+      icon: 'pin',
+      onSelect: opts.onTogglePin,
+    }, '-');
+  }
+  items.push(
     { id: 'rename-agent', label: t('Rename agent…'), icon: 'pencil', onSelect: () => opts.onRename('alias') },
     { id: 'rename-title', label: t('Rename title…'), icon: 'note', onSelect: () => opts.onRename('name') },
-  ];
+  );
   // Fork, here or onto another CLI (the dialog asks which); after the turn under way.
   if (opts.onFork) items.push({ id: 'fork', label: t('Fork…'), icon: 'branch', onSelect: opts.onFork, disabled: task.status === 'running' || task.status === 'starting' });
   if (opts.onOpen) items.push({ id: 'open', label: t('Open'), icon: 'expand', onSelect: opts.onOpen });

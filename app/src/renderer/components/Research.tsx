@@ -1,9 +1,11 @@
 import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { Select } from './Select';
 import { createPortal } from 'react-dom';
-import type { AgentProvider, Task, TranscriptItem, WorkspaceSnapshot } from '../../shared/types';
+import type { AgentProvider, AttentionItem, Task, TranscriptItem, WorkspaceSnapshot } from '../../shared/types';
+import { pickBatchAllowOption } from '../../shared/agent-order';
 import type { HealthKind } from '../../shared/research-health';
 import type { MenuItem } from './ContextMenu';
+import { isOverviewPinned, toggleOverviewPin } from './AgentMenu';
 import { ErrorBoundary } from './ErrorBoundary';
 import {
   asksTo,
@@ -44,9 +46,10 @@ import {
 import { call, errorText } from '../api';
 import { language as currentLanguage, t } from '../i18n';
 import { SideSlot } from '../side-slot';
-import { Alias, Icon, iconPath, PROVIDER_LABEL, ProviderIcon, STATUS_LABEL as AGENT_STATUS } from './bits';
+import { Alias, attentionHeadline, Icon, iconPath, PROVIDER_LABEL, ProviderIcon, ProviderTag, STATUS_LABEL as AGENT_STATUS } from './bits';
+import { AttentionView } from './AttentionView';
 import { Markdown } from './Markdown';
-import { timeAgo } from '../state';
+import { timeAgo, useTick } from '../state';
 import { Modal } from './Dialogs';
 import { Composer, PanelResizer, WaitingOnYou, type ComposerTarget } from './FocusView';
 import { SidePanel } from './SidePanel';
@@ -321,7 +324,14 @@ export function ResearchView({
     const items: Array<MenuItem | '-'> = [];
     if (task) {
       const busy = task.status === 'running' || task.status === 'starting';
+      const pinned = isOverviewPinned(snapshot.settings, task.taskId);
       items.push({ id: 'node-open', label: t('Open {alias}’s conversation', { alias: task.alias }), onSelect: () => onOpenAgent(task.taskId) });
+      items.push({
+        id: 'node-pin-overview',
+        label: pinned ? t('Unpin from Overview') : t('Pin to Overview'),
+        icon: 'pin',
+        onSelect: () => void toggleOverviewPin(snapshot, task.taskId).catch((err) => setError(errorText(err))),
+      });
       const others = clis.filter((p) => p !== task.provider);
       // Going on in another CLI: one item, its CLIs beside it.
       if (others.length)
@@ -475,6 +485,10 @@ export function ResearchView({
   const chatRoute = routeFor(doc, selected);
   const chatTask = chatRoute.kind === 'experiment' ? taskOf(chatRoute.node.taskId) : chatRoute.kind === 'aspect' ? taskOf(chatRoute.aspect.taskId) : taskOf(doc.leadTaskId);
   const chatUnread = !!chatTask?.unread;
+  const teamTaskIds = new Set(taskIdsOf(doc));
+  const pendingAttention = snapshot.attention
+    .filter((a) => a.state === 'open' && a.kind !== 'completion' && teamTaskIds.has(a.taskId))
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
   const RTOOLS: Record<string, { label: string; icon: 'grid' | 'chat' | 'approve' | 'folder'; testId?: string }> = {
     view: { label: t('Node view'), icon: 'grid', testId: 'research-tab-view' },
     chat: { label: chatTask ? t('Chat · {alias}', { alias: chatTask.alias }) : t('Chat'), icon: 'chat', testId: 'research-tab-chat' },
@@ -489,7 +503,8 @@ export function ResearchView({
       label: tool.label,
       icon: tool.icon,
       ...(tool.testId ? { testId: tool.testId } : {}),
-      ...(k === 'approvals' && approvals.length ? { count: approvals.length } : {}),
+      ...(k === 'approvals' && (pendingAttention.length || approvals.length) ? { count: pendingAttention.length || approvals.length } : {}),
+      ...(k === 'approvals' && pendingAttention.length && rActive !== 'approvals' ? { mark: 'fresh' as const } : {}),
       ...(k === 'chat' && chatTask && ['running', 'starting'].includes(chatTask.status) ? { mark: 'running' as const } : k === 'chat' && chatUnread && rActive !== 'chat' ? { mark: 'fresh' as const } : {}),
     };
   });
@@ -565,14 +580,17 @@ export function ResearchView({
           ) : tab === 'approvals' ? (
             <ApprovalsPanel
               doc={doc}
+              snapshot={snapshot}
               selected={selected}
               scope={selected.length ? approvalScope : 'all'}
               onScope={setApprovalScope}
+              pending={pendingAttention}
               records={approvals}
               onSelectNode={(id) => {
                 setSel([id]);
                 openRtab('view');
               }}
+              onOpenAgent={onOpenAgent}
               onRefresh={reloadApprovals}
             />
           ) : selected.length > 1 ? (
@@ -630,7 +648,16 @@ export function ResearchView({
               </button>
             ) : null}
             {waitingTasks.length ? (
-              <button className="research-chip wait" onClick={() => ring(waitingTasks)} data-testid="research-now-waiting">
+              <button
+                className="research-chip wait"
+                onClick={() => {
+                  ring(waitingTasks);
+                  setApprovalScope('all');
+                  openRtab('approvals');
+                }}
+                title={t('Open unified pending approvals for this team')}
+                data-testid="research-now-waiting"
+              >
                 ⚑ {t('{n} waiting on you', { n: waitingTasks.length })}
               </button>
             ) : null}
@@ -643,15 +670,22 @@ export function ResearchView({
         ) : null}
         <div className="stage-actions">
           <button
-            className="btn btn-sm btn-ghost"
+            className={`btn btn-sm btn-ghost rs-approvals-btn${pendingAttention.length ? ' has-pending' : ''}`}
             onClick={() => {
               setApprovalScope('all');
               openRtab('approvals');
             }}
-            title={t('View team approval log')}
+            title={pendingAttention.length ? t('Review and approve {n} pending team requests', { n: pendingAttention.length }) : t('View team approval log')}
             data-testid="research-approvals-open"
           >
-            <Icon name="approve" size={13} /> {t('Approvals')}{approvals.length ? ` (${approvals.length})` : ''}
+            <Icon name="approve" size={13} /> {t('Approvals')}
+            {pendingAttention.length ? (
+              <span className="rs-pending-pill" data-testid="research-pending-count">
+                ⚑ {pendingAttention.length}
+              </span>
+            ) : approvals.length ? (
+              ` (${approvals.length})`
+            ) : null}
           </button>
           <button
             className="btn btn-sm btn-ghost"
@@ -2219,25 +2253,34 @@ type ApprovalFilter = 'all' | 'allowed' | 'denied' | 'escalated';
 
 function ApprovalsPanel({
   doc,
+  snapshot,
   selected,
   scope,
   onScope,
+  pending,
   records,
   onSelectNode,
+  onOpenAgent,
   onRefresh,
 }: {
   doc: ResearchDoc;
+  snapshot: WorkspaceSnapshot;
   selected: ResearchNode[];
   scope: 'all' | 'selection';
   onScope: (s: 'all' | 'selection') => void;
+  pending: AttentionItem[];
   records: ResearchApprovalRecord[];
   onSelectNode: (nodeId: string) => void;
+  onOpenAgent: (taskId: string) => void;
   onRefresh: () => void;
 }) {
   const [filter, setFilter] = useState<ApprovalFilter>('all');
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchError, setBatchError] = useState('');
+  const now = useTick(30_000);
 
-  const scoped = useMemo(() => {
-    if (!selected.length) return records;
+  const selectionScope = useMemo(() => {
+    if (!selected.length) return null;
     const nodeIds = new Set<string>(selected.map((n) => n.id));
     let grew = true;
     while (grew) {
@@ -2252,15 +2295,59 @@ function ApprovalsPanel({
     const taskIds = new Set<string>(
       doc.nodes.filter((n) => nodeIds.has(n.id) && n.taskId).map((n) => n.taskId!),
     );
+    return { nodeIds, taskIds };
+  }, [doc.nodes, selected]);
+
+  const scopedPending = useMemo(
+    () => (selectionScope ? pending.filter((a) => selectionScope.taskIds.has(a.taskId)) : pending),
+    [selectionScope, pending],
+  );
+
+  const scoped = useMemo(() => {
+    if (!selectionScope) return records;
     return records.filter(
       (r) =>
-        (r.nodeId && nodeIds.has(r.nodeId)) ||
-        taskIds.has(r.taskId) ||
-        (r.decidedByTaskId && taskIds.has(r.decidedByTaskId)),
+        (r.nodeId && selectionScope.nodeIds.has(r.nodeId)) ||
+        selectionScope.taskIds.has(r.taskId) ||
+        (r.decidedByTaskId && selectionScope.taskIds.has(r.decidedByTaskId)),
     );
-  }, [doc.nodes, selected, records]);
+  }, [selectionScope, records]);
 
+  const activePending = scope === 'selection' && selected.length > 0 ? scopedPending : pending;
   const activeBase = scope === 'selection' && selected.length > 0 ? scoped : records;
+
+  const approvable = useMemo(
+    () =>
+      activePending.flatMap((item) => {
+        const opt = pickBatchAllowOption(item);
+        return opt ? [{ item, opt }] : [];
+      }),
+    [activePending],
+  );
+  const safeApprovable = useMemo(() => approvable.filter((x) => !x.item.highRisk), [approvable]);
+  const highRiskCount = approvable.length - safeApprovable.length;
+
+  const batchApprove = async (targets: Array<{ item: AttentionItem; opt: { id: string } }>) => {
+    if (!targets.length || batchBusy) return;
+    setBatchBusy(true);
+    setBatchError('');
+    try {
+      const results = await Promise.allSettled(
+        targets.map(({ item, opt }) => call('attention:respond', { attentionId: item.id, decision: opt.id })),
+      );
+      const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      if (failures.length) {
+        setBatchError(
+          failures.length === 1
+            ? errorText(failures[0].reason)
+            : t('{n} approvals could not be submitted.', { n: failures.length }),
+        );
+      }
+      onRefresh();
+    } finally {
+      setBatchBusy(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     const rev = [...activeBase].reverse();
@@ -2292,6 +2379,7 @@ function ApprovalsPanel({
         : t('{title} & subtree', { title: selected[0].title })
       : t('{n} selected', { n: selected.length });
 
+  const nodeOfTask = (taskId: string): ResearchNode | undefined => doc.nodes.find((n) => n.taskId === taskId);
   const deciderNodeOf = (r: ResearchApprovalRecord): ResearchNode | undefined =>
     r.decidedByTaskId ? doc.nodes.find((n) => n.taskId === r.decidedByTaskId) : undefined;
 
@@ -2306,6 +2394,7 @@ function ApprovalsPanel({
             data-testid="approvals-scope-selection"
           >
             <span className="truncate">{scopeLabel}</span>
+            {scopedPending.length ? <span className="rs-pending-pill">⚑ {scopedPending.length}</span> : null}
             <span className="rs-filter-count">{scoped.length}</span>
           </button>
           <button
@@ -2315,10 +2404,116 @@ function ApprovalsPanel({
             data-testid="approvals-scope-all"
           >
             <span>{t('Full team')}</span>
+            {pending.length ? <span className="rs-pending-pill">⚑ {pending.length}</span> : null}
             <span className="rs-filter-count">{records.length}</span>
           </button>
         </div>
       ) : null}
+
+      {activePending.length > 0 ? (
+        <section className="rs-pending-section" data-testid="research-pending-queue" aria-label={t('Pending your approval')}>
+          <div className="rs-pending-head">
+            <span className="rs-pending-title">
+              <span>⚑ {t('Pending your approval')}</span>
+              <span className="rs-pending-pill">{activePending.length}</span>
+            </span>
+            {approvable.length > 0 ? (
+              <div className="rs-pending-batch">
+                {highRiskCount === 0 ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={batchBusy}
+                    onClick={() => void batchApprove(approvable)}
+                    data-testid="approve-all-btn"
+                  >
+                    {batchBusy ? t('Approving…') : t('Approve all ({n})', { n: approvable.length })}
+                  </button>
+                ) : (
+                  <>
+                    {safeApprovable.length > 0 ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={batchBusy}
+                        onClick={() => void batchApprove(safeApprovable)}
+                        data-testid="approve-safe-btn"
+                      >
+                        {batchBusy ? t('Approving…') : t('Approve safe ({n})', { n: safeApprovable.length })}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="btn btn-sm rs-approve-risk-btn"
+                      disabled={batchBusy}
+                      title={t('Includes {n} high-risk request(s)', { n: highRiskCount })}
+                      onClick={() => void batchApprove(approvable)}
+                      data-testid="approve-all-btn"
+                    >
+                      {batchBusy ? t('Approving…') : t('Approve all ({n})', { n: approvable.length })}
+                    </button>
+                  </>
+                )}
+              </div>
+            ) : null}
+          </div>
+          {batchError ? <div className="error-text small">{batchError}</div> : null}
+          <div className="rs-pending-list">
+            {activePending.map((item) => {
+              const task = snapshot.tasks.find((x) => x.taskId === item.taskId);
+              if (!task) return null;
+              const node = nodeOfTask(task.taskId);
+              const isLead = doc.leadTaskId === task.taskId;
+              return (
+                <div
+                  key={item.id}
+                  className={`rs-pending-card${item.highRisk ? ' high-risk' : ''}`}
+                  data-testid="research-pending-item"
+                  data-task-id={task.taskId}
+                >
+                  <div className="rs-pending-card-top">
+                    <Alias alias={task.alias} size="xs" />
+                    <span className="rs-pending-who truncate">
+                      <b>{task.alias}</b>
+                      {isLead ? (
+                        <span className="muted"> ({t('team lead')})</span>
+                      ) : node ? (
+                        <>
+                          {' · '}
+                          <button type="button" className="link small" onClick={() => onSelectNode(node.id)}>
+                            {node.title}
+                          </button>
+                        </>
+                      ) : null}
+                    </span>
+                    <ProviderTag provider={task.provider} />
+                    {item.highRisk ? <span className="risk-tag">{t('high risk')}</span> : null}
+                    <span className="muted small rs-approval-at">{timeAgo(item.createdAt, now)}</span>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => onOpenAgent(task.taskId)}
+                      title={t('Open {alias}’s conversation', { alias: task.alias })}
+                      aria-label={t('Open {alias}’s conversation', { alias: task.alias })}
+                    >
+                      <Icon name="expand" size={11} />
+                    </button>
+                  </div>
+                  <div className="rs-pending-headline">{attentionHeadline(item)}</div>
+                  <AttentionView item={item} task={task} compact flat now={now} onReply={() => onOpenAgent(task.taskId)} />
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+
+      {activePending.length > 0 ? (
+        <div className="rs-approvals-divider">
+          <span>{t('Team approval log')}</span>
+        </div>
+      ) : null}
+
       <div className="rs-approvals-bar">
         <div className="rs-approvals-filters" role="group" aria-label={t('Filter approvals')}>
           {(['all', 'allowed', 'denied', 'escalated'] as const).map((f) => {
