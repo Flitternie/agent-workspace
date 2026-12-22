@@ -494,11 +494,12 @@ export function App() {
     setResearchOf(null);
     setFocusId(null);
   };
-  const onOpenResearchNav = (id: string) => {
+  const onOpenResearchNav = (id: string, opts?: { approvals?: boolean }) => {
     setSettingsOpen(false);
     setSubView(null);
     setFocusId(null);
     setResearchOf(id);
+    if (opts?.approvals) setResearchTabReq((cur) => ({ tab: 'approvals', nonce: (cur?.nonce ?? 0) + 1 }));
   };
   const onOpenSettingsNav = (section?: string) => {
     openSettingsAt(section);

@@ -1858,4 +1858,13 @@ export const zh: Record<string, string> = {
   'Reset order': '恢复默认排序',
   'Restore automatic Overview order': '恢复总览默认自动排序',
   'Right-click any agent or team on the left to pin it here.': '右键左侧的 agent 或团队，或直接拖到这里即可固定到总览。',
+  'Pending your approval': '待你人工审批',
+  'Approve all ({n})': '一键全部批准 ({n})',
+  'Approve safe ({n})': '批准常规项 ({n})',
+  'Approving…': '正在批准…',
+  'Includes {n} high-risk request(s)': '包含 {n} 项高风险请求',
+  '{n} approvals could not be submitted.': '有 {n} 项审批未能提交。',
+  'Team approval log': '团队审批记录',
+  'Open unified pending approvals for this team': '打开本团队的统一待审批列表',
+  'Review and approve {n} pending team requests': '查看并统一审批本团队 {n} 条待处理请求',
 };

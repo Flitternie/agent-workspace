@@ -336,3 +336,21 @@ export function fillSlots(
 export function slotsFor(layout: number | undefined, candidates: number, pinned = 0): number {
   return layout ? Math.max(layout, pinned) : Math.max(pinned, Math.min(Math.max(candidates, 0), 9));
 }
+
+/**
+ * Picks the safest single-request allow option for batch approving a native permission prompt.
+ * Prefers `allow_once`, skips session/program-wide rules when a one-shot allow exists, and returns
+ * undefined for non-approval items (questions, sign-ins, errors) or items without allow options.
+ */
+export function pickBatchAllowOption(
+  item: Pick<AttentionItem, 'kind' | 'providerRequestId' | 'options'>,
+): NonNullable<AttentionItem['options']>[number] | undefined {
+  if (item.kind !== 'approval' || !item.providerRequestId || !item.options?.length) return undefined;
+  const isReject = (o: NonNullable<AttentionItem['options']>[number]) =>
+    o.kind ? o.kind.startsWith('reject') : /deny|decline|reject/i.test(o.id);
+  return (
+    item.options.find((o) => o.kind === 'allow_once') ??
+    item.options.find((o) => !isReject(o) && o.kind !== 'allow_always' && !o.id.startsWith('amw-allow-program:')) ??
+    item.options.find((o) => !isReject(o))
+  );
+}

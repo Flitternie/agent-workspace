@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fillSlots, IDLE_AFTER_MS, isSetAside, needsYou, overviewCandidates, overviewVisibility, rank, RECENT_MS, reorderIds, researchMemberIds, slotsFor, teams, tierOf, visibleOrder } from '../../src/shared/agent-order';
+import { fillSlots, IDLE_AFTER_MS, isSetAside, needsYou, overviewCandidates, overviewVisibility, pickBatchAllowOption, rank, RECENT_MS, reorderIds, researchMemberIds, slotsFor, teams, tierOf, visibleOrder } from '../../src/shared/agent-order';
 import type { AttentionItem, Task } from '../../src/shared/types';
 
 const NOW = Date.parse('2026-11-14T12:00:00Z');
@@ -238,5 +238,49 @@ describe('agent order', () => {
     expect(fillSlots([], candidates, open, 4, null, { pinnedIds: pinned, customOrder: reordered })).toEqual(['d', 'c', 'a', 'b']);
     // Even after a reload with empty `previous`, custom order is restored cleanly.
     expect(fillSlots([], candidates, open, 4, null, { pinnedIds: pinned, customOrder: ['b', 'd', 'a'] })).toEqual(['b', 'd', 'a', 'c']);
+  });
+
+  it('picks the safest single-request allow option for batch approving team requests across CLIs', () => {
+    // Claude / Codex / ACP native approval: prefers allow_once over allow_always or amw-allow-program.
+    expect(
+      pickBatchAllowOption({
+        kind: 'approval',
+        providerRequestId: 'req-1',
+        options: [
+          { id: 'allow-always', label: 'Always allow', kind: 'allow_always' },
+          { id: 'amw-allow-program:git', label: 'Allow git', kind: 'allow_always' },
+          { id: 'accept', label: 'Allow once', kind: 'allow_once' },
+          { id: 'decline', label: 'Deny', kind: 'reject_once' },
+        ],
+      })?.id,
+    ).toBe('accept');
+
+    // Legacy options without explicit `kind`: picks non-reject option cleanly.
+    expect(
+      pickBatchAllowOption({
+        kind: 'approval',
+        providerRequestId: 'req-2',
+        options: [
+          { id: 'deny', label: 'Deny' },
+          { id: 'allow', label: 'Allow' },
+        ],
+      })?.id,
+    ).toBe('allow');
+
+    // Questions, sign-ins, and non-native approvals are never batch-approved.
+    expect(
+      pickBatchAllowOption({
+        kind: 'question',
+        providerRequestId: 'req-3',
+        options: [{ id: 'a', label: 'Option A', kind: 'allow_once' }],
+      }),
+    ).toBeUndefined();
+    expect(
+      pickBatchAllowOption({
+        kind: 'approval',
+        providerRequestId: undefined,
+        options: [{ id: 'accept', label: 'Allow once', kind: 'allow_once' }],
+      }),
+    ).toBeUndefined();
   });
 });

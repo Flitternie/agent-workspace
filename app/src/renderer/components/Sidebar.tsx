@@ -73,7 +73,7 @@ export function Sidebar({
   toggle: (team: Team) => void;
   /** The research whose page is open (its id), and opening one; starting one ('' = the project is chosen in the dialog). */
   researchOpen?: string | null;
-  onOpenResearch: (researchId: string) => void;
+  onOpenResearch: (researchId: string, opts?: { approvals?: boolean }) => void;
   onNewResearch: (projectId: string) => void;
 }) {
   const micMode = snapshot.settings.micMode ?? 'open';
@@ -219,15 +219,15 @@ export function Sidebar({
   // project holding several repositories may have one per repository (kept in its folder).
   const researchesOf = (projectId: string) => snapshot.research.filter((r) => r.projectId === projectId);
   const researchOf = (projectId: string) => researchesOf(projectId)[0];
-  const researchRows = (projectId: string) => researchesOf(projectId).map(researchRow);
-  const researchRow = (r: (typeof snapshot.research)[number]) => {
+  const researchRows = (projectId: string) => researchesOf(projectId).map((r) => researchRow(r));
+  const researchRow = (r: (typeof snapshot.research)[number], opts?: { openApprovals?: boolean }) => {
     const ids = new Set(r.taskIds);
     const running = snapshot.tasks.filter((x) => ids.has(x.taskId) && (x.status === 'running' || x.status === 'starting')).length;
     const waiting = new Set(snapshot.attention.filter((a) => a.state === 'open' && a.kind !== 'completion' && ids.has(a.taskId)).map((a) => a.taskId)).size;
     const on = researchOpen === r.id;
     return (
-      <div key={`research-${r.id}`} className={`agent-item${on ? ' active' : ''}`}>
-        <button className={`agent-row research-row${on ? ' active' : ''}${waiting ? ' needs' : ''}`} onClick={() => onOpenResearch(r.id)} onContextMenu={(e) => menu.open(menuAt(e, researchMenuItems(r)))} data-testid="research-row" title={tr('Team: {title}', { title: r.title })}>
+      <div key={`${opts?.openApprovals ? 'needs-' : ''}research-${r.id}`} className={`agent-item${on ? ' active' : ''}`}>
+        <button className={`agent-row research-row${on ? ' active' : ''}${waiting ? ' needs' : ''}`} onClick={() => onOpenResearch(r.id, opts?.openApprovals ? { approvals: true } : undefined)} onContextMenu={(e) => menu.open(menuAt(e, researchMenuItems(r)))} data-testid="research-row" title={tr('Team: {title}', { title: r.title })}>
           <span className="alias alias-sm research-mark" style={{ background: researchColor(r) }} aria-hidden data-skin-slot="sidebar-avatar">
             <Icon name="team" size={12} />
           </span>
@@ -515,8 +515,8 @@ export function Sidebar({
               {tr('Needs you')} <span className="count">{waitingAgents.length + waitingResearch.length}</span>
             </span>
           </div>
-          {/* A research's agents are on its page, not each in the list: one row for the research. */}
-          {waitingResearch.map(researchRow)}
+          {/* A research's agents are on its page, not each in the list: one row for the research (opens straight to its pending approvals). */}
+          {waitingResearch.map((r) => researchRow(r, { openApprovals: true }))}
           {waitingAgents.map((t) => row(t, { project: projectName(t.projectId), needs: true }))}
         </div>
       ) : null}
