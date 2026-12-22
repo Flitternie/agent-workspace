@@ -12,7 +12,7 @@ import { call, errorText } from '../api';
 import { RESEARCH_COLORS, researchColor, type ResearchDoc, type ResearchSummary } from '../../shared/research';
 import { Modal } from './Dialogs';
 import { InlineEdit, menuAt, menuKey, useContextMenu, type MenuItem } from './ContextMenu';
-import { agentMenuItems, canFork, EditableAgentName, type AgentField, RemoveAgentDialog } from './AgentMenu';
+import { agentMenuItems, canFork, EditableAgentName, isOverviewPinned, type AgentField, RemoveAgentDialog, toggleOverviewPin } from './AgentMenu';
 import { ForkDialog } from './Dialogs';
 import { UpdateNotice } from './Update';
 import { ResearchFolderField } from './ResearchFolderField';
@@ -151,15 +151,48 @@ export function Sidebar({
         })),
     ];
   };
-  const researchMenuItems = (r: ResearchSummary): Array<MenuItem | '-'> => [
-    { id: 'rename', label: tr('Rename…'), icon: 'pencil', onSelect: () => setDlg({ kind: 'rename', research: r }) },
-    { id: 'colour', label: tr('Colour…'), onSelect: () => setDlg({ kind: 'colour', research: r }) },
-    ...(r.atRoot
-      ? [{ id: 'move-agents', label: tr('Move its agents into its folder ({n})', { n: r.atRoot }), onSelect: () => void call('research:moveAgents', { researchId: r.id }).catch(() => {}) } satisfies MenuItem]
-      : []),
-    '-',
-    { id: 'dissolve', label: tr('Dissolve…'), icon: 'trash', onSelect: () => setDlg({ kind: 'dissolve', research: r }) },
-  ];
+  const researchMenuItems = (r: ResearchSummary): Array<MenuItem | '-'> => {
+    const pinnedSet = new Set(snapshot.settings.overviewPinned ?? []);
+    const lead = r.leadTaskId ? snapshot.tasks.find((t) => t.taskId === r.leadTaskId) : undefined;
+    const members = r.taskIds
+      .filter((id) => id !== r.leadTaskId)
+      .map((id) => snapshot.tasks.find((t) => t.taskId === id))
+      .filter((t): t is Task => !!t);
+    const pinItems: Array<MenuItem | '-'> = [];
+    if (lead) {
+      const leadPinned = pinnedSet.has(lead.taskId);
+      pinItems.push({
+        id: 'pin-lead',
+        label: leadPinned ? tr('Unpin lead from Overview') : tr('Pin lead to Overview'),
+        icon: 'pin',
+        onSelect: () => void toggleOverviewPin(snapshot, lead.taskId).catch(() => {}),
+      });
+    }
+    if (members.length) {
+      pinItems.push({
+        id: 'pin-members',
+        label: tr('Pin member to Overview'),
+        icon: 'pin',
+        items: members.map((m) => ({
+          id: `pin-member-${m.taskId}`,
+          label: displayName(m),
+          checked: pinnedSet.has(m.taskId),
+          onSelect: () => void toggleOverviewPin(snapshot, m.taskId).catch(() => {}),
+        })),
+      });
+    }
+    return [
+      ...pinItems,
+      ...(pinItems.length ? (['-'] as const) : []),
+      { id: 'rename', label: tr('Rename…'), icon: 'pencil', onSelect: () => setDlg({ kind: 'rename', research: r }) },
+      { id: 'colour', label: tr('Colour…'), onSelect: () => setDlg({ kind: 'colour', research: r }) },
+      ...(r.atRoot
+        ? [{ id: 'move-agents', label: tr('Move its agents into its folder ({n})', { n: r.atRoot }), onSelect: () => void call('research:moveAgents', { researchId: r.id }).catch(() => {}) } satisfies MenuItem]
+        : []),
+      '-',
+      { id: 'dissolve', label: tr('Dissolve…'), icon: 'trash', onSelect: () => setDlg({ kind: 'dissolve', research: r }) },
+    ];
+  };
   // Agents whose sub-agents are unfolded (folded by default; the marks go when the turn ends).
   const [subOpen, setSubOpen] = useState<Set<string>>(new Set());
   const toggleSub = (id: string, open?: boolean) =>
@@ -332,8 +365,16 @@ export function Sidebar({
     const subs = opts.needs ? undefined : liveSubtasks(t);
     const unfolded = !!subs?.length && subOpen.has(t.taskId);
     const field = editingField(t, !!opts.needs);
+    const pinned = isOverviewPinned(snapshot.settings, t.taskId);
     const items = () => [
-      ...agentMenuItems(t, { onRename: (f) => setEditing({ taskId: t.taskId, field: f, needs: !!opts.needs }), onOpen: () => onSelect(t.taskId), onFork: canFork(snapshot, t) ? () => setForking(t) : undefined, onRemove: () => setRemoving(t) }),
+      ...agentMenuItems(t, {
+        onRename: (f) => setEditing({ taskId: t.taskId, field: f, needs: !!opts.needs }),
+        onOpen: () => onSelect(t.taskId),
+        onFork: canFork(snapshot, t) ? () => setForking(t) : undefined,
+        onRemove: () => setRemoving(t),
+        pinned,
+        onTogglePin: () => void toggleOverviewPin(snapshot, t.taskId).catch(() => {}),
+      }),
       ...researchItems(t),
     ];
     const cls = `agent-row status-${t.status}${t.taskId === focusId ? ' active' : ''}${pending.length ? ' needs' : ''}${opts.needs ? ' compact' : ''}${picked.has(t.taskId) ? ' picked' : ''}`;
@@ -344,6 +385,11 @@ export function Sidebar({
           <span className="agent-row-name">
             <EditableAgentName task={t} tasks={snapshot.tasks} editing={field} onDone={() => setEditing(null)} />
             {n && !field ? <span className="kbd-hint" data-skin-slot="kbd-hints">⌘{n}</span> : null}
+            {pinned && !field ? (
+              <span className="row-pin-mark" title={tr('Pinned to Overview')} aria-label={tr('Pinned to Overview')} data-testid="row-pin-mark">
+                <Icon name="pin" size={10} />
+              </span>
+            ) : null}
             <span className={`status status-${dotStatus(t, archivedProjects.has(t.projectId))}`} data-testid="row-dot" data-dot={dotStatus(t, archivedProjects.has(t.projectId))}>
               <span className="dot" aria-label={tr(STATUS_LABEL[t.status])} />
             </span>

@@ -1,9 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CODING_PROVIDERS } from '../shared/types';
 import { isAcpProvider } from '../shared/acp-agents';
-import { archivedProjectIds, fillSlots, IDLE_AFTER_MS, OVERVIEW_SLOTS, overviewCandidates, slotsFor, teams, visibleOrder } from '../shared/agent-order';
+import { archivedProjectIds, fillSlots, IDLE_AFTER_MS, OVERVIEW_SLOTS, overviewCandidates, reorderIds, researchMemberIds, slotsFor, teams, visibleOrder } from '../shared/agent-order';
 import { call, errorText } from './api';
-import { AgentCard } from './components/AgentCard';
+import { AgentCard, OVERVIEW_TILE_DRAG } from './components/AgentCard';
+import { AGENT_DRAG } from './components/Attachments';
+import { toggleOverviewPin } from './components/AgentMenu';
 import { AwayBriefingBanner } from './components/AwayBriefing';
 import { savePreview } from './preview-store';
 import { SideSlot } from './side-slot';
@@ -280,12 +282,22 @@ export function App() {
   });
   // The Overview holds still while the pointer is over it; tiles settle when it leaves.
   const [hovering, setHovering] = useState(false);
+  const [dragTileId, setDragTileId] = useState<string | null>(null);
+  const [dragOrder, setDragOrder] = useState<string[] | null>(null);
+  const dragOrderRef = useRef<string[] | null>(null);
+  const [pinDropTargetId, setPinDropTargetId] = useState<string | null>(null);
+  const [galleryPinDrop, setGalleryPinDrop] = useState(false);
   const slotsRef = useRef<string[]>([]);
   // Leaving the Overview (opening an agent, settings) unmounts it under the pointer without a mouseleave:
   // not held still when you come back.
   useEffect(() => {
     setHovering(false);
-  }, [focusId, settingsOpen]);
+    setDragTileId(null);
+    dragOrderRef.current = null;
+    setDragOrder(null);
+    setPinDropTargetId(null);
+    setGalleryPinDrop(false);
+  }, [focusId, settingsOpen, researchOf]);
   // The Overview's own width: columns follow it (window size, sidebar width).
   const [galleryEl, setGalleryEl] = useState<HTMLDivElement | null>(null);
   const galleryW = useElementWidth(galleryEl);
@@ -295,15 +307,28 @@ export function App() {
   const idleDays = snapshot?.settings.idleAfterDays;
   const teamList = snapshot ? teams(snapshot.tasks.filter((t) => !researchIds.has(t.taskId)), snapshot.projects, openAll, now, idleDays === undefined ? IDLE_AFTER_MS : idleDays === 0 ? Infinity : idleDays * 86_400_000) : [];
   const order = visibleOrder(teamList, expanded);
-  // Overview: busy or recently busy agents, by priority, in as many tiles as the layout has.
+  // Overview: pinned agents plus busy/recently busy standalone agents & research leads (unpinned team members stay in their team page).
   const layout = snapshot?.settings.overviewSlots ?? 0;
+  const pinnedList = snapshot?.settings.overviewPinned ?? [];
+  const pinnedIds = new Set(pinnedList);
+  const customOrder = snapshot?.settings.overviewOrder ?? [];
+  const hiddenMemberIds = researchMemberIds(snapshot?.research ?? [], snapshot?.tasks);
   const archivedProjects = archivedProjectIds(snapshot?.projects ?? []);
-  const candidates = snapshot ? overviewCandidates(snapshot.tasks, openAll, now, archivedProjects) : [];
+  const candidates = snapshot ? overviewCandidates(snapshot.tasks, openAll, now, archivedProjects, { pinnedIds, hiddenMemberIds }) : [];
+  const pinnedCandidateCount = candidates.filter((t) => pinnedIds.has(t.taskId)).length;
   const exists = new Set(snapshot?.tasks.map((t) => t.taskId) ?? []);
-  // (Held still under the pointer, an agent still leaves at once when it is removed or archived.)
+  // (Held still under the pointer, an agent still leaves at once when removed, archived, unpinned, or reordered.)
   const asideIds = new Set(snapshot?.tasks.filter((t) => t.setAside || archivedProjects.has(t.projectId)).map((t) => t.taskId) ?? []);
-  const shownIds = hovering ? slotsRef.current.filter((id) => exists.has(id) && !asideIds.has(id)) : fillSlots(slotsRef.current, candidates, openAll, slotsFor(layout, candidates.length), selectedId);
-  slotsRef.current = shownIds;
+  const pinOrderSig = `${pinnedList.join(',')}|${customOrder.join(',')}`;
+  const prevPinOrderSig = useRef(pinOrderSig);
+  const pinOrderChanged = prevPinOrderSig.current !== pinOrderSig;
+  prevPinOrderSig.current = pinOrderSig;
+  const holdSteady = hovering && !pinOrderChanged && !dragTileId;
+  const computedIds = holdSteady
+    ? slotsRef.current.filter((id) => exists.has(id) && !asideIds.has(id))
+    : fillSlots(slotsRef.current, candidates, openAll, slotsFor(layout, candidates.length, pinnedCandidateCount), selectedId, { pinnedIds, customOrder });
+  slotsRef.current = computedIds;
+  const shownIds = dragOrder ?? computedIds;
   const shown = shownIds.map((id) => snapshot!.tasks.find((t) => t.taskId === id)!).filter(Boolean);
   const offscreen = candidates.filter((t) => !shownIds.includes(t.taskId));
 
@@ -423,6 +448,38 @@ export function App() {
     call('demo:seed', {})
       .then(() => toast(t('Demo loaded: three mock agents in a throwaway repo.')))
       .catch((e) => setError(errorText(e)));
+
+  const commitOverviewOrder = (nextVisible: string[]) => {
+    const live = new Set(snapshot.tasks.map((x) => x.taskId));
+    const tail = customOrder.filter((id) => live.has(id) && !nextVisible.includes(id));
+    const merged = [...nextVisible, ...tail];
+    slotsRef.current = nextVisible;
+    dragOrderRef.current = null;
+    setDragTileId(null);
+    setDragOrder(null);
+    setPinDropTargetId(null);
+    setGalleryPinDrop(false);
+    void call('settings:update', { overviewOrder: merged }).catch((e) => setError(errorText(e)));
+  };
+
+  const pinAgentAt = (agentId: string, targetId?: string) => {
+    setPinDropTargetId(null);
+    setGalleryPinDrop(false);
+    const task = snapshot.tasks.find((x) => x.taskId === agentId);
+    if (!task) return;
+    const live = new Set(snapshot.tasks.map((x) => x.taskId));
+    const nextPinned = pinnedList.filter((id) => live.has(id));
+    if (!nextPinned.includes(agentId)) nextPinned.push(agentId);
+    const base = computedIds.filter((id) => id !== agentId);
+    const idx = targetId ? base.indexOf(targetId) : -1;
+    const nextVisible = idx >= 0 ? [...base.slice(0, idx), agentId, ...base.slice(idx)] : [...base, agentId];
+    const tail = customOrder.filter((id) => live.has(id) && !nextVisible.includes(id));
+    slotsRef.current = nextVisible;
+    void (async () => {
+      if (task.setAside) await call('task:setAside', { taskId: agentId, on: false }).catch(() => {});
+      await call('settings:update', { overviewPinned: nextPinned, overviewOrder: [...nextVisible, ...tail] });
+    })().catch((e) => setError(errorText(e)));
+  };
 
   const collapsed = sidebarCollapsed && canCollapseSidebar;
   const onSelectTask = (id: string) => {
@@ -555,6 +612,17 @@ export function App() {
                 {needYou ? <strong className="needs-text">{t('{n} need you', { n: needYou })}</strong> : <span>{t('none waiting on you')}</span>}
               </div>
               <div className="stage-actions">
+                {customOrder.length ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => void call('settings:update', { overviewOrder: [] }).catch((e) => setError(errorText(e)))}
+                    title={t('Restore automatic Overview order')}
+                    data-testid="reset-overview-order"
+                  >
+                    {t('Reset order')}
+                  </button>
+                ) : null}
                 <div className="layout-pick" role="radiogroup" aria-label={t('Overview layout')} data-testid="layout-pick">
                   {OVERVIEW_SLOTS.map((n) => (
                     <button
@@ -625,19 +693,77 @@ export function App() {
             ) : (
               <>
               {shown.length === 0 ? (
-                <div className="empty overview-quiet" data-testid="overview-quiet">
+                <div
+                  className={`empty overview-quiet${galleryPinDrop ? ' drag-pin-over' : ''}`}
+                  data-testid="overview-quiet"
+                  onDragOver={(e) => {
+                    if (!e.dataTransfer.types.includes(AGENT_DRAG)) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'copy';
+                    if (!galleryPinDrop) setGalleryPinDrop(true);
+                  }}
+                  onDragLeave={(e) => {
+                    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                    setGalleryPinDrop(false);
+                  }}
+                  onDrop={(e) => {
+                    const agentId = e.dataTransfer.getData(AGENT_DRAG);
+                    setGalleryPinDrop(false);
+                    if (agentId) {
+                      e.preventDefault();
+                      pinAgentAt(agentId);
+                    }
+                  }}
+                >
                   <p className="muted">{t('Nothing needs you right now.')}</p>
+                  <p className="muted small">{t('Right-click any agent or team on the left to pin it here.')}</p>
                 </div>
               ) : (
               <div
                 ref={setGalleryEl}
-                className="gallery"
+                className={`gallery${galleryPinDrop ? ' drag-pin-over' : ''}`}
                 data-testid="overview"
                 data-cols={cols}
                 style={{ ['--cols' as string]: cols }}
                 onClick={(e) => e.target === e.currentTarget && setSelectedId(null)}
                 onMouseEnter={() => setHovering(true)}
                 onMouseLeave={() => setHovering(false)}
+                onDragOver={(e) => {
+                  if (dragTileId && e.dataTransfer.types.includes(OVERVIEW_TILE_DRAG)) {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                  } else if (e.dataTransfer.types.includes(AGENT_DRAG) && !(e.target instanceof Element && e.target.closest('.tile-composer'))) {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'copy';
+                    if (e.target === e.currentTarget) {
+                      setPinDropTargetId(null);
+                      if (!galleryPinDrop) setGalleryPinDrop(true);
+                    }
+                  }
+                }}
+                onDragLeave={(e) => {
+                  if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                  setPinDropTargetId(null);
+                  setGalleryPinDrop(false);
+                }}
+                onDrop={(e) => {
+                  if (dragTileId && e.dataTransfer.types.includes(OVERVIEW_TILE_DRAG)) {
+                    e.preventDefault();
+                    const next = dragOrderRef.current ?? dragOrder;
+                    if (next) commitOverviewOrder(next);
+                    else {
+                      dragOrderRef.current = null;
+                      setDragTileId(null);
+                      setDragOrder(null);
+                    }
+                  } else if (e.dataTransfer.types.includes(AGENT_DRAG) && !(e.target instanceof Element && e.target.closest('.tile-composer'))) {
+                    const agentId = e.dataTransfer.getData(AGENT_DRAG);
+                    if (agentId) {
+                      e.preventDefault();
+                      pinAgentAt(agentId);
+                    }
+                  }
+                }}
               >
                 {shown.map((t) => (
                   <AgentCard
@@ -650,6 +776,46 @@ export function App() {
                     tasks={snapshot.tasks}
                     flash={flash === t.taskId}
                     selected={selectedId === t.taskId}
+                    pinned={pinnedIds.has(t.taskId)}
+                    onTogglePin={() => void toggleOverviewPin(snapshot, t.taskId).catch((e) => setError(errorText(e)))}
+                    dragging={dragTileId === t.taskId}
+                    pinDropTarget={pinDropTargetId === t.taskId}
+                    onDragStartTile={() => {
+                      const initial = [...computedIds];
+                      dragOrderRef.current = initial;
+                      setDragTileId(t.taskId);
+                      setDragOrder(initial);
+                    }}
+                    onDragOverTile={() => {
+                      if (!dragTileId || dragTileId === t.taskId) return;
+                      const base = dragOrderRef.current ?? computedIds;
+                      const next = reorderIds(base, dragTileId, t.taskId);
+                      if (next.some((id, i) => id !== base[i])) {
+                        dragOrderRef.current = next;
+                        setDragOrder(next);
+                      }
+                    }}
+                    onDropTile={() => {
+                      const next = dragOrderRef.current ?? dragOrder;
+                      if (next) commitOverviewOrder(next);
+                      else {
+                        dragOrderRef.current = null;
+                        setDragTileId(null);
+                        setDragOrder(null);
+                      }
+                    }}
+                    onDragEndTile={() => {
+                      dragOrderRef.current = null;
+                      setDragTileId(null);
+                      setDragOrder(null);
+                      setPinDropTargetId(null);
+                      setGalleryPinDrop(false);
+                    }}
+                    onDragOverPinTarget={() => {
+                      setGalleryPinDrop(false);
+                      if (pinDropTargetId !== t.taskId) setPinDropTargetId(t.taskId);
+                    }}
+                    onDropSidebarAgent={(agentId) => pinAgentAt(agentId, t.taskId)}
                     onSelect={() => setSelectedId((cur) => (cur === t.taskId ? null : t.taskId))}
                     onOpen={() => setFocusId(t.taskId)}
                     onPreview={(path, line) => {

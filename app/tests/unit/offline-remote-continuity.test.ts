@@ -449,7 +449,14 @@ describe.runIf(process.platform !== 'win32')('offline remote continuity (P0 + P1
     expect(ws.snapshot().monitors?.some((m) => m.id === 'mon_remote_1' && m.host === 'gpu-box')).toBe(true);
     expect(ws.snapshot().monitorReadings?.mon_remote_1?.ok).toBe(true);
 
-    // Catch-up briefing summarizes active, started, and team approvals.
+    // Unpinned research team members stay out of the Overview away-briefing by default.
+    const defaultBriefing = ws.snapshot().awayBriefing;
+    expect(defaultBriefing?.started.some((x) => x.taskId === 't-live')).not.toBe(true);
+    expect(defaultBriefing?.approvals.some((x) => x.text === 'Run pytest')).not.toBe(true);
+    expect(defaultBriefing?.active.some((x) => x.taskId === 't-live')).not.toBe(true);
+
+    // Explicitly pinning the team member to the Overview immediately reveals its away-briefing entries.
+    ws.updateSettings({ overviewPinned: ['t-live'] });
     const briefing = ws.snapshot().awayBriefing;
     expect(briefing).toBeTruthy();
     expect(briefing!.hosts).toContain('gpu-box');

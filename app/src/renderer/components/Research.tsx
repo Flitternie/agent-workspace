@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import type { AgentProvider, Task, TranscriptItem, WorkspaceSnapshot } from '../../shared/types';
 import type { HealthKind } from '../../shared/research-health';
 import type { MenuItem } from './ContextMenu';
+import { isOverviewPinned, toggleOverviewPin } from './AgentMenu';
 import { ErrorBoundary } from './ErrorBoundary';
 import {
   asksTo,
@@ -321,7 +322,14 @@ export function ResearchView({
     const items: Array<MenuItem | '-'> = [];
     if (task) {
       const busy = task.status === 'running' || task.status === 'starting';
+      const pinned = isOverviewPinned(snapshot.settings, task.taskId);
       items.push({ id: 'node-open', label: t('Open {alias}’s conversation', { alias: task.alias }), onSelect: () => onOpenAgent(task.taskId) });
+      items.push({
+        id: 'node-pin-overview',
+        label: pinned ? t('Unpin from Overview') : t('Pin to Overview'),
+        icon: 'pin',
+        onSelect: () => void toggleOverviewPin(snapshot, task.taskId).catch((err) => setError(errorText(err))),
+      });
       const others = clis.filter((p) => p !== task.provider);
       // Going on in another CLI: one item, its CLIs beside it.
       if (others.length)

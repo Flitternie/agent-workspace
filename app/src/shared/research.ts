@@ -292,6 +292,8 @@ export interface ResearchSummary {
   /** How many of its agents still work at the project root (started before its agents ran in its folder). */
   atRoot?: number;
   title: string;
+  /** The research's lead agent, if one has been started. */
+  leadTaskId?: string;
   taskIds: string[];
   /** Changes when the tree does (an agent's tool call, an edit): the page reads it again. */
   updatedAt?: string;

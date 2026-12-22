@@ -39,7 +39,7 @@ import { accountKey, CODING_PROVIDERS, commandsFor, commandsKey, findSlashComman
 import { acpAgent, isAcpProvider } from '../shared/acp-agents';
 import { clipOutput, type FileDiff } from '../shared/content';
 import { CARRY_NOTE, conversationCopy, parseCopy, type SaidLine } from '../shared/conversation-copy';
-import { IDLE_AFTER_MS, statusGroup, type Group } from '../shared/agent-order';
+import { IDLE_AFTER_MS, overviewVisibility, statusGroup, type Group } from '../shared/agent-order';
 import { asksUser, clip, headlineFor, summaryFor, userDecides } from './attention';
 import { detectSignIn, signInHost } from './signin';
 import { deltaSize, instructionsFor, memoryDelta, memoryForTask, memoryUpdateText, seenOf } from './memory';
@@ -802,8 +802,14 @@ export class Workspace {
     if (this.briefingDismissed || !this.briefingState) return undefined;
     const b = this.briefingState;
     const hosts = [...b.hosts];
+    const pinned = new Set(this.store.data.settings.overviewPinned ?? []);
+    const visible = overviewVisibility(this.researchSummaries(), pinned, this.store.data.tasks);
     const active: AwayBriefingItem[] = this.store.data.tasks
-      .filter((t) => !!t.host && (!!t.awayRun || !!t.onDaemon || (b.hosts.has(t.host) && t.status === 'running')))
+      .filter((t) => {
+        if (!t.host) return false;
+        const rid = this.researchPlace(t)?.id;
+        return visible(t.taskId, rid) && (!!t.awayRun || !!t.onDaemon || (b.hosts.has(t.host) && t.status === 'running'));
+      })
       .map((t) => ({
         taskId: t.taskId,
         alias: t.alias,
@@ -817,19 +823,25 @@ export class Workspace {
       .flatMap((a) => {
         const t = this.findTask(a.taskId);
         if (!t?.host || !b.hosts.has(t.host)) return [];
-        return [{ at: a.createdAt, taskId: t.taskId, alias: t.alias, host: t.host, researchId: this.researchPlace(t)?.id, text: a.headline, kind: a.kind }];
+        const rid = this.researchPlace(t)?.id;
+        if (!visible(t.taskId, rid)) return [];
+        return [{ at: a.createdAt, taskId: t.taskId, alias: t.alias, host: t.host, researchId: rid, text: a.headline, kind: a.kind }];
       });
-    const total = active.length + b.started.length + b.completed.length + b.approvals.length + waiting.length + b.alerts.length;
+    const started = b.started.filter((x) => visible(x.taskId, x.researchId));
+    const completed = b.completed.filter((x) => visible(x.taskId, x.researchId));
+    const approvals = b.approvals.filter((x) => visible(x.taskId, x.researchId));
+    const alerts = b.alerts.filter((x) => visible(x.taskId, x.researchId));
+    const total = active.length + started.length + completed.length + approvals.length + waiting.length + alerts.length;
     if (!total) return undefined;
     return {
       since: b.since,
       hosts,
       active,
-      started: b.started,
-      completed: b.completed,
-      approvals: b.approvals,
+      started,
+      completed,
+      approvals,
       waiting,
-      alerts: b.alerts,
+      alerts,
     };
   }
 
@@ -1208,7 +1220,8 @@ export class Workspace {
     const n = this.researchFiles.notes(id);
     const notesAt = [n.summary?.updatedAt, n.ui?.updatedAt, n.memory?.updatedAt, ...Object.values(n.aspects).map((x) => x.updatedAt), ...Object.values(n.views ?? {}).map((x) => x.updatedAt)].filter((x): x is string => !!x).sort().at(-1);
     const { projectId, dir } = parseResearchId(id);
-    return { id, projectId, ...(dir ? { dir } : {}), ...(doc.color != null ? { color: doc.color } : {}), title: doc.title, taskIds: taskIdsOf(this.localize(doc)), updatedAt: doc.updatedAt, notesAt };
+    const local = this.localize(doc);
+    return { id, projectId, ...(dir ? { dir } : {}), ...(doc.color != null ? { color: doc.color } : {}), title: doc.title, ...(local.leadTaskId ? { leadTaskId: local.leadTaskId } : {}), taskIds: taskIdsOf(local), updatedAt: doc.updatedAt, notesAt };
   }
 
   private researchSummaries(): ResearchSummary[] {
@@ -3427,6 +3440,8 @@ export class Workspace {
       note = `Task deleted with its saved conversation${own ? ' and its worktree' : ''}${failed.length ? `. Not deleted: ${failed.join('; ')}` : ''}.`;
     }
     d.tasks = d.tasks.filter((x) => x.taskId !== taskId);
+    if (d.settings.overviewPinned?.includes(taskId)) d.settings.overviewPinned = d.settings.overviewPinned.filter((id) => id !== taskId);
+    if (d.settings.overviewOrder?.includes(taskId)) d.settings.overviewOrder = d.settings.overviewOrder.filter((id) => id !== taskId);
     // Unlink from any research tree (clearing both taskId & session so researchSessions never resurrects it).
     for (const r of this.researchSummaries()) {
       if (r.projectId !== t.projectId || !r.taskIds.includes(taskId)) continue;
