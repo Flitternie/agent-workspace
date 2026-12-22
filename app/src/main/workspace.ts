@@ -1599,6 +1599,8 @@ export class Workspace {
       d.sessions = d.sessions.filter((s) => s.taskId !== t.taskId);
       this.store.dropTranscript(t.taskId);
       d.tasks = d.tasks.filter((x) => x.taskId !== t.taskId);
+      if (d.settings.overviewPinned?.includes(t.taskId)) d.settings.overviewPinned = d.settings.overviewPinned.filter((id) => id !== t.taskId);
+      if (d.settings.overviewOrder?.includes(t.taskId)) d.settings.overviewOrder = d.settings.overviewOrder.filter((id) => id !== t.taskId);
       d.attention = d.attention.filter((a) => a.taskId !== t.taskId);
       d.memory = d.memory.filter((m) => !(m.scope === 'task' && m.scopeId === t.taskId));
       if (d.carried) delete d.carried[t.taskId];

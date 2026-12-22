@@ -108,8 +108,18 @@ describe('long-running team member cleanup, retire, archiving & resurrection fix
     expect(candidates.find((c) => c.nodeId === eDirty.id)).toMatchObject({ category: 'dirty_experiment', uncommitted: 1, hasWorktree: true });
     expect(candidates.find((c) => c.nodeId === aspectId)).toMatchObject({ category: 'idle_aspect' });
 
-    // 1) Retire clean experiment via lead's research_retire tool (with archive: true)
+    // 0) Lead inspects members via research_members MCP tool (sees clean vs dirty vs idle_aspect)
     const asLead = Object.fromEntries(researchTools(ws, { kind: 'agent', taskId: lead.taskId }).map((t) => [t.name, t]));
+    const memberReport = await asLead.research_members.run({});
+    expect(memberReport).toContain('1 clean_experiment');
+    expect(memberReport).toContain('1 dirty_experiment');
+    expect(memberReport).toContain('1 idle_aspect');
+    expect(memberReport).toContain('1 uncommitted');
+    const cleanOnly = await asLead.research_members.run({ category: 'clean_experiment' });
+    expect(cleanOnly).toContain(eClean.id);
+    expect(cleanOnly).not.toContain(eDirty.id);
+
+    // 1) Retire clean experiment via lead's research_retire tool (with archive: true)
     const toolRes = await asLead.research_retire.run({ node_ids: [eClean.id], archive: true });
     expect(toolRes).toContain('Retired 1');
     expect(toolRes).toContain('worktree removed');
@@ -135,8 +145,63 @@ describe('long-running team member cleanup, retire, archiving & resurrection fix
     expect(existsSync(dirtyTask.worktree!.path)).toBe(true);
     expect(ws.snapshot().tasks.find((t) => t.taskId === dirtyTask.taskId)).toBeUndefined();
 
-    // 3) Lead cannot retire aspects via research_retire tool
-    await expect(asLead.research_retire.run({ node_ids: [aspectId] })).rejects.toThrow(/only retires finished experiments/);
+    // 3) Lead can also retire an idle aspect via research_retire (and method without include_subtree errors cleanly)
+    await expect(asLead.research_retire.run({ node_ids: [methodId] })).rejects.toThrow(/include_subtree/);
+    const aspectRetireRes = await asLead.research_retire.run({ node_ids: [aspectId], archive: true });
+    expect(aspectRetireRes).toContain('Retired 1');
+    expect(aspectRetireRes).toContain('Archived 1 node');
+    expect(ws.snapshot().tasks.find((t) => t.taskId === aspectAgent.taskId)).toBeUndefined();
+    expect(ws.researchGet(p.projectId)!.nodes.find((n) => n.id === aspectId)?.retiredAt).toBeTruthy();
+  });
+
+  it('lets the lead reorganize the tree (move methods/experiments) and retire an entire finished subtree', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-clean-reorg-'));
+    const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(join(dataDir, 'mock'), 5) }, noMonitors: true });
+    opened.push(ws);
+    const p = await ws.addProject(gitRepo(), 'lab');
+    await ws.researchCreate(p.projectId, 'Reorg Study', 'Goal', false);
+    const lead = await ws.researchStartLead(p.projectId, 'Lead.');
+    await until(() => !['running', 'starting'].includes(ws.snapshot().tasks.find((t) => t.taskId === lead.taskId)!.status));
+    const asLead = Object.fromEntries(researchTools(ws, { kind: 'agent', taskId: lead.taskId }).map((t) => [t.name, t]));
+
+    await asLead.research_add.run({ type: 'aspect', title: 'Old Aspect' });
+    await asLead.research_add.run({ type: 'aspect', title: 'Unified Aspect' });
+    const [oldAsp, newAsp] = ws.researchGet(p.projectId)!.nodes;
+    await asLead.research_add.run({ type: 'method', parent_id: oldAsp.id, title: 'Keeper Method' });
+    await asLead.research_add.run({ type: 'method', parent_id: oldAsp.id, title: 'Obsolete Method' });
+    const methods = ws.researchGet(p.projectId)!.nodes.filter((n) => n.type === 'method');
+    const keeperMethod = methods.find((m) => m.title === 'Keeper Method')!;
+    const obsoleteMethod = methods.find((m) => m.title === 'Obsolete Method')!;
+
+    await asLead.research_try.run({ method_id: obsoleteMethod.id, variants: [{ title: 'Old Run 1' }, { title: 'Old Run 2' }] });
+    const exps = ws.researchGet(p.projectId)!.nodes.filter((n) => n.type === 'experiment');
+    await until(() => exps.every((e) => !['running', 'starting'].includes(ws.snapshot().tasks.find((t) => t.taskId === e.taskId)!.status)));
+    await asLead.research_record.run({ experiment_id: exps[0].id, works: true, takeaway: 'Worth keeping under Keeper' });
+    await asLead.research_record.run({ experiment_id: exps[1].id, works: false, takeaway: 'Dead end' });
+
+    // Move Keeper Method under Unified Aspect, and move the winning experiment under Keeper Method
+    await asLead.research_update.run({ node_id: keeperMethod.id, parent: newAsp.id });
+    await asLead.research_update.run({ node_id: exps[0].id, parent: keeperMethod.id });
+    const afterMove = ws.researchGet(p.projectId)!;
+    expect(afterMove.nodes.find((n) => n.id === keeperMethod.id)!.parent).toBe(newAsp.id);
+    expect(afterMove.nodes.find((n) => n.id === exps[0].id)!.parent).toBe(keeperMethod.id);
+
+    // Invalid hierarchy moves are rejected cleanly
+    await expect(asLead.research_update.run({ node_id: oldAsp.id, parent: newAsp.id })).rejects.toThrow(/root/);
+    await expect(asLead.research_update.run({ node_id: keeperMethod.id, parent: obsoleteMethod.id })).rejects.toThrow(/an aspect/);
+    await expect(asLead.research_update.run({ node_id: exps[0].id, parent: newAsp.id })).rejects.toThrow(/a method/);
+
+    // Retire & archive the obsolete aspect subtree in one call
+    const subRes = await asLead.research_retire.run({ node_ids: [oldAsp.id], include_subtree: true, archive: true });
+    expect(subRes).toContain('Retired 1');
+    expect(ws.snapshot().tasks.find((t) => t.taskId === exps[1].taskId)).toBeUndefined();
+    const afterRetire = ws.researchGet(p.projectId)!;
+    expect(afterRetire.nodes.find((n) => n.id === oldAsp.id)!.archived).toBe(true);
+    expect(afterRetire.nodes.find((n) => n.id === exps[1].id)!.retiredAt).toBeTruthy();
+    expect(afterRetire.nodes.find((n) => n.id === exps[1].id)!.takeaway).toBe('Dead end');
+    // Moved winning experiment is still active under Unified Aspect
+    expect(afterRetire.nodes.find((n) => n.id === exps[0].id)!.archived).toBeUndefined();
+    expect(ws.snapshot().tasks.find((t) => t.taskId === exps[0].taskId)).toBeTruthy();
   });
 
   it('archives/unarchives nodes, hides archived subtrees from layoutGraph & health checks, and preserves archived/retiredAt across normalize & merge', async () => {

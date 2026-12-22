@@ -16,6 +16,7 @@ import {
   formatValue,
   judge,
   methodStatus,
+  moveNode,
   parseResearchId,
   researchId,
   removeNode,
@@ -26,6 +27,7 @@ import {
   asksTo,
   type AsksTo,
   type ResearchApprovalRecord,
+  type ResearchCleanupCandidate,
   type ResearchMode,
   type ResearchRetireResult,
   updateNode,
@@ -66,6 +68,8 @@ export interface ResearchHost {
   researchApprove(holderTaskId: string, attentionId: string, decision: 'allow' | 'deny' | 'ask_user' | 'not_a_question', note?: string): Promise<string>;
   /** Recorded approval decisions for this research (.research/approvals.jsonl). */
   researchApprovals?(projectId: string): ResearchApprovalRecord[];
+  /** Inspects team members (idle days, worktree status, cleanup category) excluding the lead. */
+  researchCleanupCandidates?(projectId: string): Promise<ResearchCleanupCandidate[]>;
   /** Retires one or more non-running members (keeps results & findings, removes clean worktrees). */
   researchRetire?(projectId: string, opts: { nodeIds: string[]; forceWorktree?: boolean; archiveNodes?: boolean; deleteNodes?: boolean }): Promise<ResearchRetireResult>;
   /** A conversation as text (its recent items): for the lead bringing conversations into the research. */
@@ -151,6 +155,11 @@ function rules(role: 'lead' | 'aspect', lang: 'en' | 'zh'): string {
         ? '· 新 agent 默认用设置里的 CLI（方面的，或研究的）。只有用户明确要求时，才在 research_add（开方面）或 research_try（某个变体）里用 cli 指定别的 CLI，或用 research_settings 改设置、用 research_switch 换 CLI。research_usage 可以看各 CLI 的额度：额度快用完（超过八成）或有 agent 因额度停下时，如果用户允许过你自己换（对话里说过，或研究约定里写着），就换到还有余量的 CLI 并告诉用户换了什么；否则告诉用户并给出建议，由用户决定。用户说了可以自己换时，把这一条记进研究约定（research_memory），以后也照此办。'
         : '· New agents start on the CLI the settings give (their aspect’s, or the research’s). Name another only when the user asks for it: cli in research_add (an aspect) or research_try (a variant), research_settings to change the settings, research_switch to move an agent. research_usage shows what each CLI has left: when one is close to its limit (past about 80%) or an agent stops at it, if the user has let you switch on your own (said so, or the research’s memory says so), move it to a CLI with room and tell them what you did; otherwise tell them and suggest what to do, and let them decide. When the user lets you switch on your own, put that in the research’s memory (research_memory) so it holds from then on.'
       : '',
+    role === 'lead'
+      ? zh
+        ? '· 你同时负责维护研究树清晰与团队轻量化：定期用 research_members 盘点成员（运行状态、空闲天数、worktree 是否干净），主动用 research_retire 回收已结束的实验或闲置的旧方面成员（结果、指标与发现全保留，且绝不强删有未合并改动的 worktree）；研究方向演变时，用 research_update 的 parent 迁移方法/实验、用 archived 归档旧分支，自主完成研究树重组。遇到 dirty worktree（有未提交/未合并代码）或需要彻底删除节点时，再汇报用户确认。'
+        : '· You also own keeping the research tree tidy and the team lightweight: inspect members periodically with research_members (status, idle days, clean vs dirty worktrees), proactively retire finished experiments or idle aspects with research_retire (results, metrics, findings and provenance are kept, and dirty worktrees are never deleted), and reorganize evolving branches with research_update (parent to move methods/experiments, archived to fold old branches). Ask the user only when a worktree has unmerged changes to decide on or before permanently deleting nodes.'
+      : '',
     zh
       ? '· agent 之间用 research_tell 通信：把别的部分需要知道的事告诉它的 agent 或负责人（会改变对方计划的发现、对方在等的结果），需要对方做事也用它。实验记录的结果会自动送到所属方面的 agent。'
       : '· Agents talk with research_tell: tell another part’s agent, or the lead, what it needs to know (a finding that changes its plan, a result it waits for), or ask it to do something. Results recorded by experiments reach their aspect’s agent by themselves.',
@@ -221,8 +230,8 @@ export function leadBrief(doc: ResearchDoc, lang: 'en' | 'zh', message?: string,
   return [
     zh ? `你是研究「${doc.title}」的负责人。目标：${doc.goal || '（还没写）'}` : `You lead the research "${doc.title}". Goal: ${doc.goal || '(not written yet)'}`,
     zh
-      ? '用户会和你一起把研究的结构一步步展开：有哪些方面会影响结果、每个方面怎么验证、各有哪些方法。用研究工具把谈定的东西落到树上（research_add、research_derive、research_evidence、research_update），用 research_settings 记下用户想要的研究方式。每个方面有自己的 agent，方面内的工作交给它们。研究总结（research_notes，scope "summary"）由你维护。用户也可能让你把已有的对话整理进来：先用 research_read 读，再 research_attach。'
-      : 'The user lays the research out with you step by step: which aspects may move the result, how each is validated, which methods each has. Put what you agree on into the tree with the research tools (research_add, research_derive, research_evidence, research_update), and record how the user wants the research run with research_settings. Each aspect has its own agent; leave the work within an aspect to it. You keep the research summary (research_notes, scope "summary"). The user may also ask you to bring earlier conversations in: read them with research_read, then attach them with research_attach.',
+      ? '用户会和你一起把研究的结构一步步展开：有哪些方面会影响结果、每个方面怎么验证、各有哪些方法。用研究工具把谈定的东西落到树上（research_add、research_derive、research_evidence、research_update），用 research_settings 记下用户想要的研究方式。每个方面有自己的 agent，方面内的工作交给它们。研究总结（research_notes，scope "summary"）由你维护。长期跑下来若树变杂或有旧成员闲置，你应主动用 research_members 盘点、用 research_retire 退役旧成员、用 research_update（parent / archived）重组与归档旧分支。用户也可能让你把已有的对话整理进来：先用 research_read 读，再 research_attach。'
+      : 'The user lays the research out with you step by step: which aspects may move the result, how each is validated, which methods each has. Put what you agree on into the tree with the research tools (research_add, research_derive, research_evidence, research_update), and record how the user wants the research run with research_settings. Each aspect has its own agent; leave the work within an aspect to it. You keep the research summary (research_notes, scope "summary"). Over time, keep the tree tidy and the team lean on your own: inspect members with research_members, retire finished/idle ones with research_retire, and reorganize or archive old branches with research_update (parent / archived). The user may also ask you to bring earlier conversations in: read them with research_read, then attach them with research_attach.',
     zh
       ? '树的粒度（用户没有别的要求时）：方面是研究的几个大的维度（比如数据、方法、评估，具体看这个研究本身），通常只有少数几个；同一类的东西放进同一个方面，不要每个子课题开一个方面。方法是一个方面里可以相互替代的做法。实验是一次具体的运行或检查；为某个方法做的前期分析和验证，是这个方法下面的实验，不单独成为方面。'
       : 'The tree’s grain (unless the user wants otherwise): aspects are the research’s few broad dimensions (for example data, method, evaluation, whatever this research’s own are); things of one kind go in one aspect, not an aspect per sub-study. Methods are the alternatives within an aspect. Experiments are single runs or checks; an early analysis or check done for a method is an experiment under that method, not an aspect of its own.',
@@ -648,24 +657,142 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
       },
     },
     {
-      name: 'research_retire',
-      description: 'Retires finished experiment members (the lead’s): stops and removes each selected experiment’s agent and deletes its worktree ONLY if clean (no uncommitted or unmerged changes), while keeping the experiment node, metrics, findings, takeaway and provenance on the tree. Never touches running agents or dirty worktrees.',
+      name: 'research_members',
+      description: 'Inspects all team members (excluding the lead) so the lead can judge which agents are stale or finished and safe to retire: returns node id, type (aspect/experiment), title, alias, status, idle days, archived flag, worktree cleanliness (uncommitted/unmerged counts), and cleanup category (clean_experiment, dirty_experiment, idle_aspect, running_or_waiting).',
       schema: z.object({
         ...projectArg,
-        node_ids: z.array(z.string()).min(1).max(50).describe('Experiment node ids to retire.'),
-        archive: z.boolean().optional().describe('Also archive the retired experiment nodes so they stay folded out of the active graph.'),
+        category: z.enum(['all', 'clean_experiment', 'dirty_experiment', 'idle_aspect', 'running_or_waiting']).optional().describe('Filter by cleanup category (default: all).'),
+        min_idle_days: z.number().int().min(0).max(3650).optional().describe('Only include members idle at least this many days.'),
+      }),
+      run: async (a) => {
+        const { projectId, doc } = await load(a.project);
+        const wantCat = a.category && a.category !== 'all' ? String(a.category) : undefined;
+        const minIdle = typeof a.min_idle_days === 'number' ? a.min_idle_days : 0;
+        let list: ResearchCleanupCandidate[];
+        if (host.researchCleanupCandidates) {
+          list = await host.researchCleanupCandidates(projectId);
+        } else {
+          const nowMs = Date.now();
+          list = doc.nodes
+            .filter((n) => n.taskId && n.taskId !== doc.leadTaskId)
+            .map((n): ResearchCleanupCandidate | null => {
+              const t = host.findTaskById(n.taskId!);
+              if (!t) return null;
+              const busy = t.status === 'running' || t.status === 'starting' || t.status === 'waiting_for_user';
+              const lastActivityAt = t.updatedAt || t.createdAt;
+              const idleDays = Math.max(0, Math.floor((nowMs - (Date.parse(lastActivityAt) || nowMs)) / 86_400_000));
+              const category: ResearchCleanupCandidate['category'] = busy ? 'running_or_waiting' : n.type === 'aspect' ? 'idle_aspect' : 'clean_experiment';
+              return {
+                nodeId: n.id,
+                nodeType: n.type,
+                nodeTitle: n.title,
+                nodeStatus: n.status,
+                ...(n.archived ? { archived: true } : {}),
+                taskId: t.taskId,
+                alias: t.alias,
+                provider: t.provider,
+                taskStatus: t.status,
+                lastActivityAt,
+                idleDays,
+                hasWorktree: !!t.worktree,
+                ...(t.worktree ? { worktreePath: t.worktree.path } : {}),
+                uncommitted: 0,
+                unmerged: 0,
+                category,
+              };
+            })
+            .filter((x): x is ResearchCleanupCandidate => !!x);
+        }
+        if (!list.length) return 'No active team members (besides the lead) are currently linked to this research.';
+        const counts = { clean_experiment: 0, dirty_experiment: 0, idle_aspect: 0, running_or_waiting: 0 };
+        for (const m of list) counts[m.category]++;
+        const filtered = list.filter((m) => (!wantCat || m.category === wantCat) && m.idleDays >= minIdle);
+        const summary = `Team members (${list.length} total: ${counts.clean_experiment} clean_experiment, ${counts.dirty_experiment} dirty_experiment, ${counts.idle_aspect} idle_aspect, ${counts.running_or_waiting} running_or_waiting)`;
+        if (!filtered.length) return `${summary}. None match the filter.`;
+        const lines = filtered.map((m) => {
+          const wt = !m.hasWorktree
+            ? 'no worktree'
+            : m.uncommitted > 0 || m.unmerged > 0
+              ? `worktree dirty (${m.uncommitted} uncommitted, ${m.unmerged} unmerged)`
+              : 'worktree clean';
+          return `[${m.nodeId}] ${m.nodeType} "${m.nodeTitle}"${m.archived ? ' [archived]' : ''} · ${m.alias} (${m.provider}) · ${m.category} · ${m.taskStatus} · idle ${m.idleDays}d · ${wt}`;
+        });
+        return `${summary}:\n${lines.join('\n')}`;
+      },
+    },
+    {
+      name: 'research_retire',
+      description: 'Retires finished experiment members or idle aspect members (the lead’s): stops and removes each selected member’s agent and deletes its worktree ONLY if clean (no uncommitted or unmerged changes), while keeping all nodes, metrics, findings, takeaway and provenance on the tree. Pass include_subtree: true on an aspect or method to retire all finished/idle members under it in one call. Never touches running/waiting agents, the lead, or dirty worktrees.',
+      schema: z.object({
+        ...projectArg,
+        node_ids: z.array(z.string()).min(1).max(50).describe('Node ids to retire (finished experiments, idle aspects, or with include_subtree: true an aspect/method whose finished members should be retired).'),
+        archive: z.boolean().optional().describe('Also archive the retired nodes (or the whole branch when include_subtree is true and nothing under it is still running) so they fold out of the active graph.'),
+        include_subtree: z.boolean().optional().describe('Expand aspect/method ids to include all non-running member agents under them.'),
       }),
       run: async (a) => {
         const { projectId, doc } = await load(a.project);
         if (!full(doc)) throw new Error('Only the research’s lead retires finished members.');
         if (!host.researchRetire) throw new Error('Member retirement is not available here.');
-        const ids = (a.node_ids as string[]).map((id) => {
-          const n = nodeIn(doc, id);
-          if (n.type !== 'experiment') throw new Error(`[${n.id}] "${n.title}" is ${n.type === 'aspect' ? 'an aspect' : 'a method'}; research_retire only retires finished experiments.`);
-          if (n.status === 'running') throw new Error(`[${n.id}] "${n.title}" is still marked running.`);
-          return n.id;
-        });
-        const res = await host.researchRetire(projectId, { nodeIds: ids, forceWorktree: false, archiveNodes: !!a.archive });
+        const subtreeIds = (rootId: string): string[] => {
+          const out = new Set<string>([rootId]);
+          let grew = true;
+          while (grew) {
+            grew = false;
+            for (const x of doc.nodes) {
+              if (x.parent && out.has(x.parent) && !out.has(x.id)) {
+                out.add(x.id);
+                grew = true;
+              }
+            }
+          }
+          return [...out];
+        };
+        const includeSubtree = !!a.include_subtree;
+        const retireIds: string[] = [];
+        const archiveRoots: Array<{ rootId: string; memberIds: string[] }> = [];
+        for (const rawId of a.node_ids as string[]) {
+          const n = nodeIn(doc, rawId);
+          if (n.taskId && n.taskId === doc.leadTaskId) throw new Error(`[${n.id}] "${n.title}" is the team lead and cannot be retired.`);
+          if (includeSubtree) {
+            const sub = subtreeIds(n.id);
+            const members = sub.filter((id) => {
+              const node = doc.nodes.find((x) => x.id === id);
+              return !!node && node.taskId && node.taskId !== doc.leadTaskId;
+            });
+            retireIds.push(...members);
+            if (a.archive) archiveRoots.push({ rootId: n.id, memberIds: members });
+          } else {
+            if (n.type === 'method') {
+              throw new Error(`[${n.id}] "${n.title}" is a method and has no agent of its own; pass include_subtree: true to retire finished experiments under it.`);
+            }
+            if (n.type === 'experiment' && n.status === 'running') {
+              throw new Error(`[${n.id}] "${n.title}" is still marked running.`);
+            }
+            retireIds.push(n.id);
+          }
+        }
+        const uniqueRetire = [...new Set(retireIds)];
+        const res = uniqueRetire.length
+          ? await host.researchRetire(projectId, { nodeIds: uniqueRetire, forceWorktree: false, archiveNodes: !!a.archive })
+          : { retired: [], skipped: [], archivedCount: 0, deletedCount: 0 };
+        let extraArchived = 0;
+        if (a.archive && archiveRoots.length) {
+          const skippedSet = new Set(res.skipped.map((s) => s.nodeId));
+          let cur = host.researchGet(projectId);
+          if (cur) {
+            let changed = false;
+            for (const { rootId, memberIds } of archiveRoots) {
+              if (memberIds.some((id) => skippedSet.has(id))) continue;
+              const root = cur.nodes.find((x) => x.id === rootId);
+              if (root && !root.archived) {
+                cur = updateNode(cur, rootId, { archived: true });
+                changed = true;
+                extraArchived++;
+              }
+            }
+            if (changed) save(projectId, cur);
+          }
+        }
         const parts: string[] = [];
         if (res.retired.length) {
           parts.push(
@@ -675,7 +802,8 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
         if (res.skipped.length) {
           parts.push(`Skipped ${res.skipped.length}: ${res.skipped.map((s) => `[${s.nodeId}] ${s.reason}`).join('; ')}.`);
         }
-        if (res.archivedCount) parts.push(`Archived ${res.archivedCount} node${res.archivedCount === 1 ? '' : 's'}.`);
+        const totalArchived = res.archivedCount + extraArchived;
+        if (totalArchived) parts.push(`Archived ${totalArchived} node${totalArchived === 1 ? '' : 's'}.`);
         return parts.join(' ') || 'Nothing retired.';
       },
     },
@@ -825,13 +953,13 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
     },
     {
       name: 'research_update',
-      description: 'Changes a node: its title or design, its takeaway (what it comes to so far, in one short line: the graph shows it on the node, so keep it current as results come in), notes that a method borrows an idea from another, archives/unarchives it (keeping results while hiding old branches from the active graph), or removes it (with everything under it; git history keeps it).',
-      schema: z.object({ ...projectArg, node_id: z.string(), title: z.string().min(1).max(200).optional(), design: z.string().max(4000).optional(), takeaway: z.string().max(200).optional().describe('One short line: what this aspect, method or experiment comes to so far ("" to clear).'), borrows_from: z.string().optional(), note: z.string().max(300).optional(), noise: z.number().min(0).optional().describe('An aspect: how noisy one run is, as the user says (0 to forget it).'), archived: z.boolean().optional().describe('Archive (true) or unarchive (false) this node and its subtree.'), remove: z.boolean().optional() }),
+      description: 'Changes a node: its title or design, its takeaway (what it comes to so far, in one short line: the graph shows it on the node, so keep it current as results come in), notes that a method borrows an idea from another, moves it under a new parent (reorganizing methods across aspects or experiments across methods without losing history), archives/unarchives it (keeping results while hiding old branches from the active graph), or removes it (with everything under it; git history keeps it).',
+      schema: z.object({ ...projectArg, node_id: z.string(), title: z.string().min(1).max(200).optional(), design: z.string().max(4000).optional(), takeaway: z.string().max(200).optional().describe('One short line: what this aspect, method or experiment comes to so far ("" to clear).'), borrows_from: z.string().optional(), note: z.string().max(300).optional(), noise: z.number().min(0).optional().describe('An aspect: how noisy one run is, as the user says (0 to forget it).'), parent: z.string().optional().describe('Move this node under a new parent id to reorganize the tree (a method under an aspect, or an experiment under a method).'), archived: z.boolean().optional().describe('Archive (true) or unarchive (false) this node and its subtree.'), remove: z.boolean().optional() }),
       run: async (a) => {
         const { projectId, doc } = await load(a.project);
         const n = nodeIn(doc, a.node_id);
         // An aspect's own agent keeps its aspect's takeaway; anything else about an aspect is the lead's.
-        const onlyTakeaway = a.takeaway !== undefined && !a.title && a.design === undefined && !a.remove && !a.borrows_from && typeof a.noise !== 'number' && typeof a.archived !== 'boolean';
+        const onlyTakeaway = a.takeaway !== undefined && !a.title && a.design === undefined && !a.remove && !a.borrows_from && typeof a.noise !== 'number' && typeof a.archived !== 'boolean' && !a.parent;
         if (n.type === 'aspect' && !full(doc) && !(onlyTakeaway && me(doc)?.id === n.id)) throw new Error('Only the research’s lead changes aspects.');
         mayChange(doc, n);
         if (a.remove) {
@@ -839,6 +967,11 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
           return `Removed "${n.title}" and what was under it.`;
         }
         let next = doc;
+        if (a.parent) {
+          const target = nodeIn(next, a.parent);
+          mayChange(next, target);
+          next = moveNode(next, n.id, target.id);
+        }
         if (a.title || a.design !== undefined) next = updateNode(next, n.id, { ...(a.title ? { title: String(a.title) } : {}), ...(a.design !== undefined ? { design: String(a.design) || undefined } : {}) });
         if (a.takeaway !== undefined) next = updateNode(next, n.id, { takeaway: String(a.takeaway).trim() || undefined });
         if (typeof a.archived === 'boolean') next = updateNode(next, n.id, { archived: a.archived || undefined });
@@ -994,7 +1127,7 @@ export { routeFor };
  * 'main' caller stays the app's own full access.)
  */
 export function coordinatorTools(host: ResearchHost): WorkspaceTool[] {
-  const keep = new Set(['research_overview', 'research_read', 'research_usage', 'research_settings', 'research_create', 'research_attach', 'research_approvals']);
+  const keep = new Set(['research_overview', 'research_read', 'research_usage', 'research_settings', 'research_create', 'research_attach', 'research_approvals', 'research_members']);
   const all = researchTools(host, { kind: 'main' });
   const overview = all.find((t) => t.name === 'research_overview')!;
   const projectArg = (overview.schema.shape as Record<string, z.ZodTypeAny>).project;

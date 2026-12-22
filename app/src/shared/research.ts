@@ -484,6 +484,25 @@ export function updateNode(doc: ResearchDoc, id: string, patch: Partial<Research
   return stamp({ ...doc, nodes: doc.nodes.map((n) => (n.id === id ? { ...n, ...patch } : n)) });
 }
 
+/**
+ * Moves a node to a new parent while preserving strict tree levels:
+ * methods move under another aspect; experiments move under another method.
+ */
+export function moveNode(doc: ResearchDoc, id: string, newParentId: string): ResearchDoc {
+  const n = doc.nodes.find((x) => x.id === id);
+  if (!n) throw new Error(`No node [${id}].`);
+  if (n.type === 'aspect') throw new Error(`Aspect "${n.title}" sits at the root and cannot be moved under another node.`);
+  const target = doc.nodes.find((x) => x.id === newParentId);
+  if (!target) throw new Error(`No target parent node [${newParentId}].`);
+  if (target.id === n.id) throw new Error(`Cannot move "${n.title}" under itself.`);
+  const wantType: ResearchNodeType = n.type === 'method' ? 'aspect' : 'method';
+  if (target.type !== wantType) {
+    throw new Error(`A ${n.type} can only be moved under ${wantType === 'aspect' ? 'an aspect' : 'a method'} ([${target.id}] is ${target.type === 'aspect' ? 'an aspect' : `a ${target.type}`}).`);
+  }
+  if (n.parent === target.id) return doc;
+  return updateNode(doc, n.id, { parent: target.id });
+}
+
 /** Takes a node out with everything under it (the file keeps no trace; git history does). */
 export function removeNode(doc: ResearchDoc, id: string): ResearchDoc {
   const gone = new Set<string>([id]);
