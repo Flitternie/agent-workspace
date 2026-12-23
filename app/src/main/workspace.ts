@@ -115,6 +115,8 @@ const slugify = (s: string) =>
     .slice(0, 30) || 'task';
 
 interface LiveSession {
+  sessionModel?: string;
+  selectedModel?: string;
   localId: string;
   session: ProviderSession;
   turnActive: boolean;
@@ -2997,7 +2999,7 @@ export class Workspace {
           continue;
         }
         const i = items.findIndex((h) => h.id === e.itemId);
-        const item = mergeItem(i === -1 ? undefined : items[i], { id: e.itemId, taskId: task.taskId, role: e.role, text: e.text, toolLabel: e.toolLabel, toolStatus: e.toolStatus, createdAt: now() }, e.tool);
+        const item = mergeItem(i === -1 ? undefined : items[i], { id: e.itemId, taskId: task.taskId, role: e.role, text: e.text, ...(e.replyModel ? { replyModel: e.replyModel } : {}), toolLabel: e.toolLabel, toolStatus: e.toolStatus, createdAt: now() }, e.tool);
         if (i === -1) items.push(item);
         else items[i] = item;
       }
@@ -3636,7 +3638,7 @@ export class Workspace {
           }
           const prev = history.findIndex((h) => h.id === event.itemId);
           const images = this.historyImages(event.images, task.host);
-          const item = mergeItem(prev === -1 ? undefined : history[prev], { id: event.itemId, taskId, role: event.role, text: event.text, ...(images ? { images } : {}), toolLabel: event.toolLabel, toolStatus: event.toolStatus, createdAt: now() }, event.tool);
+          const item = mergeItem(prev === -1 ? undefined : history[prev], { id: event.itemId, taskId, role: event.role, text: event.text, ...(event.replyModel ? { replyModel: event.replyModel } : {}), ...(images ? { images } : {}), toolLabel: event.toolLabel, toolStatus: event.toolStatus, createdAt: now() }, event.tool);
           if (prev === -1) history.push(item);
           else history[prev] = item;
           return;
@@ -3677,6 +3679,12 @@ export class Workspace {
     const note = history.length ? `Resumed native ${task.provider} session ${record.nativeSessionId} (${history.length} items restored).` : resumeId ? `Resumed native ${task.provider} session ${resumeId}.` : undefined;
     // The native session is authoritative for history; replace the display cache with it.
     if (history.length) {
+      // Native history may omit a live reroute. Keep evidence only for an exact cached match.
+      const prior = new Map(this.store.transcript(taskId).filter((i) => i.replyModel).map((i) => [i.id, i]));
+      for (const reply of history) {
+        const old = prior.get(reply.id);
+        if (reply.role === 'assistant' && !reply.replyModel && old?.text === reply.text) reply.replyModel = old.replyModel;
+      }
       this.store.setTranscript(taskId, [...history, ...(note && !before ? [{ id: `sys-${randomUUID()}`, taskId, role: 'system' as const, text: note, createdAt: now() }] : [])]);
       for (const cb of this.transcriptListeners) cb(taskId, null);
     } else if (note && !before) {
@@ -4264,7 +4272,7 @@ export class Workspace {
         continue;
       }
       const i = items.findIndex((h) => h.id === e.itemId);
-      const item = mergeItem(i === -1 ? undefined : items[i], { id: e.itemId, taskId: src.taskId, role: e.role, text: e.text, toolLabel: e.toolLabel, toolStatus: e.toolStatus, createdAt: now() }, e.tool);
+      const item = mergeItem(i === -1 ? undefined : items[i], { id: e.itemId, taskId: src.taskId, role: e.role, text: e.text, ...(e.replyModel ? { replyModel: e.replyModel } : {}), toolLabel: e.toolLabel, toolStatus: e.toolStatus, createdAt: now() }, e.tool);
       if (i === -1) items.push(item);
       else items[i] = item;
     }
@@ -4831,6 +4839,7 @@ export class Workspace {
     if (!model) task.activeModel = undefined;
     task.updatedAt = now();
     const live = this.live.get(taskId);
+    if (live) live.sessionModel = undefined;
     if (live?.session.setModel) await live.session.setModel(model);
     this.changed();
   }
@@ -5020,6 +5029,11 @@ export class Workspace {
       }
       case 'transcriptItem': {
         const images = this.historyImages(event.images, task.host);
+        let replyModel = event.replyModel;
+        if (!replyModel && event.role === 'assistant' && !event.history) {
+          if (live.sessionModel) replyModel = { source: 'session', id: live.sessionModel };
+          else if (live.selectedModel) replyModel = { source: 'selected', id: live.selectedModel };
+        }
         this.upsertTranscript(
           taskId,
           {
@@ -5027,6 +5041,7 @@ export class Workspace {
             taskId,
             role: event.role,
             text: event.text,
+            ...(replyModel ? { replyModel } : {}),
             ...(images ? { images } : {}),
             ...(event.commandOutput ? { commandOutput: event.commandOutput } : {}),
             toolLabel: event.toolLabel,
@@ -5063,6 +5078,7 @@ export class Workspace {
       }
       case 'model':
         task.activeModel = event.model;
+        live.sessionModel = event.model;
         break;
       case 'commands': {
         // Kept once per account and project (not on each agent): every agent there lists them, even before its session starts.
@@ -5107,6 +5123,7 @@ export class Workspace {
         return this.changedThrottled();
       }
       case 'turnStarted':
+        live.selectedModel = task.model;
         // (Working stays archived if archived: it comes back when it needs the user, or is messaged.)
         task.suggestion = undefined;
         // Working again: whatever the health checks found is past.

@@ -398,6 +398,10 @@ export interface AwayBriefing {
   waiting: AwayBriefingItem[];
   alerts: AwayBriefingItem[];
 }
+// Evidence captured for this reply. Never infer an old reply's model from today's picker.
+export type ReplyModel =
+  | { source: 'message' | 'session' | 'selected'; id: string }
+  | { source: 'reroute'; id: string; from: string };
 
 export interface TranscriptItem {
   /** Stable id (provider item id where available) used for upsert / dedup. */
@@ -405,6 +409,7 @@ export interface TranscriptItem {
   taskId: string;
   role: TranscriptRole;
   text: string;
+  replyModel?: ReplyModel;
   /** Images the user message carried (shown with it; an image that could not be kept shows as missing). */
   images?: ImageRef[];
   /** How the user message arrived. */

@@ -61,6 +61,10 @@ If you run several coding agents at once, you know how it goes: a dozen terminal
   <img src="docs/assets/en/team.png" alt="A team: the lead on Claude Code, experiments on OpenCode, writing on Antigravity, review on Codex">
 </p>
 
+Each completed assistant message in the agent view shows the available model information. A provider report, session label or selection cannot verify the underlying model. Explicit Codex reroutes show both names.
+
+**Draft quick check** prepares five short questions in an empty composer. Sending them is optional and uses your normal quota. The app checks the answers locally. Compare several samples under similar settings. Differences in question difficulty, context and chance can all affect the score. It cannot identify the model or prove a downgrade.
+
 ## Work Map
 
 **Read back a long session without scrolling through it.**
