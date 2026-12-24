@@ -1435,6 +1435,24 @@ describe('worktrees', () => {
     expect(warning(one.taskId)).toBe(`Shares a writable directory with ${two.alias} — edits are not isolated.`);
     expect(warning('t-elsewhere')).toBe(reason);
   });
+
+  it('excludes archived agents from shared writable directory warnings', async () => {
+    const ws = open();
+    const p = await ws.addProject(repo());
+    const one = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'one', isolate: false });
+    const two = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'two', isolate: false });
+    const warning = (taskId: string) => ws.snapshot().tasks.find((t) => t.taskId === taskId)!.sharedCwdWarning;
+    expect(warning(one.taskId)).toMatch(/not isolated/);
+    expect(warning(two.taskId)).toMatch(/not isolated/);
+
+    ws.setAside(two.taskId, true);
+    expect(warning(one.taskId)).toBeUndefined();
+    expect(warning(two.taskId)).toBeUndefined();
+
+    ws.setAside(two.taskId, false);
+    expect(warning(one.taskId)).toMatch(/not isolated/);
+    expect(warning(two.taskId)).toMatch(/not isolated/);
+  });
 });
 
 describe('main agent tools', () => {

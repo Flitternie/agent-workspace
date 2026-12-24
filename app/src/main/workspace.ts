@@ -345,8 +345,14 @@ export class Workspace {
       if (ORIGINAL_FOLDER.test(w)) t.keptOriginalFolder = true;
       else if (!SHARES_FOLDER.test(w)) t.cwdNote = w;
     }
+    const isReadOnlyLead = (t: Task) => !t.handsOn && this.researchPlace(t)?.role === 'lead';
+    const isActiveWriter = (t: Task) => !t.setAside && !isReadOnlyLead(t);
     for (const t of tasks) {
-      const others = tasks.filter((o) => o !== t && o.cwd === t.cwd && o.host === t.host).map((o) => o.alias);
+      if (!isActiveWriter(t)) {
+        t.sharedCwdWarning = t.cwdNote;
+        continue;
+      }
+      const others = tasks.filter((o) => o !== t && isActiveWriter(o) && o.cwd === t.cwd && o.host === t.host).map((o) => o.alias);
       const names = others.join(', ');
       t.sharedCwdWarning = !others.length
         ? t.cwdNote
@@ -1775,6 +1781,7 @@ export class Workspace {
   researchHandsOn(taskId: string, on: boolean): string {
     const t = this.task(taskId);
     t.handsOn = on || undefined;
+    this.refreshSharedFolders();
     this.changed();
     return on ? 'From your next message you can edit files. Turn it off when the work the user asked for is done.' : 'From your next message you edit no files again.';
   }
@@ -3353,6 +3360,7 @@ export class Workspace {
       const p = this.store.data.projects.find((x) => x.projectId === t.projectId);
       if (p?.archived) this.restoreArchivedProject(p);
     }
+    this.refreshSharedFolders();
     this.changed();
   }
 

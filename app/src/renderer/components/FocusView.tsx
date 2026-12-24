@@ -674,8 +674,8 @@ export function FocusView({
           </div>
         </header>
         {task.sharedCwdWarning ? (
-          <div className="warn-text pad">
-            <Icon name="alert" size={12} /> {warningText(task.sharedCwdWarning)}
+          <div className="warn-text pad" title={warningText(task.sharedCwdWarning)}>
+            <Icon name="alert" size={12} /> {warningText(task.sharedCwdWarning, { maxNames: 3 })}
           </div>
         ) : null}
         {error ? <div className="error-text pad">{error}</div> : null}

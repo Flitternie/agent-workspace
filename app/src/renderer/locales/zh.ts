@@ -536,6 +536,7 @@ export const zh: Record<string, string> = {
   'Sub-agents {n}': '子任务 {n}',
   'Shares a writable directory with {names} — edits are not isolated.': '和 {names} 共用一个可写目录，改动没有隔离。',
   'Uses its original directory, shared with {names} — not isolated.': '使用原来的目录，和 {names} 共用，没有隔离。',
+  '{names} and {n} others': '{names} 等另外 {n} 位成员',
   'Back to {name}': '回到 {name}',
   'This sub-agent’s turn is over; its run is in the agent’s conversation.': '这个子任务所在的一轮已经结束，完整过程在 Agent 的对话里。',
   'Working · {time}': '运行中 · {time}',
