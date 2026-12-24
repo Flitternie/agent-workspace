@@ -2,6 +2,14 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.25.8](https://github.com/Flitternie/agent-workspace/compare/v0.25.7...v0.25.8) (2026-12-24)
+
+
+### Bug Fixes
+
+* **sidebar,usage:** filter manually hidden local and remote CLIs out of sidebar Limits, sidebar signed-out warnings, `research_usage`, and remote host auto-rechecks
+* **ui:** align `.pinned-monitors` with the composer when the right-side session map is shown (preventing overlap), shorten the Chinese token cache-hit chip to `{n} tok · {p}%` (and `{n} · {p}%` in compact mode), and prevent `.focus-meta` from clipping tokens by eliding trailing folder/branch labels and wrapping on narrow panes
+
 ## [0.25.7](https://github.com/Flitternie/agent-workspace/compare/v0.25.6...v0.25.7) (2026-12-24)
 
 

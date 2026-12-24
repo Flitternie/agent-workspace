@@ -1454,19 +1454,23 @@ body.resizing .sidebar-resizer {
   white-space: nowrap;
 }
 .focus-meta {
-  min-width: 0;
-  overflow: hidden;
-}
-.focus-meta {
   display: flex;
   /* One line of mixed parts (chips, plain text, a mono path): centred on one line. */
   align-items: center;
   line-height: 16px;
-  gap: 14px;
+  gap: 10px;
   font-size: 11px;
   color: var(--text-3);
   margin-top: 2px;
   min-width: 0;
+  overflow: hidden;
+}
+@container focus-main (max-width: 760px) {
+  .focus-meta {
+    flex-wrap: wrap;
+    row-gap: 3px;
+    overflow: visible;
+  }
 }
 .focus-meta > span {
   display: inline-flex;
@@ -7207,6 +7211,7 @@ button.subtask-row:hover {
 .focus-thread.with-map > .focus-attention,
 .focus-thread.with-map > .waiting,
 .focus-thread.with-map > .pinned-plan,
+.focus-thread.with-map > .pinned-monitors,
 .focus-thread.with-map > .composer,
 .focus-thread.with-map .transcript-inner {
   margin-left: max(0px, calc((100cqw - var(--map-room) - var(--chat-w)) / 2));
@@ -12415,8 +12420,19 @@ code.nowrap {
   color: var(--menu-item-selected);
 }
 
-/* The header's info line keeps its metadata chips crisp without wrapping. */
+/* Keep core chips crisp (memory, pins, approvals, tokens); let trailing path/branch elide cleanly instead of clipping tokens. */
 .focus-meta > * {
+  flex: none;
+}
+.focus-meta > [data-testid='open-files'],
+.focus-meta > span {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.focus-meta > [data-testid='open-files'] > svg,
+.focus-meta > span > svg {
   flex: none;
 }
 

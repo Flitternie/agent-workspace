@@ -1,7 +1,7 @@
 import { useEffect, useState, type MouseEvent } from 'react';
 import { AGENT_DRAG } from './Attachments';
 import { archivedProjectIds, needsYou, visibleOrder, type Team } from '../../shared/agent-order';
-import type { Task, WorkspaceSnapshot } from '../../shared/types';
+import { isProviderHidden, type Task, type WorkspaceSnapshot } from '../../shared/types';
 import { Alias, displayName, Icon, Kbd, liveSubtasks, PROVIDER_LABEL, STATUS_LABEL, SubtaskDots, SubtaskThread } from './bits';
 import { AccountLimits } from './SessionUsage';
 import { SidebarMonitors } from './Monitors';
@@ -77,7 +77,9 @@ export function Sidebar({
   onNewResearch: (projectId: string) => void;
 }) {
   const micMode = snapshot.settings.micMode ?? 'open';
-  const signedOut = snapshot.capabilities.filter((c) => c.provider !== 'mock' && c.available && c.auth?.loggedIn === false);
+  const signedOut = snapshot.capabilities.filter(
+    (c) => c.provider !== 'mock' && c.available && c.auth?.loggedIn === false && !isProviderHidden(snapshot.settings, c.provider),
+  );
   const openAll = snapshot.attention.filter((a) => a.state === 'open');
   const open = openAll.filter((a) => a.kind !== 'completion');
   // Archived agents and archived projects are not counted: whatever they were waiting on is hidden with them.
@@ -608,7 +610,7 @@ export function Sidebar({
         {/* What each provider account has left (per machine): the account's, not any one agent's. */}
         {/* Monitors pinned here from their agents. */}
         <SidebarMonitors snapshot={snapshot} onOpenAgent={onSelect} />
-        <AccountLimits limits={snapshot.limits ?? {}} now={Date.now()} />
+        <AccountLimits limits={snapshot.limits ?? {}} settings={snapshot.settings} now={Date.now()} />
         {signedOut.length ? (
           // Only a CLI that is installed but signed out is flagged: its agents cannot run. A missing CLI
           // is a choice (one provider is enough), and voice says so where it is used.
