@@ -2,6 +2,7 @@
 // research runtime there; while the app is linked to the runtime, each call is the app's to run; when the link
 // ends, the runtime answers. A local shell with its own HOME stands for the host.
 import { spawn } from 'node:child_process';
+import { createConnection } from 'node:net';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +11,9 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { createResearch, writeResearch } from '../../src/main/research';
 import { ensureBridge, ensureRuntimeAt, linkRuntime, writeWatch } from '../../src/main/research-watch';
 import type { RemoteRunner } from '../../src/main/util/detached';
+import { controlPath, DesktopLink } from '../../src/runtime/control';
+import { HostResearch } from '../../src/runtime/host';
+import { serveTools } from '../../src/runtime/tools-http';
 import type { Project } from '../../src/shared/types';
 
 const home = mkdtempSync(join(tmpdir(), 'amw-rtl-'));
@@ -92,4 +96,67 @@ describe.runIf(process.platform !== 'win32')('the research tools as an MCP serve
     expect(called2.result.content[0].text).toContain('Tuning');
     writeFileSync(join(home, 'done'), '');
   }, 60_000);
+
+  it('detects a half-open desktop link via ping, tears it down, and falls back to host tools without hanging', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'amw-halfopen-'));
+    const dir = join(base, 'repo');
+    mkdirSync(dir, { recursive: true });
+    const project = { projectId: 'p-ho', name: 'ho', rootPath: dir } as Project;
+    writeResearch(project, {
+      ...createResearch(project, 'HalfOpenStudy', 'Survive local disconnect', false, 'en'),
+      nodes: [{ id: 'n-1', type: 'aspect', title: 'Eval', status: 'active', taskId: 't-ho', createdAt: '', updatedAt: '' } as never],
+    });
+    const watch = {
+      version: 1 as const,
+      language: 'en' as const,
+      researches: [
+        {
+          id: 'p-ho',
+          projectId: 'p-ho',
+          project: 'ho',
+          dir,
+          agents: [
+            {
+              taskId: 't-ho',
+              alias: 'Ada',
+              protocol: 'codex' as const,
+              task: { taskId: 't-ho', alias: 'Ada', name: 'Ada', title: 'Ada', projectId: 'p-ho', provider: 'codex' as const, status: 'idle' as const, summary: '', cwd: dir, createdAt: '', updatedAt: '' },
+            },
+          ],
+        },
+      ],
+    };
+    const host = new HostResearch({ base, runs: join(base, 'runs') }, () => watch);
+    const link = new DesktopLink({ heartbeatMs: 120, pingTimeoutMs: 200 });
+    const sockPath = controlPath(base);
+    await link.listen(sockPath);
+    const toolsFile = join(base, 'tools.json');
+    const served = await serveTools(host, toolsFile, link);
+    try {
+      // Simulate a frozen / half-open SSH `attach` socket that never replies to pings or requests.
+      const frozen = createConnection(sockPath);
+      await new Promise<void>((resolve) => frozen.once('connect', () => resolve()));
+      expect(link.linked).toBe(true);
+
+      const { port, token } = JSON.parse(readFileSync(toolsFile, 'utf8')) as { port: number; token: string };
+      const started = Date.now();
+      const resp = await fetch(`http://127.0.0.1:${port}/call`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ task: 't-ho', name: 'research_overview', arguments: {} }),
+      });
+      const elapsed = Date.now() - started;
+      const body = (await resp.json()) as { text: string; isError?: boolean };
+      expect(resp.status).toBe(200);
+      expect(body.isError).not.toBe(true);
+      expect(body.text).toContain('HalfOpenStudy');
+      // Must fail over via heartbeat/ping within ~1s, never hanging for minutes.
+      expect(elapsed).toBeLessThan(3_000);
+      expect(link.linked).toBe(false);
+      frozen.destroy();
+    } finally {
+      served.close();
+      link.close();
+    }
+  }, 15_000);
 });

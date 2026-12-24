@@ -2,6 +2,18 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.25.7](https://github.com/Flitternie/agent-workspace/compare/v0.25.6...v0.25.7) (2026-12-24)
+
+
+### Features
+
+* **overview,settings:** right-click **Remove from Overview** on Overview cards (strictly Overview visibility, never deleting or archiving) with one-click restore, and manual hide/restore for expired or signed-out local and SSH remote CLIs across Settings and agent pickers
+
+
+### Bug Fixes
+
+* **runtime,codex,ssh:** keep remote research & approval MCP tools attached and auto-recovering across local disconnects and reconnects — fast half-open SSH `DesktopLink` detection (10s ping heartbeat + 4s pre-call probe with seamless failover to host tools), non-blocking concurrent Python MCP bridge with atomic `tools.json` + retry, bounded-backoff runtime relink & wake-up refresh before resuming remote sessions, Codex daemon `follow()` MCP preservation + pre-turn/post-resume `mcpServerStatus/list` self-healing, single-flight `CodexDaemon.connection()` to eliminate proxy leaks, and keeping remote runtime alive for Codex-only teams
+
 ## [0.25.6](https://github.com/Flitternie/agent-workspace/compare/v0.25.5...v0.25.6) (2026-12-23)
 
 

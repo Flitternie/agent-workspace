@@ -181,14 +181,19 @@ export async function startMcpBridge(tools: WorkspaceTool[], opts: { node?: stri
  * with the port and token the runtime keeps in ~/.agent-workspace/runtime/tools.json, or AMW_RUNTIME_TOOLS for a test
  * app's own runtime).
  */
-export const PY_BRIDGE = String.raw`import json, os, sys, urllib.request, urllib.error
+export const PY_BRIDGE = String.raw`import json, os, sys, threading, time, urllib.request, urllib.error
 URL = os.environ.get('AMW_MCP_URL') or ''
 TOKEN = os.environ.get('AMW_MCP_TOKEN') or ''
 TASK = os.environ.get('AMW_TASK_ID') or ''
+OUT_LOCK = threading.Lock()
 def out(m):
     m['jsonrpc'] = '2.0'
-    sys.stdout.write(json.dumps(m) + '\n')
-    sys.stdout.flush()
+    try:
+        with OUT_LOCK:
+            sys.stdout.write(json.dumps(m) + '\n')
+            sys.stdout.flush()
+    except BrokenPipeError:
+        os._exit(0)
 def runtime():
     with open(os.path.expanduser(os.environ.get('AMW_RUNTIME_TOOLS') or '~/.agent-workspace/runtime/tools.json')) as f:
         t = json.load(f)
@@ -196,26 +201,37 @@ def runtime():
 def call(path, body=None):
     targets = ([('app', URL, TOKEN)] if URL else []) + ([('runtime', None, None)] if TASK else [])
     last = None
-    for kind, url, token in targets:
-        try:
-            if kind == 'runtime':
-                url, token = runtime()
-                if body is None:
-                    path_q = path + '?task=' + TASK
-                    data = None
+    delays = (0.25, 0.5, 1.0, 1.5, 0)
+    for delay in delays:
+        for kind, url, token in targets:
+            try:
+                if kind == 'runtime':
+                    url, token = runtime()
+                    if body is None:
+                        path_q = path + '?task=' + TASK
+                        data = None
+                    else:
+                        path_q = path
+                        data = dict(body, task=TASK)
                 else:
-                    path_q = path
-                    data = dict(body, task=TASK)
-            else:
-                path_q, data = path, body
-            req = urllib.request.Request(url + path_q, data=None if data is None else json.dumps(data).encode(), headers={'authorization': 'Bearer ' + token, 'content-type': 'application/json'}, method='GET' if data is None else 'POST')
-            with urllib.request.urlopen(req, timeout=600) as r:
-                return json.loads(r.read().decode())
-        except (urllib.error.URLError, ConnectionError, OSError, ValueError, KeyError) as e:
-            if isinstance(e, urllib.error.HTTPError) and kind == 'app' and e.code != 401:
-                raise
-            last = e
+                    path_q, data = path, body
+                req = urllib.request.Request(url + path_q, data=None if data is None else json.dumps(data).encode(), headers={'authorization': 'Bearer ' + token, 'content-type': 'application/json'}, method='GET' if data is None else 'POST')
+                with urllib.request.urlopen(req, timeout=600) as r:
+                    return json.loads(r.read().decode())
+            except (urllib.error.URLError, ConnectionError, OSError, ValueError, KeyError) as e:
+                if isinstance(e, urllib.error.HTTPError) and e.code != 401 and (kind == 'app' or (e.code != 404 and e.code < 500)):
+                    raise
+                last = e
+        if delay:
+            time.sleep(delay)
     raise last or RuntimeError('no tools to call')
+def run_call(mid, p):
+    try:
+        r = call('/call', {'name': p.get('name'), 'arguments': p.get('arguments') or {}})
+        out({'id': mid, 'result': {'content': [{'type': 'text', 'text': str(r.get('text'))}], 'isError': bool(r.get('isError'))}})
+    except Exception as e:
+        out({'id': mid, 'error': {'code': -32603, 'message': str(e)}})
+workers = []
 for line in sys.stdin:
     line = line.strip()
     if not line:
@@ -235,12 +251,16 @@ for line in sys.stdin:
         elif m['method'] == 'tools/list':
             out({'id': m['id'], 'result': {'tools': call('/tools')}})
         elif m['method'] == 'tools/call':
-            r = call('/call', {'name': p.get('name'), 'arguments': p.get('arguments') or {}})
-            out({'id': m['id'], 'result': {'content': [{'type': 'text', 'text': str(r.get('text'))}], 'isError': bool(r.get('isError'))}})
+            workers = [t for t in workers if t.is_alive()]
+            t = threading.Thread(target=run_call, args=(m['id'], p))
+            t.start()
+            workers.append(t)
         else:
             out({'id': m['id'], 'error': {'code': -32601, 'message': 'Method not found: ' + str(m['method'])}})
     except Exception as e:
         out({'id': m['id'], 'error': {'code': -32603, 'message': str(e)}})
+for t in workers:
+    t.join()
 `;
 
 /** The research tools of an agent on a host, as the MCP server there (the research runtime's bridge): for the session's config, and to know them by name. */

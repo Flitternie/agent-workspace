@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { CODING_PROVIDERS, type AgentProvider, type WorkspaceSnapshot } from '../../shared/types';
+import { visibleCodingProviders, type AgentProvider, type WorkspaceSnapshot } from '../../shared/types';
 import { ACP_IDS, isAcpProvider } from '../../shared/acp-agents';
 import { call, errorText } from '../api';
 import { t } from '../i18n';
@@ -71,12 +71,12 @@ export function VibeSkinModal({
   const capOf = (p: AgentProvider) => snapshot.capabilities.find((c) => c.provider === p);
   const usable = (p: AgentProvider) => !!capOf(p)?.available;
   const providers: AgentProvider[] = useMemo(
-    () => [...CODING_PROVIDERS.filter((p) => !isAcpProvider(p) || !!capOf(p)?.available), ...(snapshot.demo ? (['mock'] as const) : [])],
-    [snapshot.capabilities, snapshot.demo],
+    () => [...visibleCodingProviders(snapshot.settings, snapshot.capabilities), ...(snapshot.demo ? (['mock'] as const) : [])],
+    [snapshot.settings, snapshot.capabilities, snapshot.demo],
   );
   const [provider, setProvider] = useState<AgentProvider>(
     () =>
-      (['claude', 'codex', ...ACP_IDS, ...(snapshot.demo ? (['mock'] as const) : [])] as AgentProvider[]).find((p) =>
+      [...visibleCodingProviders(snapshot.settings, snapshot.capabilities), ...(snapshot.demo ? (['mock'] as const) : [])].find((p) =>
         snapshot.capabilities.find((c) => c.provider === p)?.available,
       ) ?? (snapshot.demo ? 'mock' : 'claude'),
   );

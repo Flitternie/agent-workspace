@@ -117,8 +117,28 @@ export interface RuntimeLink {
  * The app's end of the link to the runtime (control.ts): the runtime asks, `answer` replies (the research tools,
  * run here while the app is connected).
  */
-export function linkRuntime(runner: RemoteRunner, at: { node: string; file: string }, answer: (method: string, params: Record<string, unknown>) => Promise<unknown>): RuntimeLink {
+export function linkRuntime(
+  runner: RemoteRunner,
+  at: { node: string; file: string },
+  answer: (method: string, params: Record<string, unknown>) => Promise<unknown>,
+  opts: { watchdogMs?: number } = {},
+): RuntimeLink {
   const proc = runner.spawn(`cd ${DIR} && ${BASE_ENV}exec ${shq(at.node)} ${shq(at.file)} attach`);
+  const watchdogMs = opts.watchdogMs ?? 35_000;
+  let watchdog: NodeJS.Timeout | undefined;
+  let pingSeen = false;
+  const bumpWatchdog = () => {
+    if (!pingSeen || watchdogMs <= 0) return;
+    if (watchdog) clearTimeout(watchdog);
+    watchdog = setTimeout(() => {
+      try {
+        proc.kill();
+      } catch {
+        /* already gone */
+      }
+    }, watchdogMs);
+    watchdog.unref?.();
+  };
   let buf = '';
   proc.stdout.on('data', (d: Buffer) => {
     buf += d.toString();
@@ -134,14 +154,34 @@ export function linkRuntime(runner: RemoteRunner, at: { node: string; file: stri
       }
       if (typeof m?.id !== 'number' || !m.method) continue;
       const id = m.id;
+      if (m.method === 'ping') {
+        pingSeen = true;
+        bumpWatchdog();
+        if (!proc.stdin.destroyed) proc.stdin.write(`${JSON.stringify({ id, result: 'pong' })}\n`);
+        continue;
+      }
+      bumpWatchdog();
       answer(m.method, m.params ?? {}).then(
         (result) => !proc.stdin.destroyed && proc.stdin.write(`${JSON.stringify({ id, result })}\n`),
         (error: Error) => !proc.stdin.destroyed && proc.stdin.write(`${JSON.stringify({ id, error: error.message || String(error) })}\n`),
       );
     }
   });
-  const ended = new Promise<void>((resolve) => proc.on('close', () => resolve()));
-  return { close: () => proc.kill(), ended };
+  const ended = new Promise<void>((resolve) =>
+    proc.on('close', () => {
+      if (watchdog) clearTimeout(watchdog);
+      watchdog = undefined;
+      resolve();
+    }),
+  );
+  return {
+    close: () => {
+      if (watchdog) clearTimeout(watchdog);
+      watchdog = undefined;
+      proc.kill();
+    },
+    ended,
+  };
 }
 
 /** Tells the runtime what to look after now. */

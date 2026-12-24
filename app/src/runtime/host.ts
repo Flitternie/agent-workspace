@@ -17,8 +17,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { AGENT_NAMES } from '../main/store';
 import { userDecides } from '../main/attention';
@@ -234,7 +233,7 @@ export class HostResearch implements ResearchHost, MonitorHost {
     for (const a of this.agents()) {
       if (this.onDaemon(a)) {
         if (this.link?.linked) continue;
-        void this.daemon.follow(a.sessionId!).then(
+        void this.daemon.follow(a.sessionId!, this.codexResumeParams(a)).then(
           (t) => {
             const mode = (a.task.permissionMode ?? this.watch()?.defaults?.permissionMode ?? 'auto') as PermissionMode;
             for (const [key, req] of [...t.requests]) {
@@ -347,6 +346,31 @@ export class HostResearch implements ResearchHost, MonitorHost {
     return a.protocol === 'codex' && !a.runId && !!a.sessionId;
   }
 
+  /** Resume parameters for a Codex daemon thread so research MCP tools stay attached if reloaded offline. */
+  private codexResumeParams(a: ReturnType<HostResearch['agents']>[number]): Rec {
+    const cwd = a.task.cwd || a.research.dir;
+    const mode = (a.task.permissionMode ?? this.watch()?.defaults?.permissionMode ?? 'auto') as PermissionMode;
+    return {
+      ...(cwd ? { cwd } : {}),
+      ...codexPolicy(mode),
+      ...(a.lead && !a.task.handsOn ? { sandbox: 'read-only' } : cwd ? workspaceSandbox(cwd, 'host') : {}),
+      ...(!a.research.plain
+        ? {
+            config: {
+              mcp_servers: {
+                research: {
+                  command: 'python3',
+                  args: [this.bridge()],
+                  env: { AMW_TASK_ID: a.task.taskId, ...runtimeToolsEnv() },
+                  default_tools_approval_mode: 'approve',
+                },
+              },
+            },
+          }
+        : {}),
+    };
+  }
+
   // ------------------------------------------------------------------ for remote access (a phone, while the app is away)
 
   /** An agent here as a phone sees it: the phase of its turn, what it said, and what it waits on. */
@@ -355,7 +379,7 @@ export class HostResearch implements ResearchHost, MonitorHost {
     if (!a) return undefined;
     if (this.onDaemon(a)) {
       const t = this.daemon.threads.get(a.sessionId!);
-      if (!t) void this.daemon.follow(a.sessionId!).catch(() => {});
+      if (!t) void this.daemon.follow(a.sessionId!, this.codexResumeParams(a)).catch(() => {});
       return {
         phase: t?.phase ?? 'idle',
         said: t?.said ?? [],
@@ -656,7 +680,7 @@ export class HostResearch implements ResearchHost, MonitorHost {
         return 'sent';
       }
       // Followed first (its thread resumed here), then given the turn when it is between turns.
-      void this.daemon.follow(a.sessionId!).catch(() => {});
+      void this.daemon.follow(a.sessionId!, this.codexResumeParams(a)).catch(() => {});
       this.outbox.push({ taskId, text });
       writeJson(join(this.paths.base, 'outbox.json'), this.outbox);
       return 'queued';
@@ -971,7 +995,7 @@ export class HostResearch implements ResearchHost, MonitorHost {
 
   /** The research tools' MCP bridge here (content-addressed, in ~/.agent-workspace/bin). */
   private bridge(): string {
-    const dir = join(process.env.HOME || homedir(), '.agent-workspace', 'bin');
+    const dir = join(dirname(this.paths.base), 'bin');
     mkdirSync(dir, { recursive: true });
     const file = join(dir, PY_BRIDGE_FILE);
     if (!existsSync(file)) writeFileSync(file, PY_BRIDGE, { mode: 0o700 });

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
 import { Select } from './Select';
 import { createPortal } from 'react-dom';
-import { CODING_PROVIDERS, type AgentProvider, type RouteDecision, type Task, type TranscriptItem, type WorkspaceSnapshot } from '../../shared/types';
+import { visibleCodingProviders, type AgentProvider, type RouteDecision, type Task, type TranscriptItem, type WorkspaceSnapshot } from '../../shared/types';
 import { isAcpProvider } from '../../shared/acp-agents';
 import { Markdown } from './Markdown';
 import { groupTranscript, mainActions } from './Content';
@@ -1122,7 +1122,7 @@ function RoutePreview({
             <Select
               value={newProvider}
               onChange={(p) => setNewProvider(p as AgentProvider)}
-              options={[...CODING_PROVIDERS.filter((p) => !isAcpProvider(p) || snapshot.capabilities.find((c) => c.provider === p)?.available), ...(snapshot.demo ? (['mock'] as const) : [])].map((p) => {
+              options={[...visibleCodingProviders(snapshot.settings, snapshot.capabilities), ...(snapshot.demo ? (['mock'] as const) : [])].map((p) => {
                 const cap = snapshot.capabilities.find((c) => c.provider === p);
                 return { value: p, label: PROVIDER_LABEL[p], disabled: !cap?.available, title: providerTooltip(p, cap), ...(cap?.available ? {} : { hint: tr('not installed') }) };
               })}

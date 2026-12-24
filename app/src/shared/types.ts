@@ -2,7 +2,7 @@
 // These are NOT provider wire formats; provider ids are carried alongside.
 import type { PermissionKind, PlanInfo, ToolCallInfo, ToolContent } from './content';
 import type { ResearchSummary } from './research';
-import { ACP_IDS, type AcpProvider } from './acp-agents';
+import { ACP_IDS, isAcpProvider, type AcpProvider } from './acp-agents';
 
 export type { DiffHunk, FileDiff, PermissionKind, PlanEntry, PlanInfo, ToolCallInfo, ToolContent, ToolKind } from './content';
 
@@ -624,8 +624,15 @@ export interface Settings {
   overviewSlots?: number;
   /** Task IDs explicitly pinned to the Overview by the user (always shown, including team members). */
   overviewPinned?: string[];
+  /** Task IDs explicitly hidden from the Overview by the user (stays normal in sidebar/research, not archived or deleted). */
+  overviewHidden?: string[];
   /** Custom tile order in the Overview (task IDs), updated when the user drags tiles to rearrange them. */
   overviewOrder?: string[];
+  /**
+   * CLIs manually hidden by the user per machine (`'local'` for this computer, or an SSH host alias).
+   * Hidden CLIs are omitted from pickers, default selection, and status banners until added back.
+   */
+  hiddenProviders?: Record<string, CodingProvider[]>;
   /** When true every voice route needs a click, even if high confidence. */
   alwaysConfirmVoice: boolean;
   /** Open the mic on launch, like joining a call. */
@@ -903,3 +910,60 @@ export interface BtwEntry {
 
 /** One provider account: a provider's CLI on one machine ("claude" on this computer, "codex@neptune"). */
 export const accountKey = (t: { provider: AgentProvider; host?: string }) => (t.host ? `${t.provider}@${t.host}` : t.provider);
+
+/** Key used in `Settings.hiddenProviders` for this computer (remote hosts use their SSH alias). */
+export const LOCAL_PROVIDER_SCOPE = 'local';
+
+export function providerScopeKey(host?: string): string {
+  return host?.trim() || LOCAL_PROVIDER_SCOPE;
+}
+
+/** CLIs manually hidden by the user on `host` (or on this computer when `host` is unset). */
+export function hiddenProvidersFor(settings: Pick<Settings, 'hiddenProviders'> | undefined, host?: string): CodingProvider[] {
+  const list = settings?.hiddenProviders?.[providerScopeKey(host)];
+  return Array.isArray(list) ? list : [];
+}
+
+/** Whether `provider` is manually hidden on `host` (or locally when `host` is unset). */
+export function isProviderHidden(settings: Pick<Settings, 'hiddenProviders'> | undefined, provider: AgentProvider, host?: string): boolean {
+  if (provider === 'mock') return false;
+  return hiddenProvidersFor(settings, host).includes(provider);
+}
+
+/** Returns an updated `hiddenProviders` map with `provider` hidden or restored on `host` (pruning empty entries). */
+export function setProviderHidden(
+  current: Settings['hiddenProviders'],
+  provider: CodingProvider,
+  hidden: boolean,
+  host?: string,
+): Record<string, CodingProvider[]> {
+  const key = providerScopeKey(host);
+  const next: Record<string, CodingProvider[]> = {};
+  for (const [k, v] of Object.entries(current ?? {})) {
+    if (Array.isArray(v) && v.length) next[k] = [...new Set(v)];
+  }
+  const list = next[key] ?? [];
+  const updated = hidden ? (list.includes(provider) ? list : [...list, provider]) : list.filter((p) => p !== provider);
+  if (updated.length) next[key] = updated;
+  else delete next[key];
+  return next;
+}
+
+/**
+ * CLIs offered on `host` (or locally): Claude Code & Codex plus any installed ACP CLI,
+ * minus any CLI the user manually hid on that machine.
+ */
+export function visibleCodingProviders(
+  settings: Pick<Settings, 'hiddenProviders'> | undefined,
+  capabilities: ReadonlyArray<Pick<ProviderCapabilities, 'provider' | 'available'>>,
+  host?: string,
+  opts?: { alwaysInclude?: ReadonlyArray<CodingProvider> },
+): CodingProvider[] {
+  const keep = new Set(opts?.alwaysInclude ?? []);
+  const capOf = (p: CodingProvider) => capabilities.find((c) => c.provider === p);
+  return CODING_PROVIDERS.filter((p) => {
+    if (keep.has(p)) return true;
+    if (isProviderHidden(settings, p, host)) return false;
+    return !isAcpProvider(p) || !!capOf(p)?.available;
+  });
+}

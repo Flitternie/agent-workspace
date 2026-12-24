@@ -1,11 +1,11 @@
 import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { Select } from './Select';
 import { createPortal } from 'react-dom';
-import type { AgentProvider, AttentionItem, Task, TranscriptItem, WorkspaceSnapshot } from '../../shared/types';
+import { isProviderHidden, type AgentProvider, type AttentionItem, type Task, type TranscriptItem, type WorkspaceSnapshot } from '../../shared/types';
 import { pickBatchAllowOption } from '../../shared/agent-order';
 import type { HealthKind } from '../../shared/research-health';
 import type { MenuItem } from './ContextMenu';
-import { isOverviewPinned, toggleOverviewPin } from './AgentMenu';
+import { isOverviewHidden, isOverviewPinned, toggleOverviewPin } from './AgentMenu';
 import { ErrorBoundary } from './ErrorBoundary';
 import {
   asksTo,
@@ -314,7 +314,7 @@ export function ResearchView({
   // The CLIs this research's agents can run on: where its project is (this computer, or its host), signed in.
   const host = snapshot.projects.find((p) => p.projectId === parseResearchId(researchId).projectId)?.host;
   const clis: AgentProvider[] = (host ? (snapshot.remoteHosts.find((h) => h.host === host)?.capabilities ?? []) : snapshot.capabilities)
-    .filter((c) => c.available && c.auth?.loggedIn !== false && (c.provider !== 'mock' || snapshot.demo))
+    .filter((c) => c.available && c.auth?.loggedIn !== false && !isProviderHidden(snapshot.settings, c.provider, host) && (c.provider !== 'mock' || snapshot.demo))
     .map((c) => c.provider);
   /**
    * A right-click on a node: its agent's conversation, going on in another CLI, taking it out of the research (it is an
@@ -326,10 +326,11 @@ export function ResearchView({
     if (task) {
       const busy = task.status === 'running' || task.status === 'starting';
       const pinned = isOverviewPinned(snapshot.settings, task.taskId);
+      const hidden = isOverviewHidden(snapshot.settings, task.taskId);
       items.push({ id: 'node-open', label: t('Open {alias}’s conversation', { alias: task.alias }), onSelect: () => onOpenAgent(task.taskId) });
       items.push({
         id: 'node-pin-overview',
-        label: pinned ? t('Unpin from Overview') : t('Pin to Overview'),
+        label: pinned ? t('Unpin from Overview') : hidden ? t('Show in Overview') : t('Pin to Overview'),
         icon: 'pin',
         onSelect: () => void toggleOverviewPin(snapshot, task.taskId).catch((err) => setError(errorText(err))),
       });

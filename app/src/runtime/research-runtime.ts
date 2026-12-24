@@ -205,11 +205,11 @@ export function check(paths: Paths, now = Date.now(), host?: HostResearch): Heal
   return all;
 }
 
-/** Whether anything here is still to be looked after: a run of an agent in a research, or an active monitor. */
+/** Whether anything here is still to be looked after: a run, a Codex daemon thread in a research, or an active monitor. */
 function anythingToWatch(paths: Paths): boolean {
   const watch = readJson<WatchFile | null>(join(paths.base, 'watch.json'), null);
   return !!(
-    watch?.researches?.some((r) => r.agents.some((a) => a.runId && existsSync(join(paths.runs, a.runId)))) ||
+    watch?.researches?.some((r) => r.agents.some((a) => (a.runId && existsSync(join(paths.runs, a.runId))) || (a.protocol === 'codex' && !!a.sessionId))) ||
     watch?.monitors?.some((m) => m.approved && !m.paused)
   );
 }
@@ -231,6 +231,8 @@ export function serve(paths = defaultPaths(), opts: { launchCommand?: (provider:
   const host = new HostResearch(paths, () => readJson<WatchFile | null>(join(paths.base, 'watch.json'), null), opts);
   // The app's link (while it is connected), and the research tools for the agents here (their MCP bridges).
   const link = new DesktopLink();
+  // Release any offline Codex daemon proxy immediately when the desktop attaches so desktop thread reloads never race.
+  link.onLinked = () => host.daemon.release();
   void link.listen(controlPath(paths.base)).catch((e) => console.error(new Date().toISOString(), 'control socket failed', e));
   host.link = link;
   void serveTools(host, join(paths.base, 'tools.json'), link).catch((e) => console.error(new Date().toISOString(), 'tool server failed', e));
@@ -281,8 +283,8 @@ export function serve(paths = defaultPaths(), opts: { launchCommand?: (provider:
     } catch (e) {
       console.error(new Date().toISOString(), 'check failed', e);
     }
-    // Kept up while a phone may ask about the agents here, too.
-    if (anythingToWatch(paths) || remoteConfigured(paths) || host.launched().some((l) => !!l.runId && existsSync(join(paths.runs, l.runId)))) idleSince = Date.now();
+    // Kept up while the desktop app is linked, a Codex/run research is watched, or a phone may ask about the agents here.
+    if (link.linked || anythingToWatch(paths) || remoteConfigured(paths) || host.launched().some((l) => !!l.runId && existsSync(join(paths.runs, l.runId)))) idleSince = Date.now();
     else if (Date.now() - idleSince > 60 * 60_000) bye();
     const cfg = { ...HEALTH_DEFAULTS, ...readJson<WatchFile | null>(join(paths.base, 'watch.json'), null)?.config };
     timer = setTimeout(tick, Math.max(0.01, cfg.intervalMin) * 60_000);

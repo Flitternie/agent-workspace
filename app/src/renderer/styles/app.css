@@ -3804,6 +3804,49 @@ details[open] > summary .tool-more {
   gap: 6px;
   margin-top: 6px;
 }
+.host-agent-badge {
+  padding-right: 4px;
+}
+.host-agent-hide {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 2px;
+  padding: 1px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.55;
+  cursor: pointer;
+}
+.host-agent-hide:hover {
+  opacity: 1;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.provider-hide-btn {
+  opacity: 0.65;
+  flex-shrink: 0;
+}
+.provider-hide-btn:hover {
+  opacity: 1;
+}
+.hidden-providers-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.host-hidden-providers {
+  margin-top: 6px;
+}
+.hidden-provider-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-style: dashed;
+}
 .host-addr {
   overflow: hidden;
   text-overflow: ellipsis;

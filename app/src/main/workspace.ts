@@ -35,7 +35,7 @@ import type { ModelOption,
   TranscriptItem,
   TransientKind,
   WorkspaceSnapshot, BtwEntry, ImageRef, AgentStatus, TaskUsage, ProviderLimits, LimitWindow } from '../shared/types';
-import { accountKey, CODING_PROVIDERS, commandsFor, commandsKey, findSlashCommand, type CodingProvider, type UpdateState } from '../shared/types';
+import { accountKey, CODING_PROVIDERS, commandsFor, commandsKey, findSlashCommand, isProviderHidden, type CodingProvider, type UpdateState } from '../shared/types';
 import { acpAgent, isAcpProvider } from '../shared/acp-agents';
 import { clipOutput, type FileDiff } from '../shared/content';
 import { CARRY_NOTE, conversationCopy, parseCopy, type SaidLine } from '../shared/conversation-copy';
@@ -690,6 +690,10 @@ export class Workspace {
     this.saveReadings();
     for (const r of this.reconnects.values()) clearTimeout(r.timer);
     this.reconnects.clear();
+    for (const r of this.runtimeRetries.values()) if (r.timer) clearTimeout(r.timer);
+    this.runtimeRetries.clear();
+    if (this.wakeRuntimeTimer) clearTimeout(this.wakeRuntimeTimer);
+    this.wakeRuntimeTimer = undefined;
     for (const t of this.awayTimers.values()) clearTimeout(t);
     this.awayTimers.clear();
     if (this.healthTimer) clearInterval(this.healthTimer);
@@ -803,7 +807,8 @@ export class Workspace {
     const b = this.briefingState;
     const hosts = [...b.hosts];
     const pinned = new Set(this.store.data.settings.overviewPinned ?? []);
-    const visible = overviewVisibility(this.researchSummaries(), pinned, this.store.data.tasks);
+    const hidden = new Set(this.store.data.settings.overviewHidden ?? []);
+    const visible = overviewVisibility(this.researchSummaries(), pinned, this.store.data.tasks, hidden);
     const active: AwayBriefingItem[] = this.store.data.tasks
       .filter((t) => {
         if (!t.host) return false;
@@ -1600,6 +1605,7 @@ export class Workspace {
       this.store.dropTranscript(t.taskId);
       d.tasks = d.tasks.filter((x) => x.taskId !== t.taskId);
       if (d.settings.overviewPinned?.includes(t.taskId)) d.settings.overviewPinned = d.settings.overviewPinned.filter((id) => id !== t.taskId);
+      if (d.settings.overviewHidden?.includes(t.taskId)) d.settings.overviewHidden = d.settings.overviewHidden.filter((id) => id !== t.taskId);
       if (d.settings.overviewOrder?.includes(t.taskId)) d.settings.overviewOrder = d.settings.overviewOrder.filter((id) => id !== t.taskId);
       d.attention = d.attention.filter((a) => a.taskId !== t.taskId);
       d.memory = d.memory.filter((m) => !(m.scope === 'task' && m.scopeId === t.taskId));
@@ -2297,6 +2303,8 @@ export class Workspace {
   /** The research runtime on each host (this run of the app): started, linked, with its tools' bridge there. */
   private runtimes = new Map<string, Promise<{ bridge: string }>>();
   private runtimeLinks = new Map<string, RuntimeLink>();
+  private runtimeRetries = new Map<string, { attempt: number; timer?: NodeJS.Timeout }>();
+  private wakeRuntimeTimer?: NodeJS.Timeout;
   private shuttingDown = false;
 
   /**
@@ -2322,8 +2330,59 @@ export class Workspace {
     return p;
   }
 
-  /** The link to a host's runtime: kept while the app runs, made again a little after it ends. */
+  /** Tears down any potentially stale pre-disconnect runtime link for `host` and re-establishes it cleanly. */
+  private async refreshHostRuntime(host: string): Promise<void> {
+    if (this.shuttingDown) return;
+    const prev = this.runtimeLinks.get(host);
+    this.runtimeLinks.delete(host);
+    this.runtimes.delete(host);
+    prev?.close();
+    await this.hostResearch(host);
+  }
+
+  /** Whether `host` currently has any research, monitor, or remote-access agent needing a runtime link. */
+  private hostNeedsRuntime(host: string): boolean {
+    if (this.healthResearches().some((r) => r.host === host)) return true;
+    const enabled = new Set(this.enabledHosts());
+    if ((this.store.data.monitors ?? []).some((m) => m.host === host && enabled.has(host))) return true;
+    if (this.remoteHosts && this.remoteAgentHosts().includes(host)) return true;
+    return false;
+  }
+
+  /** Bounded-backoff reconnect loop for a dropped host runtime link so Wi-Fi/VPN drops never leave the link dead. */
+  private scheduleRuntimeReconnect(host: string): void {
+    if (this.shuttingDown || !this.hostNeedsRuntime(host)) {
+      this.runtimeRetries.delete(host);
+      return;
+    }
+    const st = this.runtimeRetries.get(host) ?? { attempt: 0 };
+    if (st.timer) clearTimeout(st.timer);
+    const waits = [3_000, 6_000, 12_000, 25_000, 30_000];
+    const delay = waits[Math.min(st.attempt, waits.length - 1)];
+    st.attempt++;
+    st.timer = setTimeout(() => {
+      st.timer = undefined;
+      if (this.shuttingDown || !this.hostNeedsRuntime(host) || this.runtimeLinks.has(host)) {
+        this.runtimeRetries.delete(host);
+        return;
+      }
+      void this.hostResearch(host).then(
+        () => {
+          this.runtimeRetries.delete(host);
+          void this.syncRuntimes(true).catch(() => {});
+        },
+        () => this.scheduleRuntimeReconnect(host),
+      );
+    }, delay);
+    st.timer.unref?.();
+    this.runtimeRetries.set(host, st);
+  }
+
+  /** The link to a host's runtime: kept while the app runs, re-established with bounded backoff whenever it drops. */
   private linkRuntime(host: string, runner: RemoteRunner, at: { node: string; file: string }): void {
+    const prevRetry = this.runtimeRetries.get(host);
+    if (prevRetry?.timer) clearTimeout(prevRetry.timer);
+    this.runtimeRetries.delete(host);
     this.runtimeLinks.get(host)?.close();
     const link = linkRuntime(runner, at, (method, params) => this.answerRuntime(method, params));
     this.runtimeLinks.set(host, link);
@@ -2331,7 +2390,7 @@ export class Workspace {
       if (this.runtimeLinks.get(host) !== link || this.shuttingDown) return;
       this.runtimeLinks.delete(host);
       this.runtimes.delete(host);
-      setTimeout(() => !this.shuttingDown && void this.hostResearch(host).catch(() => {}), 10_000).unref?.();
+      this.scheduleRuntimeReconnect(host);
     });
   }
 
@@ -3445,6 +3504,7 @@ export class Workspace {
     }
     d.tasks = d.tasks.filter((x) => x.taskId !== taskId);
     if (d.settings.overviewPinned?.includes(taskId)) d.settings.overviewPinned = d.settings.overviewPinned.filter((id) => id !== taskId);
+    if (d.settings.overviewHidden?.includes(taskId)) d.settings.overviewHidden = d.settings.overviewHidden.filter((id) => id !== taskId);
     if (d.settings.overviewOrder?.includes(taskId)) d.settings.overviewOrder = d.settings.overviewOrder.filter((id) => id !== taskId);
     // Unlink from any research tree (clearing both taskId & session so researchSessions never resurrects it).
     for (const r of this.researchSummaries()) {
@@ -3568,7 +3628,19 @@ export class Workspace {
     // On a host: the research tools are an MCP server there, through the research runtime (on that machine, with
     // the app or without it). Without the runtime there (it could not start), they are served from here as before.
     const runtimeTools = hostRuntimeTools();
-    const researchMcp = inResearch && task.host ? await this.hostResearch(task.host).then((r) => ({ command: 'python3', args: [r.bridge], env: { AMW_TASK_ID: task.taskId, ...(runtimeTools ? { AMW_RUNTIME_TOOLS: runtimeTools } : {}) } }), (error) => (this.log('research tools served from the app', task.host, error), undefined)) : undefined;
+    const resolveHostResearch = async (host: string) => {
+      let lastErr: unknown;
+      for (const delay of [0, 500, 1500]) {
+        if (delay) await new Promise((r) => setTimeout(r, delay));
+        try {
+          return await this.hostResearch(host);
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr;
+    };
+    const researchMcp = inResearch && task.host ? await resolveHostResearch(task.host).then((r) => ({ command: 'python3', args: [r.bridge], env: { AMW_TASK_ID: task.taskId, ...(runtimeTools ? { AMW_RUNTIME_TOOLS: runtimeTools } : {}) } }), (error) => (this.log('research tools served from the app', task.host, error), undefined)) : undefined;
     // A research's lead and aspect agents hand work out through the research (research_try: agents the page shows
     // and the user can talk to), so they go without the CLI's own hidden sub-agents.
     // (Known from how it was started, or, for a conversation attached later, from its place in the tree.)
@@ -5359,6 +5431,21 @@ export class Workspace {
       const r = this.reconnects.get(host);
       if (r) this.armReconnect(host, 3000);
     }
+    // Proactively refresh SSH runtime links after sleep/unlock so stale pre-sleep `attach` sockets are replaced immediately
+    // and offline state (launched agents, approvals, briefing) is taken over right away.
+    if (!this.shuttingDown) {
+      if (this.wakeRuntimeTimer) clearTimeout(this.wakeRuntimeTimer);
+      this.wakeRuntimeTimer = setTimeout(() => {
+        this.wakeRuntimeTimer = undefined;
+        if (this.shuttingDown) return;
+        const hosts = new Set<string>([...this.runtimeLinks.keys(), ...this.runtimes.keys(), ...this.runtimeRetries.keys()]);
+        for (const r of this.healthResearches()) if (r.host) hosts.add(r.host);
+        void Promise.all([...hosts].map((h) => this.refreshHostRuntime(h).catch(() => this.scheduleRuntimeReconnect(h)))).then(() => {
+          if (!this.shuttingDown) void this.syncRuntimes(true).catch(() => {});
+        });
+      }, 3_000);
+      this.wakeRuntimeTimer.unref?.();
+    }
   }
 
   /** Hosts tried for a day without an answer: their agents wait, quietly, for a wake-up or a message. */
@@ -5381,6 +5468,12 @@ export class Workspace {
     if (status?.ssh === 'ok') {
       // Its monitors that could not reach it read again now.
       this.monitors.retryHost(host);
+      // Re-establish the host research runtime link & take over offline state BEFORE resuming agent sessions
+      // so every reconnecting remote agent gets a live host MCP bridge (never degrading to an ephemeral tunnel).
+      if (this.hostNeedsRuntime(host)) {
+        await this.refreshHostRuntime(host).catch((error) => this.log('runtime refresh before reconnect failed', host, error));
+        await this.takeOver(host, this.runnerFor(host)).catch((error) => this.log('runtime takeover before reconnect failed', host, error));
+      }
       for (const [taskId, working] of [...r.tasks]) {
         const task = this.findTask(taskId);
         if (!task || this.live.has(taskId)) {
@@ -7025,14 +7118,24 @@ export class Workspace {
   updateSettings(patch: Partial<Settings>): void {
     if (patch.memorySync && this.store.data.settings.memorySync === false) queueMicrotask(() => void this.syncMemory(true));
     Object.assign(this.store.data.settings, patch);
+    if ('hiddenProviders' in patch) {
+      const s = this.store.data.settings;
+      if (s.defaultProvider && s.defaultProvider !== 'auto' && isProviderHidden(s, s.defaultProvider)) {
+        s.defaultProvider = 'auto';
+      }
+      if (s.mainAgent && s.mainAgent !== 'off' && isProviderHidden(s, s.mainAgent)) {
+        s.mainAgent = undefined;
+      }
+    }
     this.applyModels();
-    if ('mainAgent' in patch) this.syncMainAgent();
+    if ('mainAgent' in patch || 'hiddenProviders' in patch) this.syncMainAgent();
     this.changed();
   }
 
   // ---------------------------------------------------------------- main agent
 
   private providerReady(p: AgentProvider): boolean {
+    if (isProviderHidden(this.store.data.settings, p)) return false;
     const c = this.capabilities.find((x) => x.provider === p);
     return !!c?.available && c.auth?.loggedIn !== false;
   }

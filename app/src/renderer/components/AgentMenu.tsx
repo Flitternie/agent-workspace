@@ -14,20 +14,49 @@ export function isOverviewPinned(settings: Pick<Settings, 'overviewPinned'> | un
   return !!settings?.overviewPinned?.includes(taskId);
 }
 
-/** Pin or unpin an agent in the Overview, pruning stale IDs and unarchiving if explicitly pinned. */
+export function isOverviewHidden(settings: Pick<Settings, 'overviewHidden'> | undefined, taskId: string): boolean {
+  return !!settings?.overviewHidden?.includes(taskId);
+}
+
+/** Pin or unpin an agent in the Overview, pruning stale IDs, un-hiding and unarchiving if explicitly pinned. */
 export async function toggleOverviewPin(
   snapshot: Pick<WorkspaceSnapshot, 'settings' | 'tasks'>,
   taskId: string,
   pin?: boolean,
 ): Promise<void> {
   const live = new Set(snapshot.tasks.map((x) => x.taskId));
-  const cur = (snapshot.settings.overviewPinned ?? []).filter((id) => live.has(id));
-  const want = pin ?? !cur.includes(taskId);
-  const next = want ? (cur.includes(taskId) ? cur : [...cur, taskId]) : cur.filter((id) => id !== taskId);
+  const curPinned = (snapshot.settings.overviewPinned ?? []).filter((id) => live.has(id));
+  const curHidden = (snapshot.settings.overviewHidden ?? []).filter((id) => live.has(id));
+  const want = pin ?? !curPinned.includes(taskId);
+  const nextPinned = want ? (curPinned.includes(taskId) ? curPinned : [...curPinned, taskId]) : curPinned.filter((id) => id !== taskId);
+  const nextHidden = want ? curHidden.filter((id) => id !== taskId) : curHidden;
   if (want && snapshot.tasks.find((x) => x.taskId === taskId)?.setAside) {
     await call('task:setAside', { taskId, on: false }).catch(() => {});
   }
-  await call('settings:update', { overviewPinned: next });
+  await call('settings:update', {
+    overviewPinned: nextPinned,
+    ...(want && nextHidden.length !== curHidden.length ? { overviewHidden: nextHidden } : {}),
+  });
+}
+
+/**
+ * Removes an agent from the Overview without deleting or archiving it.
+ * Clears any pin/custom order for it and records it in `overviewHidden` until restored or pinned again.
+ */
+export async function removeFromOverview(
+  snapshot: Pick<WorkspaceSnapshot, 'settings' | 'tasks'>,
+  taskId: string,
+): Promise<void> {
+  const live = new Set(snapshot.tasks.map((x) => x.taskId));
+  const curPinned = (snapshot.settings.overviewPinned ?? []).filter((id) => live.has(id) && id !== taskId);
+  const curOrder = (snapshot.settings.overviewOrder ?? []).filter((id) => live.has(id) && id !== taskId);
+  const curHidden = (snapshot.settings.overviewHidden ?? []).filter((id) => live.has(id));
+  const nextHidden = curHidden.includes(taskId) ? curHidden : [...curHidden, taskId];
+  await call('settings:update', {
+    overviewPinned: curPinned,
+    overviewOrder: curOrder,
+    overviewHidden: nextHidden,
+  });
 }
 
 /** The renderer's check of a new agent name (the main process checks it again). */
@@ -58,17 +87,37 @@ export function canFork(snapshot: WorkspaceSnapshot, task: Task): boolean {
  */
 export function agentMenuItems(
   task: Task,
-  opts: { onRename: (field: AgentField) => void; onOpen?: () => void; onFork?: () => void; onRemove?: () => void; pinned?: boolean; onTogglePin?: () => void },
+  opts: {
+    onRename: (field: AgentField) => void;
+    onOpen?: () => void;
+    onFork?: () => void;
+    onRemove?: () => void;
+    pinned?: boolean;
+    hiddenFromOverview?: boolean;
+    onTogglePin?: () => void;
+    onRemoveFromOverview?: () => void;
+  },
 ): Array<MenuItem | '-'> {
   if (isMainAgent(task)) return opts.onOpen ? [{ id: 'open', label: t('Open'), icon: 'expand', onSelect: opts.onOpen }] : [];
   const items: Array<MenuItem | '-'> = [];
-  if (opts.onTogglePin) {
-    items.push({
-      id: 'pin-overview',
-      label: opts.pinned ? t('Unpin from Overview') : t('Pin to Overview'),
-      icon: 'pin',
-      onSelect: opts.onTogglePin,
-    }, '-');
+  if (opts.onTogglePin || opts.onRemoveFromOverview) {
+    if (opts.onTogglePin) {
+      items.push({
+        id: 'pin-overview',
+        label: opts.pinned ? t('Unpin from Overview') : opts.hiddenFromOverview ? t('Show in Overview') : t('Pin to Overview'),
+        icon: 'pin',
+        onSelect: opts.onTogglePin,
+      });
+    }
+    if (opts.onRemoveFromOverview) {
+      items.push({
+        id: 'remove-overview',
+        label: t('Remove from Overview'),
+        icon: 'x',
+        onSelect: opts.onRemoveFromOverview,
+      });
+    }
+    items.push('-');
   }
   items.push(
     { id: 'rename-agent', label: t('Rename agent…'), icon: 'pencil', onSelect: () => opts.onRename('alias') },
