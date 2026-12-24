@@ -12,7 +12,7 @@ import { call, errorText } from '../api';
 import { RESEARCH_COLORS, researchColor, type ResearchDoc, type ResearchSummary } from '../../shared/research';
 import { Modal } from './Dialogs';
 import { InlineEdit, menuAt, menuKey, useContextMenu, type MenuItem } from './ContextMenu';
-import { agentMenuItems, canFork, EditableAgentName, isOverviewPinned, type AgentField, RemoveAgentDialog, toggleOverviewPin } from './AgentMenu';
+import { agentMenuItems, canFork, EditableAgentName, isOverviewHidden, isOverviewPinned, type AgentField, RemoveAgentDialog, toggleOverviewPin } from './AgentMenu';
 import { ForkDialog } from './Dialogs';
 import { UpdateNotice } from './Update';
 import { ResearchFolderField } from './ResearchFolderField';
@@ -366,6 +366,7 @@ export function Sidebar({
     const unfolded = !!subs?.length && subOpen.has(t.taskId);
     const field = editingField(t, !!opts.needs);
     const pinned = isOverviewPinned(snapshot.settings, t.taskId);
+    const hiddenFromOverview = isOverviewHidden(snapshot.settings, t.taskId);
     const items = () => [
       ...agentMenuItems(t, {
         onRename: (f) => setEditing({ taskId: t.taskId, field: f, needs: !!opts.needs }),
@@ -373,6 +374,7 @@ export function Sidebar({
         onFork: canFork(snapshot, t) ? () => setForking(t) : undefined,
         onRemove: () => setRemoving(t),
         pinned,
+        hiddenFromOverview,
         onTogglePin: () => void toggleOverviewPin(snapshot, t.taskId).catch(() => {}),
       }),
       ...researchItems(t),

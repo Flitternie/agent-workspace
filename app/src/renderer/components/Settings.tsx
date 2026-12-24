@@ -15,7 +15,7 @@ import { ConfirmDialog } from './Dialogs';
 import { INSTALL_SCRIPT } from '../../shared/install';
 import { ACP_AGENTS, isAcpProvider, type AcpAgentSpec, type AcpProvider } from '../../shared/acp-agents';
 import { choiceControl } from '../choice-layout';
-import { CODING_PROVIDERS } from '../../shared/types';
+import { CODING_PROVIDERS, hiddenProvidersFor, isProviderHidden, setProviderHidden, visibleCodingProviders, type CodingProvider } from '../../shared/types';
 import { MemorySettings } from './MemorySettings';
 
 export const LANGUAGES: Array<{ id: Language; label: string }> = [
@@ -362,7 +362,7 @@ export function AcpSignIn({ spec, host }: { spec: AcpAgentSpec; host?: string })
  * A CLI reached through ACP (OpenCode, Antigravity…): installed or not, signed in or not (read with
  * its own commands), how to install it, and signing in from here.
  */
-export function AcpAgentRow({ spec, cap, testId }: { spec: AcpAgentSpec; cap?: ProviderCapabilities; testId?: string }) {
+export function AcpAgentRow({ spec, cap, testId, onHide }: { spec: AcpAgentSpec; cap?: ProviderCapabilities; testId?: string; onHide?: () => void }) {
   const state = readiness(cap);
   return (
     <div className="settings-row" data-testid={testId ?? `provider-${spec.id}`}>
@@ -370,6 +370,18 @@ export function AcpAgentRow({ spec, cap, testId }: { spec: AcpAgentSpec; cap?: P
         <strong>{spec.label}</strong>
         {cap?.version ? <span className="muted small mono"> {shortVersion(cap.version)}</span> : null}
         <ReadinessBadge state={state} method={cap?.auth?.method} installedOnly={!cap?.auth} />
+        {onHide ? (
+          <button
+            type="button"
+            className="icon-btn provider-hide-btn"
+            title={t('Remove from list (nothing is uninstalled; you can add it back anytime)')}
+            aria-label={t('Remove {name}', { name: spec.label })}
+            data-testid={`provider-hide-${spec.id}`}
+            onClick={onHide}
+          >
+            <Icon name="x" size={14} />
+          </button>
+        ) : null}
       </div>
       {state === 'ready' && !cap?.auth ? (
         <div className="muted small">
@@ -808,13 +820,14 @@ export function RemoteHosts({ snapshot, autoRecheck = false }: { snapshot: Works
         const host = status.host;
         const state = SSH_STATE[status.ssh];
         const addr = address(hosts.find((e) => e.host === host));
-        const signedOut = status.ssh === 'ok' ? (['claude', 'codex'] as const).filter((p) => readiness(status.capabilities.find((x) => x.provider === p)) === 'signed_out') : [];
-        const acpSignedOut = status.ssh === 'ok' ? ACP_AGENTS.filter((a) => readiness(status.capabilities.find((x) => x.provider === a.id)) === 'signed_out') : [];
-        const missing = status.ssh === 'ok' ? (['claude', 'codex'] as const).filter((p) => readiness(status.capabilities.find((x) => x.provider === p)) === 'missing') : [];
+        const hiddenOnHost = hiddenProvidersFor(snapshot.settings, host);
+        const notHidden = (p: CodingProvider) => !hiddenOnHost.includes(p);
+        const signedOut = status.ssh === 'ok' ? (['claude', 'codex'] as const).filter((p) => notHidden(p) && readiness(status.capabilities.find((x) => x.provider === p)) === 'signed_out') : [];
+        const acpSignedOut = status.ssh === 'ok' ? ACP_AGENTS.filter((a) => notHidden(a.id) && readiness(status.capabilities.find((x) => x.provider === a.id)) === 'signed_out') : [];
+        const missing = status.ssh === 'ok' ? (['claude', 'codex'] as const).filter((p) => notHidden(p) && readiness(status.capabilities.find((x) => x.provider === p)) === 'missing') : [];
         // Nothing usable there yet: say how to install, and offer a terminal on that machine.
-        const noAgent = status.ssh === 'ok' && !CODING_PROVIDERS.some((p) => readiness(status.capabilities.find((x) => x.provider === p)) === 'ready');
-        // Claude Code and Codex always; an ACP CLI once it is installed there.
-        const shown = CODING_PROVIDERS.filter((p) => p === 'claude' || p === 'codex' || status.capabilities.find((x) => x.provider === p)?.available);
+        const shown = visibleCodingProviders(snapshot.settings, status.capabilities, host);
+        const noAgent = status.ssh === 'ok' && shown.length > 0 && !shown.some((p) => readiness(status.capabilities.find((x) => x.provider === p)) === 'ready');
         return (
           <div key={host} className="settings-row" data-testid={`host-${host}`}>
             <div className="settings-row-main">
@@ -852,13 +865,49 @@ export function RemoteHosts({ snapshot, autoRecheck = false }: { snapshot: Works
                   const r = readiness(c);
                   const detail = r === 'ready' ? (isAcpProvider(p) && !c?.auth ? t('Installed') : c?.auth?.method ? t('Signed in · {method}', { method: c.auth.method }) : t('Ready')) : r === 'signed_out' ? t('Not signed in') : t('Not installed');
                   return (
-                    <span key={p} className={`badge badge-${r}`} title={r === 'ready' && c?.version ? `${PROVIDER_LABEL[p]} ${shortVersion(c.version)} · ${detail}` : detail} data-testid="readiness" data-provider={p} data-state={r}>
+                    <span key={p} className={`badge badge-${r} host-agent-badge`} title={r === 'ready' && c?.version ? `${PROVIDER_LABEL[p]} ${shortVersion(c.version)} · ${detail}` : detail} data-testid="readiness" data-provider={p} data-state={r}>
                       <Icon name={r === 'ready' ? 'check' : 'alert'} size={12} />
                       {PROVIDER_LABEL[p]}
                       {r !== 'ready' ? <span className="host-version">· {detail}</span> : null}
+                      <button
+                        type="button"
+                        className="host-agent-hide"
+                        title={t('Remove {name} from {host} (nothing changes on the machine)', { name: PROVIDER_LABEL[p], host })}
+                        aria-label={t('Remove {name}', { name: PROVIDER_LABEL[p] })}
+                        data-testid={`host-${host}-hide-${p}`}
+                        onClick={() =>
+                          void act(host, () =>
+                            call('settings:update', { hiddenProviders: setProviderHidden(snapshot.settings.hiddenProviders, p, true, host) }),
+                          )
+                        }
+                      >
+                        <Icon name="x" size={11} />
+                      </button>
                     </span>
                   );
                 })}
+                {!shown.length ? <span className="muted small">{t('All CLIs on {host} are hidden.', { host })}</span> : null}
+              </div>
+            ) : null}
+            {status.ssh === 'ok' && hiddenOnHost.length ? (
+              <div className="hidden-providers-bar host-hidden-providers" data-testid={`hidden-providers-${host}`}>
+                <span className="muted small">{t('Removed:')}</span>
+                {hiddenOnHost.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    className="btn btn-sm hidden-provider-chip"
+                    title={t('Add {name} back on {host}', { name: PROVIDER_LABEL[p], host })}
+                    data-testid={`host-${host}-restore-${p}`}
+                    onClick={() =>
+                      void act(host, () =>
+                        call('settings:update', { hiddenProviders: setProviderHidden(snapshot.settings.hiddenProviders, p, false, host) }),
+                      )
+                    }
+                  >
+                    <Icon name="plus" size={11} /> {PROVIDER_LABEL[p]}
+                  </button>
+                ))}
               </div>
             ) : null}
             {signedOut.map((p) => (
@@ -1394,36 +1443,76 @@ export function SettingsPage({
                   'Uses the coding agents already signed in on this computer. The app never reads their credentials.',
                 )}
               </p>
-              {(['claude', 'codex'] as const).map((p) => {
-                const c = snapshot.capabilities.find((x) => x.provider === p);
-                const state = readiness(c);
+              {(() => {
+                const hideLocal = (p: CodingProvider, hidden: boolean) => update({ hiddenProviders: setProviderHidden(s.hiddenProviders, p, hidden) });
+                const activeBuiltins = (['claude', 'codex'] as const).filter((p) => !isProviderHidden(s, p));
+                const activeAcp = ACP_AGENTS.filter((a) => !isProviderHidden(s, a.id));
+                const hiddenLocal = CODING_PROVIDERS.filter((p) => isProviderHidden(s, p));
                 return (
-                  <div key={p} className="settings-row" data-testid={`provider-${p}`}>
-                    <div className="settings-row-main">
-                      <strong>{PROVIDER_LABEL[p]}</strong>
-                      {c?.version ? <span className="muted small mono"> {shortVersion(c.version)}</span> : null}
-                      <ReadinessBadge state={state} method={c?.auth?.method} />
-                    </div>
-                    {state === 'signed_out' ? (
-                      <div className="small">
-                        {t('Sign in once in a terminal, then click Recheck:')} <code>{SIGN_IN[p]}</code>
+                  <>
+                    {activeBuiltins.map((p) => {
+                      const c = snapshot.capabilities.find((x) => x.provider === p);
+                      const state = readiness(c);
+                      return (
+                        <div key={p} className="settings-row" data-testid={`provider-${p}`}>
+                          <div className="settings-row-main">
+                            <strong>{PROVIDER_LABEL[p]}</strong>
+                            {c?.version ? <span className="muted small mono"> {shortVersion(c.version)}</span> : null}
+                            <ReadinessBadge state={state} method={c?.auth?.method} />
+                            <button
+                              type="button"
+                              className="icon-btn provider-hide-btn"
+                              title={t('Remove from list (nothing is uninstalled; you can add it back anytime)')}
+                              aria-label={t('Remove {name}', { name: PROVIDER_LABEL[p] })}
+                              data-testid={`provider-hide-${p}`}
+                              onClick={() => hideLocal(p, true)}
+                            >
+                              <Icon name="x" size={14} />
+                            </button>
+                          </div>
+                          {state === 'signed_out' ? (
+                            <div className="small">
+                              {t('Sign in once in a terminal, then click Recheck:')} <code>{SIGN_IN[p]}</code>
+                            </div>
+                          ) : null}
+                          {state === 'missing' ? <div className="small">{t('Install the {name} CLI so it is on your PATH, then click Recheck.', { name: PROVIDER_LABEL[p] })}</div> : null}
+                        </div>
+                      );
+                    })}
+                    {activeAcp.map((a) => (
+                      <AcpAgentRow key={a.id} spec={a} cap={snapshot.capabilities.find((x) => x.provider === a.id)} onHide={() => hideLocal(a.id, true)} />
+                    ))}
+                    {!activeBuiltins.length && !activeAcp.length ? (
+                      <div className="muted small">{t('All CLIs on this computer are hidden. Add one back below to use it.')}</div>
+                    ) : null}
+                    {hiddenLocal.length ? (
+                      <div className="hidden-providers-bar" data-testid="hidden-providers-local">
+                        <span className="muted small">{t('Removed CLIs:')}</span>
+                        {hiddenLocal.map((p) => (
+                          <button
+                            key={p}
+                            type="button"
+                            className="btn btn-sm hidden-provider-chip"
+                            title={t('Add {name} back', { name: PROVIDER_LABEL[p] })}
+                            data-testid={`provider-restore-${p}`}
+                            onClick={() => hideLocal(p, false)}
+                          >
+                            <Icon name="plus" size={12} /> {PROVIDER_LABEL[p]}
+                          </button>
+                        ))}
                       </div>
                     ) : null}
-                    {state === 'missing' ? <div className="small">{t('Install the {name} CLI so it is on your PATH, then click Recheck.', { name: PROVIDER_LABEL[p] })}</div> : null}
-                  </div>
+                  </>
                 );
-              })}
-              {ACP_AGENTS.map((a) => (
-                <AcpAgentRow key={a.id} spec={a} cap={snapshot.capabilities.find((x) => x.provider === a.id)} />
-              ))}
+              })()}
             </Section>
             <Section id="main" {...secProps}>
               <p className="muted small">
                 {t('Who you talk to when no agent is selected: it passes instructions on, starts agents and answers status questions.')}
               </p>
               {(() => {
-                // Claude Code and Codex always; an ACP CLI once installed. Many choices: a dropdown (choice-layout.ts).
-                const choices = [...CODING_PROVIDERS.filter((p) => p === 'claude' || p === 'codex' || snapshot.capabilities.find((x) => x.provider === p)?.available), 'off' as const];
+                // Claude Code and Codex always; an ACP CLI once installed, minus hidden CLIs. Many choices: a dropdown (choice-layout.ts).
+                const choices = [...visibleCodingProviders(s, snapshot.capabilities), 'off' as const];
                 const current = s.mainAgent ?? (snapshot.main?.provider as (typeof CODING_PROVIDERS)[number] | undefined) ?? 'off';
                 const usable = (p: (typeof choices)[number]) => p === 'off' || readiness(snapshot.capabilities.find((x) => x.provider === p)) === 'ready';
                 const label = (p: (typeof choices)[number]) => (p === 'off' ? t('Off') : PROVIDER_LABEL[p]);
@@ -1460,7 +1549,7 @@ export function SettingsPage({
             <Section id="newcli" {...secProps}>
               <p className="muted small">{t('New agents, a team’s agents and the agents the coordinator starts run on this one unless another is chosen.')}</p>
               {(() => {
-                const clis = CODING_PROVIDERS.filter((p) => p === 'claude' || p === 'codex' || snapshot.capabilities.find((x) => x.provider === p)?.available);
+                const clis = visibleCodingProviders(s, snapshot.capabilities);
                 const ready = (p: (typeof clis)[number]) => readiness(snapshot.capabilities.find((x) => x.provider === p)) === 'ready';
                 const value = s.defaultProvider ?? 'auto';
                 return (

@@ -207,18 +207,21 @@ export function researchMemberIds(
 
 /**
  * Predicate for whether a task (or an away-briefing item) should appear in the Overview.
- * Non-lead research team members stay inside their team page unless explicitly pinned to the Overview.
+ * Explicitly hidden tasks stay out of the Overview until restored; non-lead research team members
+ * stay inside their team page unless explicitly pinned to the Overview.
  */
 export function overviewVisibility(
   research: ReadonlyArray<{ id: string; projectId?: string; taskIds: string[]; leadTaskId?: string }>,
   pinnedIds?: ReadonlySet<string>,
   tasks?: ReadonlyArray<Pick<Task, 'taskId' | 'projectId' | 'researchAgent'>>,
+  hiddenIds?: ReadonlySet<string>,
 ): (taskId?: string, researchId?: string) => boolean {
   const leads = new Set(research.map((r) => r.leadTaskId).filter((x): x is string => !!x));
   const members = researchMemberIds(research, tasks);
   const activeResearches = new Set(research.map((r) => r.id));
   return (taskId?: string, researchId?: string) => {
     if (!taskId) return true;
+    if (hiddenIds?.has(taskId)) return false;
     if (pinnedIds?.has(taskId)) return true;
     if (leads.has(taskId)) return true;
     if (members.has(taskId)) return false;
@@ -248,12 +251,14 @@ export function overviewCandidates(
   open: AttentionItem[],
   now: number,
   archivedProjects?: ReadonlySet<string>,
-  opts?: { pinnedIds?: ReadonlySet<string>; hiddenMemberIds?: ReadonlySet<string> },
+  opts?: { pinnedIds?: ReadonlySet<string>; hiddenMemberIds?: ReadonlySet<string>; hiddenIds?: ReadonlySet<string> },
 ): Task[] {
   const pinnedIds = opts?.pinnedIds;
   const hiddenMemberIds = opts?.hiddenMemberIds;
+  const hiddenIds = opts?.hiddenIds;
   return rank(tasks, open).filter((t) => {
     if (isSetAside(t, open, archivedProjects)) return false;
+    if (hiddenIds?.has(t.taskId)) return false;
     if (pinnedIds?.has(t.taskId)) return true;
     if (hiddenMemberIds?.has(t.taskId)) return false;
     return tierOf(t, open) <= 2 || now - activeAt(t) < RECENT_MS;

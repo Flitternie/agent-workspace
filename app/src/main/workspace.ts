@@ -35,7 +35,7 @@ import type { ModelOption,
   TranscriptItem,
   TransientKind,
   WorkspaceSnapshot, BtwEntry, ImageRef, AgentStatus, TaskUsage, ProviderLimits, LimitWindow } from '../shared/types';
-import { accountKey, CODING_PROVIDERS, commandsFor, commandsKey, findSlashCommand, type CodingProvider, type UpdateState } from '../shared/types';
+import { accountKey, CODING_PROVIDERS, commandsFor, commandsKey, findSlashCommand, isProviderHidden, type CodingProvider, type UpdateState } from '../shared/types';
 import { acpAgent, isAcpProvider } from '../shared/acp-agents';
 import { clipOutput, type FileDiff } from '../shared/content';
 import { CARRY_NOTE, conversationCopy, parseCopy, type SaidLine } from '../shared/conversation-copy';
@@ -803,7 +803,8 @@ export class Workspace {
     const b = this.briefingState;
     const hosts = [...b.hosts];
     const pinned = new Set(this.store.data.settings.overviewPinned ?? []);
-    const visible = overviewVisibility(this.researchSummaries(), pinned, this.store.data.tasks);
+    const hidden = new Set(this.store.data.settings.overviewHidden ?? []);
+    const visible = overviewVisibility(this.researchSummaries(), pinned, this.store.data.tasks, hidden);
     const active: AwayBriefingItem[] = this.store.data.tasks
       .filter((t) => {
         if (!t.host) return false;
@@ -1600,6 +1601,7 @@ export class Workspace {
       this.store.dropTranscript(t.taskId);
       d.tasks = d.tasks.filter((x) => x.taskId !== t.taskId);
       if (d.settings.overviewPinned?.includes(t.taskId)) d.settings.overviewPinned = d.settings.overviewPinned.filter((id) => id !== t.taskId);
+      if (d.settings.overviewHidden?.includes(t.taskId)) d.settings.overviewHidden = d.settings.overviewHidden.filter((id) => id !== t.taskId);
       if (d.settings.overviewOrder?.includes(t.taskId)) d.settings.overviewOrder = d.settings.overviewOrder.filter((id) => id !== t.taskId);
       d.attention = d.attention.filter((a) => a.taskId !== t.taskId);
       d.memory = d.memory.filter((m) => !(m.scope === 'task' && m.scopeId === t.taskId));
@@ -3445,6 +3447,7 @@ export class Workspace {
     }
     d.tasks = d.tasks.filter((x) => x.taskId !== taskId);
     if (d.settings.overviewPinned?.includes(taskId)) d.settings.overviewPinned = d.settings.overviewPinned.filter((id) => id !== taskId);
+    if (d.settings.overviewHidden?.includes(taskId)) d.settings.overviewHidden = d.settings.overviewHidden.filter((id) => id !== taskId);
     if (d.settings.overviewOrder?.includes(taskId)) d.settings.overviewOrder = d.settings.overviewOrder.filter((id) => id !== taskId);
     // Unlink from any research tree (clearing both taskId & session so researchSessions never resurrects it).
     for (const r of this.researchSummaries()) {
@@ -7025,14 +7028,24 @@ export class Workspace {
   updateSettings(patch: Partial<Settings>): void {
     if (patch.memorySync && this.store.data.settings.memorySync === false) queueMicrotask(() => void this.syncMemory(true));
     Object.assign(this.store.data.settings, patch);
+    if ('hiddenProviders' in patch) {
+      const s = this.store.data.settings;
+      if (s.defaultProvider && s.defaultProvider !== 'auto' && isProviderHidden(s, s.defaultProvider)) {
+        s.defaultProvider = 'auto';
+      }
+      if (s.mainAgent && s.mainAgent !== 'off' && isProviderHidden(s, s.mainAgent)) {
+        s.mainAgent = undefined;
+      }
+    }
     this.applyModels();
-    if ('mainAgent' in patch) this.syncMainAgent();
+    if ('mainAgent' in patch || 'hiddenProviders' in patch) this.syncMainAgent();
     this.changed();
   }
 
   // ---------------------------------------------------------------- main agent
 
   private providerReady(p: AgentProvider): boolean {
+    if (isProviderHidden(this.store.data.settings, p)) return false;
     const c = this.capabilities.find((x) => x.provider === p);
     return !!c?.available && c.auth?.loggedIn !== false;
   }
