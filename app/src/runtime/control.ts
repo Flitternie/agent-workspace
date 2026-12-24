@@ -31,6 +31,7 @@ export class DesktopLink {
   private probing?: Promise<boolean>;
   private readonly heartbeatMs: number;
   private readonly pingTimeoutMs: number;
+  onLinked?: () => void;
 
   constructor(opts: { heartbeatMs?: number; pingTimeoutMs?: number } = {}) {
     this.heartbeatMs = opts.heartbeatMs ?? 10_000;
@@ -47,6 +48,7 @@ export class DesktopLink {
       this.lastSeenAt = 0;
       this.probing = undefined;
       if (prev && prev !== sock && !prev.destroyed) prev.destroy();
+      this.onLinked?.();
       const lines = createInterface({ input: sock });
       lines.on('line', (line) => {
         if (this.client === sock) this.lastSeenAt = Date.now();

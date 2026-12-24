@@ -719,6 +719,7 @@ class CodexSession implements ProviderSession {
         ? { developerInstructions: this.args.developerInstructions }
         : {};
       const fresh = { cwd: this.args.cwd, ...policy, ...instructions, ...(this.args.model ? { model: this.args.model } : {}) };
+      this.freshResume = fresh;
       let resumed = !!resumeId;
       let result = rec(
         resumeId
@@ -739,19 +740,12 @@ class CodexSession implements ProviderSession {
       // Verify the `research` MCP server is actually attached with tools; if not (and idle), unload & reload it.
       let last = (Array.isArray(thread.turns) ? thread.turns : []).map(rec).at(-1);
       if (resumed && this.args.researchMcp && str(last?.status) !== 'inProgress') {
-        const mcpStatus = await server.rpc('mcpServerStatus/list', { threadId: this.threadId, serverName: 'research' }, 10_000).catch(() => null);
-        if (mcpStatus !== null && !hasHealthyResearchMcp(mcpStatus)) {
-          console.warn('[amw] Codex resumed thread without healthy research MCP; reloading thread with MCP config:', this.threadId);
-          await server.rpc('thread/unsubscribe', { threadId: this.threadId }, 10_000).catch(() => {});
-          result = rec(await server.rpc('thread/resume', { threadId: resumeId!, ...fresh }));
-          if (str(result.model)) this.emit({ type: 'model', model: str(result.model) });
-          thread = rec(result.thread);
+        const reloaded = await this.ensureResearchMcpHealthy(server);
+        if (reloaded) {
+          if (str(reloaded.model)) this.emit({ type: 'model', model: str(reloaded.model) });
+          thread = rec(reloaded.thread);
           if (str(thread.id)) this.threadId = str(thread.id);
           last = (Array.isArray(thread.turns) ? thread.turns : []).map(rec).at(-1);
-          const retryStatus = await server.rpc('mcpServerStatus/list', { threadId: this.threadId, serverName: 'research' }, 10_000).catch(() => null);
-          if (retryStatus !== null && !hasHealthyResearchMcp(retryStatus)) {
-            await server.rpc('config/mcpServer/reload', null, 10_000).catch(() => {});
-          }
         }
       }
       for (const turn of Array.isArray(thread.turns) ? thread.turns : [])
@@ -960,8 +954,31 @@ class CodexSession implements ProviderSession {
     return Promise.race([done, new Promise<void>((resolve) => setTimeout(resolve, 15_000))]);
   }
 
+  private freshResume?: Rec;
+
+  /**
+   * Ensures an idle Codex thread actually has a live `research` MCP server with tools attached.
+   * If missing or failed (e.g. rejoined mid-turn after a disconnect, or bridge exited), unloads and reloads cleanly.
+   */
+  private async ensureResearchMcpHealthy(server: AppServer): Promise<Rec | undefined> {
+    if (!this.args.researchMcp || !this.threadId || !this.freshResume || server.closed) return undefined;
+    const mcpStatus = await server.rpc('mcpServerStatus/list', { threadId: this.threadId, serverName: 'research' }, 10_000).catch(() => null);
+    if (mcpStatus === null || hasHealthyResearchMcp(mcpStatus)) return undefined;
+    console.warn('[amw] Codex thread missing healthy research MCP; reloading thread with MCP config:', this.threadId);
+    await server.rpc('thread/unsubscribe', { threadId: this.threadId }, 10_000).catch(() => {});
+    const reloaded = rec(await server.rpc('thread/resume', { threadId: this.threadId, ...this.freshResume }));
+    const retryStatus = await server.rpc('mcpServerStatus/list', { threadId: this.threadId, serverName: 'research' }, 10_000).catch(() => null);
+    if (retryStatus !== null && !hasHealthyResearchMcp(retryStatus)) {
+      await server.rpc('config/mcpServer/reload', null, 10_000).catch(() => {});
+    }
+    return reloaded;
+  }
+
   private async startTurn(input: unknown[]): Promise<void> {
     if (!this.server || !this.threadId) throw new Error('Codex session is not connected.');
+    // Before starting a new turn on an idle host research thread, self-heal if research MCP dropped while offline or mid-session.
+    if (this.args.researchMcp && !this.working) await this.ensureResearchMcpHealthy(this.server).catch(() => {});
+    if (!this.server || this.server.closed || !this.threadId) throw new Error('Codex session is not connected.');
     this.working = true;
     this.turned = true;
     this.interruptRequested = false;

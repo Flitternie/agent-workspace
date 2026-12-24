@@ -231,6 +231,8 @@ export function serve(paths = defaultPaths(), opts: { launchCommand?: (provider:
   const host = new HostResearch(paths, () => readJson<WatchFile | null>(join(paths.base, 'watch.json'), null), opts);
   // The app's link (while it is connected), and the research tools for the agents here (their MCP bridges).
   const link = new DesktopLink();
+  // Release any offline Codex daemon proxy immediately when the desktop attaches so desktop thread reloads never race.
+  link.onLinked = () => host.daemon.release();
   void link.listen(controlPath(paths.base)).catch((e) => console.error(new Date().toISOString(), 'control socket failed', e));
   host.link = link;
   void serveTools(host, join(paths.base, 'tools.json'), link).catch((e) => console.error(new Date().toISOString(), 'tool server failed', e));
