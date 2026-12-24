@@ -690,6 +690,10 @@ export class Workspace {
     this.saveReadings();
     for (const r of this.reconnects.values()) clearTimeout(r.timer);
     this.reconnects.clear();
+    for (const r of this.runtimeRetries.values()) if (r.timer) clearTimeout(r.timer);
+    this.runtimeRetries.clear();
+    if (this.wakeRuntimeTimer) clearTimeout(this.wakeRuntimeTimer);
+    this.wakeRuntimeTimer = undefined;
     for (const t of this.awayTimers.values()) clearTimeout(t);
     this.awayTimers.clear();
     if (this.healthTimer) clearInterval(this.healthTimer);
@@ -2299,6 +2303,8 @@ export class Workspace {
   /** The research runtime on each host (this run of the app): started, linked, with its tools' bridge there. */
   private runtimes = new Map<string, Promise<{ bridge: string }>>();
   private runtimeLinks = new Map<string, RuntimeLink>();
+  private runtimeRetries = new Map<string, { attempt: number; timer?: NodeJS.Timeout }>();
+  private wakeRuntimeTimer?: NodeJS.Timeout;
   private shuttingDown = false;
 
   /**
@@ -2324,8 +2330,59 @@ export class Workspace {
     return p;
   }
 
-  /** The link to a host's runtime: kept while the app runs, made again a little after it ends. */
+  /** Tears down any potentially stale pre-disconnect runtime link for `host` and re-establishes it cleanly. */
+  private async refreshHostRuntime(host: string): Promise<void> {
+    if (this.shuttingDown) return;
+    const prev = this.runtimeLinks.get(host);
+    this.runtimeLinks.delete(host);
+    this.runtimes.delete(host);
+    prev?.close();
+    await this.hostResearch(host);
+  }
+
+  /** Whether `host` currently has any research, monitor, or remote-access agent needing a runtime link. */
+  private hostNeedsRuntime(host: string): boolean {
+    if (this.healthResearches().some((r) => r.host === host)) return true;
+    const enabled = new Set(this.enabledHosts());
+    if ((this.store.data.monitors ?? []).some((m) => m.host === host && enabled.has(host))) return true;
+    if (this.remoteHosts && this.remoteAgentHosts().includes(host)) return true;
+    return false;
+  }
+
+  /** Bounded-backoff reconnect loop for a dropped host runtime link so Wi-Fi/VPN drops never leave the link dead. */
+  private scheduleRuntimeReconnect(host: string): void {
+    if (this.shuttingDown || !this.hostNeedsRuntime(host)) {
+      this.runtimeRetries.delete(host);
+      return;
+    }
+    const st = this.runtimeRetries.get(host) ?? { attempt: 0 };
+    if (st.timer) clearTimeout(st.timer);
+    const waits = [3_000, 6_000, 12_000, 25_000, 30_000];
+    const delay = waits[Math.min(st.attempt, waits.length - 1)];
+    st.attempt++;
+    st.timer = setTimeout(() => {
+      st.timer = undefined;
+      if (this.shuttingDown || !this.hostNeedsRuntime(host) || this.runtimeLinks.has(host)) {
+        this.runtimeRetries.delete(host);
+        return;
+      }
+      void this.hostResearch(host).then(
+        () => {
+          this.runtimeRetries.delete(host);
+          void this.syncRuntimes(true).catch(() => {});
+        },
+        () => this.scheduleRuntimeReconnect(host),
+      );
+    }, delay);
+    st.timer.unref?.();
+    this.runtimeRetries.set(host, st);
+  }
+
+  /** The link to a host's runtime: kept while the app runs, re-established with bounded backoff whenever it drops. */
   private linkRuntime(host: string, runner: RemoteRunner, at: { node: string; file: string }): void {
+    const prevRetry = this.runtimeRetries.get(host);
+    if (prevRetry?.timer) clearTimeout(prevRetry.timer);
+    this.runtimeRetries.delete(host);
     this.runtimeLinks.get(host)?.close();
     const link = linkRuntime(runner, at, (method, params) => this.answerRuntime(method, params));
     this.runtimeLinks.set(host, link);
@@ -2333,7 +2390,7 @@ export class Workspace {
       if (this.runtimeLinks.get(host) !== link || this.shuttingDown) return;
       this.runtimeLinks.delete(host);
       this.runtimes.delete(host);
-      setTimeout(() => !this.shuttingDown && void this.hostResearch(host).catch(() => {}), 10_000).unref?.();
+      this.scheduleRuntimeReconnect(host);
     });
   }
 
@@ -3572,12 +3629,16 @@ export class Workspace {
     // the app or without it). Without the runtime there (it could not start), they are served from here as before.
     const runtimeTools = hostRuntimeTools();
     const resolveHostResearch = async (host: string) => {
-      try {
-        return await this.hostResearch(host);
-      } catch {
-        await new Promise((r) => setTimeout(r, 500));
-        return this.hostResearch(host);
+      let lastErr: unknown;
+      for (const delay of [0, 500, 1500]) {
+        if (delay) await new Promise((r) => setTimeout(r, delay));
+        try {
+          return await this.hostResearch(host);
+        } catch (err) {
+          lastErr = err;
+        }
       }
+      throw lastErr;
     };
     const researchMcp = inResearch && task.host ? await resolveHostResearch(task.host).then((r) => ({ command: 'python3', args: [r.bridge], env: { AMW_TASK_ID: task.taskId, ...(runtimeTools ? { AMW_RUNTIME_TOOLS: runtimeTools } : {}) } }), (error) => (this.log('research tools served from the app', task.host, error), undefined)) : undefined;
     // A research's lead and aspect agents hand work out through the research (research_try: agents the page shows
@@ -5370,6 +5431,21 @@ export class Workspace {
       const r = this.reconnects.get(host);
       if (r) this.armReconnect(host, 3000);
     }
+    // Proactively refresh SSH runtime links after sleep/unlock so stale pre-sleep `attach` sockets are replaced immediately
+    // and offline state (launched agents, approvals, briefing) is taken over right away.
+    if (!this.shuttingDown) {
+      if (this.wakeRuntimeTimer) clearTimeout(this.wakeRuntimeTimer);
+      this.wakeRuntimeTimer = setTimeout(() => {
+        this.wakeRuntimeTimer = undefined;
+        if (this.shuttingDown) return;
+        const hosts = new Set<string>([...this.runtimeLinks.keys(), ...this.runtimes.keys(), ...this.runtimeRetries.keys()]);
+        for (const r of this.healthResearches()) if (r.host) hosts.add(r.host);
+        void Promise.all([...hosts].map((h) => this.refreshHostRuntime(h).catch(() => this.scheduleRuntimeReconnect(h)))).then(() => {
+          if (!this.shuttingDown) void this.syncRuntimes(true).catch(() => {});
+        });
+      }, 3_000);
+      this.wakeRuntimeTimer.unref?.();
+    }
   }
 
   /** Hosts tried for a day without an answer: their agents wait, quietly, for a wake-up or a message. */
@@ -5392,6 +5468,12 @@ export class Workspace {
     if (status?.ssh === 'ok') {
       // Its monitors that could not reach it read again now.
       this.monitors.retryHost(host);
+      // Re-establish the host research runtime link & take over offline state BEFORE resuming agent sessions
+      // so every reconnecting remote agent gets a live host MCP bridge (never degrading to an ephemeral tunnel).
+      if (this.hostNeedsRuntime(host)) {
+        await this.refreshHostRuntime(host).catch((error) => this.log('runtime refresh before reconnect failed', host, error));
+        await this.takeOver(host, this.runnerFor(host)).catch((error) => this.log('runtime takeover before reconnect failed', host, error));
+      }
       for (const [taskId, working] of [...r.tasks]) {
         const task = this.findTask(taskId);
         if (!task || this.live.has(taskId)) {

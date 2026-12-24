@@ -8,6 +8,19 @@ import { randomBytes } from 'node:crypto';
 import type { HostResearch } from './host';
 import type { DesktopLink } from './control';
 
+const READ_ONLY_TOOLS = ['research_overview', 'research_read', 'research_approvals', 'research_members', 'research_usage', 'monitor_list'];
+
+function matchesToolName(raw: string, tool: string): boolean {
+  const n = raw.trim();
+  return n === tool || n.endsWith(`_${tool}`) || n.endsWith(`__${tool}`) || n.endsWith(`/${tool}`) || n.endsWith(`.${tool}`) || n.endsWith(`:${tool}`);
+}
+
+function isReadOnlyTool(name: string, args: Record<string, unknown>): boolean {
+  if (READ_ONLY_TOOLS.some((t) => matchesToolName(name, t))) return true;
+  if (matchesToolName(name, 'research_notes') && (args.action === undefined || args.action === 'read')) return true;
+  return false;
+}
+
 export async function serveTools(host: HostResearch, file: string, link?: DesktopLink): Promise<{ port: number; close: () => void }> {
   const token = randomBytes(24).toString('hex');
   const server = createServer((req, res) => {
@@ -19,13 +32,16 @@ export async function serveTools(host: HostResearch, file: string, link?: Deskto
     const url = new URL(req.url ?? '/', 'http://localhost');
     if (req.method === 'GET' && url.pathname === '/tools') {
       const task = url.searchParams.get('task') ?? '';
-      if (link?.linked)
-        return void link
-          .request('tools', { task }, 60_000)
-          .then((tools) => reply(200, tools))
-          .catch(() => (host.findTaskById(task) ? reply(200, host.list(task)) : reply(404, { error: 'unknown agent' })));
-      if (!host.findTaskById(task)) return reply(404, { error: 'unknown agent' });
-      return reply(200, host.list(task));
+      return void (async () => {
+        if (link?.linked && (await link.ensureAlive())) {
+          try {
+            return reply(200, await link.request('tools', { task }, 10_000));
+          } catch {
+            /* fall back to host */
+          }
+        }
+        return host.findTaskById(task) ? reply(200, host.list(task)) : reply(404, { error: 'unknown agent' });
+      })();
     }
     if (req.method !== 'POST' || url.pathname !== '/call') return reply(404, { error: 'not found' });
     let body = '';
@@ -36,12 +52,14 @@ export async function serveTools(host: HostResearch, file: string, link?: Deskto
     req.on('end', async () => {
       try {
         const { task, name, arguments: args } = JSON.parse(body) as { task: string; name: string; arguments: Record<string, unknown> };
-        // The app linked: it runs the call (it holds the sessions); a call it could not take is answered here.
-        if (link?.linked) {
+        // Probe half-open SSH links before dispatching so a local disconnect falls back locally within seconds instead of hanging.
+        if (link?.linked && (await link.ensureAlive())) {
           try {
             return reply(200, await link.request<{ text: string; isError?: boolean }>('call', { task, name, arguments: args ?? {} }));
           } catch (error) {
-            if (/went away during/.test((error as Error).message)) return reply(200, { text: 'The app went away during this call; call it again.', isError: true });
+            if (/went away during/.test((error as Error).message) && !isReadOnlyTool(name, args ?? {})) {
+              return reply(200, { text: 'The app went away during this call; call it again.', isError: true });
+            }
           }
         }
         if (!host.findTaskById(task)) return reply(200, { text: 'This agent is not in a research on this machine.', isError: true });
