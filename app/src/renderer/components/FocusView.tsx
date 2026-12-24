@@ -586,18 +586,21 @@ export function FocusView({
               {/* (Not the coordinator's: it belongs to no project, and its folder is the app's own.) */}
               {placeInFooter || main ? null : (
                 <button className="meta-link" title={`${task.host ? `${task.host}:${task.cwd}` : task.cwd}\n${t('Show its files')}`} onClick={() => openTool('files')} data-testid="open-files">
-                  <Icon name="folder" size={12} /> {task.host ? `${task.host}:` : ''}
-                  {project?.name}
+                  <Icon name="folder" size={12} />{' '}
+                  <span className="truncate">
+                    {task.host ? `${task.host}:` : ''}
+                    {project?.name}
+                  </span>
                 </button>
               )}
               {task.worktree && !placeInFooter ? (
                 <span title={task.worktree.path}>
-                  <Icon name="branch" size={12} /> {task.worktree.branch}
+                  <Icon name="branch" size={12} /> <span className="truncate">{task.worktree.branch}</span>
                 </span>
               ) : null}
               {task.forkedFrom ? (
                 <span>
-                  <Icon name="branch" size={12} /> {t('forked from {name}', { name: task.forkedFrom.alias })}
+                  <Icon name="branch" size={12} /> <span className="truncate">{t('forked from {name}', { name: task.forkedFrom.alias })}</span>
                 </span>
               ) : null}
             </div>

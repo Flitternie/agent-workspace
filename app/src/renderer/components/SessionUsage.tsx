@@ -162,12 +162,12 @@ export function UsageChips({ task, limits, now, only = ['tokens', 'context', 'li
       {only.includes('tokens') && u && total > 0 ? (
         <UsageChip
           testId="usage-tokens"
-          title={t('Tokens this agent has used')}
+          title={cacheHit !== undefined ? t('Tokens this agent has used · {p}% cache hit', { p: Math.round(cacheHit) }) : t('Tokens this agent has used')}
           label={
             <>
               <span aria-hidden>⛁</span>
               <span className="chip-full">{cacheHit !== undefined ? t('{n} tok · {p}% cached', { n: formatTokens(total), p: Math.round(cacheHit) }) : t('{n} tok', { n: formatTokens(total) })}</span>
-              <span className="chip-short">{formatTokens(total)}</span>
+              <span className="chip-short">{cacheHit !== undefined ? `${formatTokens(total)} · ${Math.round(cacheHit)}%` : formatTokens(total)}</span>
             </>
           }
         >
