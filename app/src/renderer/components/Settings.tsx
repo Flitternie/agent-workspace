@@ -770,7 +770,7 @@ export function RemoteHosts({ snapshot, autoRecheck = false }: { snapshot: Works
   // While a connected machine still lacks an agent (installing or signing in over there), look again
   // now and then so it ticks off by itself (first-run guide).
   const incomplete = snapshot.remoteHosts
-    .filter((h) => h.ssh === 'ok' && !CODING_PROVIDERS.some((p) => readiness(h.capabilities.find((x) => x.provider === p)) === 'ready'))
+    .filter((h) => h.ssh === 'ok' && !CODING_PROVIDERS.some((p) => !isProviderHidden(snapshot.settings, p, h.host) && readiness(h.capabilities.find((x) => x.provider === p)) === 'ready'))
     .map((h) => h.host)
     .join(',');
   useEffect(() => {

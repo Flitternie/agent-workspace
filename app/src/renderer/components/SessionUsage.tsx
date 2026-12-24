@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import type { LimitWindow, ProviderLimits, Task } from '../../shared/types';
+import { isProviderHidden, type LimitWindow, type ProviderLimits, type Settings, type Task } from '../../shared/types';
 import { language, t } from '../i18n';
 import { timeAgo } from '../state';
 import { Icon, PROVIDER_LABEL, ProviderIcon } from './bits';
@@ -249,7 +249,7 @@ export function UsageChips({ task, limits, now, only = ['tokens', 'context', 'li
  * Each provider account's limits (a provider on a machine: accounts differ between machines), one line
  * each, for the sidebar's foot: they belong to the account, not to any one agent.
  */
-export function AccountLimits({ limits, now }: { limits: Record<string, ProviderLimits>; now: number }) {
+export function AccountLimits({ limits, settings, now }: { limits: Record<string, ProviderLimits>; settings?: Pick<Settings, 'hiddenProviders'>; now: number }) {
   const [open, setOpenState] = useState(() => localStorage.getItem('amw.limitsOpen') !== '0');
   const setOpen = (on: boolean) => {
     localStorage.setItem('amw.limitsOpen', on ? '1' : '0');
@@ -258,6 +258,7 @@ export function AccountLimits({ limits, now }: { limits: Record<string, Provider
   const rows = Object.entries(limits)
     .filter(([, l]) => mainWindows(l.windows).length)
     .map(([key, l]) => ({ key, l, provider: (l.provider ?? key.split('@')[0]) as Task['provider'], host: l.host ?? key.split('@')[1] }))
+    .filter(({ provider, host }) => !settings || !isProviderHidden(settings, provider, host))
     .sort((a, b) => Number(!!a.host) - Number(!!b.host) || (a.host ?? '').localeCompare(b.host ?? '') || a.provider.localeCompare(b.provider));
   // Only accounts with plan limits (an API-key login is billed by use: nothing to show here).
   if (!rows.length) return null;

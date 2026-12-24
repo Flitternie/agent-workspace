@@ -5634,7 +5634,9 @@ export class Workspace {
     const dur = (ms: number) => (ms < 3600_000 ? `${Math.max(1, Math.round(ms / 60_000))} min` : ms < 48 * 3600_000 ? `${Math.round(ms / 3600_000)} h` : `${Math.round(ms / 86_400_000)} d`);
     const span = (w: LimitWindow) => (w.mins === 300 ? '5-hour' : w.mins === 10080 ? 'weekly' : w.mins ? dur(w.mins * 60_000) : w.key);
     const lines: string[] = [`Usage limits on ${host ?? 'this computer'} (as each CLI last reported them):`];
-    const accounts = Object.values(this.store.data.limits ?? {}).filter((l) => (l.host ?? undefined) === host && l.provider);
+    const accounts = Object.values(this.store.data.limits ?? {}).filter(
+      (l) => (l.host ?? undefined) === host && l.provider && !isProviderHidden(this.store.data.settings, l.provider, l.host),
+    );
     for (const l of accounts) {
       lines.push(`- ${providerName(l.provider!)}${l.plan ? ` (${l.plan})` : ''}, seen ${dur(nowMs - Date.parse(l.at))} ago:`);
       for (const w of l.windows) {
@@ -5644,7 +5646,9 @@ export class Workspace {
     }
     const seen = new Set(accounts.map((l) => l.provider));
     const caps = host ? (this.hostStatus.get(host)?.capabilities ?? []) : this.capabilities;
-    const unseen = caps.filter((c) => c.available && c.provider !== 'mock' && !seen.has(c.provider)).map((c) => providerName(c.provider));
+    const unseen = caps
+      .filter((c) => c.available && c.provider !== 'mock' && !seen.has(c.provider) && !isProviderHidden(this.store.data.settings, c.provider, host))
+      .map((c) => providerName(c.provider));
     if (unseen.length) lines.push(`- No usage reported yet: ${unseen.join(', ')}.`);
     if (!accounts.length && !unseen.length) lines.push('- Nothing reported yet.');
     const doc = this.researchGet(id);
