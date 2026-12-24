@@ -76,8 +76,23 @@ class Conn {
   }
 
   close(): void {
+    if (this.closed) return;
     this.closed = true;
-    this.proc.kill();
+    for (const p of this.pending.values()) p.reject(new Error('The Codex daemon connection closed.'));
+    this.pending.clear();
+    try {
+      this.proc.kill('SIGTERM');
+    } catch {
+      /* already gone */
+    }
+    const killer = setTimeout(() => {
+      try {
+        if (this.proc.exitCode === null && this.proc.signalCode === null) this.proc.kill('SIGKILL');
+      } catch {
+        /* already gone */
+      }
+    }, 2000);
+    killer.unref?.();
   }
 }
 
@@ -159,9 +174,23 @@ export class DaemonThread {
   }
 }
 
+/** Whether a `mcpServerStatus/list` response confirms the `research` MCP server is connected with tools. */
+export function hasHealthyResearchMcp(resp: unknown): boolean {
+  const data = rec(resp).data;
+  if (!Array.isArray(data)) return false;
+  return data.some((raw) => {
+    const s = rec(raw);
+    if (str(s.name) !== 'research') return false;
+    if (str(s.runtimeStatus) === 'failed' || str(s.toolsError)) return false;
+    return Object.keys(rec(s.tools)).length > 0;
+  });
+}
+
 /** The runtime's connection to the daemon and the threads it follows on it. */
 export class CodexDaemon {
   private conn?: Conn;
+  private connecting?: Promise<Conn>;
+  private gen = 0;
   readonly threads = new Map<string, DaemonThread>();
   private resuming = new Map<string, Promise<DaemonThread>>();
   private sidePending = new Map<string, { resolve: (text: string) => void; reject: (e: Error) => void; text: string; timer: NodeJS.Timeout }>();
@@ -179,20 +208,39 @@ export class CodexDaemon {
     return true;
   }
 
-  private async connection(): Promise<Conn> {
-    if (this.conn && !this.conn.closed) return this.conn;
-    const conn = new Conn();
-    conn.onMessage = (m) => {
-      const p = rec(m.params);
-      const tid = str(p.threadId);
-      if (tid && this.handleSide(tid, str(m.method), p)) return;
-      for (const t of this.threads.values()) t.handle(m);
-    };
-    await conn.hello();
-    this.threads.clear();
-    this.resuming.clear();
-    this.conn = conn;
-    return conn;
+  private connection(): Promise<Conn> {
+    if (this.conn && !this.conn.closed) return Promise.resolve(this.conn);
+    if (this.connecting) return this.connecting;
+    const myGen = this.gen;
+    const p = (async () => {
+      const conn = new Conn();
+      conn.onMessage = (m) => {
+        const p = rec(m.params);
+        const tid = str(p.threadId);
+        if (tid && this.handleSide(tid, str(m.method), p)) return;
+        for (const t of this.threads.values()) t.handle(m);
+      };
+      try {
+        await conn.hello();
+      } catch (e) {
+        conn.close();
+        throw e;
+      }
+      if (this.gen !== myGen) {
+        conn.close();
+        throw new Error('Codex daemon connection released.');
+      }
+      if (this.conn && this.conn !== conn) this.conn.close();
+      this.threads.clear();
+      this.resuming.clear();
+      this.conn = conn;
+      return conn;
+    })();
+    this.connecting = p;
+    void p.finally(() => {
+      if (this.connecting === p) this.connecting = undefined;
+    });
+    return p;
   }
 
   /** Evaluates a quiet read-only side question on a fresh ephemeral fork of `threadId`, leaving main chat untouched. */
@@ -223,8 +271,11 @@ export class CodexDaemon {
     });
   }
 
-  /** Follows a thread (resuming it on the daemon: its live turn, and what it waits on, come here). */
-  follow(threadId: string): Promise<DaemonThread> {
+  /**
+   * Follows a thread (resuming it on the daemon with `resumeParams` so its research MCP server stays
+   * attached when reloaded from disk: its live turn, and what it waits on, come here).
+   */
+  follow(threadId: string, resumeParams: Rec = {}): Promise<DaemonThread> {
     const known = this.threads.get(threadId);
     if (known) return Promise.resolve(known);
     let p = this.resuming.get(threadId);
@@ -233,13 +284,25 @@ export class CodexDaemon {
         const conn = await this.connection();
         const t = new DaemonThread(threadId, conn);
         this.threads.set(threadId, t);
-        const got = await conn.rpc('thread/resume', { threadId });
-        const last = (Array.isArray(rec(got.thread).turns) ? (rec(got.thread).turns as unknown[]) : []).map(rec).at(-1);
+        let got = await conn.rpc('thread/resume', { ...resumeParams, threadId });
+        let last = (Array.isArray(rec(got.thread).turns) ? (rec(got.thread).turns as unknown[]) : []).map(rec).at(-1);
+        const wantsResearchMcp = !!rec(rec(resumeParams.config).mcp_servers).research;
+        if (wantsResearchMcp && str(last?.status) !== 'inProgress') {
+          const status = await conn.rpc('mcpServerStatus/list', { threadId, serverName: 'research' }, 10_000).catch(() => null);
+          if (status !== null && !hasHealthyResearchMcp(status)) {
+            await conn.rpc('thread/unsubscribe', { threadId }, 10_000).catch(() => {});
+            got = await conn.rpc('thread/resume', { ...resumeParams, threadId });
+            last = (Array.isArray(rec(got.thread).turns) ? (rec(got.thread).turns as unknown[]) : []).map(rec).at(-1);
+          }
+        }
         if (last && str(last.status) === 'inProgress') t.phase = 'working';
         else if (last && str(last.status) === 'failed') (t.phase = 'failed'), (t.error = str(rec(last.error).message) || 'the turn failed');
         return t;
       })();
-      p.catch(() => this.resuming.delete(threadId));
+      p.catch(() => {
+        this.threads.delete(threadId);
+        this.resuming.delete(threadId);
+      });
       this.resuming.set(threadId, p);
     }
     return p;
@@ -259,6 +322,8 @@ export class CodexDaemon {
 
   /** Lets go of every thread (the app is back: it follows them). They go on in the daemon. */
   release(): void {
+    if (!this.conn && !this.connecting && !this.threads.size && !this.resuming.size && !this.sidePending.size) return;
+    this.gen++;
     for (const p of this.sidePending.values()) {
       clearTimeout(p.timer);
       p.reject(new Error('Codex daemon connection released.'));
@@ -266,6 +331,7 @@ export class CodexDaemon {
     this.sidePending.clear();
     this.conn?.close();
     this.conn = undefined;
+    this.connecting = undefined;
     this.threads.clear();
     this.resuming.clear();
   }

@@ -11,6 +11,8 @@ import { createResearch, writeResearch } from '../../src/main/research';
 import { detachedSpawn, leaveRun, stopRun, type RemoteRunner } from '../../src/main/util/detached';
 import { Workspace } from '../../src/main/workspace';
 import { HostResearch, type RuntimeActivity } from '../../src/runtime/host';
+import { hasHealthyResearchMcp } from '../../src/runtime/codex-daemon';
+import { hasHealthyResearchMcp as hasHealthyDesktopMcp } from '../../src/main/providers/codex';
 import { lookAtRun, renewLease } from '../../src/runtime/look';
 import type { WatchFile } from '../../src/runtime/research-runtime';
 import type { Project, Task } from '../../src/shared/types';
@@ -545,7 +547,11 @@ describe.runIf(process.platform !== 'win32')('offline remote continuity (P0 + P1
     };
     host.daemon.threads.set('thr-worker', fakeWorkerThread as never);
     host.daemon.threads.set('thr-lead', fakeLeadThread as never);
-    host.daemon.follow = async (tid: string) => (tid === 'thr-worker' ? fakeWorkerThread : fakeLeadThread) as never;
+    const followCalls: Array<{ tid: string; params?: Record<string, unknown> }> = [];
+    host.daemon.follow = async (tid: string, params?: Record<string, unknown>) => {
+      followCalls.push({ tid, params });
+      return (tid === 'thr-worker' ? fakeWorkerThread : fakeLeadThread) as never;
+    };
 
     let sideReply: string | Error = '{"decision":"allow","reason":"Within experiment scope"}';
     const sideCalls: string[] = [];
@@ -611,5 +617,22 @@ describe.runIf(process.platform !== 'win32')('offline remote continuity (P0 + P1
       .filter(Boolean)
       .map((line) => JSON.parse(line) as { kind: string; request?: string });
     expect(inbox.some((i) => i.kind === 'ask_user' && i.request === 'run:t-worker:codex:3')).toBe(true);
+
+    // 4) daemon.follow always passes research MCP server config so offline thread/resume never drops research tools
+    const leadFollow = followCalls.find((c) => c.tid === 'thr-lead');
+    const leadMcp = (leadFollow?.params?.config as { mcp_servers?: { research?: { env?: Record<string, string>; default_tools_approval_mode?: string } } } | undefined)?.mcp_servers?.research;
+    expect(leadMcp?.env?.AMW_TASK_ID).toBe('t-lead');
+    expect(leadMcp?.default_tools_approval_mode).toBe('approve');
+  });
+
+  it('detects missing, failed, or empty research MCP status accurately', () => {
+    for (const check of [hasHealthyResearchMcp, hasHealthyDesktopMcp]) {
+      expect(check({ data: [] })).toBe(false);
+      expect(check({ data: [{ name: 'other', runtimeStatus: 'connected', tools: { foo: {} } }] })).toBe(false);
+      expect(check({ data: [{ name: 'research', runtimeStatus: 'failed', tools: { research_overview: {} } }] })).toBe(false);
+      expect(check({ data: [{ name: 'research', runtimeStatus: 'connected', tools: {}, toolsError: 'connection refused' }] })).toBe(false);
+      expect(check({ data: [{ name: 'research', runtimeStatus: 'connected', tools: {} }] })).toBe(false);
+      expect(check({ data: [{ name: 'research', runtimeStatus: 'connected', tools: { research_overview: {}, research_approve: {} } }] })).toBe(true);
+    }
   });
 });

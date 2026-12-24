@@ -2,7 +2,7 @@
 // server (the Python bridge each CLI starts natively): GET /tools?task=<id>, POST /call {task, name, arguments}.
 // Its port and token are in tools.json (readable by this user only). While the app is linked (control.ts), each
 // request is the app's to answer; otherwise the runtime answers it (host.ts).
-import { chmodSync, writeFileSync } from 'node:fs';
+import { chmodSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import type { HostResearch } from './host';
@@ -56,7 +56,9 @@ export async function serveTools(host: HostResearch, file: string, link?: Deskto
     server.listen(0, '127.0.0.1', () => resolve());
   });
   const port = (server.address() as { port: number }).port;
-  writeFileSync(file, JSON.stringify({ port, token }), { mode: 0o600 });
-  chmodSync(file, 0o600);
+  const tmp = `${file}.tmp.${process.pid}`;
+  writeFileSync(tmp, JSON.stringify({ port, token }), { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, file);
   return { port, close: () => server.close() };
 }

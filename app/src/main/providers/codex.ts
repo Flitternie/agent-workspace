@@ -34,6 +34,18 @@ const rec = (v: unknown): Rec => (v && typeof v === 'object' && !Array.isArray(v
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const CLIENT_INFO = { name: 'agent_workspace', title: 'Agent Workspace', version: '0.1.0' };
 
+/** Whether a `mcpServerStatus/list` response confirms the `research` MCP server is connected with tools. */
+export function hasHealthyResearchMcp(resp: unknown): boolean {
+  const data = rec(resp).data;
+  if (!Array.isArray(data)) return false;
+  return data.some((raw) => {
+    const s = rec(raw);
+    if (str(s.name) !== 'research') return false;
+    if (str(s.runtimeStatus) === 'failed' || str(s.toolsError)) return false;
+    return Object.keys(rec(s.tools)).length > 0;
+  });
+}
+
 /** Minimal JSON-RPC (newline-delimited) client for one app-server process. */
 class AppServer {
   private seq = 0;
@@ -98,7 +110,7 @@ class AppServer {
     this.write({ method: 'initialized' });
   }
 
-  rpc(method: string, params: Rec, timeoutMs = 60_000): Promise<unknown> {
+  rpc(method: string, params: unknown, timeoutMs = 60_000): Promise<unknown> {
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -708,7 +720,7 @@ class CodexSession implements ProviderSession {
         : {};
       const fresh = { cwd: this.args.cwd, ...policy, ...instructions, ...(this.args.model ? { model: this.args.model } : {}) };
       let resumed = !!resumeId;
-      const result = rec(
+      let result = rec(
         resumeId
           ? await server.rpc('thread/resume', { threadId: resumeId, ...fresh }).catch(async (error: Error) => {
               // A thread that never had a message has nothing saved (no rollout) to resume: start it afresh.
@@ -719,15 +731,34 @@ class CodexSession implements ProviderSession {
           : await server.rpc('thread/start', fresh),
       );
       if (str(result.model)) this.emit({ type: 'model', model: str(result.model) });
-      const thread = rec(result.thread);
+      let thread = rec(result.thread);
       this.threadId = str(thread.id);
       if (!this.threadId) throw new Error('Codex did not return a thread id.');
+      // If a managed daemon already held this thread without its research MCP server (e.g. resumed by an
+      // older runtime or after a bridge drop), Codex rejoins the in-memory thread and ignores `config.mcp_servers`.
+      // Verify the `research` MCP server is actually attached with tools; if not (and idle), unload & reload it.
+      let last = (Array.isArray(thread.turns) ? thread.turns : []).map(rec).at(-1);
+      if (resumed && this.args.researchMcp && str(last?.status) !== 'inProgress') {
+        const mcpStatus = await server.rpc('mcpServerStatus/list', { threadId: this.threadId, serverName: 'research' }, 10_000).catch(() => null);
+        if (mcpStatus !== null && !hasHealthyResearchMcp(mcpStatus)) {
+          console.warn('[amw] Codex resumed thread without healthy research MCP; reloading thread with MCP config:', this.threadId);
+          await server.rpc('thread/unsubscribe', { threadId: this.threadId }, 10_000).catch(() => {});
+          result = rec(await server.rpc('thread/resume', { threadId: resumeId!, ...fresh }));
+          if (str(result.model)) this.emit({ type: 'model', model: str(result.model) });
+          thread = rec(result.thread);
+          if (str(thread.id)) this.threadId = str(thread.id);
+          last = (Array.isArray(thread.turns) ? thread.turns : []).map(rec).at(-1);
+          const retryStatus = await server.rpc('mcpServerStatus/list', { threadId: this.threadId, serverName: 'research' }, 10_000).catch(() => null);
+          if (retryStatus !== null && !hasHealthyResearchMcp(retryStatus)) {
+            await server.rpc('config/mcpServer/reload', null, 10_000).catch(() => {});
+          }
+        }
+      }
       for (const turn of Array.isArray(thread.turns) ? thread.turns : [])
         for (const item of Array.isArray(rec(turn).items) ? (rec(turn).items as unknown[]) : [])
           for (const e of itemEvents(item, true, true, this.args.cwd)) this.emit(e);
       this.emit({ type: 'sessionStarted', nativeSessionId: this.threadId, resumed });
       // A thread still at work (on a host's daemon, while nobody was connected): its turn goes on here.
-      const last = (Array.isArray(thread.turns) ? thread.turns : []).map(rec).at(-1);
       if (resumed && last && str(last.status) === 'inProgress') {
         this.working = true;
         this.turned = true;

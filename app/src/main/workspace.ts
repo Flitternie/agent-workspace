@@ -3571,7 +3571,15 @@ export class Workspace {
     // On a host: the research tools are an MCP server there, through the research runtime (on that machine, with
     // the app or without it). Without the runtime there (it could not start), they are served from here as before.
     const runtimeTools = hostRuntimeTools();
-    const researchMcp = inResearch && task.host ? await this.hostResearch(task.host).then((r) => ({ command: 'python3', args: [r.bridge], env: { AMW_TASK_ID: task.taskId, ...(runtimeTools ? { AMW_RUNTIME_TOOLS: runtimeTools } : {}) } }), (error) => (this.log('research tools served from the app', task.host, error), undefined)) : undefined;
+    const resolveHostResearch = async (host: string) => {
+      try {
+        return await this.hostResearch(host);
+      } catch {
+        await new Promise((r) => setTimeout(r, 500));
+        return this.hostResearch(host);
+      }
+    };
+    const researchMcp = inResearch && task.host ? await resolveHostResearch(task.host).then((r) => ({ command: 'python3', args: [r.bridge], env: { AMW_TASK_ID: task.taskId, ...(runtimeTools ? { AMW_RUNTIME_TOOLS: runtimeTools } : {}) } }), (error) => (this.log('research tools served from the app', task.host, error), undefined)) : undefined;
     // A research's lead and aspect agents hand work out through the research (research_try: agents the page shows
     // and the user can talk to), so they go without the CLI's own hidden sub-agents.
     // (Known from how it was started, or, for a conversation attached later, from its place in the tree.)

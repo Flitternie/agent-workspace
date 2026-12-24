@@ -181,7 +181,7 @@ export async function startMcpBridge(tools: WorkspaceTool[], opts: { node?: stri
  * with the port and token the runtime keeps in ~/.agent-workspace/runtime/tools.json, or AMW_RUNTIME_TOOLS for a test
  * app's own runtime).
  */
-export const PY_BRIDGE = String.raw`import json, os, sys, urllib.request, urllib.error
+export const PY_BRIDGE = String.raw`import json, os, sys, time, urllib.request, urllib.error
 URL = os.environ.get('AMW_MCP_URL') or ''
 TOKEN = os.environ.get('AMW_MCP_TOKEN') or ''
 TASK = os.environ.get('AMW_TASK_ID') or ''
@@ -196,25 +196,29 @@ def runtime():
 def call(path, body=None):
     targets = ([('app', URL, TOKEN)] if URL else []) + ([('runtime', None, None)] if TASK else [])
     last = None
-    for kind, url, token in targets:
-        try:
-            if kind == 'runtime':
-                url, token = runtime()
-                if body is None:
-                    path_q = path + '?task=' + TASK
-                    data = None
+    delays = (0.25, 0.5, 1.0, 1.5, 0)
+    for delay in delays:
+        for kind, url, token in targets:
+            try:
+                if kind == 'runtime':
+                    url, token = runtime()
+                    if body is None:
+                        path_q = path + '?task=' + TASK
+                        data = None
+                    else:
+                        path_q = path
+                        data = dict(body, task=TASK)
                 else:
-                    path_q = path
-                    data = dict(body, task=TASK)
-            else:
-                path_q, data = path, body
-            req = urllib.request.Request(url + path_q, data=None if data is None else json.dumps(data).encode(), headers={'authorization': 'Bearer ' + token, 'content-type': 'application/json'}, method='GET' if data is None else 'POST')
-            with urllib.request.urlopen(req, timeout=600) as r:
-                return json.loads(r.read().decode())
-        except (urllib.error.URLError, ConnectionError, OSError, ValueError, KeyError) as e:
-            if isinstance(e, urllib.error.HTTPError) and kind == 'app' and e.code != 401:
-                raise
-            last = e
+                    path_q, data = path, body
+                req = urllib.request.Request(url + path_q, data=None if data is None else json.dumps(data).encode(), headers={'authorization': 'Bearer ' + token, 'content-type': 'application/json'}, method='GET' if data is None else 'POST')
+                with urllib.request.urlopen(req, timeout=600) as r:
+                    return json.loads(r.read().decode())
+            except (urllib.error.URLError, ConnectionError, OSError, ValueError, KeyError) as e:
+                if isinstance(e, urllib.error.HTTPError) and e.code != 401 and (kind == 'app' or (e.code != 404 and e.code < 500)):
+                    raise
+                last = e
+        if delay:
+            time.sleep(delay)
     raise last or RuntimeError('no tools to call')
 for line in sys.stdin:
     line = line.strip()
