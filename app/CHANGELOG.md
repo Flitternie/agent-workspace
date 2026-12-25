@@ -2,6 +2,20 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.25.9](https://github.com/Flitternie/agent-workspace/compare/v0.25.8...v0.25.9) (2026-12-25)
+
+### Features
+
+- **In-app account switching & sign-out (local & SSH remote).** Switch accounts, sign out, copy the manual CLI login command, or trigger an immediate session reconnect directly inside **Settings → Coding agents** (Claude Code, Codex, OpenCode, Antigravity) and **Settings → Remote machines**, plus a quick **Switch account** button on quota/auth failure cards. ([#207](https://github.com/Flitternie/agent-workspace/pull/207))
+- **Automatic credential recovery & turn resume after account switches.** Detects token-refresh / account-switch failures (`access token could not be refreshed`, expired login), clears stale usage limits, recycles idle local subprocesses, restarts the remote `codex app-server daemon`, and automatically reconnects and resumes turns paused by plan limits or auth invalidation—both on in-app account switch and when credentials change in an external terminal. ([#207](https://github.com/Flitternie/agent-workspace/pull/207))
+
+### Bug Fixes
+
+- **Team approvals respect delegated authority.** A team lead can inspect and decide pending requests covered by the user's explicit authorization, even if they were previously escalated to the user. Delegated scopes and limits remain effective until changed or revoked; requests outside those limits still require the user. ([#205](https://github.com/Flitternie/agent-workspace/pull/205))
+- **Project folders stay where you choose them.** Paths beginning with `~/` resolve correctly. Editing a folder clears the previous selection and preserves the draft instead of silently falling back; confirm a Tab-completed folder with Enter or click a folder to select it. ([#205](https://github.com/Flitternie/agent-workspace/pull/205))
+- **Codex conversations reconnect before sending.** Messages wait for connections that are still starting, and disconnected cached sessions reconnect to the original conversation before accepting the next message. ([#205](https://github.com/Flitternie/agent-workspace/pull/205))
+- **Clearer Overview cards.** Shared-folder warnings no longer crowd the cards, archived agents and read-only team leads are excluded from writable-folder warnings, and pinned and unpinned icons have distinct appearances. ([#205](https://github.com/Flitternie/agent-workspace/pull/205))
+
 ## [0.25.8](https://github.com/Flitternie/agent-workspace/compare/v0.25.7...v0.25.8) (2026-12-24)
 
 

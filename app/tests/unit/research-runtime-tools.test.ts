@@ -22,9 +22,9 @@ beforeAll(() => {
   process.env.HOME = home;
 });
 afterAll(async () => {
-  for (const id of runs) await stopRun(localRunner, id).catch(() => {});
+  await Promise.all(runs.map((id) => stopRun(localRunner, id).catch(() => {})));
   process.env.HOME = oldHome;
-});
+}, 30_000);
 
 const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 /** A run of `script` left as the app left it; returns its id. */
