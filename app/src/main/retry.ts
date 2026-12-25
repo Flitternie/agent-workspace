@@ -31,6 +31,10 @@ export function retryDelayMs(retry: number, policy: RetryPolicy = DEFAULT_RETRY,
 const ACCOUNT_LIMIT = /usage limit|hit your limit|quota|billing|credits?\b|upgrade (your|to)/i;
 /** A plan's or account's usage limit (lasts hours; another CLI, or waiting for the reset, is the way on). */
 export const planLimited = (message = '') => ACCOUNT_LIMIT.test(message);
+/** Credentials invalidated (logged out, switched to another account, or session token expired). */
+const AUTH_INVALIDATED =
+  /access token could not be refreshed|signed in to another account|since logged out|please sign in again|failed to authenticate|login reached its time limit|invalid[_ ]grant|authentication[_ ]error|oauth token.*(?:expired|revoked|invalid)|re-?authenticate/i;
+export const authInvalidated = (message = '') => AUTH_INVALIDATED.test(message);
 const RATE_LIMIT = /rate[ _-]?limit|too many requests|\b429\b/i;
 const CAPACITY = /at capacity|overload|slow[ _]down|service unavailable|temporarily unavailable|\b(502|503|504|529)\b/i;
 const BUSY_STATUS = [502, 503, 504, 529];
@@ -60,3 +64,5 @@ export const RECONNECT_PROMPT = retryPrompt('Your previous turn stopped because 
 export const AWAY_PROMPT = retryPrompt('Your previous turn stopped while the app was closed, at a call to tools the app provides; they are available again.');
 /** The Retry button, which any failed turn offers. */
 export const CONTINUE_PROMPT = retryPrompt('Your previous turn failed.');
+/** After switching accounts or refreshing stale credentials on disk. */
+export const ACCOUNT_SWITCH_PROMPT = retryPrompt('Your previous turn stopped because the account changed or hit its limit; the account credentials are now ready.');

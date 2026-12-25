@@ -6,7 +6,11 @@ import { attentionHeadline, Icon, KIND_LABEL, PROVIDER_LABEL } from './bits';
 import { Markdown } from './Markdown';
 import { ToolContentView } from './Content';
 import { SwitchModelHint } from './Retry';
+import { openSettings } from './SessionMemory';
 import { t } from '../i18n';
+
+const ACCOUNT_ISSUE_RE =
+  /usage limit|hit your limit|quota|billing|credits?\b|upgrade (your|to)|access token could not be refreshed|signed in to another account|since logged out|please sign in again|failed to authenticate|login reached its time limit|invalid[_ ]grant|authentication[_ ]error|re-?authenticate/i;
 
 /**
  * One durable attention item. Native approvals/questions are answered only with
@@ -213,6 +217,16 @@ export function AttentionView({
           {item.retryable ? (
             <button className="btn btn-primary" disabled={busy} data-testid="retry-turn" onClick={() => act(() => call('task:retry', { taskId: task.taskId }))}>
               <Icon name="history" size={12} /> {t('Retry')}
+            </button>
+          ) : null}
+          {item.kind === 'error' && task.provider !== 'mock' && ACCOUNT_ISSUE_RE.test(`${item.headline} ${item.details}`) ? (
+            <button
+              className="btn"
+              disabled={busy}
+              data-testid="switch-account-shortcut"
+              onClick={() => openSettings(task.host ? 'remote' : 'agents')}
+            >
+              <Icon name="refresh" size={12} /> {t('Switch account')}
             </button>
           ) : null}
           {onReply && item.kind !== 'error' && item.kind !== 'signin' ? (

@@ -3811,7 +3811,8 @@ details[open] > summary .tool-more {
 .host-agent-badge {
   padding-right: 4px;
 }
-.host-agent-hide {
+.host-agent-hide,
+.host-agent-switch {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3824,16 +3825,101 @@ details[open] > summary .tool-more {
   opacity: 0.55;
   cursor: pointer;
 }
-.host-agent-hide:hover {
+.host-agent-hide:hover,
+.host-agent-switch:hover,
+.host-agent-switch.on {
   opacity: 1;
   background: color-mix(in srgb, currentColor 14%, transparent);
 }
+.provider-switch-btn {
+  flex-shrink: 0;
+  color: var(--text-2);
+}
+.provider-switch-btn.on {
+  background: var(--hover);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
 .provider-hide-btn {
-  opacity: 0.65;
+  opacity: 0.55;
   flex-shrink: 0;
 }
 .provider-hide-btn:hover {
   opacity: 1;
+}
+.account-switch-panel {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.account-switch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.account-switch-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.account-switch-primary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.account-switch-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding-top: 2px;
+}
+.account-switch-utils {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.account-quiet-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-3);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 0.12s, background 0.12s;
+}
+.account-quiet-btn:hover,
+.account-quiet-btn.on {
+  color: var(--text);
+  background: var(--hover);
+}
+.account-quiet-btn.danger:hover {
+  color: var(--risk);
+  background: color-mix(in srgb, var(--risk) 10%, transparent);
+}
+.account-quiet-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.account-manual-cmd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 .hidden-providers-bar {
   display: flex;

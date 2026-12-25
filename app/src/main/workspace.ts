@@ -63,8 +63,9 @@ import type { Delivery, HistoryImage, ProviderAdapter, ProviderEvent, ProviderSe
 import { AttachmentStore, MAX_IMAGES } from './attachments';
 import { removeChatDocument, uploadChatDocument, uploadsFolder } from './chat-uploads';
 import { downloadCommand, existingNames, makeFolder, moveEntry, restoreOnHost, trashOnHost, uploadToFolder, type OnConflict } from './folder-upload';
-import { planLimited, transientKind } from './retry';
-import { AWAY_PROMPT, CONTINUE_PROMPT, DEFAULT_RETRY, RECONNECT_PROMPT, RETRY_LABEL, RETRY_PROMPT, retryDelayMs, type RetryPolicy } from './retry';
+import { authInvalidated, planLimited, transientKind } from './retry';
+import { ACCOUNT_SWITCH_PROMPT, AWAY_PROMPT, CONTINUE_PROMPT, DEFAULT_RETRY, RECONNECT_PROMPT, RETRY_LABEL, RETRY_PROMPT, retryDelayMs, type RetryPolicy } from './retry';
+import { restartRemoteCodexDaemon } from './login';
 import { decideDeterministic, decideRoute, type RouteContext } from './router';
 import { aliasFor, JsonStore } from './store';
 import { ALIAS_PROBLEM_TEXT, aliasProblem, normalizeAlias } from '../shared/agent-name';
@@ -219,6 +220,8 @@ export interface WorkspaceOptions {
   reconnectMs?: number[];
   /** Stops trying (quietly) after this long without reaching the host; waking up or a message starts again. */
   reconnectGiveUpMs?: number;
+  /** Restarts a host's Codex app-server daemon after an account switch (overridden in tests). */
+  restartCodexDaemon?: (host: string) => Promise<void>;
 }
 
 /**
@@ -3862,6 +3865,96 @@ export class Workspace {
     await l.session.interrupt();
   }
 
+  /** Per-task cooldown for automatic credential recovery so broken accounts never loop. */
+  private authRecoverAt = new Map<string, number>();
+
+  /** All workspace tasks (including the main agent when present) matching `(provider, host)`. */
+  private tasksForAccount(provider: AgentProvider, host?: string): Task[] {
+    const all = [...this.store.data.tasks, ...(this.store.data.mainAgent ? [this.store.data.mainAgent] : [])];
+    return all.filter((t) => t.provider === provider && (t.host ?? undefined) === (host ?? undefined));
+  }
+
+  /** Clears cached account quota limits for `(provider, host)` after an account switch or sign-out. */
+  private clearAccountLimits(provider: AgentProvider, host?: string): void {
+    const key = accountKey({ provider, host });
+    if (this.store.data.limits && key in this.store.data.limits) {
+      delete this.store.data.limits[key];
+      this.store.save();
+    }
+  }
+
+  /** Recycles idle live sessions for `(provider, host)` so subprocesses reload fresh credentials from disk. */
+  private async recycleAccountSessions(provider: AgentProvider, host?: string, opts?: { includeTaskId?: string }): Promise<number> {
+    let recycled = 0;
+    for (const t of this.tasksForAccount(provider, host)) {
+      const live = this.live.get(t.taskId);
+      if (!live) continue;
+      if (live.turnActive && t.taskId !== opts?.includeTaskId) continue;
+      this.live.delete(t.taskId);
+      await live.session.close().catch(() => {});
+      if (t.status === 'idle') t.status = 'disconnected';
+      recycled++;
+    }
+    if (provider === 'codex' && host) {
+      await (this.opts.restartCodexDaemon ?? restartRemoteCodexDaemon)(host).catch(() => {});
+    }
+    return recycled;
+  }
+
+  /**
+   * Called after signing in, switching accounts, or signing out on `(provider, host)`:
+   * clears stale quota limits, refreshes capabilities, recycles stale subprocesses (and the remote
+   * Codex daemon), and automatically resumes recently failed quota/auth turns when signed in.
+   */
+  async onAccountChanged(
+    provider: CodingProvider,
+    host?: string,
+    opts: { resumeRecentFailed?: boolean; signedOut?: boolean } = {},
+  ): Promise<{ recycled: number; resumed: number }> {
+    const matching = this.tasksForAccount(provider, host);
+    for (const t of matching) this.authRecoverAt.delete(t.taskId);
+    this.clearAccountLimits(provider, host);
+    const recycled = await this.recycleAccountSessions(provider, host);
+    if (host) await this.checkHost(host, { quiet: true }).catch(() => {});
+    else await this.refreshCapabilities({ localOnly: true }).catch(() => {});
+
+    const cap = host
+      ? this.hostStatus.get(host)?.capabilities.find((c) => c.provider === provider)
+      : this.capabilities.find((c) => c.provider === provider);
+    const signedIn = !opts.signedOut && !!cap?.available && cap.auth?.loggedIn !== false;
+    let resumed = 0;
+    if (signedIn && opts.resumeRecentFailed !== false) {
+      const cutoff = Date.now() - 2 * 3600_000;
+      for (const t of matching) {
+        if (t === this.store.data.mainAgent || t.setAside || t.awayRun) continue;
+        const recent = Date.parse(t.updatedAt) >= cutoff;
+        const err = t.lastError ?? '';
+        const authOrQuota = planLimited(err) || authInvalidated(err);
+        if (t.status !== 'failed' || !recent || !authOrQuota) continue;
+        try {
+          this.cancelRetry(t.taskId);
+          const live = await this.connect(t.taskId);
+          if (live.turnActive) continue;
+          for (const a of this.store.data.attention) {
+            if (a.taskId === t.taskId && a.state === 'open' && a.kind === 'error') {
+              this.closeAttention(a, 'resolved', 'Account switched; resuming.');
+            }
+          }
+          t.lastError = undefined;
+          t.summary = 'Continuing with the new account…';
+          t.updatedAt = now();
+          this.appendSystem(t.taskId, 'Account switched — reconnected with fresh credentials and continuing.');
+          await live.session.send(ACCOUNT_SWITCH_PROMPT);
+          resumed++;
+        } catch (error) {
+          this.log('auto-resume after account switch failed', t.taskId, error);
+        }
+      }
+    }
+    this.changed();
+    return { recycled, resumed };
+  }
+
   /**
    * Runs a failed turn again (the Retry button). The agent carries on from its own
    * history, so the instruction is not sent twice, and gets fresh automatic retries.
@@ -3869,13 +3962,19 @@ export class Workspace {
   async retry(taskId: string): Promise<void> {
     const task = this.task(taskId);
     this.cancelRetry(taskId);
+    // If the prior failure was auth-invalidated or quota-limited, recycle stale subprocesses / daemon
+    // first so a newly switched account on disk is picked up immediately.
+    if (authInvalidated(task.lastError ?? '') || planLimited(task.lastError ?? '')) {
+      this.clearAccountLimits(task.provider, task.host);
+      await this.recycleAccountSessions(task.provider, task.host, { includeTaskId: taskId });
+    }
     const live = await this.connect(taskId);
     if (live.turnActive) return;
-    this.appendSystem(taskId, 'Retrying the failed turn.');
-    await live.session.send(CONTINUE_PROMPT);
     for (const a of this.store.data.attention) if (a.taskId === taskId && a.state === 'open' && a.retryable) this.closeAttention(a, 'resolved', 'Retried.');
     task.lastError = undefined;
     task.summary = 'Retrying the failed turn…';
+    this.appendSystem(taskId, 'Retrying the failed turn.');
+    await live.session.send(CONTINUE_PROMPT);
     this.changed();
   }
 
@@ -4629,9 +4728,16 @@ export class Workspace {
       if (was && !was.turnActive && !this.hasOpenNative(taskId) && task !== this.store.data.mainAgent) {
         const place = this.researchPlace(task);
         const missingTools = !was.researchTools && this.researchSummaries().some((r) => r.projectId === task.projectId);
-        if ((place ? this.placeKey(task, place) : undefined) !== was.role || missingTools) {
+        const staleAuth = authInvalidated(task.lastError ?? '') || planLimited(task.lastError ?? '');
+        if ((place ? this.placeKey(task, place) : undefined) !== was.role || missingTools || staleAuth) {
           this.live.delete(taskId);
           await was.session.close().catch(() => {});
+          if (staleAuth) {
+            this.clearAccountLimits(task.provider, task.host);
+            if (task.provider === 'codex' && task.host) {
+              await (this.opts.restartCodexDaemon ?? restartRemoteCodexDaemon)(task.host).catch(() => {});
+            }
+          }
         }
       }
       const live = await this.connect(taskId);
@@ -5631,6 +5737,54 @@ export class Workspace {
   private turnFailed(task: Task, error: string | undefined, transient: TransientKind | undefined, attempts: number): void {
     this.retries.delete(task.taskId);
     task.retry = undefined;
+    // If an already-running subprocess failed because the user switched accounts or refreshed login on disk,
+    // recycle the stale subprocess (and remote Codex daemon) and automatically continue once before surfacing an error.
+    if (error && authInvalidated(error) && Date.now() - (this.authRecoverAt.get(task.taskId) ?? 0) > 60_000) {
+      this.authRecoverAt.set(task.taskId, Date.now());
+      task.status = 'starting';
+      task.summary = 'Account credentials changed; reconnecting…';
+      this.changed();
+      void this.tryRecoverAuth(task, error, transient, attempts);
+      return;
+    }
+    this.recordTurnFailed(task, error, transient, attempts);
+  }
+
+  private async tryRecoverAuth(task: Task, error: string, transient: TransientKind | undefined, attempts: number): Promise<void> {
+    try {
+      await this.recycleAccountSessions(task.provider, task.host, { includeTaskId: task.taskId });
+      if (task.host) await this.checkHost(task.host, { quiet: true }).catch(() => {});
+      else await this.refreshCapabilities({ localOnly: true }).catch(() => {});
+      const cap = task.host
+        ? this.hostStatus.get(task.host)?.capabilities.find((c) => c.provider === task.provider)
+        : this.capabilities.find((c) => c.provider === task.provider);
+      const signedIn = task.provider === 'mock' || (!!cap?.available && cap.auth?.loggedIn !== false);
+      if (!signedIn) {
+        this.recordTurnFailed(task, error, transient, attempts);
+        this.changed();
+        return;
+      }
+      this.clearAccountLimits(task.provider, task.host);
+      const live = await this.connect(task.taskId);
+      if (live.turnActive) return;
+      for (const a of this.store.data.attention) {
+        if (a.taskId === task.taskId && a.state === 'open' && a.kind === 'error') {
+          this.closeAttention(a, 'resolved', 'Reconnected with updated account.');
+        }
+      }
+      task.lastError = undefined;
+      task.summary = 'Reconnected with updated account; continuing…';
+      task.updatedAt = now();
+      this.appendSystem(task.taskId, 'Account credentials updated — reconnected and continuing.');
+      await live.session.send(ACCOUNT_SWITCH_PROMPT);
+      this.changed();
+    } catch {
+      this.recordTurnFailed(task, error, transient, attempts);
+      this.changed();
+    }
+  }
+
+  private recordTurnFailed(task: Task, error: string | undefined, transient: TransientKind | undefined, attempts: number): void {
     task.status = 'failed';
     task.lastError = error;
     const why = clip(error ?? 'unknown error', 160);

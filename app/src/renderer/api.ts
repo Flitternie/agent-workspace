@@ -189,8 +189,11 @@ export interface Outputs {
   'theme:reset': ThemePayload;
   'capabilities:refresh': void;
   'provider:login': { url?: string; code?: string };
+  'provider:loginWait': { ok: boolean; error?: string };
   'provider:loginCancel': void;
   'provider:loginApiKey': { ok: boolean; error?: string };
+  'provider:logout': { ok: boolean; error?: string };
+  'provider:refreshAccount': { recycled: number; resumed: number };
   'apps:detect': { claude: boolean; chatgpt: boolean };
   'apps:installed': Array<{ id: string; name: string; kind: 'editor' | 'git' | 'terminal' | 'files'; lines: boolean; icon?: string }>;
   'apps:open': void;
