@@ -3811,7 +3811,8 @@ details[open] > summary .tool-more {
 .host-agent-badge {
   padding-right: 4px;
 }
-.host-agent-hide {
+.host-agent-hide,
+.host-agent-switch {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3824,9 +3825,15 @@ details[open] > summary .tool-more {
   opacity: 0.55;
   cursor: pointer;
 }
-.host-agent-hide:hover {
+.host-agent-hide:hover,
+.host-agent-switch:hover,
+.host-agent-switch.on {
   opacity: 1;
   background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.provider-switch-btn {
+  margin-left: auto;
+  flex-shrink: 0;
 }
 .provider-hide-btn {
   opacity: 0.65;
@@ -3834,6 +3841,22 @@ details[open] > summary .tool-more {
 }
 .provider-hide-btn:hover {
   opacity: 1;
+}
+.account-switch-panel {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.account-switch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 .hidden-providers-bar {
   display: flex;

@@ -7,7 +7,7 @@ import { claudeTransient } from '../../src/main/providers/claude';
 import { codexTransient } from '../../src/main/providers/codex';
 import { MockAdapter } from '../../src/main/providers/mock';
 import { cleanUserText } from '../../src/main/providers/user-text';
-import { CONTINUE_PROMPT, DEFAULT_RETRY, RETRY_PROMPT, retryDelayMs, transientKind, type RetryPolicy } from '../../src/main/retry';
+import { authInvalidated, CONTINUE_PROMPT, DEFAULT_RETRY, RETRY_PROMPT, retryDelayMs, transientKind, type RetryPolicy } from '../../src/main/retry';
 import { Workspace } from '../../src/main/workspace';
 
 const CAPACITY = 'Selected model is at capacity. Please try a different model.';
@@ -358,5 +358,82 @@ describe('a research reports its agents’ session troubles once', () => {
     expect(open_()[0].headline).toBe(`Team "Tuning": ${b.alias}: session failed`);
     await ws.send(b.taskId, 'go on', 'text');
     expect(open_()).toEqual([]);
+  });
+});
+
+describe('account switch & auth-invalidation auto-recovery', () => {
+  it('recognizes token refresh / account-switched / login-expired errors', () => {
+    expect(authInvalidated('Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.')).toBe(true);
+    expect(authInvalidated('Failed to authenticate: this login reached its time limit and cannot be renewed.')).toBe(true);
+    expect(authInvalidated('Selected model is at capacity.')).toBe(false);
+    expect(authInvalidated('You have hit your usage limit.')).toBe(false);
+  });
+
+  it('auto-recovers an auth-invalidated turn by recycling the stale session and continuing seamlessly', async () => {
+    const ws = open({ baseMs: 10, maxMs: 10 });
+    const { t, task, errors } = await start(ws, 'work');
+    await until(() => task().status === 'done');
+    const oldLocalId = task().sessionLocalId!;
+    const beforeAssistant = ws.transcript(t.taskId).filter((i) => i.role === 'assistant').length;
+
+    // Simulate a running turn failing because the user switched accounts on disk while the old subprocess held a stale token.
+    ws.handleEvent(t.taskId, oldLocalId, { type: 'turnStarted' });
+    ws.handleEvent(t.taskId, oldLocalId, {
+      type: 'turnCompleted',
+      status: 'failed',
+      error: 'Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.',
+    });
+
+    // Must recycle into a fresh session and complete the continued turn automatically without leaving an error card.
+    await until(() => task().sessionLocalId !== oldLocalId && ['done', 'waiting_for_user'].includes(task().status));
+    expect(task().sessionLocalId).not.toBe(oldLocalId);
+    expect(ws.transcript(t.taskId).filter((i) => i.role === 'assistant').length).toBeGreaterThan(beforeAssistant);
+    expect(errors().filter((e) => e.state === 'open')).toEqual([]);
+  });
+
+  it('clears stale limits, recycles sessions, restarts remote Codex daemon, and auto-resumes quota-limited turns on account switch', async () => {
+    const restarted: string[] = [];
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-test-acct-'));
+    const codexMock = new MockAdapter(join(dataDir, 'mock-codex'), 20);
+    Object.defineProperty(codexMock, 'provider', { value: 'codex' });
+    codexMock.capabilities = async () => ({
+      ...(await MockAdapter.prototype.capabilities.call(codexMock)),
+      provider: 'codex',
+      auth: { loggedIn: true, method: 'ChatGPT' },
+    });
+    const ws = new Workspace({
+      dataDir,
+      adapters: { codex: codexMock },
+      restartCodexDaemon: async (host) => {
+        restarted.push(host);
+      },
+      backgroundModel: async () => '',
+    });
+    opened.push(ws);
+    await ws.refreshCapabilities({ localOnly: true });
+    const project = await ws.addProject(repo());
+    const t = await ws.createTask({ projectId: project.projectId, provider: 'codex', title: 'Quota task', isolate: false, mockScript: 'work', instruction: 'Run evaluation.' });
+    const task = () => ws.snapshot().tasks.find((x) => x.taskId === t.taskId)!;
+    await until(() => task().status === 'done');
+    const oldLocalId = task().sessionLocalId!;
+
+    // Seed cached quota limits and simulate a quota-limit failure.
+    ws.store.data.limits = { codex: { provider: 'codex', at: new Date().toISOString(), windows: [{ key: '5h', usedPercent: 100 }] } };
+    ws.handleEvent(t.taskId, oldLocalId, { type: 'turnStarted' });
+    ws.handleEvent(t.taskId, oldLocalId, { type: 'turnCompleted', status: 'failed', error: 'You have hit your usage limit for Codex.' });
+    expect(task().status).toBe('failed');
+    expect(ws.snapshot().limits?.codex).toBeTruthy();
+
+    // User switches account: limits clear, stale session recycles, and the quota-failed turn resumes automatically!
+    const res = await ws.onAccountChanged('codex');
+    expect(res.recycled).toBe(1);
+    expect(res.resumed).toBe(1);
+    expect(ws.snapshot().limits?.codex).toBeUndefined();
+    await until(() => task().sessionLocalId !== oldLocalId && ['done', 'waiting_for_user'].includes(task().status));
+    expect(ws.snapshot().attention.filter((a) => a.taskId === t.taskId && a.state === 'open' && a.kind === 'error')).toEqual([]);
+
+    // Also verify remote Codex account switch restarts the remote Codex daemon.
+    await ws.onAccountChanged('codex', 'neptune', { resumeRecentFailed: false });
+    expect(restarted).toEqual(['neptune']);
   });
 });

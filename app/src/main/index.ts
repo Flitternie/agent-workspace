@@ -25,7 +25,7 @@ import { Updater } from './updater';
 import type { ResearchDoc } from '../shared/research';
 import { documentToHtml } from './documents';
 import { bundleIcon, installedApps, launch, launchCommand } from './open-in-app';
-import { cancelHostLogin, cancelLogin, desktopApps, installOnHost, loginWithApiKey, sendHostLoginCode, startHostLogin, startLogin, type LoginMethod } from './login';
+import { cancelHostLogin, cancelLogin, desktopApps, installOnHost, loginWithApiKey, logoutCli, sendHostLoginCode, startHostLogin, startLogin, waitLogin, type LoginMethod } from './login';
 
 // All app state lives in one app-owned directory (default: <app>/.data) so the
 // prototype never touches other apps' or the user's global configuration.
@@ -130,8 +130,11 @@ const workspace = new Workspace({
   ...(process.env.AMW_BACKGROUND_ANSWER ? { backgroundModel: async () => readFileSync(process.env.AMW_BACKGROUND_ANSWER!, 'utf8') } : {}),
 });
 notifyModels = () => workspace.notifyChanged();
-// Signing in to an ACP CLI, its own way (providers/acp-login.ts); the machine is rechecked when it ends.
-const acpLogins = new AcpLogins((_provider, host) => void (host ? workspace.checkHost(host, { quiet: true }) : workspace.refreshCapabilities({ localOnly: true })).catch(() => {}));
+// Signing in to an ACP CLI, its own way (providers/acp-login.ts); on success, recycle stale sessions & resume paused turns.
+const acpLogins = new AcpLogins((provider, host, ok) => {
+  if (ok) void workspace.onAccountChanged(provider as CodingProvider, host).catch(() => {});
+  else void (host ? workspace.checkHost(host, { quiet: true }) : workspace.refreshCapabilities({ localOnly: true })).catch(() => {});
+});
 const keySource = (): 'env' | 'file' | null => (envOpenAiKey() ? 'env' : key ? 'file' : null);
 if (key) workspace.setOpenAi(openai, { source: keySource(), last4: key.slice(-4) });
 
@@ -381,7 +384,11 @@ const handlers: { [C in IpcChannel]: Handler } = {
     await workspace.checkHost(i.host, { quiet: true });
     return r;
   },
-  'ssh:login': (i: { host: string; provider: 'claude' | 'codex' }) => startHostLogin(i.host, i.provider, () => void workspace.checkHost(i.host, { quiet: true })),
+  'ssh:login': (i: { host: string; provider: 'claude' | 'codex' }) =>
+    startHostLogin(i.host, i.provider, (ok) => {
+      if (ok) void workspace.onAccountChanged(i.provider, i.host).catch(() => {});
+      else void workspace.checkHost(i.host, { quiet: true }).catch(() => {});
+    }),
   'ssh:loginCode': (i: { host: string; provider: 'claude' | 'codex'; code: string }) => sendHostLoginCode(i.host, i.provider, i.code),
   'ssh:loginCancel': (i: { host: string; provider: 'claude' | 'codex' }) => cancelHostLogin(i.host, i.provider),
   'ssh:connect': (i: { host: string }) => workspace.connectHost(i.host),
@@ -608,13 +615,29 @@ const handlers: { [C in IpcChannel]: Handler } = {
   },
   'theme:reset': () => themeService.reset(),
   'capabilities:refresh': (i: { localOnly?: boolean }) => workspace.refreshCapabilities({ localOnly: i?.localOnly }),
-  // Sign-in runs the CLI's own login (it opens the browser); the capability check notices success.
-  'provider:login': (i: { provider: 'claude' | 'codex'; method?: LoginMethod }) => startLogin(i.provider, i.method, () => void workspace.refreshCapabilities()),
+  // Sign-in runs the CLI's own login (it opens the browser); on success, recycle stale sessions & auto-resume paused turns.
+  'provider:login': (i: { provider: 'claude' | 'codex'; method?: LoginMethod }) =>
+    startLogin(i.provider, i.method, (ok) => {
+      if (ok) void workspace.onAccountChanged(i.provider).catch(() => {});
+      else void workspace.refreshCapabilities({ localOnly: true }).catch(() => {});
+    }),
+  'provider:loginWait': (i: { provider: 'claude' | 'codex'; host?: string }) => waitLogin(i.provider, i.host),
   'provider:loginCancel': (i: { provider: 'claude' | 'codex' }) => cancelLogin(i.provider),
   'provider:loginApiKey': async (i: { key: string }) => {
     const r = await loginWithApiKey(i.key);
-    await workspace.refreshCapabilities();
+    if (r.ok) await workspace.onAccountChanged('codex').catch(() => {});
+    else await workspace.refreshCapabilities({ localOnly: true }).catch(() => {});
     return r;
+  },
+  'provider:logout': async (i: { provider: 'claude' | 'codex'; host?: string }) => {
+    if (i.host) workspace.requireHost(i.host);
+    const r = await logoutCli(i.provider, i.host);
+    if (r.ok) await workspace.onAccountChanged(i.provider, i.host, { resumeRecentFailed: false, signedOut: true }).catch(() => {});
+    return r;
+  },
+  'provider:refreshAccount': (i: { provider: CodingProvider; host?: string }) => {
+    if (i.host) workspace.requireHost(i.host);
+    return workspace.onAccountChanged(i.provider, i.host);
   },
   'apps:detect': () => desktopApps(),
   'models:list': async () => workspace.openAi()?.listModels() ?? [],

@@ -20,6 +20,30 @@ export interface LoginStarted {
 }
 
 const running = new Map<string, ChildProcess>();
+const donePromises = new Map<string, Promise<{ ok: boolean; error?: string }>>();
+
+function trackDone(key: string, proc: ChildProcess, getErr: () => string, onDone: (ok: boolean) => void): void {
+  const p = new Promise<{ ok: boolean; error?: string }>((resolve) => {
+    let finished = false;
+    const finish = (ok: boolean, error?: string) => {
+      if (finished) return;
+      finished = true;
+      if (running.get(key) === proc) running.delete(key);
+      if (donePromises.get(key) === p) donePromises.delete(key);
+      onDone(ok);
+      resolve(ok ? { ok: true } : { ok: false, ...(error ? { error } : {}) });
+    };
+    proc.on('exit', (code) => finish(code === 0, code === 0 ? undefined : getErr() || `Sign-in exited (${code ?? 'cancelled'}).`));
+    proc.on('error', (e) => finish(false, e.message));
+  });
+  donePromises.set(key, p);
+}
+
+/** Resolves when an in-flight local or host login completes (so account-switch UI knows the exact completion moment). */
+export function waitLogin(provider: 'claude' | 'codex', host?: string): Promise<{ ok: boolean; error?: string }> {
+  const key = host ? `${host}:${provider}` : provider;
+  return donePromises.get(key) ?? Promise.resolve({ ok: false, error: 'No sign-in is under way.' });
+}
 
 function args(provider: 'claude' | 'codex', method?: LoginMethod): string[] {
   if (provider === 'claude') return ['auth', 'login', method === 'console' ? '--console' : '--claudeai'];
@@ -63,15 +87,15 @@ export function startLogin(provider: 'claude' | 'codex', method: LoginMethod | u
     proc.stdout?.on('data', read);
     proc.stderr?.on('data', read);
     const timer = setTimeout(settle, 4000);
-    proc.on('exit', (code) => {
-      if (running.get(provider) === proc) running.delete(provider);
-      settle();
-      onDone(code === 0);
-    });
-    proc.on('error', () => {
-      settle();
-      onDone(false);
-    });
+    trackDone(
+      provider,
+      proc,
+      () => out.trim().split('\n').filter((l) => l.trim() && !/^https?:\/\//.test(l.trim())).pop() ?? '',
+      (ok) => {
+        settle();
+        onDone(ok);
+      },
+    );
   });
 }
 
@@ -157,15 +181,15 @@ export function startHostLogin(host: string, provider: 'claude' | 'codex', onDon
     proc.stdout.on('data', read);
     proc.stderr.on('data', read);
     const timer = setTimeout(settle, 15_000);
-    proc.on('exit', (code) => {
-      if (running.get(key) === proc) running.delete(key);
-      settle();
-      onDone(code === 0);
-    });
-    proc.on('error', () => {
-      settle();
-      onDone(false);
-    });
+    trackDone(
+      key,
+      proc,
+      () => out.trim().split('\n').filter((l) => l.trim() && !/^https?:\/\//.test(l.trim())).pop() ?? '',
+      (ok) => {
+        settle();
+        onDone(ok);
+      },
+    );
   });
 }
 
@@ -179,4 +203,51 @@ export function sendHostLoginCode(host: string, provider: 'claude' | 'codex', co
 export function cancelHostLogin(host: string, provider: 'claude' | 'codex'): void {
   running.get(`${host}:${provider}`)?.kill();
   running.delete(`${host}:${provider}`);
+}
+
+/** Signs out the CLI on this computer or on an SSH host so the user can switch accounts cleanly. */
+export async function logoutCli(provider: 'claude' | 'codex', host?: string): Promise<{ ok: boolean; error?: string }> {
+  if (host) {
+    const cmd = provider === 'codex' ? 'codex logout' : 'claude auth logout';
+    const r = await sshRun(host, cmd, 30_000);
+    if (r.code === 0) return { ok: true };
+    const tail = `${r.stderr}\n${r.stdout}`.trim().split('\n').pop() ?? '';
+    return { ok: false, error: tail || `Could not sign out ${provider} on ${host}.` };
+  }
+  return new Promise((resolve) => {
+    let proc: ChildProcess;
+    try {
+      proc = spawnCli(provider, provider === 'codex' ? ['logout'] : ['auth', 'logout']);
+    } catch (error) {
+      resolve({ ok: false, error: (error as Error).message });
+      return;
+    }
+    let out = '';
+    proc.stdout?.on('data', (d: Buffer) => (out = (out + d.toString()).slice(-2000)));
+    proc.stderr?.on('data', (d: Buffer) => (out = (out + d.toString()).slice(-2000)));
+    const timer = setTimeout(() => {
+      proc.kill();
+      resolve({ ok: false, error: 'Sign out timed out.' });
+    }, 20_000);
+    proc.on('exit', (code) => {
+      clearTimeout(timer);
+      resolve(code === 0 ? { ok: true } : { ok: false, error: out.trim().split('\n').pop() || `Could not sign out ${provider}.` });
+    });
+    proc.on('error', (e) => {
+      clearTimeout(timer);
+      resolve({ ok: false, error: e.message });
+    });
+  });
+}
+
+/**
+ * Restarts the managed `codex app-server daemon` on an SSH host so it reloads fresh credentials
+ * from `~/.codex/auth.json` after an account switch or re-login.
+ */
+export async function restartRemoteCodexDaemon(host: string): Promise<void> {
+  await sshRun(
+    host,
+    'codex app-server daemon restart >/dev/null 2>&1 || { codex app-server daemon stop >/dev/null 2>&1; codex app-server daemon start >/dev/null 2>&1; }; true',
+    30_000,
+  ).catch(() => {});
 }
