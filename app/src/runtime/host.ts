@@ -27,7 +27,7 @@ import { monitorTools, type MonitorHost } from '../main/monitor-tools';
 import { MIN_INTERVAL_SEC, MonitorRunner, newMonitorId, runMonitorCommand } from '../main/monitors';
 import type { WorkspaceTool } from '../main/main-agent';
 import type { RunProtocol, ToolCallInRun } from '../main/away-run';
-import { approvalSummaryForLead, aspectOf, asksTo, parseSideApprovalJson, type ResearchApprovalDecision, type ResearchApprovalRecord, type ResearchDoc, type ResearchNotes } from '../shared/research';
+import { approvalSummaryForLead, aspectOf, asksTo, leadMayReviewApproval, parseSideApprovalJson, TEAM_APPROVAL_AUTHORITY, type PendingResearchApproval, type ResearchApprovalDecision, type ResearchApprovalRecord, type ResearchDoc, type ResearchNotes } from '../shared/research';
 import { mainRow, type Monitor, type MonitorAlert, type MonitorReading } from '../shared/monitors';
 import type { AgentProvider, CodingProvider, PermissionMode, Project, Task } from '../shared/types';
 import { RunFollower } from './follow';
@@ -280,7 +280,6 @@ export class HostResearch implements ResearchHost, MonitorHost {
           this.appendHostApproval(a, 'auto', undefined, req.request.headline, 'auto', 'Safe read-only or static-check command', true);
           continue;
         }
-        // Only genuinely highRisk requests bypass the team hierarchy; destructive-looking commands still go to the lead/aspect.
         this.passOn(a, key, req.request.headline, !!req.request.highRisk, req.request.tool?.command);
       }
       this.maybeReportDone(a, f.completedTurns, f.phase, f.said);
@@ -559,10 +558,11 @@ export class HostResearch implements ResearchHost, MonitorHost {
           doc ? `Research: "${doc.title}" — Goal: ${doc.goal || '(none)'}` : '',
           memTail ? `Team memory/rules (chronological; bottom entries are newest and override older entries):\n${memTail}` : '',
           recentApprovals,
+          TEAM_APPROVAL_AUTHORITY,
           `Requester: ${a.task.alias}${node ? ` (node "${node.title}")` : ''}`,
           `Request:\n${what.slice(0, 1500)}`,
-          forUser ? 'NOTE: This touches external resources, accounts, or spend. If the newest team memory explicitly authorizes this exact action/resource, return "allow"; otherwise return "ask_user" (do NOT blindly deny).' : '',
-          `Policy:\n- "allow" if authorized by newest team memory, OR within research scope and reversible.\n- "deny" ONLY if clearly destructive/unsafe or contradicting the user's latest prohibition.\n- "ask_user" to escalate to ${upLabel} whenever authorization is ambiguous, conflicting, risky, irreversible, or costly.`,
+          forUser ? 'NOTE: This request needs explicit user authority because of risk, external resources, accounts, or spend. If the newest team memory authorizes this action/resource directly or delegates this class of approvals to the lead, decide within that scope and its limits; otherwise return "ask_user".' : '',
+          `Policy:\n- "allow" if authorized by newest team memory${forUser ? ' (explicit authorization or a matching user-delegated class is required).' : ', OR within research scope and reversible.'}\n- "deny" ONLY if clearly unsafe beyond the user's authorization or contradicting the user's latest prohibition.\n- "ask_user" to escalate to ${upLabel} when authorization remains ambiguous or conflicting, or the action exceeds the user\'s delegated scope or limits.`,
           'Reply ONLY with a single JSON object (no other text): {"decision":"allow"|"deny"|"ask_user","reason":"one short sentence"}',
         ]
           .filter(Boolean)
@@ -616,7 +616,7 @@ export class HostResearch implements ResearchHost, MonitorHost {
     const node = doc?.nodes.find((n) => n.taskId === a.task.taskId);
     this.routed.add(id);
     writeJson(join(this.paths.base, 'routed.json'), [...this.routed].slice(-200));
-    if (!doc || asksTo(doc, node) === 'user' || highRisk) {
+    if (!doc || asksTo(doc, node) === 'user') {
       if (highRisk) {
         this.noteForApp({ researchId: a.research.id, kind: 'ask_user', taskId: a.task.taskId, request: id, text: headline });
         this.recordActivity({ kind: 'ask_user', researchId: a.research.id, taskId: a.task.taskId, alias: a.task.alias, headline });
@@ -625,7 +625,7 @@ export class HostResearch implements ResearchHost, MonitorHost {
     }
     let to = this.approverOf(doc, a.research.id, a.task.taskId);
     if (!to) return;
-    const forUser = userDecides(headline);
+    const forUser = highRisk || userDecides(headline);
     const toNode = doc.nodes.find((n) => n.taskId === to!.task.taskId);
     if (forUser && toNode?.type === 'aspect') to = this.approverOf(doc, a.research.id, a.task.taskId, to.task.taskId) ?? to;
     if (this.onDaemon(to) && to.sessionId) {
@@ -1049,6 +1049,26 @@ export class HostResearch implements ResearchHost, MonitorHost {
   researchApprovals(id: string): ResearchApprovalRecord[] {
     const r = this.watch()?.researches.find((x) => x.id === id);
     return r ? readApprovals(this.project(r)) : [];
+  }
+
+  researchPendingApprovals(id: string): PendingResearchApproval[] {
+    const doc = this.researchGet(id);
+    if (!doc) return [];
+    return this.agents().filter((agent) => agent.research.id === id).flatMap((agent) => {
+      const pending: PendingResearchApproval[] = [];
+      if (this.onDaemon(agent)) {
+        for (const [key, request] of this.daemon.threads.get(agent.sessionId!)?.requests ?? []) {
+          pending.push({ id: `run:${agent.task.taskId}:${key}`, alias: agent.task.alias, headline: request.headline, details: request.command, leadCanReview: leadMayReviewApproval(doc, agent.task.taskId) });
+        }
+      } else if (agent.runId) {
+        const follower = this.follower(agent.runId, agent.protocol);
+        follower.poll();
+        for (const [key, request] of follower.requests) {
+          pending.push({ id: `run:${agent.task.taskId}:${key}`, alias: agent.task.alias, headline: request.request.headline, details: request.request.tool?.command, highRisk: request.request.highRisk, leadCanReview: leadMayReviewApproval(doc, agent.task.taskId) });
+        }
+      }
+      return pending;
+    });
   }
 
   async researchApprove(holderTaskId: string, requestId: string, decision: 'allow' | 'deny' | 'ask_user' | 'not_a_question', note?: string, meta?: { sideChannel?: boolean }): Promise<string> {

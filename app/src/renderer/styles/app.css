@@ -13315,18 +13315,36 @@ body.mon-sorting * {
   opacity: 0.9;
 }
 .tile-pin-btn {
-  opacity: 0.35;
+  opacity: 0.4;
+  border: 1px solid transparent;
   transition:
     opacity 120ms var(--ease),
-    color 120ms var(--ease);
+    color 120ms var(--ease),
+    background 120ms var(--ease),
+    border-color 120ms var(--ease);
+}
+.tile-pin-btn .icon {
+  transform: rotate(35deg);
+  transition: transform 140ms var(--ease);
 }
 .tile-head:hover .tile-pin-btn,
-.tile-pin-btn:focus-visible,
-.tile-pin-btn.on {
-  opacity: 1;
+.tile-pin-btn:focus-visible {
+  opacity: 0.9;
 }
-.tile-pin-btn.on {
+.tile-pin-btn.on,
+.tile-head:hover .tile-pin-btn.on {
+  opacity: 1;
   color: var(--accent);
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.tile-pin-btn.on .icon {
+  transform: rotate(0deg);
+}
+.tile-pin-btn.on .icon path,
+.row-pin-mark .icon path,
+.mon-card-actions .icon-btn.on .icon path {
+  fill: currentColor;
 }
 .tile.dragging {
   opacity: 0.45;

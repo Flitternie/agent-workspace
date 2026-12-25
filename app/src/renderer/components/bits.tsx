@@ -397,10 +397,17 @@ export function SubtaskThread({
 }
 
 /** Workspace warnings written by the main process, in the UI language. */
-export function warningText(text: string): string {
+export function warningText(text: string, opts?: { maxNames?: number }): string {
   const shares = /^Shares a writable directory with (.+) — edits are not isolated\.$/.exec(text);
   // The names come joined in English; the list separator follows the language (、 in Chinese).
-  const names = (list: string) => list.split(', ').join(tr(', '));
+  const names = (list: string) => {
+    const all = list.split(', ').filter(Boolean);
+    const max = opts?.maxNames;
+    if (max && all.length > max) {
+      return tr('{names} and {n} others', { names: all.slice(0, max).join(tr(', ')), n: all.length - max });
+    }
+    return all.join(tr(', '));
+  };
   if (shares) return tr('Shares a writable directory with {names} — edits are not isolated.', { names: names(shares[1]) });
   const original = /^Uses its original directory, shared with (.+) — not isolated\.$/.exec(text);
   if (original) return tr('Uses its original directory, shared with {names} — not isolated.', { names: names(original[1]) });

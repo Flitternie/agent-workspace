@@ -70,6 +70,8 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
   /** Where: '' = this computer, else an SSH host. */
   const [place, setPlace] = useState('');
   const [query, setQuery] = useState('');
+  const [draft, setDraft] = useState(false);
+  const completedPath = useRef<string | null>(null);
   const [active, setActive] = useState(0);
   /** Folders where sessions ran, per place (null while being read). */
   const [found, setFound] = useState<Record<string, Found[] | null>>({});
@@ -90,17 +92,26 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
   const typed = stage === 'folder' ? splitTyped(query) : null;
   const dirKey = typed ? `${place}\n${typed.parent}` : '';
 
-  // Opened or closed: reset right away (typing straight after opening never lands on the old search).
-  // A project chosen already: straight to its place's folders; none: the places first.
   const toggle = (next: boolean) => {
-    setQuery('');
     setError('');
     setDirError('');
-    if (next) {
+    if (next && !draft) {
+      setQuery('');
       setPlace(selected?.host ?? '');
       setStage(selected ? 'folder' : 'place');
     }
     setOpen(next);
+  };
+  const beginDraft = () => {
+    setDraft(true);
+    if (value) onChange('');
+  };
+  const confirmProject = (projectId: string) => {
+    setDraft(false);
+    setQuery('');
+    completedPath.current = null;
+    onChange(projectId);
+    setOpen(false);
   };
   /**
    * The box keeps what is typed itself (React only reads it): a re-render while typing (a folder
@@ -112,6 +123,8 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
     if (input.current) input.current.value = v;
   };
   const goTo = (key: string) => {
+    beginDraft();
+    completedPath.current = null;
     setPlace(key);
     setStage('folder');
     setText('');
@@ -120,6 +133,7 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
     input.current?.focus();
   };
   const back = () => {
+    completedPath.current = null;
     setStage('place');
     setText('');
     setError('');
@@ -226,30 +240,30 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
   }, [active]);
 
   const add = async (rootPath: string) => {
+    beginDraft();
     setBusy(true);
     try {
-      onChange((await call('project:add', { rootPath, ...(place ? { host: place } : {}) })).projectId);
-      toggle(false);
+      confirmProject((await call('project:add', { rootPath, ...(place ? { host: place } : {}) })).projectId);
     } catch (e) {
       setError(errorText(e));
     } finally {
       setBusy(false);
     }
   };
-  const choose = async (it: Item | undefined) => {
-    if (!it) return;
+  const choose = async (it: Item | undefined, completeOnly = false) => {
+    if (!it || busy) return;
     setError('');
     if (it.kind === 'place') return goTo(it.key);
     if (it.kind === 'dir') {
-      // Already typed in full (Enter right after Tab): that folder is the one.
-      if ((input.current?.value ?? query) === it.path) return add(it.path.replace(/\/+$/, ''));
+      if (!completeOnly) return add(it.path.replace(/\/+$/, ''));
+      beginDraft();
+      completedPath.current = it.path;
       setText(it.path);
       input.current?.focus();
       return;
     }
     if (it.kind === 'project') {
-      onChange(it.project.projectId);
-      return toggle(false);
+      return confirmProject(it.project.projectId);
     }
     if (it.kind === 'found') return add(it.found.cwd);
     // The path in the box now (a key pressed before the list caught up still means what is typed).
@@ -267,15 +281,21 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
     // the highlight may still point past its end until it is reset.
     const current = items[Math.min(active, items.length - 1)];
     if (e.key === 'ArrowDown') {
+      completedPath.current = null;
       moved.current = true;
       setActive((i) => Math.min(items.length - 1, i + 1));
     } else if (e.key === 'ArrowUp') {
+      completedPath.current = null;
       moved.current = true;
       setActive((i) => Math.max(0, Math.min(i, items.length - 1) - 1));
     }
-    else if (e.key === 'Enter') void choose(current);
+    else if (e.key === 'Enter') {
+      const completed = completedPath.current;
+      if (completed && input.current?.value === completed) void add(completed);
+      else void choose(current);
+    }
     // Tab completes a folder and goes into it: the highlighted one, else the first that matches (as in a shell).
-    else if (e.key === 'Tab' && typed && items.some((i) => i.kind === 'dir')) void choose(current?.kind === 'dir' ? current : items.find((i) => i.kind === 'dir'));
+    else if (e.key === 'Tab' && typed && items.some((i) => i.kind === 'dir')) void choose(current?.kind === 'dir' ? current : items.find((i) => i.kind === 'dir'), true);
     else if (e.key === 'Backspace' && !query && stage === 'folder') back();
     else if (e.key === 'Escape') toggle(false);
     else return;
@@ -293,12 +313,16 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
   return (
     <div className="field project-chooser" ref={box}>
       <label>{t('Project')}</label>
-      <button type="button" className={`project-current${open ? ' open' : ''}`} onClick={() => toggle(!open)} aria-expanded={open} data-testid="project-current">
+      <button type="button" className={`project-current${open ? ' open' : ''}`} onClick={() => toggle(!open)} disabled={busy} aria-expanded={open} data-testid="project-current">
         <Icon name="folder" />
         {selected ? (
           <span className="project-current-text">
             <span className="project-current-name">{selected.name}</span>
             <span className="project-current-path mono truncate">{where(selected)}</span>
+          </span>
+        ) : draft && query ? (
+          <span className="project-current-text">
+            <span className="project-current-path mono truncate">{place ? `${place}:${query}` : query}</span>
           </span>
         ) : (
           <span className="muted">{t('Choose a project…')}</span>
@@ -322,11 +346,14 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
             autoFocus
             spellCheck={false}
             placeholder={stage === 'place' ? t('Where? This computer or a machine…') : place ? t('Search, or type a path on {host} (~/… or /…)', { host: place }) : t('Search, or type a path (~/… or /…)')}
-            defaultValue=""
+            defaultValue={query}
+            disabled={busy}
             onChange={(e) => {
               // ～ / 、 from a Chinese input method: written back as ~ and / at once.
               const v = asPath(e.target.value);
               if (v !== e.target.value) e.target.value = v;
+              completedPath.current = null;
+              if (stage === 'folder') beginDraft();
               setQuery(v);
             }}
             onKeyDown={keys}

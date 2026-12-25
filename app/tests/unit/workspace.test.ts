@@ -48,6 +48,33 @@ async function demo(ws: Workspace) {
   return { ws, project, A, B, C, open };
 }
 
+describe('project folder paths', () => {
+  it('uses the same home expansion for typed folders and completion, including spaces and Chinese names', async () => {
+    const fixtureHome = mkdtempSync(join(tmpdir(), 'amw-project-home-'));
+    const folder = join(fixtureHome, 'papers');
+    const namedFolder = join(fixtureHome, '研究 papers');
+    mkdirSync(folder);
+    mkdirSync(namedFolder);
+    vi.stubEnv('HOME', fixtureHome);
+    vi.stubEnv('USERPROFILE', fixtureHome);
+    const workspace = open();
+    try {
+      expect(await workspace.listDirs('~')).toMatchObject({ dir: fixtureHome, names: expect.arrayContaining(['papers', '研究 papers']) });
+      const project = await workspace.addProject('~/papers');
+      expect(project.rootPath).toBe(folder);
+      expect((await workspace.addProject(folder)).projectId).toBe(project.projectId);
+      expect((await workspace.addProject('~/papers/')).projectId).toBe(project.projectId);
+      expect((await workspace.addProject('~/研究 papers')).rootPath).toBe(namedFolder);
+      expect((await workspace.addProject('~')).rootPath).toBe(fixtureHome);
+      await expect(workspace.addProject('~/missing')).rejects.toThrow(`Not a directory: ${join(fixtureHome, 'missing')}`);
+    } finally {
+      await workspace.shutdown();
+      opened.splice(opened.indexOf(workspace), 1);
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 describe('attention queue', () => {
   it('two pending requests survive a long dialogue with another agent', async () => {
     const { ws, A, C, open: openItems } = await demo(open());
@@ -1434,6 +1461,24 @@ describe('worktrees', () => {
     const warning = (taskId: string) => ws.snapshot().tasks.find((t) => t.taskId === taskId)!.sharedCwdWarning;
     expect(warning(one.taskId)).toBe(`Shares a writable directory with ${two.alias} — edits are not isolated.`);
     expect(warning('t-elsewhere')).toBe(reason);
+  });
+
+  it('excludes archived agents from shared writable directory warnings', async () => {
+    const ws = open();
+    const p = await ws.addProject(repo());
+    const one = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'one', isolate: false });
+    const two = await ws.createTask({ projectId: p.projectId, provider: 'mock', title: 'two', isolate: false });
+    const warning = (taskId: string) => ws.snapshot().tasks.find((t) => t.taskId === taskId)!.sharedCwdWarning;
+    expect(warning(one.taskId)).toMatch(/not isolated/);
+    expect(warning(two.taskId)).toMatch(/not isolated/);
+
+    ws.setAside(two.taskId, true);
+    expect(warning(one.taskId)).toBeUndefined();
+    expect(warning(two.taskId)).toBeUndefined();
+
+    ws.setAside(two.taskId, false);
+    expect(warning(one.taskId)).toMatch(/not isolated/);
+    expect(warning(two.taskId)).toMatch(/not isolated/);
   });
 });
 

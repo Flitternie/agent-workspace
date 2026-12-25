@@ -6,7 +6,7 @@ import { diffStat } from '../../shared/content';
 import { AttentionView } from './AttentionView';
 import { DiffStat, KIND_ICON, PlanChecklist, touchedPaths } from './Content';
 import { CardMonitors } from './Monitors';
-import { Alias, Icon, labelOf, liveSubtasks, ProviderTag, StatusDot, SubtaskDots, SubtaskThread, warningText } from './bits';
+import { Alias, Icon, labelOf, liveSubtasks, ProviderTag, StatusDot, SubtaskDots, SubtaskThread } from './bits';
 import { RetryNotice } from './Retry';
 import { t } from '../i18n';
 import { AGENT_DRAG, AttachmentStrip, mentionPath, removeFileCard, useAttachments, withFiles } from './Attachments';
@@ -245,11 +245,6 @@ export function AgentCard({
 
       <div className="tile-body">
         {subOpen && liveSubtasks(task)?.length ? <SubtaskThread subtasks={liveSubtasks(task)!} now={now} max={4} heading onOpen={(id) => onOpenSubtask(task.taskId, id)} /> : null}
-        {task.sharedCwdWarning ? (
-          <div className="warn-text">
-            <Icon name="alert" size={12} /> {warningText(task.sharedCwdWarning)}
-          </div>
-        ) : null}
         {urgent.map((item) => (
           <AttentionView key={item.id} item={item} task={task} compact now={now} onReply={() => input.current?.focus()} />
         ))}

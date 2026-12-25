@@ -148,6 +148,7 @@ export function NewTaskDialog({ snapshot, onClose, onCreated, onContinue }: { sn
   }, [projectId, remote?.ssh, providersKey]);
 
   const create = async () => {
+    if (!projectId || busy) return;
     setBusy(true);
     setError('');
     try {

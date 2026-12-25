@@ -95,6 +95,18 @@ export interface ResearchNode {
 
 export type ResearchApprovalDecision = 'allow' | 'deny' | 'ask_user' | 'not_a_question' | 'auto';
 
+export interface PendingResearchApproval {
+  id: string;
+  alias: string;
+  headline: string;
+  details?: string;
+  delegatedTo?: string;
+  highRisk?: boolean;
+  leadCanReview: boolean;
+}
+
+export const TEAM_APPROVAL_AUTHORITY = 'An explicit user delegation to the team lead for a class of approvals is continuing authority within that scope, including its stated limits and budget. Evaluate whether this request is covered; do not require a separate user approval for every matching action. A previous escalation or denial does not revoke that authority. Risk, irreversibility or spending alone is not a reason to re-escalate an action explicitly covered by that delegation and its limits. Apply the latest user restrictions or revocation. Escalate only what falls outside the delegated authority or remains genuinely ambiguous.';
+
 /** One team approval decision kept in .research/approvals.jsonl so routine approvals do not clutter chat. */
 export interface ResearchApprovalRecord {
   id: string;
@@ -196,8 +208,8 @@ export interface ResearchPolicy {
   summaryEvery?: number;
   /** The CLI its agents start on (an aspect may have its own). */
   provider?: AgentProvider;
-  /** Where its agents' questions and permission requests go (default 'tree'). The lead's own, and high-risk
-   *  requests, always go to the user. An agent's node may say otherwise (asks). */
+  /** Where its agents' questions and permission requests go (default 'tree'). The lead's own
+   *  requests go to the user. An agent's node may say otherwise (asks). */
   approvals?: AsksTo;
   /** Folders its agents also work in besides their own (scratch space, data on another disk): edits there are in their workspace. */
   extraDirs?: string[];
@@ -537,6 +549,11 @@ export function emptyResearch(title: string, goal: string): ResearchDoc {
 /** Where a research's agents' questions and permission requests go: the research's way, or one agent's (its node's). */
 export function asksTo(doc: ResearchDoc, node?: ResearchNode): AsksTo {
   return node?.asks ?? doc.policy?.approvals ?? 'tree';
+}
+
+export function leadMayReviewApproval(doc: ResearchDoc, taskId: string): boolean {
+  const node = doc.nodes.find((entry) => entry.taskId === taskId);
+  return !!doc.leadTaskId && taskId !== doc.leadTaskId && !!node && asksTo(doc, node) !== 'user';
 }
 
 export function normalizeResearch(raw: unknown): ResearchDoc | null {

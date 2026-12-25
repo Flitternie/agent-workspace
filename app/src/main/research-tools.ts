@@ -9,6 +9,7 @@ import {
   addFinding,
   addNode,
   approvalSummaryForLead,
+  type PendingResearchApproval,
   aspectOf,
   bestExperiment,
   childrenOf,
@@ -69,6 +70,7 @@ export interface ResearchHost {
   researchApprove(holderTaskId: string, attentionId: string, decision: 'allow' | 'deny' | 'ask_user' | 'not_a_question', note?: string): Promise<string>;
   /** Recorded approval decisions for this research (.research/approvals.jsonl). */
   researchApprovals?(projectId: string): ResearchApprovalRecord[];
+  researchPendingApprovals?(projectId: string): PendingResearchApproval[];
   /** Inspects team members (idle days, worktree status, cleanup category) excluding the lead. */
   researchCleanupCandidates?(projectId: string): Promise<ResearchCleanupCandidate[]>;
   /** Retires one or more non-running members (or running ones when stopRunning is true); keeps results & findings, removes clean worktrees. */
@@ -201,8 +203,8 @@ export function roleInstructions(doc: ResearchDoc, role: 'lead' | 'aspect' | 'ex
     role === 'experiment' ? '' : rules(role, lang),
     role === 'lead' && asksTo(doc) !== 'user'
       ? zh
-        ? '这个研究里各 agent 的权限请求会优先在后台旁路完成审批，不占用你和用户的主对话，并记入团队审批记录（随时可用 research_approvals 查询审批过什么、拒绝过什么）。如果某条请求回退到对话里（以「【权限请求 …】」发给你）：在研究范围内、可恢复的操作用 research_approve 批准；不合理的拒绝并说明理由；有风险、不可逆、超出研究范围或要花钱的交给用户（ask_user）。尽快处理，对方在等。'
-        : 'Permission requests from this research’s agents are evaluated quietly on a side channel first (kept out of your main conversation with the user) and logged to the team approval log (query what was allowed/denied/escalated anytime with research_approvals). If a request falls back into chat as "[Permission request …]": allow what is within the research and can be undone with research_approve; deny what makes no sense, saying why; pass to the user (ask_user) what is risky, irreversible, outside the research or spends money. Decide promptly: the agent waits.'
+        ? '这个研究里各 agent 的权限请求优先在后台旁路审批，并记入团队审批记录（research_approvals）。用户明确授权你负责某一类审批时，用 research_memory 保存授权范围、限制和预算，在撤销或修改前持续有效；属于授权范围的请求由你决定，不要逐次要求用户确认。收到补充授权后，用 research_approvals（pending true）检查待审批请求；即使之前已上交用户，仍可用 research_approve 批准或拒绝，并在 note 中注明授权依据。仅将超出授权范围、限制或仍不明确的事项交给用户。若用户将审批交给你，而研究设置仍为全部交给用户，用 research_settings 按用户要求更新审批流向。'
+        : 'Team permission requests are reviewed quietly and logged (research_approvals). When the user explicitly delegates a class of approvals to you, save its scope, limits and budget with research_memory; it remains effective until revoked or changed. Decide matching requests yourself without asking the user each time. After supplementary authorization, query research_approvals (pending true); even a request previously escalated to the user can be allowed or denied with research_approve, stating the authorization in note. Escalate only requests outside that authority or its limits, or still ambiguous. If the user delegates approvals to you but the research is set to send all approvals to the user, update that routing with research_settings as instructed.'
       : '',
     role === 'lead' && asksTo(doc) === 'lead'
       ? zh
@@ -620,7 +622,7 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
     },
     {
       name: 'research_approve',
-      description: 'Deals with what an agent of the research passed to you: questions come up the tree as "[Question <id>]" (an experiment’s agent asks its aspect’s agent, an aspect’s agent asks the lead), permission requests as "[Permission request <id>]". For a permission request: allow, deny (say why: the agent is told, so it can do otherwise), or ask_user when it is not yours to decide (risky, irreversible, outside the research, spending money). For a question: answer it with research_tell to that agent, or ask_user to pass it up (to the lead, or from the lead to the user), or not_a_question to close a report that only looked like a question. Act promptly: the agent waits, and what you leave goes further up after a while.',
+      description: 'Decides a team request: allow, deny (say why), or ask_user for matters outside your user-authorized scope or limits. An explicit user delegation for a class of approvals remains effective until changed or revoked; do not ask again for every matching action. The team lead may also decide an open team approval previously escalated to the user: use research_approvals (pending true) for its request id and include the authorization basis in note. A high-risk marker requires checking that the explicit delegation covers the action; it does not revoke that delegation. Explicit user-only routing must be changed with research_settings when the user delegates it to the lead. For questions: answer with research_tell, pass up with ask_user, or close a non-question with not_a_question.',
       schema: z.object({ request: z.string().describe('The id in the request.'), decision: z.enum(['allow', 'deny', 'ask_user', 'not_a_question']), note: z.string().max(1000).optional() }),
       run: async (a) => {
         if (caller.kind !== 'agent') throw new Error('Requests are dealt with by the research’s agents they were passed to.');
@@ -629,15 +631,22 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
     },
     {
       name: 'research_approvals',
-      description: 'Queries the team’s approval log (.research/approvals.jsonl): what permission requests were allowed, auto-allowed, denied, or escalated to the user (including side-channel decisions that stayed out of your main conversation). Use this to recall prior approval decisions and reasons.',
+      description: 'Queries team approval history (.research/approvals.jsonl), or pending true for current permission requests and their actionable request ids. After supplementary user authorization, inspect pending requests and decide covered approvals with research_approve; a previous escalation does not revoke the lead’s authority within the user-delegated scope.',
       schema: z.object({
         ...projectArg,
+        pending: z.boolean().optional().describe('List current pending permission requests, including their request ids and whether the lead can review them after supplementary user authorization, instead of past decisions.'),
         decision: z.enum(['all', 'allow', 'deny', 'ask_user', 'auto']).optional().describe('Filter by decision (default: all).'),
         agent: z.string().max(200).optional().describe('Filter by requesting agent alias or node title (substring match).'),
         limit: z.number().int().min(1).max(100).optional().describe('How many most recent entries to return (default 20).'),
       }),
       run: async (a) => {
         const { projectId } = await load(a.project);
+        if (a.pending) {
+          if (!host.researchPendingApprovals) return 'Pending approval lookup is unavailable on this host.';
+          const needle = a.agent ? String(a.agent).trim().toLowerCase() : '';
+          const pending = host.researchPendingApprovals(projectId).filter((item) => !needle || item.alias.toLowerCase().includes(needle)).slice(0, typeof a.limit === 'number' ? a.limit : 20);
+          return pending.map((item) => `[${item.id}] ${item.alias}: ${item.headline}${item.details ? `\n${item.details}` : ''}\n${item.highRisk ? 'Marked high-risk: verify that the explicit user delegation covers this action. ' : ''}${item.leadCanReview ? 'The lead can decide within the user-authorized scope; include the authorization basis in note.' : 'Reserved for the user or currently assigned to another reviewer.'}`).join('\n\n') || 'No pending permission requests for this research.';
+        }
         const all = host.researchApprovals?.(projectId) ?? [];
         if (!all.length) return 'No approval records yet for this research.';
         const wantDecision = a.decision && a.decision !== 'all' ? String(a.decision) : undefined;
