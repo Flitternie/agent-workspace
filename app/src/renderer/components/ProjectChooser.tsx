@@ -106,7 +106,7 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
     setDraft(true);
     if (value) onChange('');
   };
-  const confirm = (projectId: string) => {
+  const confirmProject = (projectId: string) => {
     setDraft(false);
     setQuery('');
     completedPath.current = null;
@@ -243,7 +243,7 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
     beginDraft();
     setBusy(true);
     try {
-      confirm((await call('project:add', { rootPath, ...(place ? { host: place } : {}) })).projectId);
+      confirmProject((await call('project:add', { rootPath, ...(place ? { host: place } : {}) })).projectId);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -263,7 +263,7 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
       return;
     }
     if (it.kind === 'project') {
-      return confirm(it.project.projectId);
+      return confirmProject(it.project.projectId);
     }
     if (it.kind === 'found') return add(it.found.cwd);
     // The path in the box now (a key pressed before the list caught up still means what is typed).
