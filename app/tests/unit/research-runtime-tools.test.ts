@@ -127,7 +127,11 @@ describe.runIf(process.platform !== 'win32')('the research tools on the research
     host.tick();
     await new Promise((r) => setTimeout(r, 300));
     expect(out(lead).split('Permission request').length - 1).toBe(1);
-    expect(await host.researchApprove('t-lead', 'run:t-ada:claude:p1', 'allow')).toMatch(/^Allowed \(Lead's decision\)/);
+    expect(await host.researchApprove('t-lead', 'run:t-ada:claude:p1', 'ask_user', 'Awaiting authorization')).toContain('Left for the user');
+    expect(host.researchPendingApprovals('p1')).toEqual([
+      expect.objectContaining({ id: 'run:t-ada:claude:p1', alias: 'Ada', leadCanReview: true }),
+    ]);
+    expect(await host.researchApprove('t-lead', 'run:t-ada:claude:p1', 'allow', 'The user authorized the lead to decide cleanup approvals.')).toMatch(/^Allowed \(Lead's decision\)/);
     await until(() => out(ada).includes('"behavior'), 'the decision reached the run');
     expect(out(ada)).toContain('allow');
     await expect(host.researchApprove('t-lead', 'run:t-ada:claude:p1', 'deny')).rejects.toThrow(/no longer waiting/);

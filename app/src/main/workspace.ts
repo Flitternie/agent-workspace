@@ -93,7 +93,7 @@ import { readResearch, sampleResearch, writeResearch, writeSampleNotes } from '.
 import { ResearchFiles } from './research-files';
 import { aboutPrefix, coordinatorTools, leadBrief, researchBrief, researchTools, roleInstructions } from './research-tools';
 import { moveClaudeSession } from './research-move';
-import { activeResearchTaskIds, approvalDeltaForAgent, approvalSummaryForLead, asksTo, aspectOf, childrenOf, formatValue, isResearchDir, nextResearchColor, parseResearchId, parseSideApprovalJson, removeNode, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, updateNode, type ResearchApprovalDecision, type ResearchApprovalRecord, type ResearchCleanupCandidate, type ResearchDoc, type ResearchNotes, type ResearchRetireResult, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
+import { activeResearchTaskIds, approvalDeltaForAgent, approvalSummaryForLead, asksTo, aspectOf, childrenOf, formatValue, isResearchDir, leadMayReviewApproval, nextResearchColor, parseResearchId, parseSideApprovalJson, removeNode, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, TEAM_APPROVAL_AUTHORITY, updateNode, type PendingResearchApproval, type ResearchApprovalDecision, type ResearchApprovalRecord, type ResearchCleanupCandidate, type ResearchDoc, type ResearchNotes, type ResearchRetireResult, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
 import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, sshRunInput, sshRunner, sshSpawn, unlockKeys, type SshHostEntry } from './util/ssh';
 import { settleStops } from './util/detached';
 import { monitorTools } from './monitor-tools';
@@ -1478,6 +1478,25 @@ export class Workspace {
     return this.researchFiles.approvals(projectId);
   }
 
+  researchPendingApprovals(id: string): PendingResearchApproval[] {
+    const doc = this.researchGet(id);
+    if (!doc) return [];
+    return this.store.data.attention.flatMap((item) => {
+      if (item.state !== 'open' || item.kind !== 'approval' || !item.providerRequestId) return [];
+      const task = this.findTask(item.taskId);
+      if (!task || this.researchPlace(task)?.id !== id) return [];
+      return [{
+        id: item.id,
+        alias: task.alias,
+        headline: item.headline,
+        details: [item.details, ...(item.preview ?? []).flatMap((content) => content.type === 'terminal' ? [content.command] : [])].filter(Boolean).join('\n'),
+        delegatedTo: item.delegatedTo,
+        highRisk: item.highRisk,
+        leadCanReview: leadMayReviewApproval(doc, task.taskId) && (!item.delegatedTo || item.delegatedTo === doc.leadTaskId),
+      }];
+    });
+  }
+
   async researchLoadApprovals(projectId: string): Promise<ResearchApprovalRecord[]> {
     await this.researchReady(projectId);
     return this.researchApprovals(projectId);
@@ -2821,7 +2840,7 @@ export class Workspace {
 
   async addProject(rootPath: string, name?: string, host?: string): Promise<Project> {
     if (host) return this.addRemoteProject(host, rootPath, name);
-    const path = resolve(rootPath);
+    const path = resolve(rootPath === '~' || rootPath.startsWith('~/') ? homedir() + rootPath.slice(1) : rootPath);
     if (!existsSync(path) || !statSync(path).isDirectory()) throw new Error(`Not a directory: ${path}`);
     const root = (await gitRoot(path)) ?? path;
     const existing = this.store.data.projects.find((p) => !p.host && p.rootPath === root);
@@ -3546,8 +3565,6 @@ export class Workspace {
    * Anything but a background connect is a use of the session: a warm one stops being quiet.
    */
   private connect(taskId: string, background = false): Promise<LiveSession> {
-    const existing = this.live.get(taskId);
-    if (existing) return Promise.resolve(background ? existing : this.claim(taskId, existing));
     const pending = this.connecting.get(taskId);
     if (pending) {
       if (background) return pending;
@@ -3557,6 +3574,13 @@ export class Workspace {
         (l) => this.claim(taskId, l),
         (error) => (quiet ? this.connect(taskId) : Promise.reject(error)),
       );
+    }
+    const existing = this.live.get(taskId);
+    if (existing && existing.session.isConnected?.() !== false) return Promise.resolve(background ? existing : this.claim(taskId, existing));
+    if (existing) {
+      this.live.delete(taskId);
+      this.expireNative(taskId, existing.localId, 'The provider session disconnected.');
+      void existing.session.close().catch((error) => this.log('closing disconnected session failed', taskId, error));
     }
     if (background) this.warming.add(taskId);
     const p = this.doConnect(taskId, background).finally(() => {
@@ -5760,17 +5784,17 @@ export class Workspace {
 
   /**
    * A research agent's question (what it asks at the end of a turn) or permission request: passed up its research
-   * (aboveIn) instead of being put to the user, unless it is high-risk. What only the user can decide (money,
+   * (aboveIn) instead of being put to the user. What needs explicit user authority (money,
    * accounts, access, other people's work) skips the aspect's agent and reaches the lead marked as such.
    */
   private passUp(a: AttentionItem): boolean {
     const task = this.findTask(a.taskId);
-    if (!task || a.highRisk) return false;
+    if (!task) return false;
     if (a.kind === 'approval' && !a.providerRequestId) return false;
     if (a.kind === 'question' && a.providerRequestId) return false;
     let to = this.aboveIn(task);
     if (!to) return false;
-    const forUser = userDecides(`${a.headline}\n${a.details ?? ''}`);
+    const forUser = !!a.highRisk || userDecides(`${a.headline}\n${a.details ?? ''}`);
     if (forUser && this.researchPlace(to)?.role === 'aspect') to = this.aboveIn(task, to) ?? to;
     this.delegateTo(a, task, to, forUser);
     return true;
@@ -5907,10 +5931,11 @@ export class Workspace {
           leadCtx.length ? `Your latest main-chat replies:\n${leadCtx.join('\n')}` : '',
           memTail ? `Team memory/rules (chronological; bottom entries are newest and override older entries):\n${memTail}` : '',
           recentApprovals,
+          TEAM_APPROVAL_AUTHORITY,
           `Requester: ${asker.alias}${node ? ` (node "${node.title}")` : ''}`,
           `Request:\n${clip(what, 1500)}`,
-          forUser ? `NOTE: This touches external resources, accounts, or spend. If the LATEST user instructions or newest team memory explicitly authorize this exact action/resource, return "allow"; otherwise return "ask_user" (do NOT blindly deny).` : '',
-          `Policy:\n- "allow" if authorized by the LATEST user instructions / newest team memory, OR within research scope and reversible.\n- NEVER deny solely because a similar request was denied earlier before the user expanded authorization.\n- "deny" ONLY if clearly destructive/unsafe or contradicting the user's LATEST prohibition.\n- "ask_user" to escalate to ${upLabel} whenever authorization is ambiguous, conflicting, risky, irreversible, or costly (prefer "ask_user" over "deny" when unsure).`,
+          forUser ? `NOTE: This request needs explicit user authority because of risk, external resources, accounts, or spend. If the LATEST user instructions or newest team memory authorize this action/resource directly or delegate this class of approvals to the lead, decide within that scope and its limits; otherwise return "ask_user".` : '',
+          `Policy:\n- "allow" if authorized by the LATEST user instructions / newest team memory${forUser ? ' (explicit authorization or a matching user-delegated class is required).' : ', OR within research scope and reversible.'}\n- NEVER deny solely because a similar request was denied earlier before the user expanded authorization.\n- "deny" ONLY if clearly unsafe beyond the user's authorization or contradicting the user's LATEST prohibition.\n- "ask_user" to escalate to ${upLabel} when authorization remains ambiguous or conflicting, or the action exceeds the user's delegated scope or limits.`,
           'Reply ONLY with a single JSON object (no other text): {"decision":"allow"|"deny"|"ask_user","reason":"one short sentence"}',
         ]
           .filter(Boolean)
@@ -6064,12 +6089,17 @@ export class Workspace {
     opts?: { sideChannel?: boolean },
   ): Promise<string> {
     const a = this.store.data.attention.find((x) => x.id === attentionId);
-    if (!a || a.delegatedTo !== holderTaskId) throw new Error(`No request ${attentionId} waiting on you.`);
+    if (!a) throw new Error(`No request ${attentionId} waiting on you.`);
     if (a.state !== 'open') throw new Error(`Request ${attentionId} is already ${a.state}.`);
     const holder = this.findTask(holderTaskId);
     const asker = this.findTask(a.taskId);
     const place = asker ? this.researchPlace(asker) : undefined;
     const node = place && asker ? this.researchGet(place.id)?.nodes.find((n) => n.taskId === asker.taskId) : undefined;
+    const doc = place ? this.researchGet(place.id) : undefined;
+    const reclaim = !opts?.sideChannel && !a.delegatedTo && a.kind === 'approval' &&
+      (decision === 'allow' || decision === 'deny') && !!note?.trim() &&
+      doc?.leadTaskId === holderTaskId && leadMayReviewApproval(doc, a.taskId);
+    if (a.delegatedTo !== holderTaskId && !reclaim) throw new Error(`No request ${attentionId} waiting on you. The team's lead can review an escalated team approval with an authorization note, unless it is user-only.`);
     const zh = this.language() === 'zh';
     const logDecision = (dec: ResearchApprovalDecision) => {
       if (!place || !asker) return;
@@ -6119,6 +6149,7 @@ export class Workspace {
     if (a.kind === 'question') throw new Error(`Request ${attentionId} is a question: answer it with research_tell to ${this.findTask(a.taskId)?.alias ?? 'the agent'}, pass it on with ask_user, or close it with not_a_question.`);
     const opt = decision === 'allow' ? (a.options?.find((o) => o.kind === 'allow_once') ?? a.options?.find((o) => !declinedOption(o))) : (a.options?.find((o) => o.kind === 'reject_once') ?? a.options?.find((o) => declinedOption(o)));
     if (!opt) throw new Error(`Request ${attentionId} has no ${decision} option; use ask_user.`);
+    if (reclaim) a.delegatedTo = holderTaskId;
     clearTimeout(this.delegated.get(attentionId));
     this.delegated.delete(attentionId);
     logDecision(decision);

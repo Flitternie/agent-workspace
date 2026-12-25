@@ -175,6 +175,7 @@ export interface ProviderSession {
   readonly provider: AgentProvider;
   /** Known after sessionStarted. */
   nativeSessionId(): string | undefined;
+  isConnected?(): boolean;
   start(): Promise<void>;
   /**
    * Sends a user message. Idle: starts a turn. Working: steers the current turn

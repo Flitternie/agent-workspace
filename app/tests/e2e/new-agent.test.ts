@@ -107,12 +107,14 @@ describe('new agent', () => {
     const longPath = `${scratch}/gpu/train/`;
     for (let round = 0; round < 3; round++) {
       await page.getByTestId('project-current').click();
+      await page.getByTestId('project-search').fill('');
       await page.keyboard.type(longPath);
       expect(await page.getByTestId('project-search').inputValue()).toBe(longPath);
       await page.keyboard.press('Escape');
     }
     // A found folder, picked with the keyboard, becomes the project.
     await page.getByTestId('project-current').click();
+    await page.getByTestId('project-search').fill('');
     await page.keyboard.type('billing');
     await page.keyboard.press('Enter');
     await expect.poll(() => page.getByTestId('project-current').innerText()).toContain('billing-service');

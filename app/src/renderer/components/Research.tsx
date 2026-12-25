@@ -2205,7 +2205,7 @@ export function ImportResearchPanel({ snapshot, onClose, onImported }: { snapsho
     };
   }, [projectId]);
   const run = () => {
-    if (pick === null) return;
+    if (!projectId || pick === null) return;
     setBusy(true);
     setError('');
     call('research:import', { projectId, ...(pick ? { dir: pick } : {}) })
@@ -2238,7 +2238,7 @@ export function ImportResearchPanel({ snapshot, onClose, onImported }: { snapsho
         <button className="btn" onClick={onClose}>
           {t('Cancel')}
         </button>
-        <button className="btn btn-primary" disabled={busy || pick === null} onClick={run} data-testid="research-import-ok">
+        <button className="btn btn-primary" disabled={busy || !projectId || pick === null} onClick={run} data-testid="research-import-ok">
           {t('Import')}
         </button>
       </div>

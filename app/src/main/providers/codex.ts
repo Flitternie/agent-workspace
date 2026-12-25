@@ -877,6 +877,10 @@ class CodexSession implements ProviderSession {
     return 'turn';
   }
 
+  isConnected(): boolean {
+    return !!this.server && !this.server.closed && !!this.threadId;
+  }
+
   async cancelSteer(steerId: string): Promise<boolean> {
     const entry = this.pendingSteers.get(steerId);
     if (!entry) return false;

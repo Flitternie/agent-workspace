@@ -8,6 +8,7 @@ import { researchTools, leadBrief } from '../../src/main/research-tools';
 import { Workspace } from '../../src/main/workspace';
 import { approvalDeltaForAgent, approvalSummaryForLead, isApprovalTurn, isDelegatedApprovalPrompt, parseApprovalsJsonl, parseSideApprovalJson, partitionApprovalTurns } from '../../src/shared/research';
 import type { ProviderSession } from '../../src/main/providers/types';
+import type { AttentionItem } from '../../src/shared/types';
 
 const opened: Workspace[] = [];
 afterEach(async () => {
@@ -99,6 +100,76 @@ describe('approval log & side-channel JSON parsing helpers', () => {
 });
 
 describe('team side-channel approvals & approval log', () => {
+  it('lets the lead settle escalated approvals after supplementary authorization and carries that scope into later reviews', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-ap-delegation-'));
+    const prompts: string[] = [];
+    const adapter = new MockAdapter(join(dataDir, 'mock'), 5);
+    const createSession = adapter.createSession.bind(adapter);
+    adapter.createSession = (args, listener) => {
+      const session = createSession(args, listener);
+      session.askSide = async (prompt) => {
+        prompts.push(prompt);
+        return '{"decision":"ask_user","reason":"Needs authorization"}';
+      };
+      return session;
+    };
+    const ws = new Workspace({ dataDir, adapters: { mock: adapter }, noMonitors: true, sideApproval: true });
+    opened.push(ws);
+    const project = await ws.addProject(gitRepo(), 'lab');
+    await ws.researchCreate(project.projectId, 'Tuning', 'Run the authorized experiments', false);
+    const lead = await ws.researchStartLead(project.projectId, 'Lead the team.');
+    await until(() => !['running', 'starting'].includes(ws.snapshot().tasks.find((task) => task.taskId === lead.taskId)!.status));
+    const setupTools = Object.fromEntries(researchTools(ws, { kind: 'main' }).map((tool) => [tool.name, tool]));
+    const leadTools = Object.fromEntries(researchTools(ws, { kind: 'agent', taskId: lead.taskId }).map((tool) => [tool.name, tool]));
+    await setupTools.research_add.run({ type: 'aspect', title: 'Probe' });
+    const node = ws.researchGet(project.projectId)!.nodes[0];
+    const worker = await ws.createTask({ projectId: project.projectId, provider: 'mock', title: 'Probe', isolate: false, mockScript: 'approval:make probe' });
+    await setupTools.research_attach.run({ as: 'aspect_agent', node_id: node.id, agent: worker.alias });
+    await ws.send(worker.taskId, 'Run the probe.', 'text');
+    await until(() => ws.snapshot().attention.some((item) => item.taskId === worker.taskId && item.kind === 'approval' && item.state === 'open' && !item.delegatedTo));
+    const request = ws.snapshot().attention.find((item) => item.taskId === worker.taskId && item.kind === 'approval' && item.state === 'open')!;
+    const authority = '后续所有无新增费用的 probe 和研究解冻审批都交给研究负责人处理，不再逐项询问我。';
+    await ws.send(lead.taskId, authority, 'text');
+    await leadTools.research_memory.run({ add: authority });
+    expect((await ws.researchLoadNotes(project.projectId)).memory?.text).toContain(authority);
+    const pending = await leadTools.research_approvals.run({ pending: true });
+    expect(pending).toContain(`[${request.id}]`);
+    expect(pending).toContain('lead can decide');
+    await expect(leadTools.research_approve.run({ request: request.id, decision: 'allow' })).rejects.toThrow(/authorization note/);
+    const workerTools = Object.fromEntries(researchTools(ws, { kind: 'agent', taskId: worker.taskId }).map((tool) => [tool.name, tool]));
+    await expect(workerTools.research_approve.run({ request: request.id, decision: 'allow', note: authority })).rejects.toThrow(/No request/);
+    const storedRequest = (ws as unknown as { store: { data: { attention: AttentionItem[] } } }).store.data.attention.find((item) => item.id === request.id)!;
+    storedRequest.highRisk = true;
+    await expect(leadTools.research_approve.run({ request: request.id, decision: 'allow' })).rejects.toThrow(/authorization note/);
+    storedRequest.highRisk = undefined;
+    storedRequest.delegatedTo = worker.taskId;
+    await expect(leadTools.research_approve.run({ request: request.id, decision: 'allow', note: authority })).rejects.toThrow(/No request/);
+    storedRequest.delegatedTo = undefined;
+    const doc = ws.researchGet(project.projectId)!;
+    ws.researchSave(project.projectId, { ...doc, policy: { ...doc.policy, approvals: 'user' } });
+    expect(await leadTools.research_approvals.run({ pending: true })).toContain('Reserved for the user');
+    await expect(leadTools.research_approve.run({ request: request.id, decision: 'allow', note: authority })).rejects.toThrow(/No request/);
+    ws.researchSave(project.projectId, { ...doc, nodes: doc.nodes.map((entry) => entry.id === node.id ? { ...entry, asks: 'user' } : entry) });
+    await expect(leadTools.research_approve.run({ request: request.id, decision: 'allow', note: authority })).rejects.toThrow(/No request/);
+    ws.researchSave(project.projectId, doc);
+    storedRequest.highRisk = true;
+    expect(await leadTools.research_approve.run({ request: request.id, decision: 'allow', note: authority })).toBe('Allowed.');
+    await until(() => ws.transcript(worker.taskId).some((item) => item.role === 'assistant' && item.text.includes('Ran `make probe`')));
+    expect(ws.researchApprovals(project.projectId).at(-1)).toMatchObject({ decidedByTaskId: lead.taskId, decision: 'allow', reason: authority });
+    expect(await leadTools.research_approvals.run({ pending: true })).toBe('No pending permission requests for this research.');
+    await expect(leadTools.research_approve.run({ request: request.id, decision: 'allow', note: authority })).rejects.toThrow(/already resolved/);
+    await setupTools.research_add.run({ type: 'aspect', title: 'Next probe' });
+    const nextNode = ws.researchGet(project.projectId)!.nodes.find((entry) => entry.title === 'Next probe')!;
+    const nextWorker = await ws.createTask({ projectId: project.projectId, provider: 'mock', title: 'Next probe', isolate: false, mockScript: 'approval:make migrate-probe' });
+    await setupTools.research_attach.run({ as: 'aspect_agent', node_id: nextNode.id, agent: nextWorker.alias });
+    await ws.send(nextWorker.taskId, 'Run the next probe.', 'text');
+    await until(() => prompts.length === 2);
+    expect(prompts[1]).toContain(authority);
+    expect(prompts[1]).toContain('continuing authority within that scope');
+    expect(prompts[1]).toContain('needs explicit user authority');
+    expect(prompts[1]).not.toContain('explicitly authorize this exact action/resource');
+  });
+
   it('auto-allows safe read-only commands on tier-0 without messaging the lead and logs to approvals.jsonl', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'amw-ap-data-'));
     const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(join(dataDir, 'mock'), 5) }, noMonitors: true });
