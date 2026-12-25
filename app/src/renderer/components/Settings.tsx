@@ -207,30 +207,56 @@ function HostAgentSetup({
             {t('Cancel')}
           </button>
         </div>
+      ) : switchMode ? (
+        <>
+          <div className="account-switch-head">
+            <span className="account-switch-title">
+              <strong>{name}</strong>
+              <span className="muted mono">{host}</span>
+            </span>
+            {onClose ? (
+              <button type="button" className="icon-btn" onClick={onClose} title={t('Close')} aria-label={t('Close')}>
+                <Icon name="x" size={13} />
+              </button>
+            ) : null}
+          </div>
+          <div className="account-switch-primary">
+            <button type="button" className="btn btn-sm btn-primary" disabled={phase === 'logging_out'} onClick={signIn} data-testid="host-signin-start">
+              {provider === 'codex' ? t('Sign in with device code') : t('Sign in on {host}', { host })}
+            </button>
+          </div>
+          <div className="account-switch-footer">
+            <div className="account-switch-utils">
+              <button
+                type="button"
+                className="account-quiet-btn"
+                disabled={phase === 'logging_out'}
+                title={t('Reload credentials, recycle idle sessions, and resume paused turns')}
+                onClick={reconnectNow}
+                data-testid={`host-reconnect-${provider}`}
+              >
+                <Icon name="refresh" size={12} />
+                {t('Reconnect sessions')}
+              </button>
+              <button type="button" className={`account-quiet-btn${manual ? ' on' : ''}`} onClick={() => setManual((m) => !m)}>
+                <Icon name="terminal" size={12} />
+                {t('Manual command')}
+              </button>
+            </div>
+            <button type="button" className="account-quiet-btn danger" disabled={phase === 'logging_out'} onClick={signOut} data-testid={`host-logout-${provider}`}>
+              {phase === 'logging_out' ? t('Signing out…') : t('Sign out')}
+            </button>
+          </div>
+        </>
       ) : (
         <span className="host-setup-line">
-          {switchMode ? t('Switch {provider} account on {host}:', { provider: name, host }) : t('{provider} on {host} is not signed in.', { provider: name, host })}
+          {t('{provider} on {host} is not signed in.', { provider: name, host })}
           <button className="btn btn-sm btn-primary" disabled={phase === 'logging_out'} onClick={signIn} data-testid="host-signin-start">
-            {switchMode ? t('Switch account') : t('Sign in')}
+            {t('Sign in')}
           </button>
-          {switchMode ? (
-            <>
-              <button className="btn btn-sm" disabled={phase === 'logging_out'} onClick={reconnectNow} data-testid={`host-reconnect-${provider}`}>
-                {t('Reconnect sessions now')}
-              </button>
-              <button className="btn btn-sm btn-ghost" disabled={phase === 'logging_out'} onClick={signOut} data-testid={`host-logout-${provider}`}>
-                {phase === 'logging_out' ? t('Signing out…') : t('Sign out')}
-              </button>
-            </>
-          ) : null}
           <button className="link small" onClick={() => setManual((m) => !m)}>
             {t('Sign in myself')}
           </button>
-          {switchMode && onClose ? (
-            <button className="link small" onClick={onClose}>
-              {t('Cancel')}
-            </button>
-          ) : null}
         </span>
       )}
       {manual || error ? (
@@ -261,17 +287,21 @@ function LocalAccountPanel({
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const [manual, setManual] = useState(false);
+  const run = useRef(0);
 
   const start = (method: 'claudeai' | 'console' | 'chatgpt' | 'device') => {
+    const mine = ++run.current;
     setError('');
     setNote('');
     setLink({});
     setPhase('signing');
     call('provider:login', { provider, method })
       .then((l) => {
+        if (mine !== run.current) return;
         setLink(l);
         void call('provider:loginWait', { provider })
           .then((r) => {
+            if (mine !== run.current) return;
             setPhase('idle');
             setLink({});
             if (r.ok) {
@@ -281,17 +311,22 @@ function LocalAccountPanel({
               setError(r.error);
             }
           })
-          .catch(() => setPhase('idle'));
+          .catch(() => {
+            if (mine === run.current) setPhase('idle');
+          });
       })
       .catch((e) => {
+        if (mine !== run.current) return;
         setPhase('idle');
         setError(errorText(e));
       });
   };
 
   const cancel = () => {
+    run.current++;
     setPhase('idle');
     setLink({});
+    setError('');
     void call('provider:loginCancel', { provider }).catch(() => {});
   };
 
@@ -354,13 +389,13 @@ function LocalAccountPanel({
               <span className="spinner" aria-hidden /> {t('Finish signing in in your browser. Paused sessions reconnect automatically once done.')}
             </span>
           )}
-          <div className="account-switch-actions">
+          <div className="account-switch-primary">
             {link.url ? (
-              <a className="link small" href={link.url} target="_blank" rel="noreferrer">
+              <a className="btn btn-sm" href={link.url} target="_blank" rel="noreferrer">
                 {t('Open the sign-in page')}
               </a>
             ) : null}
-            <button type="button" className="link small" onClick={cancel}>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={cancel}>
               {t('Cancel')}
             </button>
           </div>
@@ -391,17 +426,17 @@ function LocalAccountPanel({
         </form>
       ) : (
         <>
-          <div className="account-switch-actions">
+          <div className="account-switch-primary">
             {provider === 'codex' ? (
               <>
                 <button type="button" className="btn btn-sm btn-primary" disabled={phase === 'logging_out'} onClick={() => start('chatgpt')} data-testid="local-codex-chatgpt">
                   {t('Sign in with ChatGPT')}
                 </button>
                 <button type="button" className="btn btn-sm" disabled={phase === 'logging_out'} onClick={() => start('device')} data-testid="local-codex-device">
-                  {t('Use device code')}
+                  {t('Device code')}
                 </button>
                 <button type="button" className="btn btn-sm" disabled={phase === 'logging_out'} onClick={() => setPhase('apikey')} data-testid="local-codex-apikey">
-                  {t('Use API key')}
+                  {t('API key')}
                 </button>
               </>
             ) : (
@@ -410,32 +445,40 @@ function LocalAccountPanel({
                   {t('Sign in with Claude.ai')}
                 </button>
                 <button type="button" className="btn btn-sm" disabled={phase === 'logging_out'} onClick={() => start('console')} data-testid="local-claude-console">
-                  {t('Use Anthropic Console')}
+                  {t('Anthropic Console')}
                 </button>
               </>
             )}
+          </div>
+          <div className="account-switch-footer">
+            <div className="account-switch-utils">
+              {signedIn ? (
+                <button
+                  type="button"
+                  className="account-quiet-btn"
+                  disabled={phase === 'logging_out'}
+                  title={t('Reload credentials, recycle idle sessions, and resume paused turns')}
+                  onClick={reconnectNow}
+                  data-testid={`local-reconnect-${provider}`}
+                >
+                  <Icon name="refresh" size={12} />
+                  {t('Reconnect sessions')}
+                </button>
+              ) : null}
+              <button type="button" className={`account-quiet-btn${manual ? ' on' : ''}`} onClick={() => setManual((m) => !m)}>
+                <Icon name="terminal" size={12} />
+                {t('Manual command')}
+              </button>
+            </div>
             {signedIn ? (
-              <>
-                <button type="button" className="btn btn-sm" disabled={phase === 'logging_out'} onClick={reconnectNow} data-testid={`local-reconnect-${provider}`}>
-                  {t('Reconnect sessions now')}
-                </button>
-                <button type="button" className="btn btn-sm btn-ghost" disabled={phase === 'logging_out'} onClick={signOut} data-testid={`local-logout-${provider}`}>
-                  {phase === 'logging_out' ? t('Signing out…') : t('Sign out')}
-                </button>
-              </>
-            ) : null}
-            <button type="button" className="link small" onClick={() => setManual((m) => !m)}>
-              {t('Sign in myself')}
-            </button>
-            {signedIn && onClose ? (
-              <button type="button" className="link small" onClick={onClose}>
-                {t('Cancel')}
+              <button type="button" className="account-quiet-btn danger" disabled={phase === 'logging_out'} onClick={signOut} data-testid={`local-logout-${provider}`}>
+                {phase === 'logging_out' ? t('Signing out…') : t('Sign out')}
               </button>
             ) : null}
           </div>
           {manual ? (
-            <div className="muted small">
-              {t('Sign in once in a terminal, then click Recheck:')} <code>{SIGN_IN[provider]}</code>
+            <div className="muted small account-manual-cmd">
+              {t('Run in a terminal, then click Recheck:')} <CopyCommand command={SIGN_IN[provider]} />
             </div>
           ) : null}
         </>
@@ -467,12 +510,12 @@ function LocalProviderRow({
         {state === 'ready' ? (
           <button
             type="button"
-            className={`btn btn-sm btn-ghost provider-switch-btn${switching ? ' on' : ''}`}
+            className={`btn btn-sm provider-switch-btn${switching ? ' on' : ''}`}
             title={t('Switch {name} account', { name: PROVIDER_LABEL[provider] })}
             data-testid={`provider-switch-${provider}`}
             onClick={() => setSwitching((v) => !v)}
           >
-            {t('Switch account')}
+            {switching ? t('Close') : t('Switch account')}
           </button>
         ) : null}
         <button
@@ -617,45 +660,65 @@ export function AcpSignIn({ spec, host, switchMode = false, onClose }: { spec: A
   return (
     <div className={switchMode ? 'account-switch-panel' : 'host-setup'} data-testid={switchMode ? `acp-switch-${spec.id}` : 'acp-signin'} data-provider={spec.id} data-phase={phase}>
       {phase === 'idle' || phase === 'starting' ? (
-        <span className="host-setup-line">
-          {switchMode
-            ? host
-              ? t('Switch {provider} account on {host}:', { provider: spec.label, host })
-              : t('Switch {provider} account:', { provider: spec.label })
-            : host
-              ? t('{provider} on {host} is not signed in.', { provider: spec.label, host })
-              : t('{provider} is not signed in.', { provider: spec.label })}
-          <button className="btn btn-sm btn-primary" disabled={phase === 'starting'} onClick={() => start()} data-testid="acp-signin-start">
-            {spec.signIn?.terminal ? t('Sign in…') : switchMode ? t('Switch account') : t('Sign in')}
-          </button>
-          {switchMode ? (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() =>
-                void call('provider:refreshAccount', { provider: spec.id as CodingProvider, ...(host ? { host } : {}) })
-                  .then((r) =>
-                    setNote(
-                      r.recycled || r.resumed
-                        ? t('Reconnected {n} session(s) and resumed {m} paused turn(s).', { n: r.recycled, m: r.resumed })
-                        : t('Account credentials refreshed.'),
-                    ),
-                  )
-                  .catch((e) => setError(errorText(e)))
-              }
-            >
-              {t('Reconnect sessions now')}
+        switchMode ? (
+          <>
+            {host ? (
+              <div className="account-switch-head">
+                <span className="account-switch-title">
+                  <strong>{spec.label}</strong>
+                  <span className="muted mono">{host}</span>
+                </span>
+                {onClose ? (
+                  <button type="button" className="icon-btn" onClick={onClose} title={t('Close')} aria-label={t('Close')}>
+                    <Icon name="x" size={13} />
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            <div className="account-switch-primary">
+              <button type="button" className="btn btn-sm btn-primary" disabled={phase === 'starting'} onClick={() => start()} data-testid="acp-signin-start">
+                {spec.signIn?.terminal ? t('Sign in in Terminal') : t('Sign in in browser')}
+              </button>
+            </div>
+            <div className="account-switch-footer">
+              <div className="account-switch-utils">
+                <button
+                  type="button"
+                  className="account-quiet-btn"
+                  title={t('Reload credentials, recycle idle sessions, and resume paused turns')}
+                  onClick={() =>
+                    void call('provider:refreshAccount', { provider: spec.id as CodingProvider, ...(host ? { host } : {}) })
+                      .then((r) =>
+                        setNote(
+                          r.recycled || r.resumed
+                            ? t('Reconnected {n} session(s) and resumed {m} paused turn(s).', { n: r.recycled, m: r.resumed })
+                            : t('Account credentials refreshed.'),
+                        ),
+                      )
+                      .catch((e) => setError(errorText(e)))
+                  }
+                >
+                  <Icon name="refresh" size={12} />
+                  {t('Reconnect sessions')}
+                </button>
+                <button type="button" className={`account-quiet-btn${manual ? ' on' : ''}`} onClick={() => setManual((m) => !m)}>
+                  <Icon name="terminal" size={12} />
+                  {t('Manual command')}
+                </button>
+              </div>
+            </div>
+          </>
+        ) : (
+          <span className="host-setup-line">
+            {host ? t('{provider} on {host} is not signed in.', { provider: spec.label, host }) : t('{provider} is not signed in.', { provider: spec.label })}
+            <button className="btn btn-sm btn-primary" disabled={phase === 'starting'} onClick={() => start()} data-testid="acp-signin-start">
+              {spec.signIn?.terminal ? t('Sign in in Terminal') : t('Sign in')}
             </button>
-          ) : null}
-          <button className="link small" onClick={() => setManual((m) => !m)}>
-            {t('Sign in myself')}
-          </button>
-          {switchMode && onClose ? (
-            <button className="link small" onClick={onClose}>
-              {t('Cancel')}
+            <button className="link small" onClick={() => setManual((m) => !m)}>
+              {t('Sign in myself')}
             </button>
-          ) : null}
-        </span>
+          </span>
+        )
       ) : phase === 'terminal' ? (
         <span className="host-setup-line" data-testid="acp-signin-terminal">
           {t('Finish signing in in the Terminal window, then click Recheck.')}
@@ -729,12 +792,12 @@ export function AcpAgentRow({ spec, cap, testId, onHide }: { spec: AcpAgentSpec;
         {state === 'ready' && spec.signIn ? (
           <button
             type="button"
-            className={`btn btn-sm btn-ghost provider-switch-btn${switching ? ' on' : ''}`}
+            className={`btn btn-sm provider-switch-btn${switching ? ' on' : ''}`}
             title={t('Switch {name} account', { name: spec.label })}
             data-testid={`provider-switch-${spec.id}`}
             onClick={() => setSwitching((v) => !v)}
           >
-            {t('Switch account')}
+            {switching ? t('Close') : t('Switch account')}
           </button>
         ) : null}
         {onHide ? (

@@ -21,6 +21,35 @@ export interface LoginStarted {
 
 const running = new Map<string, ChildProcess>();
 const donePromises = new Map<string, Promise<{ ok: boolean; error?: string }>>();
+const cancelled = new WeakSet<ChildProcess>();
+
+function stripAnsi(s: string): string {
+  return s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\r/g, '');
+}
+
+function lastErrorLine(out: string): string {
+  return (
+    stripAnsi(out)
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(
+        (l) =>
+          l &&
+          !/^https?:\/\//.test(l) &&
+          !/paste code here if prompted/i.test(l) &&
+          !/^open the (following )?(url|link)/i.test(l),
+      )
+      .pop() ?? ''
+  );
+}
+
+function killRunning(key: string): void {
+  const proc = running.get(key);
+  if (!proc) return;
+  cancelled.add(proc);
+  running.delete(key);
+  proc.kill();
+}
 
 function trackDone(key: string, proc: ChildProcess, getErr: () => string, onDone: (ok: boolean) => void): void {
   const p = new Promise<{ ok: boolean; error?: string }>((resolve) => {
@@ -33,8 +62,11 @@ function trackDone(key: string, proc: ChildProcess, getErr: () => string, onDone
       onDone(ok);
       resolve(ok ? { ok: true } : { ok: false, ...(error ? { error } : {}) });
     };
-    proc.on('exit', (code) => finish(code === 0, code === 0 ? undefined : getErr() || `Sign-in exited (${code ?? 'cancelled'}).`));
-    proc.on('error', (e) => finish(false, e.message));
+    proc.on('exit', (code) => {
+      if (cancelled.has(proc)) return finish(false, 'Cancelled.');
+      finish(code === 0, code === 0 ? undefined : getErr() || `Sign-in exited (${code ?? 'cancelled'}).`);
+    });
+    proc.on('error', (e) => finish(false, cancelled.has(proc) ? 'Cancelled.' : e.message));
   });
   donePromises.set(key, p);
 }
@@ -61,7 +93,7 @@ function spawnCli(provider: 'claude' | 'codex', argv: string[]): ChildProcess {
  * after a few seconds; the process keeps waiting for the browser, and `onDone` runs when it exits.
  */
 export function startLogin(provider: 'claude' | 'codex', method: LoginMethod | undefined, onDone: (ok: boolean) => void): Promise<LoginStarted> {
-  running.get(provider)?.kill();
+  killRunning(provider);
   const proc = spawnCli(provider, args(provider, method));
   running.set(provider, proc);
   let out = '';
@@ -90,7 +122,7 @@ export function startLogin(provider: 'claude' | 'codex', method: LoginMethod | u
     trackDone(
       provider,
       proc,
-      () => out.trim().split('\n').filter((l) => l.trim() && !/^https?:\/\//.test(l.trim())).pop() ?? '',
+      () => lastErrorLine(out),
       (ok) => {
         settle();
         onDone(ok);
@@ -100,8 +132,7 @@ export function startLogin(provider: 'claude' | 'codex', method: LoginMethod | u
 }
 
 export function cancelLogin(provider: 'claude' | 'codex'): void {
-  running.get(provider)?.kill();
-  running.delete(provider);
+  killRunning(provider);
 }
 
 /** Codex with an API key: the key goes to the CLI on stdin and nowhere else. */
@@ -156,7 +187,7 @@ export async function installOnHost(host: string, provider: 'claude' | 'codex'):
  */
 export function startHostLogin(host: string, provider: 'claude' | 'codex', onDone: (ok: boolean) => void): Promise<LoginStarted> {
   const key = `${host}:${provider}`;
-  running.get(key)?.kill();
+  killRunning(key);
   const proc = sshSpawn(host, provider === 'codex' ? 'codex login --device-auth' : 'claude auth login');
   running.set(key, proc);
   let out = '';
@@ -184,7 +215,7 @@ export function startHostLogin(host: string, provider: 'claude' | 'codex', onDon
     trackDone(
       key,
       proc,
-      () => out.trim().split('\n').filter((l) => l.trim() && !/^https?:\/\//.test(l.trim())).pop() ?? '',
+      () => lastErrorLine(out),
       (ok) => {
         settle();
         onDone(ok);
@@ -201,8 +232,7 @@ export function sendHostLoginCode(host: string, provider: 'claude' | 'codex', co
 }
 
 export function cancelHostLogin(host: string, provider: 'claude' | 'codex'): void {
-  running.get(`${host}:${provider}`)?.kill();
-  running.delete(`${host}:${provider}`);
+  killRunning(`${host}:${provider}`);
 }
 
 /** Signs out the CLI on this computer or on an SSH host so the user can switch accounts cleanly. */
