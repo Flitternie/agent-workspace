@@ -1892,6 +1892,7 @@ export const zh: Record<string, string> = {
   'Switch {provider} account:': '切换 {provider} 账号：',
   'Sign out': '退出登录',
   'Signing out…': '正在退出…',
+  'Could not sign out.': '无法退出登录。',
   'Sign in with ChatGPT': '使用 ChatGPT 登录',
   'Sign in with Claude.ai': '使用 Claude.ai 登录',
   'Use Anthropic Console': '使用 Anthropic Console',
