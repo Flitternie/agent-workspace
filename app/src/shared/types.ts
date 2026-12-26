@@ -648,8 +648,6 @@ export interface Settings {
   alwaysConfirmVoice: boolean;
   /** Open the mic on launch, like joining a call. */
   autoListen: boolean;
-  /** Permit network commands in all local and host Codex workspaces. */
-  codexNetwork?: boolean;
   /** Default permission mode for new agents. */
   permissionMode?: PermissionMode;
   /** Which CLI runs the main agent; unset = the first one installed and signed in. */

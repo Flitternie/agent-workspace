@@ -4,10 +4,6 @@ Entries from v0.16.2 on are written by release-please from the Conventional Comm
 
 ## [0.25.10](https://github.com/Flitternie/agent-workspace/compare/v0.25.9...v0.25.10) (2026-12-27)
 
-### Settings
-
-- **Codex network access.** In Settings → Agents → Permissions, you can allow Codex commands to connect to external services across all local and remote projects. The setting is off by default and applies when a new session starts. Existing file restrictions and approval rules still apply.
-
 ### Bug Fixes
 
 - **Remote teams stay visible.** If a server is unreachable, the sidebar keeps the last known teams and offers a retry. Team members stay out of the standalone project list while the connection recovers.

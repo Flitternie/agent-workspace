@@ -65,7 +65,7 @@ export interface WatchFile {
   /** Every agent name in use in the app (a new agent here gets another). */
   aliases?: string[];
   /** What a new agent starts with: CLI, permission mode, model per CLI. */
-  defaults?: { codexNetwork?: boolean; provider?: import('../shared/types').AgentProvider; permissionMode?: import('../shared/types').PermissionMode; models?: Partial<Record<string, string>> };
+  defaults?: { provider?: import('../shared/types').AgentProvider; permissionMode?: import('../shared/types').PermissionMode; models?: Partial<Record<string, string>> };
   /** Monitors belonging to this host, run locally by the runtime while the desktop app is away. */
   monitors?: Monitor[];
   /** Latest known readings for those monitors (so alerts already fired before closing are not repeated). */
