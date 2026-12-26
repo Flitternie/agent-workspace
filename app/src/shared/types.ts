@@ -110,8 +110,19 @@ export interface Task {
   researchManager?: boolean;
   /** Started by a research (its lead, an aspect's or an experiment's agent): it does not write the CLI's own memory. */
   researchAgent?: boolean;
+  researchId?: string;
   /** Programs whose commands the user allowed in its current session ("Allow git commands for this session"). */
   allowPrograms?: { session: string; programs: string[] };
+  allowFolders?: { session: string; folders: string[] };
+  approvedActions?: { session: string; items: string[] };
+  authorizationContext?: {
+    projectId: string;
+    cwd: string;
+    host?: string;
+    sourceTaskId: string;
+    instructions: string[];
+    grants: string[];
+  };
   /** Overrides settings.permissionMode for this agent. */
   permissionMode?: PermissionMode;
   /** The agent whose conversation this one was forked from (alias at the time). */
@@ -809,6 +820,7 @@ export interface WorkspaceSnapshot {
   demo: boolean;
   /** Projects with a research (.research/ in their repo), and the agents working in it. */
   research: ResearchSummary[];
+  researchPending?: Array<{ projectId: string; error?: string }>;
   /** The main agent the user talks to by default (not one of `tasks`). */
   main?: Task;
   projects: Project[];

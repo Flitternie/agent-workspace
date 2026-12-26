@@ -136,6 +136,37 @@ describe('ACP adapter (local)', () => {
     expect(of('turnCompleted')[2].finalText).toBe('Left it.');
   });
 
+  it('restores session program and folder grants after reconnect, but never on fallback to a new conversation', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'amw-acp-grants-'));
+    const original = open({ permissionMode: 'ask' });
+    await original.session.start();
+    await original.session.send('run');
+    await until(() => original.of('approvalRequested').length === 1);
+    await original.session.respond(original.of('approvalRequested')[0].requestId, { decision: 'always' });
+    await original.turnDone(1);
+    const nativeId = original.session.nativeSessionId()!;
+    await original.session.close();
+    const restored = open({ cwd: original.cwd, permissionMode: 'ask', resumeNativeSessionId: nativeId, allowPrograms: ['npm'], allowFolders: [folder] });
+    await restored.session.start();
+    expect(restored.of('sessionStarted')[0].resumed).toBe(true);
+    await restored.session.send('run');
+    await restored.turnDone(1);
+    await restored.session.send(`outside ${join(folder, 'draft.md')}`);
+    await restored.turnDone(2);
+    expect(restored.of('approvalRequested')).toHaveLength(0);
+    const fresh = open({ cwd: original.cwd, permissionMode: 'ask', resumeNativeSessionId: 'missing-conversation', allowPrograms: ['npm'], allowFolders: [folder] });
+    await fresh.session.start();
+    expect(fresh.of('sessionStarted')[0].resumed).toBe(false);
+    await fresh.session.send('run');
+    await until(() => fresh.of('approvalRequested').length === 1);
+    await fresh.session.respond(fresh.of('approvalRequested')[0].requestId, { decision: 'reject' });
+    await fresh.turnDone(1);
+    await fresh.session.send(`outside ${join(folder, 'draft.md')}`);
+    await until(() => fresh.of('approvalRequested').length === 2);
+    await fresh.session.respond(fresh.of('approvalRequested')[1].requestId, { decision: 'deny' });
+    await fresh.turnDone(2);
+  });
+
   it('an agent that edits nothing (a research lead): its edits refused, its commands run without asking', async () => {
     const lead = open({ permissionMode: 'ask', noEdits: true });
     await lead.session.start();

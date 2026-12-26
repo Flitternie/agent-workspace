@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fillSlots, IDLE_AFTER_MS, isSetAside, needsYou, overviewCandidates, overviewVisibility, pickBatchAllowOption, rank, RECENT_MS, reorderIds, researchMemberIds, slotsFor, teams, tierOf, visibleOrder } from '../../src/shared/agent-order';
+import { fillSlots, IDLE_AFTER_MS, isSetAside, needsYou, overviewCandidates, overviewVisibility, pickBatchAllowOption, projectAgents, rank, RECENT_MS, reorderIds, researchMemberIds, slotsFor, teams, tierOf, visibleOrder } from '../../src/shared/agent-order';
 import { hiddenProvidersFor, isProviderHidden, setProviderHidden, visibleCodingProviders, type AttentionItem, type Task } from '../../src/shared/types';
 
 const NOW = Date.parse('2026-11-14T12:00:00Z');
@@ -28,6 +28,22 @@ function ask(taskId: string, kind: AttentionItem['kind'], minutesAgo: number): A
 }
 
 describe('agent order', () => {
+  it('keeps team members and old CLI branches out of project lists even before remote team metadata arrives', () => {
+    const tasks = [task('solo'), task('lead', { researchAgent: true }), task('worker', { researchAgent: true }),
+      task('old-cli', { researchAgent: true, setAside: true }), task('manager', { researchManager: true }),
+      task('remembered', { researchId: 'p1::team' }), task('imported')];
+    expect(projectAgents(tasks, []).map((item) => item.taskId)).toEqual(['solo', 'imported']);
+    const research = [{ id: 'p1::team', projectId: 'p1', leadTaskId: 'lead', taskIds: ['lead', 'worker', 'imported'] }];
+    expect(projectAgents(tasks, research).map((item) => item.taskId)).toEqual(['solo']);
+    const hidden = researchMemberIds([], tasks);
+    expect(hidden.has('worker')).toBe(true);
+    expect(hidden.has('old-cli')).toBe(true);
+    expect(overviewVisibility([], undefined, tasks)('worker')).toBe(false);
+    expect(overviewVisibility(research, undefined, tasks)('lead')).toBe(true);
+    expect(overviewVisibility([], new Set(['worker']), tasks)('worker')).toBe(true);
+    expect(tasks).toHaveLength(7);
+  });
+
   it('puts what waits on you first (longest waiting first), then work in progress (first started on top), then the rest (latest first)', () => {
     const tasks = [
       task('idleLate', { statusSince: ago(1 * H) }),

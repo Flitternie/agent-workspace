@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { visibleCodingProviders } from '../shared/types';
 import { isAcpProvider } from '../shared/acp-agents';
-import { archivedProjectIds, fillSlots, IDLE_AFTER_MS, OVERVIEW_SLOTS, overviewCandidates, reorderIds, researchMemberIds, slotsFor, teams, visibleOrder } from '../shared/agent-order';
+import { archivedProjectIds, fillSlots, IDLE_AFTER_MS, OVERVIEW_SLOTS, overviewCandidates, projectAgents, reorderIds, researchMemberIds, slotsFor, teams, visibleOrder } from '../shared/agent-order';
 import { call, errorText } from './api';
 import { AgentCard, OVERVIEW_TILE_DRAG } from './components/AgentCard';
 import { AGENT_DRAG } from './components/Attachments';
@@ -303,9 +303,8 @@ export function App() {
   const galleryW = useElementWidth(galleryEl);
   const openAll = snapshot?.attention.filter((a) => a.state === 'open') ?? [];
   // A research's agents live on its page (its one row in the sidebar), not one by one in their project's team.
-  const researchIds = new Set(snapshot?.research.flatMap((r) => r.taskIds) ?? []);
   const idleDays = snapshot?.settings.idleAfterDays;
-  const teamList = snapshot ? teams(snapshot.tasks.filter((t) => !researchIds.has(t.taskId)), snapshot.projects, openAll, now, idleDays === undefined ? IDLE_AFTER_MS : idleDays === 0 ? Infinity : idleDays * 86_400_000) : [];
+  const teamList = snapshot ? teams(projectAgents(snapshot.tasks, snapshot.research), snapshot.projects, openAll, now, idleDays === undefined ? IDLE_AFTER_MS : idleDays === 0 ? Infinity : idleDays * 86_400_000) : [];
   const order = visibleOrder(teamList, expanded);
   // Overview: pinned agents plus busy/recently busy standalone agents & research leads (unpinned team members stay in their team page).
   const layout = snapshot?.settings.overviewSlots ?? 0;

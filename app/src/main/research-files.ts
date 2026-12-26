@@ -40,6 +40,9 @@ export class ResearchFiles {
   /** A host project's folders with a research (found in one round trip). */
   private remoteDirs = new Map<string, string[]>();
   private listing = new Map<string, Promise<void>>();
+  private failedListings = new Set<string>();
+  private failures = new Map<string, string>();
+  private retryAfter = new Map<string, number>();
 
   constructor(
     /** The project a research id names, its root moved to the research's folder. */
@@ -57,7 +60,7 @@ export class ResearchFiles {
     if (p.host) {
       const dirs = this.remoteDirs.get(projectId);
       if (!dirs) {
-        void this.list(p);
+        if (Date.now() >= (this.retryAfter.get(projectId) ?? 0)) void this.list(p);
         return [];
       }
       return dirs.map((d) => researchId(projectId, d || undefined));
@@ -98,8 +101,43 @@ export class ResearchFiles {
     if (!p.host) return readResearch(p);
     const r = this.remote.get(projectId);
     // Read again after a while (another window, or a hand edit, may have changed it), unless writes are pending.
-    if (!r || (Date.now() - (r.at ?? 0) > STALE_MS && !this.pending.get(projectId))) void this.fetch(p);
+    if ((!r || (Date.now() - (r.at ?? 0) > STALE_MS && !this.pending.get(projectId))) && Date.now() >= (this.retryAfter.get(projectId) ?? 0)) void this.fetch(p);
     return r?.doc ?? null;
+  }
+
+  loading(projectId: string): boolean {
+    const dirs = this.remoteDirs.get(projectId);
+    return !dirs || dirs.some((dir) => !this.remote.has(researchId(projectId, dir || undefined)));
+  }
+
+  retryFailed(projectId: string): void {
+    for (const [id, at] of this.retryAfter) {
+      if (Date.now() < at || !this.failures.has(id)) continue;
+      if (id === projectId) {
+        if (this.listing.has(id) || this.fetching.has(id)) continue;
+        if (this.failedListings.has(id)) void this.list(this.realProject(id));
+        else void this.fetch(this.project(id));
+      } else if (id.startsWith(`${projectId}::`) && !this.listing.has(projectId)) {
+        void this.fetch(this.project(id));
+      }
+    }
+  }
+
+  failure(projectId: string): string | undefined {
+    return [...this.failures].find(([id]) => id === projectId || id.startsWith(`${projectId}::`))?.[1];
+  }
+
+  async refresh(projectId: string): Promise<string[]> {
+    const project = this.realProject(projectId);
+    if (!project.host) return this.ids(projectId);
+    await this.list(project);
+    if (this.failures.has(projectId)) throw new Error(this.failures.get(projectId));
+    const ids = (this.remoteDirs.get(projectId) ?? []).map((dir) => researchId(projectId, dir || undefined));
+    for (const id of this.failures.keys()) if (id.startsWith(`${projectId}::`) && !ids.includes(id)) this.failures.delete(id);
+    await Promise.all(ids.map((id) => this.fetch(this.project(id))));
+    const failure = this.failure(projectId);
+    if (failure) throw new Error(failure);
+    return ids;
   }
 
   notes(projectId: string): ResearchNotes {
@@ -186,14 +224,22 @@ export class ResearchFiles {
   private list(p: Project): Promise<void> {
     const running = this.listing.get(p.projectId);
     if (running) return running;
-    const script = `cd ${shq(p.rootPath)} 2>/dev/null || exit 0; [ -f .research/research.json ] && echo .; for f in */.research/research.json; do [ -f "$f" ] && echo "\${f%%/*}"; done; true`;
+    const script = `cd ${shq(p.rootPath)} || exit 1; [ -f .research/research.json ] && echo .; for f in */.research/research.json; do [ -f "$f" ] && echo "\${f%%/*}"; done; true`;
     const job = sshRun(p.host!, `sh -c ${shq(script)}`, 60_000)
       .then((r) => {
         if (r.code !== 0) throw new Error(sshError(p.host!, r.stderr));
         const dirs = r.stdout.split('\n').map((l) => l.trim()).filter((l) => l === '.' || isResearchDir(l)).map((l) => (l === '.' ? '' : l));
         this.remoteDirs.set(p.projectId, dirs);
+        this.failedListings.delete(p.projectId);
+        this.failures.delete(p.projectId);
+        this.retryAfter.delete(p.projectId);
       })
-      .catch((e) => this.log('research list failed', p.host, (e as Error).message))
+      .catch((e) => {
+        this.failures.set(p.projectId, (e as Error).message);
+        this.retryAfter.set(p.projectId, Date.now() + 10_000);
+        this.failedListings.add(p.projectId);
+        this.log('research list failed', p.host, (e as Error).message);
+      })
       .finally(() => {
         this.listing.delete(p.projectId);
         this.changed();
@@ -206,15 +252,21 @@ export class ResearchFiles {
   private fetch(p: Project): Promise<void> {
     const running = this.fetching.get(p.projectId);
     if (running) return running;
-    const script = `cd ${shq(p.rootPath)}/.research 2>/dev/null || exit 0; for f in research.json summary.md ui.json memory.md notes/*.md views/*.md approvals.jsonl; do [ -f "$f" ] || continue; t=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f"); printf '\\n${MARK} %s %s\\n' "$f" "$t"; base64 < "$f"; done`;
+    const script = `cd ${shq(p.rootPath)}/.research || exit 1; for f in research.json summary.md ui.json memory.md notes/*.md views/*.md approvals.jsonl; do [ -f "$f" ] || continue; t=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f"); printf '\\n${MARK} %s %s\\n' "$f" "$t"; base64 < "$f"; done`;
     const job = sshRun(p.host!, `sh -c ${shq(script)}`, 60_000)
       .then((r) => {
         if (r.code !== 0) throw new Error(sshError(p.host!, r.stderr));
         if (this.pending.get(p.projectId)) return; // written meanwhile: what is here is newer
-        this.remote.set(p.projectId, { ...parseFetch(r.stdout), at: Date.now() });
+        const fetched = parseFetch(r.stdout);
+        if (!fetched.doc) throw new Error('Could not read team metadata.');
+        this.remote.set(p.projectId, { ...fetched, at: Date.now() });
+        this.failures.delete(p.projectId);
+        this.retryAfter.delete(p.projectId);
       })
       .catch((e) => {
         this.log('research fetch failed', p.host, (e as Error).message);
+        this.failures.set(p.projectId, (e as Error).message);
+        this.retryAfter.set(p.projectId, Date.now() + 10_000);
         // Not cached: the next read tries again.
       })
       .finally(() => {

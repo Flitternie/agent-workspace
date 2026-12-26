@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { allowedProgram, autoAllow, isDestructiveCommand, programOf, programOption, toolCommand } from './acp-approvals';
+import { ALLOW_FOLDER, allowedProgram, autoAllow, isDestructiveCommand, programOf, programOption, toolCommand } from './acp-approvals';
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants, existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -324,7 +324,7 @@ function swapRoot(path: string, from: string, to: string): string | undefined {
 }
 
 /** The option the app adds to an edit outside the agent's folder when the agent offers no "always": the app remembers it. */
-export const ALLOW_FOLDER = 'amw-allow-folder';
+export { ALLOW_FOLDER } from './acp-approvals';
 
 /** The files a tool would change (its diffs and locations). */
 function editPaths(tool: AcpTool): string[] {
@@ -968,7 +968,6 @@ class AcpSession implements ProviderSession {
     private historyOnly = false,
   ) {
     this.provider = adapter.provider;
-    for (const p of args.allowPrograms ?? []) this.allowedPrograms.add(p);
     this.agySubagents = new AntigravitySubagentWatcher({
       host: args.host,
       runner: args.host ? () => adapter.runner(args.host!) : undefined,
@@ -1106,6 +1105,10 @@ class AcpSession implements ProviderSession {
         result = rec(await conn.rpc('session/new', base, 180_000));
         this.sessionId = str(result.sessionId);
         if (!this.sessionId) throw new Error(`${this.label} did not return a session id.`);
+      }
+      if (!resumeId || (resumed && this.sessionId === resumeId)) {
+        for (const program of this.args.allowPrograms ?? []) this.allowedPrograms.add(program);
+        for (const folder of this.args.allowFolders ?? []) this.allowedFolders.add(folder);
       }
       // Without ACP system prompts: with the first prompt (again after a resume, as they may have changed).
       if (instructions && !sessionCaps.systemPrompt && !agyAppend) this.instructionsDue = instructions;

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { allowedProgram, autoAllow, isDestructiveCommand, programOf } from './providers/acp-approvals';
+import { ALLOW_FOLDER, allowedProgram, autoAllow, isDestructiveCommand, programOf } from './providers/acp-approvals';
 import { AUTO_CLASSIFIER_SCHEMA, AUTO_CLASSIFIER_SYSTEM, buildAutoClassifyPrompt, parseAutoClassifyJson, type AutoClassifyInput } from './providers/acp-classifier';
 import { z } from 'zod';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -1235,7 +1235,26 @@ export class Workspace {
     const notesAt = [n.summary?.updatedAt, n.ui?.updatedAt, n.memory?.updatedAt, ...Object.values(n.aspects).map((x) => x.updatedAt), ...Object.values(n.views ?? {}).map((x) => x.updatedAt)].filter((x): x is string => !!x).sort().at(-1);
     const { projectId, dir } = parseResearchId(id);
     const local = this.localize(doc);
-    return { id, projectId, ...(dir ? { dir } : {}), ...(doc.color != null ? { color: doc.color } : {}), title: doc.title, ...(local.leadTaskId ? { leadTaskId: local.leadTaskId } : {}), taskIds: taskIdsOf(local), updatedAt: doc.updatedAt, notesAt };
+    let membershipChanged = false;
+    for (const taskId of taskIdsOf(local)) {
+      const task = this.findTask(taskId);
+      if (!task || task.projectId !== projectId || (task.researchId === id && task.researchAgent)) continue;
+      task.researchId = id;
+      task.researchAgent = true;
+      membershipChanged = true;
+    }
+    if (membershipChanged) this.store.save();
+    const summary = { id, projectId, ...(dir ? { dir } : {}), ...(doc.color != null ? { color: doc.color } : {}), title: doc.title, ...(local.leadTaskId ? { leadTaskId: local.leadTaskId } : {}), taskIds: taskIdsOf(local), updatedAt: doc.updatedAt, notesAt };
+    const project = this.project(projectId);
+    if (project.host) {
+      const cached = this.store.data.researchCache ?? [];
+      const entry = { summary, host: project.host, rootPath: project.rootPath };
+      if (JSON.stringify(cached.find((item) => item.summary.id === id)) !== JSON.stringify(entry)) {
+        this.store.data.researchCache = [...cached.filter((item) => item.summary.id !== id), entry];
+        this.store.save();
+      }
+    }
+    return summary;
   }
 
   private researchSummaries(): ResearchSummary[] {
@@ -1306,8 +1325,22 @@ export class Workspace {
     // Its agents' conversations noted where they are known here, and taken up again where they are not.
     await this.researchSessions(projectId).catch((error) => this.log('research sessions', projectId, error));
     const doc = this.researchGet(projectId);
+    const failure = this.researchFiles.failure(parseResearchId(projectId).projectId);
+    if (!doc && failure) throw new Error(failure);
     this.researchIndex.set(projectId, this.summarize(projectId, doc));
     return doc;
+  }
+
+  async researchRefresh(projectId: string): Promise<void> {
+    try {
+      const ids = await this.researchFiles.refresh(projectId);
+      const project = this.project(projectId);
+      if (project.host && this.store.data.researchCache) this.store.data.researchCache = this.store.data.researchCache.filter((entry) => entry.summary.projectId !== projectId || ids.includes(entry.summary.id));
+    } finally {
+      this.researchIndex.clear();
+      this.researchIds.delete(projectId);
+      this.changed();
+    }
   }
 
   /** An agent's conversation as any app can find it, or none until it has one. */
@@ -1942,8 +1975,17 @@ export class Workspace {
   /** Ends a research: its agents are ordinary agents of the project again; its files stay, renamed (ResearchFiles.dissolve). */
   async researchDissolve(id: string): Promise<{ kept: string }> {
     await this.researchReady(id);
-    if (!this.researchGet(id)) throw new Error('No research.');
+    const doc = this.researchGet(id);
+    if (!doc) throw new Error('No research.');
+    const members = new Set(taskIdsOf(doc));
     const kept = await this.researchFiles.dissolve(id);
+    if (this.store.data.researchCache) this.store.data.researchCache = this.store.data.researchCache.filter((entry) => entry.summary.id !== id);
+    for (const task of this.store.data.tasks) {
+      if (task.researchId ? task.researchId !== id : !members.has(task.taskId)) continue;
+      task.researchAgent = undefined;
+      task.researchManager = undefined;
+      task.researchId = undefined;
+    }
     this.researchIndex.delete(id);
     this.researchIds.delete(parseResearchId(id).projectId);
     this.changed();
@@ -1975,6 +2017,8 @@ export class Workspace {
     if (src.provider === provider) return src;
     if (src.host) this.requireOnHost(provider, src.host);
     const t = await this.forkTask(taskId, { provider, isolate: false, name: src.name });
+    src.researchId = id;
+    t.researchId = id;
     t.title = src.title;
     t.researchAgent = true;
     if (src.researchManager) t.researchManager = true;
@@ -2103,11 +2147,21 @@ export class Workspace {
   snapshot(): WorkspaceSnapshot {
     this.stampStatus();
     const d = this.store.data;
+    const research = this.researchSummaries();
+    // An earlier failed lookup can leave an empty list in the workspace index.
+    for (const project of d.projects) if (project.host) this.researchFiles.retryFailed(project.projectId);
+    const liveIds = new Set(research.map((team) => team.id));
+    const cached = (d.researchCache ?? []).filter((entry) => !liveIds.has(entry.summary.id) && d.projects.some((project) => project.projectId === entry.summary.projectId && project.host === entry.host && project.rootPath === entry.rootPath));
+    const researchPending = d.projects.filter((project) => project.host &&
+      (d.tasks.some((task) => task.projectId === project.projectId && (task.researchAgent || task.researchManager || task.researchId)) || cached.some((entry) => entry.summary.projectId === project.projectId)) &&
+      (this.researchFiles.loading(project.projectId) || !!this.researchFiles.failure(project.projectId) || cached.some((entry) => entry.summary.projectId === project.projectId)))
+      .map((project) => ({ projectId: project.projectId, ...(this.researchFiles.failure(project.projectId) ? { error: this.researchFiles.failure(project.projectId) } : {}) }));
     return {
-      research: this.researchSummaries().map((r) => {
+      research: [...research, ...cached.map((entry) => ({ ...entry.summary, cached: true }))].map((r) => {
         const atRoot = this.researchAgentsAtRoot(r.id).length;
         return atRoot ? { ...r, atRoot } : r;
       }),
+      researchPending,
       projects: d.projects,
       tasks: d.tasks,
       sessions: d.sessions,
@@ -2589,6 +2643,10 @@ export class Workspace {
           { at: l.createdAt, taskId: task.taskId, alias: task.alias, host, researchId: l.plain ? undefined : l.researchId, text: task.name || task.title || task.alias },
           host,
         );
+      }
+      if (!l.plain) {
+        task.researchAgent = true;
+        task.researchId = l.researchId;
       }
       if (l.plain && !l.runId && !l.sessionId) {
         // Made from a phone, not given a message yet: an agent here that starts with its first one.
@@ -3627,6 +3685,9 @@ export class Workspace {
     // What a background connect leaves as it found it, whatever start-up does.
     const before = background ? { status: task.status, summary: task.summary, lastError: task.lastError, updatedAt: task.updatedAt } : undefined;
     const resumeId = prev?.nativeSessionId || undefined;
+    const allowedPrograms = resumeId ? this.sessionPrograms(task) : [];
+    const allowedFolders = resumeId && task.allowFolders && this.sessionGrantApplies(task, task.allowFolders.session) ? task.allowFolders.folders : [];
+    const approvedActions = resumeId ? this.sessionApprovedItems(task) : [];
     const record: SessionRecord = {
       localId: `s-${randomUUID().slice(0, 8)}`,
       taskId,
@@ -3726,7 +3787,8 @@ export class Workspace {
         // and the host's uploads folder (attached files).
         ...(extraDirs.length ? { additionalDirectories: extraDirs } : {}),
         ...(sandboxDirs.length ? { sandboxDirs } : {}),
-        ...(this.sessionPrograms(task).length ? { allowPrograms: this.sessionPrograms(task) } : {}),
+        ...(allowedPrograms.length ? { allowPrograms: allowedPrograms } : {}),
+        ...(allowedFolders.length ? { allowFolders: allowedFolders } : {}),
         ...(inResearch ? { denyEdit: ['**/.research/**', ...(task.researchAgent || manages || this.inAnyResearch(task.taskId) ? ['~/.claude/projects/**/memory/**', '~/.claude/**/CLAUDE.md', '~/.codex/**', '~/.gemini/**', '~/.config/opencode/**'] : [])] } : {}),
         skills,
         // As the interactive CLI has them (each use still asks first). The browser is the user's own
@@ -3780,6 +3842,11 @@ export class Workspace {
       throw error;
     } finally {
       replaying = false;
+    }
+    if (resumeId && record.nativeSessionId === resumeId && record.integrationMode === 'resumed') {
+      if (allowedPrograms.length) task.allowPrograms = { session: record.localId, programs: allowedPrograms };
+      if (allowedFolders.length) task.allowFolders = { session: record.localId, folders: allowedFolders };
+      if (approvedActions.length) task.approvedActions = { session: record.localId, items: approvedActions };
     }
     const note = history.length ? `Resumed native ${task.provider} session ${record.nativeSessionId} (${history.length} items restored).` : resumeId ? `Resumed native ${task.provider} session ${resumeId}.` : undefined;
     // The native session is authoritative for history; replace the display cache with it.
@@ -4561,6 +4628,19 @@ export class Workspace {
       forkedFrom: { taskId: src.taskId, alias: src.alias },
       mockScript: src.mockScript,
     });
+    if (onto && !opts.isolate && !opts.upToMessageId && cwd === src.cwd) {
+      const inherited = this.authorizationContextOf(src);
+      const folders = src.allowFolders && this.sessionGrantApplies(src, src.allowFolders.session) ? src.allowFolders.folders : [];
+      task.authorizationContext = {
+        projectId: src.projectId, cwd: src.cwd, host: src.host, sourceTaskId: src.taskId,
+        instructions: this.approvalUserMessages(src),
+        grants: [
+          ...(inherited?.grants ?? []),
+          ...this.sessionPrograms(src).map((program) => `The user allowed ${program} commands for this conversation.`),
+          ...folders.map((folder) => `The user allowed edits under ${folder} for this conversation.`),
+        ],
+      };
+    }
     const notes = [
       `${alias} continues ${src.alias}'s conversation ${point}${on}${worktree ? ` in its own worktree (${worktree.branch}) with ${src.alias}'s files as they are now` : ''}.`,
       ...(copied?.error
@@ -4813,6 +4893,9 @@ export class Workspace {
         ...(busy ? { delivery: opts.interrupt ? 'interrupt' : 'steer' } : {}),
       };
       this.upsertTranscript(taskId, item);
+      const authorization = this.authorizationContextOf(task);
+      if (authorization && !slash && !opts.keepAsks && via !== 'agent' && via !== 'main' && text.trim()) authorization.instructions.push(text.trim());
+      if (!slash && via !== 'agent' && via !== 'main') this.recheckConversationApprovals(task, live.localId);
       task.suggestion = undefined;
       // A new request starts a new set of sub-agents; ones still working (in the background) stay.
       // Not on every turn start: Claude Code starts turns of its own to report background sub-agents.
@@ -5378,7 +5461,7 @@ export class Workspace {
         task.summary = `Asked: ${clip(event.headline, 160)}`;
         break;
       case 'requestResolved': {
-        this.classifyingApprovals.delete(event.requestId);
+        this.classifyingApprovals.delete(`${taskId}:${sessionLocalId}:${event.requestId}`);
         const a = this.findOpenByRequest(taskId, event.requestId);
         if (a) this.closeAttention(a, 'expired', `Withdrawn by the provider (${event.reason}).`);
         if (!this.hasOpenNative(taskId) && live.turnActive) task.status = 'running';
@@ -6376,12 +6459,9 @@ export class Workspace {
   /** Answers a native approval / question through the provider's own request id. */
   /** Pending ACP Auto-Mode classifier evaluations keyed by provider requestId (prevents duplicate runs & cancels cleanly). */
   private classifyingApprovals = new Set<string>();
-  /** User-approved action summaries per task session, fed into the ACP Auto-Mode classifier so follow-ups auto-approve. */
-  private sessionApproved = new Map<string, { session: string; items: string[] }>();
-
   private sessionApprovedItems(task: Task): string[] {
-    const rec = this.sessionApproved.get(task.taskId);
-    return rec && rec.session === (task.sessionLocalId ?? '') ? rec.items : [];
+    const rec = task.approvedActions;
+    return rec && this.sessionGrantApplies(task, rec.session) ? rec.items : [];
   }
 
   private recordSessionApproval(task: Task, summary: string): void {
@@ -6389,7 +6469,33 @@ export class Workspace {
     if (!clean) return;
     const prev = this.sessionApprovedItems(task);
     const next = [...prev.filter((x) => x !== clean), clean].slice(-10);
-    this.sessionApproved.set(task.taskId, { session: task.sessionLocalId ?? '', items: next });
+    task.approvedActions = { session: task.sessionLocalId ?? '', items: next };
+  }
+
+  private approvalUserMessages(task: Task): string[] {
+    const authorization = this.authorizationContextOf(task);
+    if (authorization) return [...authorization.instructions];
+    const messages = this.store.transcript(task.taskId)
+      .filter((item) => item.role === 'user' && item.via !== 'agent' && item.via !== 'main' && !item.slashCommand && item.text.trim())
+      .map((item) => item.text.trim());
+    return messages;
+  }
+
+  private authorizationContextOf(task: Task): Task['authorizationContext'] {
+    const context = task.authorizationContext;
+    return context && context.projectId === task.projectId && context.cwd === task.cwd && (context.host ?? '') === (task.host ?? '') ? context : undefined;
+  }
+
+  private recheckConversationApprovals(task: Task, sessionLocalId: string): void {
+    if (this.permissionModeOf(task) !== 'auto') return;
+    for (const pending of this.store.data.attention) {
+      if (pending.taskId !== task.taskId || pending.sessionLocalId !== sessionLocalId || pending.state !== 'open' || pending.kind !== 'approval' || !pending.providerRequestId || pending.delegatedTo) continue;
+      this.tryAutoClassifyApproval(task, sessionLocalId, {
+        type: 'approvalRequested', requestId: pending.providerRequestId, headline: pending.headline,
+        details: pending.details ?? '', options: pending.options ?? [], highRisk: pending.highRisk,
+        toolCallId: pending.toolCallId, preview: pending.preview,
+      }, pending);
+    }
   }
 
   private enqueueApprovalAttention(
@@ -6426,11 +6532,15 @@ export class Workspace {
     task: Task,
     sessionLocalId: string,
     event: Extract<ProviderEvent, { type: 'approvalRequested' }>,
+    pending?: AttentionItem,
   ): boolean {
-    if (!isAcpProvider(task.provider)) return false;
+    const authorization = this.authorizationContextOf(task);
+    if ((!isAcpProvider(task.provider) && !authorization) || task === this.store.data.mainAgent || task.provider === 'mock') return false;
     if (this.permissionModeOf(task) !== 'auto') return false;
     if (event.highRisk) return false;
-    if (this.findOpenByRequest(task.taskId, event.requestId) || this.classifyingApprovals.has(event.requestId)) return false;
+    const key = `${task.taskId}:${sessionLocalId}:${event.requestId}`;
+    const existing = this.findOpenByRequest(task.taskId, event.requestId);
+    if ((existing && existing !== pending) || this.classifyingApprovals.has(key)) return false;
     const allowOpt =
       event.options.find((o) => o.kind === 'allow_once') ??
       event.options.find((o) => o.kind === 'allow_always' && !allowedProgram(o.id));
@@ -6448,6 +6558,7 @@ export class Workspace {
       .filter((c): c is Extract<NonNullable<typeof event.preview>[number], { type: 'diff' }> => c.type === 'diff')
       .map((c) => c.diff.path)
       .filter(Boolean);
+    if (!isAcpProvider(task.provider) && !commands.length && !diffPaths.length) return false;
 
     const live = this.live.get(task.taskId);
     const bgAsk = this.backgroundAsk();
@@ -6456,17 +6567,15 @@ export class Workspace {
 
     const place = this.researchPlace(task);
     const doc = place ? this.researchGet(place.id) : null;
-    const recentUserMessages = this.store
-      .transcript(task.taskId)
-      .filter((i) => i.role === 'user' && i.via !== 'agent' && i.text.trim())
-      .map((i) => i.text.trim())
-      .slice(-3);
+    const recentUserMessages = this.approvalUserMessages(task);
 
     const input: AutoClassifyInput = {
       cwd: task.cwd,
       ...(task.worktree?.branch ? { worktreeBranch: task.worktree.branch } : {}),
       ...(place && doc?.policy?.extraDirs?.length ? { additionalDirectories: doc.policy.extraDirs } : {}),
       recentUserMessages,
+      ...(authorization?.grants.length ? { authorizedScopes: authorization.grants } : {}),
+      recentAgentMessages: this.store.transcript(task.taskId).filter((item) => item.role === 'assistant' && item.text.trim()).slice(-3).map((item) => item.text.trim()),
       recentlyApproved: this.sessionApprovedItems(task),
       headline: event.headline,
       ...(command ? { command } : {}),
@@ -6496,16 +6605,38 @@ export class Workspace {
       return null;
     };
 
-    this.classifyingApprovals.add(event.requestId);
+    this.classifyingApprovals.add(key);
+    const stillCurrent = () => {
+      if (!this.classifyingApprovals.delete(key)) return false;
+      if (this.live.get(task.taskId)?.localId !== sessionLocalId || (pending && (pending.state !== 'open' || pending.delegatedTo))) return false;
+      if (task.cwd !== input.cwd || (authorization && this.authorizationContextOf(task) !== authorization)) {
+        this.enqueueApprovalAttention(task, sessionLocalId, event);
+        this.changed();
+        return false;
+      }
+      if (this.permissionModeOf(task) !== 'auto') {
+        this.enqueueApprovalAttention(task, sessionLocalId, event);
+        this.changed();
+        return false;
+      }
+      if (JSON.stringify(this.approvalUserMessages(task)) !== JSON.stringify(recentUserMessages)) {
+        if (!this.tryAutoClassifyApproval(task, sessionLocalId, event, pending)) {
+          this.enqueueApprovalAttention(task, sessionLocalId, event);
+          this.changed();
+        }
+        return false;
+      }
+      return true;
+    };
     void withTimeout(runClassify(), 12_000)
       .then(async (verdict) => {
-        if (!this.classifyingApprovals.has(event.requestId)) return;
-        this.classifyingApprovals.delete(event.requestId);
+        if (!stillCurrent()) return;
         const curLive = this.live.get(task.taskId);
         if (!curLive || curLive.localId !== sessionLocalId) return;
         if (verdict?.decision === 'allow') {
           try {
-            await curLive.session.respond(event.requestId, { decision: allowOpt.id });
+            if (pending) await this.respondAttention(pending.id, allowOpt.id, undefined, { silent: true });
+            else await curLive.session.respond(event.requestId, { decision: allowOpt.id });
             const zh = this.language() === 'zh';
             this.appendSystem(
               task.taskId,
@@ -6523,8 +6654,7 @@ export class Workspace {
         this.changed();
       })
       .catch((err) => {
-        if (!this.classifyingApprovals.has(event.requestId)) return;
-        this.classifyingApprovals.delete(event.requestId);
+        if (!stillCurrent()) return;
         const curLive = this.live.get(task.taskId);
         if (!curLive || curLive.localId !== sessionLocalId) return;
         this.log('acp auto-classifier fallback to user', task.alias, event.requestId, (err as Error).message);
@@ -6536,12 +6666,40 @@ export class Workspace {
 
   /** The programs the user allowed for the agent's current session (none once it is in another session). */
   private sessionPrograms(task: Task): string[] {
-    return task.allowPrograms && task.allowPrograms.session === task.sessionLocalId ? task.allowPrograms.programs : [];
+    return task.allowPrograms && this.sessionGrantApplies(task, task.allowPrograms.session) ? task.allowPrograms.programs : [];
+  }
+
+  private sessionGrantApplies(task: Task, sessionLocalId: string): boolean {
+    if (sessionLocalId === task.sessionLocalId) return true;
+    const granted = this.store.data.sessions.find((session) => session.localId === sessionLocalId && session.taskId === task.taskId);
+    const current = this.currentSession(task);
+    return !!granted?.nativeSessionId && granted.nativeSessionId === current?.nativeSessionId &&
+      granted.provider === current.provider && granted.provider === task.provider && granted.cwd === current.cwd && granted.cwd === task.cwd;
   }
 
   private allowProgram(task: Task, program: string): void {
     const now = this.sessionPrograms(task);
     if (!now.includes(program)) task.allowPrograms = { session: task.sessionLocalId ?? '', programs: [...now, program] };
+  }
+
+  private async applySessionGrants(task: Task): Promise<void> {
+    if (!isAcpProvider(task.provider)) return;
+    const programs = this.sessionPrograms(task);
+    const folders = task.allowFolders && this.sessionGrantApplies(task, task.allowFolders.session) ? task.allowFolders.folders : [];
+    for (const pending of this.store.data.attention) {
+      if (pending.taskId !== task.taskId || pending.sessionLocalId !== task.sessionLocalId || pending.kind !== 'approval' || pending.state !== 'open' || pending.delegatedTo || pending.highRisk) continue;
+      const preview = pending.preview ?? [];
+      const commands = preview.flatMap((content) => content.type === 'terminal' && content.command?.trim() ? [content.command] : []);
+      const paths = preview.flatMap((content) => content.type === 'diff' ? [content.diff.path] : []);
+      const allowed = commands.length > 0 && !paths.length && commands.every((command) => autoAllow({ kind: 'execute', command }, 'ask', programs));
+      const folderAllowed = paths.length > 0 && !commands.length && paths.every((path) => folders.some((folder) => {
+        const relative = (task.host ? posix : nodePath).relative(folder, (task.host ? posix : nodePath).resolve(task.cwd, path));
+        return relative === '' || (relative.split(/[\\/]/)[0] !== '..' && !(task.host ? posix : nodePath).isAbsolute(relative));
+      }));
+      if (!allowed && !folderAllowed) continue;
+      const option = pending.options?.find((entry) => entry.kind === 'allow_once');
+      if (option) await this.respondAttention(pending.id, option.id, undefined, { silent: true }).catch((error) => this.log('applying session grant failed', task.taskId, pending.id, error));
+    }
   }
 
   async respondAttention(attentionId: string, decision?: string, answers?: Record<string, string>, opts?: { silent?: boolean }): Promise<void> {
@@ -6556,8 +6714,9 @@ export class Workspace {
     // Also capture native CLI `allow_always` options on safe commands (e.g. Antigravity's narrow prefix allow)
     // and record user-approved actions for the ACP Auto-Mode classifier.
     const program = allowedProgram(decision);
-    if (program && answered && chosenOpt) this.allowProgram(answered, program);
-    if (a.kind === 'approval' && answered && chosenOpt && !declinedOption(chosenOpt)) {
+    const rememberApproval = () => {
+      if (program && answered && chosenOpt) this.allowProgram(answered, program);
+      if (a.kind !== 'approval' || !answered || !chosenOpt || declinedOption(chosenOpt)) return;
       const cmd = (a.preview ?? [])
         .filter((c): c is Extract<NonNullable<typeof a.preview>[number], { type: 'terminal' }> => c.type === 'terminal')
         .map((c) => (c.command ?? '').trim())
@@ -6568,11 +6727,16 @@ export class Workspace {
         const p = programOf(cmd);
         if (p) this.allowProgram(answered, p);
       }
-    }
+      if (chosenOpt.id === ALLOW_FOLDER && a.details) {
+        const folders = answered.allowFolders && this.sessionGrantApplies(answered, answered.allowFolders.session) ? answered.allowFolders.folders : [];
+        answered.allowFolders = { session: answered.sessionLocalId ?? '', folders: [...new Set([...folders, a.details])] };
+      }
+    };
     // A request of a run left on its host while the app was closed: answered in that run.
     if (a.providerRequestId.startsWith('away:') && answered?.awayRun) {
       if (!a.options?.some((o) => o.id === decision)) throw new Error('Choose one of the provider-offered decisions.');
       await this.answerAway(answered, a.providerRequestId, decision!);
+      rememberApproval();
       const label = a.options.find((o) => o.id === decision)?.label ?? decision;
       this.closeAttention(a, 'resolved', String(label), !!opts?.silent);
       this.appendSystem(a.taskId, `Approval decision sent to ${providerName(answered.provider)} on ${answered.awayRun.host}: ${label}`, { decision: { kind: 'approval', label: clip(String(label), 200), about: clip(a.headline, 200) } });
@@ -6587,6 +6751,7 @@ export class Workspace {
     }
     if (a.kind === 'approval' && !a.options?.some((o) => o.id === decision)) throw new Error('Choose one of the provider-offered decisions.');
     await live.session.respond(a.providerRequestId, { decision, answers });
+    rememberApproval();
     const label = a.kind === 'approval' ? (a.options?.find((o) => o.id === decision)?.label ?? decision) : `Answered: ${clip(Object.values(answers ?? {}).join(', '), 80)}`;
     this.closeAttention(a, 'resolved', String(label), !!opts?.silent);
     const task = this.task(a.taskId);
@@ -6600,6 +6765,7 @@ export class Workspace {
     this.appendSystem(a.taskId, `${a.kind === 'approval' ? 'Approval decision' : 'Answer'} sent to ${providerName(task.provider)}: ${label}`, {
       decision: { kind: a.kind === 'approval' ? 'approval' : 'answer', label: clip(chosen, 200), about: clip(a.headline, 200), ...(options.length ? { options } : {}), ...(a.kind === 'approval' && declinedOption(a.options?.find((o) => o.id === decision)) ? { declined: true } : {}) },
     });
+    if (chosenOpt?.kind === 'allow_always') await this.applySessionGrants(task);
     this.changed();
   }
 

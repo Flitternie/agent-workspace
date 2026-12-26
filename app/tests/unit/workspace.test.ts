@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MockAdapter } from '../../src/main/providers/mock';
 import { Workspace } from '../../src/main/workspace';
-import { rank, teams } from '../../src/shared/agent-order';
+import { projectAgents, rank, teams } from '../../src/shared/agent-order';
 
 const DELAY = 5;
 const opened: Workspace[] = [];
@@ -695,6 +695,25 @@ describe('an agent knows its place in a research', () => {
 });
 
 describe('starting and ending a research from the sidebar', () => {
+  it('returns only the explicitly dissolved team to the project list, including its old CLI branches', async () => {
+    const ws = open();
+    const project = await ws.addProject(repo(), 'shop');
+    await ws.researchCreate(project.projectId, 'First team', '', false);
+    await ws.researchCreate(project.projectId, 'Second team', '', false, 'second');
+    const first = await ws.researchStartLead(project.projectId, 'Lead the first team.');
+    const secondId = `${project.projectId}::second`;
+    const second = await ws.researchStartLead(secondId, 'Lead the second team.');
+    const old = await ws.createTask({ projectId: project.projectId, provider: 'mock', title: 'Old CLI branch', isolate: false });
+    old.researchAgent = true;
+    old.researchId = project.projectId;
+    expect(projectAgents(ws.snapshot().tasks, ws.snapshot().research)).toEqual([]);
+    await ws.researchDissolve(project.projectId);
+    const snapshot = ws.snapshot();
+    expect(projectAgents(snapshot.tasks, snapshot.research).map((task) => task.taskId).sort()).toEqual([first.taskId, old.taskId].sort());
+    expect(snapshot.tasks.find((task) => task.taskId === second.taskId)).toMatchObject({ researchId: secondId, researchAgent: true });
+    expect(snapshot.tasks).toHaveLength(3);
+  });
+
   it('conversations picked become a research (its lead is asked to read and attach them); more join later; dissolved, its files stay and the place is free again', async () => {
     const ws = open();
     const p = await ws.addProject(repo(), 'shop');
@@ -720,6 +739,11 @@ describe('starting and ending a research from the sidebar', () => {
     // Dissolved: gone from the page, nothing deleted, its agents ordinary again; a new one can start there.
     const { kept } = await ws.researchDissolve(rid);
     expect(ws.snapshot().research).toEqual([]);
+    const dissolvedLead = ws.snapshot().tasks.find((task) => task.taskId === doc.leadTaskId)!;
+    expect(dissolvedLead.researchAgent).toBeUndefined();
+    expect(dissolvedLead.researchManager).toBeUndefined();
+    expect(dissolvedLead.researchId).toBeUndefined();
+    expect(projectAgents(ws.snapshot().tasks, []).map((task) => task.taskId)).toContain(doc.leadTaskId);
     expect(existsSync(join(p.rootPath, '.research'))).toBe(false);
     expect(JSON.parse(readFileSync(join(p.rootPath, kept, 'research.json'), 'utf8')).title).toBe('Tune the cache');
     await ws.researchCreate(p.projectId, 'Again', '', false);
