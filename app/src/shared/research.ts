@@ -294,6 +294,7 @@ export function nextResearchColor(used: Array<number | undefined>): number {
 
 /** What the sidebar needs without reading the file: that there is one, and whose agents are in it. */
 export interface ResearchSummary {
+  cached?: boolean;
   /** Its colour index, if it has one (researchColor). */
   color?: number;
   /** The research's id (researchId). */

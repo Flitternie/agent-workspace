@@ -182,14 +182,18 @@ export function visibleOrder(list: Team[], expanded: (team: Team) => boolean): T
   return list.filter(expanded).flatMap((team) => team.members);
 }
 
+export function projectAgents(tasks: Task[], research: ReadonlyArray<{ taskIds: string[] }>): Task[] {
+  const members = new Set(research.flatMap((team) => team.taskIds));
+  return tasks.filter((task) => !members.has(task.taskId) && !task.researchAgent && !task.researchManager && !task.researchId);
+}
+
 /** Task IDs of non-lead team members (agents belonging to an active research team other than its lead). */
 export function researchMemberIds(
   research: ReadonlyArray<{ projectId?: string; taskIds: string[]; leadTaskId?: string }>,
-  tasks?: ReadonlyArray<Pick<Task, 'taskId' | 'projectId' | 'researchAgent'>>,
+  tasks?: ReadonlyArray<Pick<Task, 'taskId' | 'projectId' | 'researchAgent' | 'researchManager' | 'researchId'>>,
 ): Set<string> {
   const leads = new Set(research.map((r) => r.leadTaskId).filter((x): x is string => !!x));
   const members = new Set<string>();
-  const researchProjects = new Set(research.map((r) => r.projectId).filter((x): x is string => !!x));
   for (const r of research) {
     for (const id of r.taskIds) {
       if (!leads.has(id)) members.add(id);
@@ -197,7 +201,7 @@ export function researchMemberIds(
   }
   if (tasks) {
     for (const t of tasks) {
-      if (t.researchAgent && researchProjects.has(t.projectId) && !leads.has(t.taskId)) {
+      if ((t.researchAgent || t.researchManager || t.researchId) && !leads.has(t.taskId)) {
         members.add(t.taskId);
       }
     }
@@ -213,7 +217,7 @@ export function researchMemberIds(
 export function overviewVisibility(
   research: ReadonlyArray<{ id: string; projectId?: string; taskIds: string[]; leadTaskId?: string }>,
   pinnedIds?: ReadonlySet<string>,
-  tasks?: ReadonlyArray<Pick<Task, 'taskId' | 'projectId' | 'researchAgent'>>,
+  tasks?: ReadonlyArray<Pick<Task, 'taskId' | 'projectId' | 'researchAgent' | 'researchManager' | 'researchId'>>,
   hiddenIds?: ReadonlySet<string>,
 ): (taskId?: string, researchId?: string) => boolean {
   const leads = new Set(research.map((r) => r.leadTaskId).filter((x): x is string => !!x));

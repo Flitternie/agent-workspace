@@ -2,6 +2,14 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.25.10](https://github.com/Flitternie/agent-workspace/compare/v0.25.9...v0.25.10) (2026-12-27)
+
+### Bug Fixes
+
+- **Remote teams stay visible.** If a server is unreachable, the sidebar keeps the last known teams and offers a retry. Team members stay out of the standalone project list while the connection recovers.
+- **Session approvals survive reconnects.** Resuming the same Antigravity conversation restores approved program and folder scopes. Matching requests already in the queue also use those grants.
+- **Continue on another CLI.** When you continue the same conversation in the same working directory, the approval reviewer can use your previous instructions and scoped grants. New tasks, isolated worktrees and rewound conversations start independently.
+
 ## [0.25.9](https://github.com/Flitternie/agent-workspace/compare/v0.25.8...v0.25.9) (2026-12-25)
 
 ### Features

@@ -8,6 +8,7 @@ import { isReadOnlySegment, isSafeCdSegment, readOnlyCommand, splitSafeShell } f
 
 /** The option id of "allow commands of this program for this session" (the program follows). */
 export const ALLOW_PROGRAM = 'amw-allow-program:';
+export const ALLOW_FOLDER = 'amw-allow-folder';
 
 /** Programs never allowed for a whole session at once: they can run anything, or undo anything. */
 const NEVER = new Set(['sh', 'bash', 'zsh', 'fish', 'dash', 'env', 'sudo', 'su', 'doas', 'eval', 'exec', 'xargs', 'nohup', 'time', 'timeout', 'nice', 'rm', 'rmdir', 'dd', 'mkfs', 'shred', 'chmod', 'chown', 'kill', 'killall', 'pkill', 'shutdown', 'reboot', 'ssh', 'scp', 'rsync', 'curl', 'wget', 'osascript']);

@@ -101,6 +101,7 @@ export function Sidebar({
   }, [opening, snapshot.tasks]);
   const [removing, setRemoving] = useState<Task | null>(null);
   const [editing, setEditing] = useState<{ taskId: string; field: AgentField; needs: boolean } | { projectId: string } | null>(null);
+  const [refreshingResearch, setRefreshingResearch] = useState<Set<string>>(new Set());
   const editingField = (t: Task, needs: boolean) => (editing && 'taskId' in editing && editing.taskId === t.taskId && editing.needs === needs ? editing.field : null);
   const editingProject = (id: string) => !!editing && 'projectId' in editing && editing.projectId === id;
   const projectItems = (projectId: string, archivedView = false): Array<MenuItem | '-'> => {
@@ -221,7 +222,22 @@ export function Sidebar({
   // project holding several repositories may have one per repository (kept in its folder).
   const researchesOf = (projectId: string) => snapshot.research.filter((r) => r.projectId === projectId);
   const researchOf = (projectId: string) => researchesOf(projectId)[0];
-  const researchRows = (projectId: string) => researchesOf(projectId).map((r) => researchRow(r));
+  const researchRows = (projectId: string) => {
+    const pending = snapshot.researchPending?.find((item) => item.projectId === projectId);
+    return <>
+      {researchesOf(projectId).map((research) => researchRow(research))}
+      {pending ? <button type="button" className="agent-row research-row" data-testid="research-retry" disabled={refreshingResearch.has(projectId)} title={pending.error} onClick={() => {
+        setRefreshingResearch((previous) => new Set(previous).add(projectId));
+        void call('research:refresh', { projectId }).catch(() => {}).finally(() => setRefreshingResearch((previous) => { const next = new Set(previous); next.delete(projectId); return next; }));
+      }}>
+        <span className="alias alias-sm research-mark" aria-hidden><Icon name="team" size={12} /></span>
+        <span className="agent-row-text">
+          <span className="agent-row-name truncate">{tr(pending.error ? 'Team information is unavailable' : 'Loading team information…')}</span>
+          <span className="agent-row-sub truncate">{refreshingResearch.has(projectId) ? tr('Loading…') : pending.error ? `${tr('Retry')} · ${pending.error}` : tr('Retry')}</span>
+        </span>
+      </button> : null}
+    </>;
+  };
   const researchRow = (r: (typeof snapshot.research)[number], opts?: { openApprovals?: boolean }) => {
     const ids = new Set(r.taskIds);
     const running = snapshot.tasks.filter((x) => ids.has(x.taskId) && (x.status === 'running' || x.status === 'starting')).length;
@@ -239,7 +255,7 @@ export function Sidebar({
               {waiting ? <span className="team-count needs">⚑ {waiting}</span> : null}
             </span>
             <span className="agent-row-sub" data-skin-slot="sidebar-subtitle">
-              {tr('Team')}
+              {tr(r.cached ? 'Saved team information' : 'Team')}
               {r.dir ? ` · ${r.dir}` : ''}
               {r.taskIds.length ? ` · ${r.taskIds.length === 1 ? tr('1 agent') : tr('{n} agents', { n: r.taskIds.length })}` : ''}
               {running ? ` · ${tr('{n} working', { n: running })}` : ''}
@@ -250,7 +266,7 @@ export function Sidebar({
     );
   };
   // A project whose agents are all in its research has no team of its own: its research still shows.
-  const teamless = [...new Set(snapshot.research.map((r) => r.projectId))].filter((id) => !teamList.some((team) => team.project.projectId === id) && snapshot.projects.some((p) => p.projectId === id));
+  const teamless = [...new Set([...snapshot.research.map((r) => r.projectId), ...(snapshot.researchPending ?? []).map((item) => item.projectId)])].filter((id) => !teamList.some((team) => team.project.projectId === id) && snapshot.projects.some((p) => p.projectId === id));
   const teamlessLive = teamless.filter((id) => !archivedProjects.has(id));
   const teamlessArchived = teamless.filter((id) => archivedProjects.has(id));
   const live = teamList.filter((team) => team.active);

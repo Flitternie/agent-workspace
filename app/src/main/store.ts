@@ -16,6 +16,7 @@ import type {
 export interface WorkspaceData {
   version: 1;
   projects: Project[];
+  researchCache?: Array<{ summary: import('../shared/research').ResearchSummary; host: string; rootPath: string }>;
   tasks: Task[];
   sessions: SessionRecord[];
   attention: AttentionItem[];

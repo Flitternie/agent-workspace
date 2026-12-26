@@ -86,6 +86,7 @@ const researchDoc = z.object({
 export const ipcSchemas = {
   // A research by its id (shared/research.ts researchId: a project's, or "<project>::<folder>").
   'research:get': z.object({ researchId: id }),
+  'research:refresh': z.object({ projectId: id }),
   'research:save': z.object({ researchId: id, doc: researchDoc }),
   'research:notes': z.object({ researchId: id }),
   'research:approvals': z.object({ researchId: id }),

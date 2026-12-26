@@ -100,6 +100,7 @@ export function ResearchView({
   const project = snapshot.projects.find((p) => p.projectId === summary?.projectId);
   const [doc, setDoc] = useState<ResearchDoc | null | undefined>(undefined);
   const [error, setError] = useState('');
+  const [reload, setReload] = useState(0);
   const [depth, setDepth] = useState<GraphDepth>('method');
   const [opened, setOpened] = useState<Set<string>>(new Set());
   const [sel, setSel] = useState<string[]>([]);
@@ -278,14 +279,21 @@ export function ResearchView({
     return () => {
       live = false;
     };
-  }, [researchId, stamp]);
+  }, [researchId, stamp, summary?.cached, reload]);
 
   const taskOf = (id?: string) => (id ? snapshot.tasks.find((x) => x.taskId === id) : undefined);
   const statusOf = (n: ResearchNode): ResearchStatus => (n.type === 'experiment' ? experimentStatus(n, taskOf(n.taskId)?.status) : n.type === 'method' && doc ? methodStatus(doc, n, statusOf) : n.status);
 
   if (!project) return null;
   if (doc === undefined) return <div className="research-empty muted">{t('Loading…')}</div>;
-  if (!doc) return <div className="research-empty muted">{error || t('This project has no team yet.')}</div>;
+  if (!doc) return <div className="research-empty muted">
+    <p>{error || t(project.host || summary?.cached ? 'Team data could not be loaded. Check the connection and retry.' : 'This project has no team yet.')}</p>
+    {project.host || error ? <button type="button" className="btn btn-sm" onClick={() => {
+      setError('');
+      setDoc(undefined);
+      void call('research:refresh', { projectId: project.projectId }).then(() => setReload((value) => value + 1)).catch((reason) => { setError(errorText(reason)); setDoc(null); });
+    }}>{t('Retry')}</button> : null}
+  </div>;
 
   // Read as the settings are now (an agent's change shows at the next render).
   UI = parseUi(notes.ui?.text);

@@ -67,6 +67,7 @@ export interface Outputs {
   'task:create': Task;
   'task:send': DispatchResult;
   'research:get': ResearchDoc | null;
+  'research:refresh': void;
   'research:save': ResearchDoc;
   'research:create': ResearchDoc;
   'research:message': { taskId: string; alias: string };

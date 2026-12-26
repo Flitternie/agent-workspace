@@ -356,6 +356,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'project:archive': (i: { projectId: string; on: boolean }) => workspace.archiveProject(i.projectId, i.on),
   'project:add': (i: { rootPath: string; name?: string; host?: string }) => workspace.addProject(i.rootPath, i.name, i.host),
   'research:get': (i: { researchId: string }) => workspace.researchLoad(i.researchId),
+  'research:refresh': (i: { projectId: string }) => workspace.researchRefresh(i.projectId),
   'research:save': (i: { researchId: string; doc: ResearchDoc }) => workspace.researchSave(i.researchId, i.doc),
   'research:notes': (i: { researchId: string }) => workspace.researchLoadNotes(i.researchId),
   'research:approvals': (i: { researchId: string }) => workspace.researchLoadApprovals(i.researchId),
