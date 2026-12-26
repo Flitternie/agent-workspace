@@ -118,7 +118,7 @@ export function remoteState(ws: RemoteWorkspace, host: string, version: string, 
     version,
     projects: snap.projects.filter((p) => !p.archived).map((p) => ({ id: p.projectId, name: p.name, ...(p.host ? { host: p.host } : {}) })),
     tasks: visible.map(task),
-    attention: snap.attention.filter((a) => a.state === 'open' && !a.delegatedTo && a.kind !== 'completion').map(remoteAttention),
+    attention: snap.attention.filter((a) => a.state === 'open' && !a.delegatedTo && !a.geminiWeb && a.kind !== 'completion').map(remoteAttention),
     teams,
     providers: snap.capabilities.filter((c) => c.available && c.createSession && c.provider !== 'mock').map((c) => ({ id: c.provider, name: c.provider })),
     machines: [
