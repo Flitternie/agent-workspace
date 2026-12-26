@@ -352,21 +352,13 @@ export class HostResearch implements ResearchHost, MonitorHost {
     return {
       ...(cwd ? { cwd } : {}),
       ...codexPolicy(mode),
-      ...(a.lead && !a.task.handsOn ? { sandbox: 'read-only' } : cwd ? workspaceSandbox(cwd, 'host') : {}),
-      ...(!a.research.plain
-        ? {
-            config: {
-              mcp_servers: {
-                research: {
-                  command: 'python3',
-                  args: [this.bridge()],
-                  env: { AMW_TASK_ID: a.task.taskId, ...runtimeToolsEnv() },
-                  default_tools_approval_mode: 'approve',
-                },
-              },
-            },
-          }
-        : {}),
+      ...workspaceSandbox(cwd ?? '', 'host', [], {
+        readOnly: !!a.lead && !a.task.handsOn,
+        network: this.watch()?.defaults?.codexNetwork,
+        mcp: a.research.plain ? undefined : {
+          command: 'python3', args: [this.bridge()], env: { AMW_TASK_ID: a.task.taskId, ...runtimeToolsEnv() },
+        },
+      }),
     };
   }
 
@@ -863,9 +855,11 @@ export class HostResearch implements ResearchHost, MonitorHost {
         {
           cwd,
           ...codexPolicy((this.watch()?.defaults?.permissionMode ?? 'auto') as PermissionMode),
-          ...workspaceSandbox(cwd, 'host'),
+          ...workspaceSandbox(cwd, 'host', [], {
+            network: this.watch()?.defaults?.codexNetwork,
+            mcp: { command: 'python3', args: [this.bridge()], env: { AMW_TASK_ID: taskId, ...runtimeToolsEnv() } },
+          }),
           developerInstructions: roleInstructions(linked, role, taskId, lang, notes),
-          config: { mcp_servers: { research: { command: 'python3', args: [this.bridge()], env: { AMW_TASK_ID: taskId, ...runtimeToolsEnv() }, default_tools_approval_mode: 'approve' } } },
           ...(this.watch()?.defaults?.models?.codex ? { model: this.watch()!.defaults!.models!.codex } : {}),
         },
         researchBrief(linked, node, lang, opts.message, notes),
@@ -981,7 +975,7 @@ export class HostResearch implements ResearchHost, MonitorHost {
     const model = this.watch()?.defaults?.models?.[l.task.provider];
     let got: { runId: string; protocol: RunProtocol; sessionId: string };
     if (l.task.provider === 'codex') {
-      const threadId = await this.daemon.start({ cwd: l.task.cwd, ...codexPolicy(mode), ...workspaceSandbox(l.task.cwd!, 'host'), ...(model ? { model } : {}) }, message);
+      const threadId = await this.daemon.start({ cwd: l.task.cwd, ...codexPolicy(mode), ...workspaceSandbox(l.task.cwd!, 'host', [], { network: this.watch()?.defaults?.codexNetwork }), ...(model ? { model } : {}) }, message);
       got = { runId: '', protocol: 'codex', sessionId: threadId };
     } else
       got = await launch(

@@ -137,6 +137,7 @@ export interface StartArgs {
   /** The workspace skill library, as paths on the machine the CLI runs on. */
   skills?: { pluginDir: string; root: string };
   permissionMode?: PermissionMode;
+  codexNetwork?: boolean;
   /** Main agent only: workspace tools it may call; the session is limited to these plus read-only tools. */
   tools?: WorkspaceTool[];
   /** Any agent: tools added to its own (the research tools of its project), pre-approved; nothing else changes. */

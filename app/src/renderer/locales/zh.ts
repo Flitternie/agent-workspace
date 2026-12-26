@@ -303,6 +303,8 @@ export const zh: Record<string, string> = {
   'Most capable, slower': '能力最强，较慢',
   'Previous default': '之前的默认',
   'Decide automatically': '自动判断',
+  'Allow network access for all Codex agents': '允许所有 Codex Agent 联网',
+  'Commands can send data to external services. Applies to all projects on this computer and remote hosts when a new Codex session starts.': '命令可向外部服务发送数据。适用于本机和远程服务器上的所有项目，在新启动的 Codex 会话中生效。',
   'Allow file edits': '允许改文件',
   'Edits inside the workspace go ahead; commands and anything else ask you first.': '工作区内改文件直接进行，执行命令等其他操作先问你。',
   'Ask every time': '每次都问',

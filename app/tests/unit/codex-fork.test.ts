@@ -78,6 +78,57 @@ beforeEach(() => {
   };
 });
 
+describe('Codex network preference', () => {
+  it.each(['thread/start', 'thread/resume'])('keeps the permission profile on %s', async (method) => {
+    const { CodexAdapter } = await import('../../src/main/providers/codex');
+    handlers[method] = () => ({ thread: { id: 'thread-a', turns: [] } });
+    const session = new CodexAdapter().createSession({
+      cwd: '/tmp', title: 'Network check', codexNetwork: true, permissionMode: 'ask', additionalDirectories: ['/scratch'],
+      ...(method === 'thread/resume' ? { resumeNativeSessionId: 'thread-a' } : {}),
+    }, () => {});
+    try {
+      await session.start();
+      const params = calls.find((c) => c.method === method)?.params;
+      expect(params).toMatchObject({
+        approvalPolicy: 'untrusted', approvalsReviewer: 'user',
+        config: { default_permissions: 'amw', permissions: { amw: {
+          extends: ':workspace', network: { enabled: true }, filesystem: { '/scratch': 'write' },
+        } } },
+      });
+      expect(params).not.toHaveProperty('sandbox');
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('preserves the remote bridge and keeps a lead read-only even with extra roots', async () => {
+    const { workspaceSandbox } = await import('../../src/main/providers/codex');
+    const mcp = { command: 'python3', args: ['bridge.py'] };
+    const opts = workspaceSandbox('/srv', 'host', ['/scratch'], { network: true, readOnly: true, mcp });
+    expect(opts).toEqual({ config: {
+      default_permissions: 'amw',
+      permissions: { amw: { extends: ':read-only', filesystem: {}, network: { enabled: true } } },
+      mcp_servers: { research: { ...mcp, default_tools_approval_mode: 'approve' } },
+    } });
+    expect(workspaceSandbox('/srv', 'host')).toEqual({ sandbox: 'workspace-write' });
+    expect(workspaceSandbox('/srv', 'host', [], { readOnly: true })).toEqual({ sandbox: 'read-only' });
+  });
+
+  it('retains private folder denies and only accepts explicit boolean settings', async () => {
+    const { workspaceSandbox } = await import('../../src/main/providers/codex');
+    const { privateFolders } = await import('../../src/main/private-folders');
+    const { ipcSchemas } = await import('../../src/shared/ipc');
+    const schema = ipcSchemas['settings:update'];
+    expect(schema.parse({ codexNetwork: true })).toEqual({ codexNetwork: true });
+    expect(schema.safeParse({ codexNetwork: 'false' }).success).toBe(false);
+    for (const dir of privateFolders('/tmp')) {
+      expect(workspaceSandbox('/tmp', undefined, [], { network: true })).toMatchObject({
+        config: { permissions: { amw: { filesystem: { [dir]: 'deny' } } } },
+      });
+    }
+  });
+});
+
 describe('Codex forking through app-server', () => {
   it('fork points are the typed prompts that start a turn, each keeping the turns before it', async () => {
     const { CodexAdapter } = await import('../../src/main/providers/codex');

@@ -2794,6 +2794,7 @@ export class Workspace {
       defaults: {
         ...(preferred ? { provider: preferred } : {}),
         permissionMode: d.settings.permissionMode ?? 'auto',
+        codexNetwork: !!d.settings.codexNetwork,
         ...(Object.keys(hostModels).length ? { models: hostModels } : {}),
       },
       ...(hostMonitors.length ? { monitors: hostMonitors } : {}),
@@ -3772,6 +3773,7 @@ export class Workspace {
         model: task.model,
         effort: task.effort,
         permissionMode: isMain ? 'ask' : this.permissionModeOf(task),
+        codexNetwork: !isMain && !!this.store.data.settings.codexNetwork,
         tools: isMain ? [...workspaceTools(this), ...coordinatorTools(this), ...monitorTools(this, { kind: 'main', taskId: task.taskId })] : undefined,
         // In a project with a research, any agent may read the tree; what it may change is decided per call (its place in it).
         // Every agent can keep an eye on a long job it started (monitors), here or on its host (served the same way).

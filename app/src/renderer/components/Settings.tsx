@@ -1505,7 +1505,7 @@ const SECTIONS: Array<{ id: string; tab: SettingsTabId; title: string; keywords:
   { id: 'agents', tab: 'agents', title: 'Coding agents', keywords: ['Claude Code', 'Codex', 'Signed in', 'login', 'Recheck', 'CLI'] },
   { id: 'main', tab: 'agents', title: 'Coordinator', keywords: ['Claude Code', 'Codex', 'Off', 'coordinator', 'dispatch', 'routing'] },
   { id: 'newcli', tab: 'agents', title: 'Default agent', keywords: ['Claude Code', 'Codex', 'CLI', 'default', 'Last used', 'team'] },
-  { id: 'permissions', tab: 'agents', title: 'Permissions', keywords: ['Decide automatically', 'Allow file edits', 'Ask every time', 'auto', 'approval'] },
+  { id: 'permissions', tab: 'agents', title: 'Permissions', keywords: ['Decide automatically', 'Allow file edits', 'Ask every time', 'auto', 'approval', 'Allow network access for all Codex agents', 'GitHub', 'SSH'] },
   { id: 'remote', tab: 'remote', title: 'Remote machines (SSH)', keywords: ['SSH', 'server', 'remote', 'host', '~/.ssh/config', 'password', 'key', 'Claude Code', 'Codex'] },
   { id: 'phone', tab: 'remote', title: 'Phone access (beta)', keywords: ['phone', 'mobile', 'iPhone', 'Android', 'QR', 'invite', 'remote control', 'notifications'] },
   { id: 'memory', tab: 'memory', title: 'Memory', keywords: ['User memory', 'Project memory', 'Keep user memory in sync', 'Import…', 'CLAUDE.md', 'AGENTS.md', 'notes'] },
@@ -2001,6 +2001,7 @@ export function SettingsPage({
             <Section id="permissions" {...secProps}>
               <p className="muted small">{t('Default for new agents; each agent can change its own.')}</p>
               <PermissionChoice value={s.permissionMode ?? 'auto'} onChange={(m) => update({ permissionMode: m })} />
+              <SettingSwitch checked={!!s.codexNetwork} onChange={(on) => update({ codexNetwork: on })} label={t('Allow network access for all Codex agents')} hint={t('Commands can send data to external services. Applies to all projects on this computer and remote hosts when a new Codex session starts.')} testId="codex-network" />
             </Section>
             <Section id="remote" {...secProps}>
               <p className="muted small">

@@ -365,13 +365,26 @@ const MAIN_AGENT_CONFIG = {
  * permissions profile on top of `:workspace` that also keeps the private folders unreadable
  * (an explicit `sandbox` would override the profile).
  */
-export function workspaceSandbox(cwd: string, host?: string, extra: string[] = []): Record<string, unknown> {
+export function workspaceSandbox(
+  cwd: string, host?: string, extra: string[] = [],
+  options: { network?: boolean; readOnly?: boolean; mcp?: Record<string, unknown> } = {},
+): Record<string, unknown> {
   const deny = host ? [] : privateFolders(cwd);
-  // Folders it also works in (a research's scratch space) are writable too.
-  const roots = extra.length ? { sandbox_workspace_write: { writable_roots: extra } } : {};
-  if (!deny.length) return { sandbox: 'workspace-write', ...(extra.length ? { config: roots } : {}) };
-  const filesystem = { ...Object.fromEntries(deny.map((dir) => [dir, 'deny'])), ...Object.fromEntries(extra.map((dir) => [dir, 'write'])) };
-  return { config: { default_permissions: 'amw', permissions: { amw: { extends: ':workspace', filesystem } }, ...roots } };
+  const writable = options.readOnly ? [] : extra;
+  // Keep the bridge and permissions in one config. A later config spread would drop one of them.
+  const config: Record<string, unknown> = {};
+  if (options.mcp) config.mcp_servers = { research: { ...options.mcp, default_tools_approval_mode: 'approve' } };
+  if (writable.length) config.sandbox_workspace_write = { writable_roots: writable };
+  if (!options.network && (options.readOnly || !deny.length)) {
+    return { sandbox: options.readOnly ? 'read-only' : 'workspace-write', ...(Object.keys(config).length ? { config } : {}) };
+  }
+  const filesystem = { ...Object.fromEntries(deny.map((dir) => [dir, 'deny'])), ...Object.fromEntries(writable.map((dir) => [dir, 'write'])) };
+  const amw = {
+    extends: options.readOnly ? ':read-only' : ':workspace',
+    filesystem,
+    ...(options.network ? { network: { enabled: true } } : {}),
+  };
+  return { config: { ...config, default_permissions: 'amw', permissions: { amw } } };
 }
 
 /**
@@ -705,15 +718,14 @@ class CodexSession implements ProviderSession {
         ? { approvalPolicy: 'never', sandbox: 'read-only', config: MAIN_AGENT_CONFIG, dynamicTools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })) }
         : {
             ...codexPolicy(this.args.permissionMode ?? 'auto'),
-            ...(this.args.noEdits ? { sandbox: 'read-only' } : workspaceSandbox(this.args.cwd, this.args.host, this.args.additionalDirectories)),
-            // A worker in a project with a research: those tools too (answered via item/tool/call); on a host, an MCP
-            // server there (the research runtime's bridge), as Codex runs any.
-            ...(this.args.researchMcp
-              ? // Its tools are the app's own: run without asking (Codex otherwise asks before each MCP tool call).
-                { config: { mcp_servers: { research: { command: this.args.researchMcp.command, args: this.args.researchMcp.args, env: this.args.researchMcp.env, default_tools_approval_mode: 'approve' } } } }
-              : this.args.extraTools?.length
-                ? { dynamicTools: this.args.extraTools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })) }
-                : {}),
+            ...workspaceSandbox(this.args.cwd, this.args.host, this.args.additionalDirectories, {
+              network: this.args.codexNetwork,
+              readOnly: this.args.noEdits,
+              mcp: this.args.researchMcp ? { command: this.args.researchMcp.command, args: this.args.researchMcp.args, env: this.args.researchMcp.env } : undefined,
+            }),
+            ...(!this.args.researchMcp && this.args.extraTools?.length
+              ? { dynamicTools: this.args.extraTools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })) }
+              : {}),
           };
       const instructions = this.args.developerInstructions
         ? { developerInstructions: this.args.developerInstructions }
