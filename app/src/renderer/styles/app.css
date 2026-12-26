@@ -73,6 +73,15 @@ pre code {
 .muted {
   color: var(--text-3);
 }
+.reply-model {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+
 .small {
   font-size: 12px;
 }
