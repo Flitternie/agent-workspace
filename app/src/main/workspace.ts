@@ -99,6 +99,7 @@ import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEnt
 import { settleStops } from './util/detached';
 import { monitorTools } from './monitor-tools';
 import { monitorRequest, pendingMonitor, planTeamMonitor, teamMonitorEligible } from './team-monitors';
+import { PHONE_NOTICE_NOTE, phoneNoticeTool, type PhoneNotice } from './phone-notice';
 import { MIN_INTERVAL_SEC, MonitorRunner, newMonitorId, runMonitorBatch, runMonitorCommand } from './monitors';
 import { awaitingTeamLead, mainRow, parseMonitorOutput, type Monitor, type MonitorAlert, type MonitorReading, type MonitorView } from '../shared/monitors';
 
@@ -2517,7 +2518,7 @@ export class Workspace {
     const taskId = String(params.task ?? '');
     if (!this.findTask(taskId)) throw new Error('This agent is not known to the app.');
     // Its research tools, and its monitor tools (answered here: monitors run from the app).
-    const tools = [...researchTools(this, { kind: 'agent', taskId }), ...monitorTools(this, { kind: 'agent', taskId })];
+    const tools = [...researchTools(this, { kind: 'agent', taskId }), ...monitorTools(this, { kind: 'agent', taskId }), ...this.noticeTools(taskId)];
     if (method === 'tools') return tools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) }));
     if (method !== 'call') throw new Error(`Unknown request ${method}.`);
     const name = String(params.name ?? '');
@@ -2530,6 +2531,24 @@ export class Workspace {
     } catch (error) {
       return { text: (error as Error).message || String(error), isError: true };
     }
+  }
+
+  // ---------------------------------------------------------------- phone notices
+  /** Set by remote access: some paired phone has notifications on, so agents draft their own (from their next start). */
+  private phoneNoticesOn = false;
+  private phoneNotices = new Map<string, PhoneNotice>();
+
+  setPhoneNotices(on: boolean): void {
+    this.phoneNoticesOn = on;
+  }
+
+  /** The notification an agent last drafted (notify_phone), if any. */
+  phoneNotice(taskId: string): PhoneNotice | undefined {
+    return this.phoneNotices.get(taskId);
+  }
+
+  private noticeTools(taskId: string) {
+    return this.phoneNoticesOn ? [phoneNoticeTool((n) => this.phoneNotices.set(taskId, { ...n, at: Date.now() }))] : [];
   }
 
   private healthConfig(): HealthConfig {
@@ -3826,7 +3845,7 @@ export class Workspace {
         // The main agent gets its role and the workspace tools; it never edits code itself.
         developerInstructions: isMain
           ? [MAIN_AGENT_PROMPT, instructionsFor(task, injected)].filter(Boolean).join('\n\n')
-          : [roleText, instructionsFor(task, injected)].filter(Boolean).join('\n\n') || undefined,
+          : [roleText, instructionsFor(task, injected), this.phoneNoticesOn ? PHONE_NOTICE_NOTE : ''].filter(Boolean).join('\n\n') || undefined,
         mockScript: task.mockScript,
         model: task.model,
         effort: task.effort,
@@ -3834,7 +3853,7 @@ export class Workspace {
         tools: isMain ? [...workspaceTools(this), ...coordinatorTools(this), ...monitorTools(this, { kind: 'main', taskId: task.taskId })] : undefined,
         // In a project with a research, any agent may read the tree; what it may change is decided per call (its place in it).
         // Every agent can keep an eye on a long job it started (monitors), here or on its host (served the same way).
-        extraTools: [...(inResearch ? researchTools(this, { kind: 'agent', taskId: task.taskId }) : []), ...monitorTools(this, { kind: 'agent', taskId: task.taskId })],
+        extraTools: [...(inResearch ? researchTools(this, { kind: 'agent', taskId: task.taskId }) : []), ...monitorTools(this, { kind: 'agent', taskId: task.taskId }), ...this.noticeTools(task.taskId)],
         ...(researchMcp ? { researchMcp } : {}),
         ...(manages ? { disallowedTools: ['Agent', 'Task'] } : {}),
         // A research's lead plans and hands work out; it edits files only when the user asked it to (research_hands_on).

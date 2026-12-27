@@ -6,6 +6,7 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { remoteChat, remoteState, runRemote, type RemoteWorkspace } from './remote-bridge';
 import { encryptPush, type PushSubscriptionKeys } from './web-push';
+import { finishNotice, type PhoneNotice } from './phone-notice';
 import { importKey, newKey, open, pairingUrl, PHONE_URL, RELAY_URL, REMOTE_PROTOCOL, seal, type RemoteCall, type RemoteReply } from '../shared/remote-protocol';
 import type { AttentionItem, Task, TranscriptItem, WorkspaceSnapshot } from '../shared/types';
 
@@ -46,6 +47,9 @@ export interface RemoteAccessOptions {
     remoteAgentHosts?(): string[];
     setRemoteHosts?(on: boolean): Promise<void>;
     writeRemoteConfig?(host: string, config: unknown | null): Promise<void>;
+    /** Agents draft their own phone notifications (notify_phone) while a paired phone has them on. */
+    setPhoneNotices?(on: boolean): void;
+    phoneNotice?(taskId: string): PhoneNotice | undefined;
   };
   host: string;
   version: string;
@@ -78,6 +82,8 @@ export class RemoteAccess {
   /** What has been pushed already: open requests, and agents seen working (to tell when they finish). */
   private pushed = new Set<string>();
   private wasWorking = new Set<string>();
+  /** When each working agent's turn was first seen (a draft from an earlier turn is not used). */
+  private workingSince = new Map<string, number>();
   private unsubscribe: Array<() => void> = [];
   private stopped = false;
   private serverWaits = new Map<string, (s: { id: string; token: string }) => void>();
@@ -91,6 +97,7 @@ export class RemoteAccess {
       opts.workspace.onTranscript((taskId) => this.chatChanged(taskId)),
     );
     this.seedNotified(opts.workspace.snapshot());
+    this.syncPhoneNotices();
     if (this.saved.enabled && this.saved.hostId) this.connect();
   }
 
@@ -109,7 +116,13 @@ export class RemoteAccess {
     }
   }
 
+  /** Agents get notify_phone only while some paired phone has notifications on (from their next start). */
+  private syncPhoneNotices(): void {
+    this.opts.workspace.setPhoneNotices?.(this.saved.enabled && Object.values(this.saved.phones).some((p) => !!p.push));
+  }
+
   private save(): void {
+    this.syncPhoneNotices();
     const text = JSON.stringify(this.saved);
     writeFileSync(this.opts.file, this.opts.protect ? this.opts.protect.encrypt(text) : text, { mode: 0o600 });
     try {
@@ -478,9 +491,22 @@ export class RemoteAccess {
     }
     for (const t of snap.tasks as Task[]) {
       const working = t.status === 'running' || t.status === 'starting';
-      if (working) this.wasWorking.add(t.taskId);
-      else if (this.wasWorking.delete(t.taskId) && (t.status === 'done' || t.status === 'failed' || t.status === 'idle'))
-        out.push({ title: t.status === 'failed' ? `${t.alias} stopped with an error` : `${t.alias} finished`, body: (this.latestReply(t.taskId) ?? t.summary ?? '').replace(/\s+/g, ' ').slice(0, 180), taskId: t.taskId, tag: `done-${t.taskId}` });
+      if (working) {
+        if (!this.wasWorking.has(t.taskId)) this.workingSince.set(t.taskId, Date.now());
+        this.wasWorking.add(t.taskId);
+      } else if (this.wasWorking.delete(t.taskId) && (t.status === 'done' || t.status === 'failed' || t.status === 'idle')) {
+        const since = this.workingSince.get(t.taskId) ?? 0;
+        this.workingSince.delete(t.taskId);
+        const notice = finishNotice({
+          alias: t.alias,
+          project: snap.projects.find((p) => p.projectId === t.projectId)?.name,
+          failed: t.status === 'failed',
+          drafted: this.opts.workspace.phoneNotice?.(t.taskId),
+          since,
+          reply: this.latestReply(t.taskId) ?? t.summary,
+        });
+        out.push({ ...notice, taskId: t.taskId, tag: `done-${t.taskId}` });
+      }
     }
     if (!out.length || !this.ws || !this.connected) return;
     for (const [id, phone] of Object.entries(this.saved.phones)) {
