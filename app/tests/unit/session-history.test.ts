@@ -73,3 +73,17 @@ describe("Antigravity's transcript log", () => {
     expect(sessionChat('acp', id, 60, home, 'opencode')).toBeUndefined();
   });
 });
+
+it('reads only the latest Pi branch and hides tool results, reasoning and workspace instructions', () => {
+  const home = mkdtempSync(join(tmpdir(), 'amw-pi-history-'));
+  const dir = join(home, '.pi/agent/sessions/--project--');
+  mkdirSync(dir, { recursive: true });
+  const rows = [
+    { id: 'a', message: { role: 'user', content: '<system-reminder>private</system-reminder>\nquestion' } },
+    { id: 'b', parentId: 'a', message: { role: 'assistant', content: 'old branch' } },
+    { id: 'c', parentId: 'a', message: { role: 'toolResult', content: 'tool data' } },
+    { id: 'd', parentId: 'c', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'private' }, { type: 'text', text: 'answer' }] } },
+  ];
+  writeFileSync(join(dir, '2026-01-01_abc01234-defa-0000-0000-0123456789ab.jsonl'), rows.map((r) => JSON.stringify({ type: 'message', ...r })).join('\n'));
+  expect(sessionChat('acp', 'abc01234-defa-0000-0000-0123456789ab', 10, home, 'pi')?.map((x) => x.text)).toEqual(['question', 'answer']);
+});

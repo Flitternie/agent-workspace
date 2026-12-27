@@ -1,7 +1,6 @@
 import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { Select } from './Select';
 import { createPortal } from 'react-dom';
-import { supportsWorkspaceTools } from '../../shared/acp-agents';
 import { isProviderHidden, type AgentProvider, type AttentionItem, type Task, type TranscriptItem, type WorkspaceSnapshot } from '../../shared/types';
 import { pickBatchAllowOption } from '../../shared/agent-order';
 import type { HealthKind } from '../../shared/research-health';
@@ -323,7 +322,7 @@ export function ResearchView({
   // The CLIs this research's agents can run on: where its project is (this computer, or its host), signed in.
   const host = snapshot.projects.find((p) => p.projectId === parseResearchId(researchId).projectId)?.host;
   const clis: AgentProvider[] = (host ? (snapshot.remoteHosts.find((h) => h.host === host)?.capabilities ?? []) : snapshot.capabilities)
-    .filter((c) => supportsWorkspaceTools(c.provider) && c.available && c.auth?.loggedIn !== false && !isProviderHidden(snapshot.settings, c.provider, host) && (c.provider !== 'mock' || snapshot.demo))
+    .filter((c) => c.available && c.auth?.loggedIn !== false && !isProviderHidden(snapshot.settings, c.provider, host) && (c.provider !== 'mock' || snapshot.demo))
     .map((c) => c.provider);
   /**
    * A right-click on a node: its agent's conversation, going on in another CLI, taking it out of the research (it is an

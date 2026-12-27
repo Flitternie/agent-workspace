@@ -115,7 +115,6 @@ export type ProviderEvent =
   | { type: 'sessionDisconnected'; reason: string };
 
 export interface StartArgs {
-  language?: 'zh' | 'en';
   cwd: string;
   /** The workspace's id of the agent (the research runtime on its host answers its tool calls while the app is away). */
   taskId?: string;

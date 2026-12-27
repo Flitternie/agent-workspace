@@ -124,8 +124,10 @@ Antigravity 和 OpenCode 通过 [Agent Client Protocol](https://agentclientproto
 
 另有两个 CLI 通过 ACP 接入。
 
-- **DeepSeek Harness（DSH）**　运行 `npm install -g @deepseek-ai/dsh`，再用 `dsh tui` 完成配置。应用通过 `dsh acp` 启动并恢复会话，暂不支持导入历史对话或分叉 DSH 会话。
-- **Pi**　运行 `npm install -g @earendil-works/pi-coding-agent pi-acp`，再用 `pi` 配置模型服务。[pi-acp](https://github.com/svkozak/pi-acp) 目前仅支持独立对话。每次连接首次发送消息前，应用会请你确认。允许后，Pi 可执行命令和编辑文件，应用不会逐项询问。暂不支持团队、全局调度和工作区监控工具。
+- **DeepSeek Harness（DSH）**　运行 `npm install -g @deepseek-ai/dsh`，再用 `dsh tui` 完成配置。应用以只读模式启动 `dsh acp`，DSH 请求写入权限时按你的审批设置处理。可以恢复工作区已有会话，暂不支持导入或分叉 DSH 历史对话。
+- **Pi**　运行 `npm install -g @earendil-works/pi-coding-agent@^1.12.0`，启动 `pi` 后使用 `/login` 或配置本地模型。应用直接通过 Pi RPC 连接，加载专用扩展来处理审批和工作区工具。应用启动的 Pi 进程不自动加载其他扩展及 MCP 服务，不影响你独立使用 Pi。
+
+详见[各 CLI 的验证结果与限制](docs/cli-acceptance.md)。
 
 ## 开始使用
 

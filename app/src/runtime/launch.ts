@@ -9,6 +9,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { PI_RPC } from '../shared/pi-rpc';
 import { acpAgent } from '../shared/acp-agents';
 import type { AgentProvider, PermissionMode } from '../shared/types';
 import type { WorkspaceTool } from '../main/main-agent';
@@ -49,6 +50,7 @@ export interface LaunchSpec {
   resume?: string;
   model?: string;
   permissionMode?: PermissionMode;
+  readOnly?: boolean;
   /** Extra directories the research policy permits (also exposed to ACP sessions). */
   additionalDirectories?: string[];
   /** Directories exposed to the CLI terminal sandbox only (e.g. worktree parent `.git`), never auto-approved for edits. */
@@ -91,14 +93,15 @@ function commandFor(spec: LaunchSpec): string {
     return `${cd}exec claude ${args.map(shq).join(' ')}`;
   }
   const acp = acpAgent(spec.provider);
-  if (acp?.standalone) throw new Error(`${acp.label} needs a desktop connection for approval.`);
+  if (spec.provider === 'pi') return `${cd}exec node -e ${shq(PI_RPC)} pi`;
   if (!acp) throw new Error(`${spec.provider} cannot be started from the research runtime.`);
   // Antigravity (`agy acp --add-dir`) needs worktree shared `.git` dirs in its terminal sandbox so local git works without prompts.
   const addDirs =
     spec.provider === 'antigravity' && spec.sandboxDirs?.length
       ? [...new Set(spec.sandboxDirs.map(realOrSame))].flatMap((d) => ['--add-dir', d])
       : [];
-  return `${cd}exec ${[acp.command, ...acp.args, ...addDirs].map(shq).join(' ')}`;
+  const env = spec.provider === 'dsh' ? 'export DSH_PERMISSION_MODE=read-only; ' : '';
+  return `${cd}${env}exec ${[acp.command, ...acp.args, ...addDirs].map(shq).join(' ')}`;
 }
 
 /** Waits for a JSON-RPC response (by id) from the run. */
@@ -153,7 +156,8 @@ export async function launch(spec: LaunchSpec, runsDir: string, follow: (runId: 
   const capabilities = (initRes.agentCapabilities ?? {}) as Record<string, unknown>;
   const sessionCaps = (capabilities.sessionCapabilities ?? {}) as Record<string, unknown>;
   const extraDirs = [...new Set([...(spec.additionalDirectories ?? []), ...(spec.sandboxDirs ?? [])].map(realOrSame))];
-  const dirs = sessionCaps.additionalDirectories && extraDirs.length ? { additionalDirectories: extraDirs } : {};
+  const dirs = spec.provider === 'pi' ? { readOnly: !!spec.readOnly, model: spec.model }
+    : sessionCaps.additionalDirectories && extraDirs.length ? { additionalDirectories: extraDirs } : {};
   const python = spec.tools.length && spec.provider === 'dsh' ? execFileSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).trim() : 'python3';
   const mcpServers = !spec.tools.length ? [] : [{ name: 'research', command: python, args: [bridgePath()], env: [{ name: 'AMW_TASK_ID', value: spec.taskId }, ...Object.entries(runtimeToolsEnv()).map(([name, value]) => ({ name, value }))] }];
   const cwd = realOrSame(spec.cwd);

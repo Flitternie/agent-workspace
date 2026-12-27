@@ -124,8 +124,10 @@ Antigravity and OpenCode connect through the [Agent Client Protocol](https://age
 
 Two more CLIs connect over ACP.
 
-- **DeepSeek Harness (DSH)** — Install `@deepseek-ai/dsh` globally with npm and configure it in `dsh tui`. The app starts `dsh acp` and resumes its own sessions. Importing older transcripts and forking DSH sessions are unavailable.
-- **Pi** — Run `npm install -g @earendil-works/pi-coding-agent pi-acp` and configure your provider in `pi`. [pi-acp](https://github.com/svkozak/pi-acp) supports standalone conversations. Approving a connection lets Pi run commands and edit files without further prompts from the app until it reconnects. Teams, the coordinator and workspace monitor tools are unavailable.
+- **DeepSeek Harness (DSH)** — Run `npm install -g @deepseek-ai/dsh` and configure `dsh tui`. Agent Workspace starts `dsh acp` in read-only mode. When DSH requests write access, the app applies your approval policy. Existing workspace sessions can resume. Importing or forking DSH transcripts is unavailable.
+- **Pi** — Run `npm install -g @earendil-works/pi-coding-agent@^1.12.0`, then start `pi` and use `/login` or configure a local model. The app uses Pi RPC directly. It loads a dedicated extension for approvals and workspace tools in place of auto-discovered extensions and MCP servers. This only affects Pi processes started by the app.
+
+See [CLI verification and limitations](docs/cli-acceptance.md) for details.
 
 ## Get started
 

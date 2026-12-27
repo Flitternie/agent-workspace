@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
-import { ACP_AGENTS, supportsWorkspaceTools } from '../shared/acp-agents';
+import { ACP_AGENTS } from '../shared/acp-agents';
 import type { AgentProvider } from '../shared/types';
 import { join } from 'node:path';
 import { encryptPush, type PushSubscriptionKeys } from '../main/web-push';
@@ -255,7 +255,7 @@ export class RemoteServer {
   /** The agent CLIs installed on this machine (looked up every few minutes). */
   private clis(): Array<{ id: string; name: string }> {
     if (this.installed && Date.now() - this.installed.at < 300_000) return this.installed.list;
-    const all = [{ id: 'claude', name: 'Claude Code', command: 'claude' }, { id: 'codex', name: 'Codex', command: 'codex' }, ...ACP_AGENTS.filter((a) => supportsWorkspaceTools(a.id)).map((a) => ({ id: a.id, name: a.label, command: a.command }))];
+    const all = [{ id: 'claude', name: 'Claude Code', command: 'claude' }, { id: 'codex', name: 'Codex', command: 'codex' }, ...ACP_AGENTS.map((a) => ({ id: a.id, name: a.label, command: a.command }))];
     const list = all.filter((c) => spawnSync('sh', ['-c', `command -v ${c.command}`], { stdio: 'ignore' }).status === 0).map(({ id, name }) => ({ id, name }));
     this.installed = { at: Date.now(), list };
     return list;

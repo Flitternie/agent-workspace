@@ -57,16 +57,6 @@ function open(args: Partial<StartArgs> = {}, opts: AcpAdapterOptions = {}, agent
 }
 
 describe('DSH and Pi', () => {
-  it('requires both Pi executables and checks the backend version', async () => {
-    const adapter = new AcpAdapter(acpAgent('pi')!);
-    adapter.executable = (cmd) => cmd === 'pi' ? null : 'pi-acp';
-    expect((await adapter.capabilities()).available).toBe(false);
-    adapter.executable = (cmd) => cmd === 'pi' ? process.execPath : null;
-    expect((await adapter.capabilities()).available).toBe(false);
-    adapter.executable = (cmd) => cmd === 'pi' ? process.execPath : 'pi-acp';
-    expect(await adapter.capabilities()).toMatchObject({ available: true, version: process.version });
-  });
-
   it('resumes a DSH session without replay or importing empty history', async () => {
     const dsh = acpAgent('dsh')!;
     expect(pickMainProvider('dsh', () => true)).toBe('dsh');
@@ -83,41 +73,24 @@ describe('DSH and Pi', () => {
     expect(received().some((m) => m.method === 'session/resume')).toBe(true);
   });
 
-  it('requires explicit Pi consent before prompting and scopes it to a connection', async () => {
-    const pi = acpAgent('pi')!;
-    expect(pickMainProvider('pi', () => true)).toBeUndefined();
-    const { session, of, turnDone, adapter } = open({}, {}, pi);
-    expect(await adapter.capabilities()).toMatchObject({ sideQuestions: false, structuredApprovals: false });
+  it('merges DSH id-only requests with their tool inputs and never implicitly elevates to full access', async () => {
+    const { session, of, turnDone, adapter } = open({}, {}, acpAgent('dsh')!);
+    expect(adapter.agentEnv({ DSH_PERMISSION_MODE: 'danger-full-access' }).DSH_PERMISSION_MODE).toBe('read-only');
     await session.start();
-    const prompts = () => received().filter((m) => m.method === 'session/prompt');
-    await session.send('denied');
+    await session.send('dsh-file workspace-write');
+    await until(() => !!of('approvalRequested').length);
     const first = of('approvalRequested')[0];
-    expect(first.highRisk).toBe(true);
+    expect(first.headline).toContain('note.txt');
+    expect(first.preview?.[0].type).toBe('diff');
+    expect(first.details).toContain('save note');
     await session.respond(first.requestId, { decision: 'deny' });
     await turnDone(1);
-    expect(prompts()).toHaveLength(0);
-    await session.send('first allowed');
-    await expect(session.respond(first.requestId, { decision: 'allow-pi-connection' })).rejects.toThrow();
-    await session.respond(of('approvalRequested')[1].requestId, { decision: 'allow-pi-connection' });
+    await session.setPermissionMode?.('auto');
+    await session.send('dsh-file danger-full-access');
+    await until(() => of('approvalRequested').length === 2);
+    expect(of('approvalRequested')[1].highRisk).toBe(true);
+    await session.respond(of('approvalRequested')[1].requestId, { decision: 'deny' });
     await turnDone(2);
-    await session.send('second allowed');
-    await turnDone(3);
-    expect(prompts()).toHaveLength(2);
-    expect(of('approvalRequested')).toHaveLength(2);
-    await session.close();
-    const next = open({}, {}, pi);
-    await next.session.start();
-    await next.session.send('cancel me');
-    expect(next.of('approvalRequested')).toHaveLength(1);
-    await next.session.interrupt();
-    await next.turnDone(1);
-    expect(prompts()).toHaveLength(2);
-  });
-
-  it('does not start a Pi team lead or coordinator behind the picker', async () => {
-    const { session } = open({ noEdits: true }, {}, acpAgent('pi')!);
-    await expect(session.start()).rejects.toThrow('coordinator or team');
-    expect(received()).toHaveLength(0);
   });
 });
 
@@ -422,7 +395,7 @@ describe('ACP adapter (local)', () => {
     expect(typeof adapter.forkSession === 'function' && typeof adapter.forkPoints === 'function').toBe(true);
     // Signed in, as its own `auth list` says (the fake's).
     expect(caps.auth).toEqual({ loggedIn: true, method: 'FakeCo' });
-    expect(ACP_AGENTS.map((a) => [a.command, ...a.args].join(' '))).toEqual(['opencode acp', 'agy acp', 'dsh acp', 'pi-acp']);
+    expect(ACP_AGENTS.map((a) => [a.command, ...a.args].join(' '))).toEqual(['opencode acp', 'agy acp', 'dsh acp', 'pi']);
     for (const agent of ACP_AGENTS) expect(protocolOf(agent.id)).toBe('acp');
   });
 });
@@ -451,6 +424,26 @@ describe.runIf(process.platform !== 'win32')('ACP adapter on a host (detached, t
     };
     return { r, attachments };
   }
+
+  it('starts the Pi RPC bridge in a detached host run and answers a permission request', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'amw-pi-host-'));
+    const bin = join(home, '.local/bin');
+    mkdirSync(bin, { recursive: true });
+    const fake = join(bin, 'pi');
+    writeFileSync(fake, '#!/bin/sh\nexec node ' + JSON.stringify(join(__dirname, '../fixtures/fake-pi.mjs')) + ' "$@"\n', { mode: 0o755 });
+    const { r } = runner(home);
+    const adapter = new AcpAdapter(acpAgent('pi')!, { runner: () => r });
+    const events: ProviderEvent[] = [];
+    const session = adapter.createSession({ host: 'devbox', cwd: home, title: 'Pi', permissionMode: 'ask' }, (e) => events.push(e));
+    sessions.push(session);
+    await session.start();
+    await session.send('write');
+    await until(() => events.some(e => e.type === 'approvalRequested'));
+    const approval = events.find(e => e.type === 'approvalRequested')!;
+    await session.respond(approval.requestId, { decision: 'deny' });
+    await until(() => events.some(e => e.type === 'turnCompleted'));
+    expect(events.find(e => e.type === 'turnCompleted')?.finalText).toBe('blocked');
+  });
 
   it('finds the CLI in its installer folder on the host', async () => {
     const home = mkdtempSync(join(tmpdir(), 'amw-acp-home-'));

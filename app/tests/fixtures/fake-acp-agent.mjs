@@ -176,6 +176,14 @@ async function prompt(s, text) {
     await stream(s, 'agent_message_chunk', 'ok', `m-${n}`);
     return 'end_turn';
   }
+  if (user.startsWith('dsh-file ')) {
+    const toolCallId = 'dsh-' + n;
+    update(s, { sessionUpdate: 'tool_call', toolCallId, title: 'write', kind: 'other', status: 'in_progress',
+      rawInput: { file_path: 'note.txt', content: 'memo', sandbox_permissions: user.trim().split(' ')[1], justification: 'save note' } });
+    const choice = await permission(s, { toolCallId }, [OPTIONS[0], { optionId: 'deny', name: 'Deny', kind: 'reject_once' }]);
+    await stream(s, 'agent_message_chunk', String(choice));
+    return 'end_turn';
+  }
   if (user.includes('(A side question')) {
     // How much of the conversation it knows: its own history (a fork), or the copy it was given.
     const copied = (user.match(/^\{"role":"user"/gm) ?? []).length;

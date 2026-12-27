@@ -10,10 +10,6 @@ export interface AcpAgentSpec {
   /** Executable and the arguments that start its ACP server. */
   command: string;
   args: readonly string[];
-  /** Required CLI behind a separate ACP executable. Probe this for the product version. */
-  backend?: string;
-  /** The bridge cannot provide workspace tools or intercept the CLI's own operations. */
-  standalone?: boolean;
   /** Can resume a known conversation but not replay messages for import. */
   resumeOnly?: boolean;
   /** Where its installer puts the executable besides PATH (relative to the home folder). */
@@ -67,7 +63,7 @@ export interface AcpAgentSpec {
    * `authenticate` method that opens the browser on this computer; `codeLogin`: arguments that
    * print a sign-in link and read the code its page shows on stdin (Antigravity, and on SSH hosts).
    */
-  signIn?: { status: 'opencode' | 'antigravity'; terminal?: boolean; acpMethod?: string; codeLogin?: readonly string[] };
+  signIn?: { status: 'opencode' | 'antigravity' | 'pi'; terminal?: boolean; acpMethod?: string; codeLogin?: readonly string[] };
 }
 
 /**
@@ -191,20 +187,21 @@ export const ACP_AGENTS = [
     login: 'dsh tui',
     docs: 'https://github.com/deepseek-ai/deepseek-harness',
     mark: 'DS',
+    // Default workspace-write bypasses ACP approval on in-project edits.
+    env: { DSH_PERMISSION_MODE: 'read-only' },
     resumeOnly: true,
   },
   {
     id: 'pi',
     label: 'Pi',
-    command: 'pi-acp',
+    command: 'pi',
     args: [],
-    backend: 'pi',
     dirs: ['.local/bin'],
-    install: 'npm install -g @earendil-works/pi-coding-agent pi-acp',
+    install: 'npm install -g @earendil-works/pi-coding-agent@^1.12.0',
     login: 'pi',
-    docs: 'https://github.com/svkozak/pi-acp',
+    docs: 'https://github.com/earendil-works/pi',
     mark: 'π',
-    standalone: true,
+    signIn: { status: 'pi', terminal: true },
     env: { PI_SKIP_VERSION_CHECK: '1' },
   },
 ] as const satisfies readonly AcpAgentSpec[];
@@ -215,10 +212,6 @@ export const ACP_IDS: AcpProvider[] = ACP_AGENTS.map((a) => a.id);
 
 export function acpAgent(id: string): AcpAgentSpec | undefined {
   return (ACP_AGENTS as readonly AcpAgentSpec[]).find((a) => a.id === id);
-}
-
-export function supportsWorkspaceTools(id: string): boolean {
-  return !acpAgent(id)?.standalone;
 }
 
 export function isAcpProvider(id: string | undefined): id is AcpProvider {

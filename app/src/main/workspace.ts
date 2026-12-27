@@ -36,7 +36,7 @@ import type { ModelOption,
   TransientKind,
   WorkspaceSnapshot, BtwEntry, ImageRef, AgentStatus, TaskUsage, ProviderLimits, LimitWindow } from '../shared/types';
 import { accountKey, CODING_PROVIDERS, commandsFor, commandsKey, findSlashCommand, isProviderHidden, type CodingProvider, type UpdateState } from '../shared/types';
-import { acpAgent, isAcpProvider, supportsWorkspaceTools } from '../shared/acp-agents';
+import { acpAgent, isAcpProvider } from '../shared/acp-agents';
 import { clipOutput, type FileDiff } from '../shared/content';
 import { CARRY_NOTE, conversationCopy, parseCopy, type SaidLine } from '../shared/conversation-copy';
 import { IDLE_AFTER_MS, overviewVisibility, statusGroup, type Group } from '../shared/agent-order';
@@ -1789,17 +1789,16 @@ export class Workspace {
     const node = doc && nodeId ? doc.nodes.find((n) => n.id === nodeId) : undefined;
     const aspect = node && doc ? (node.type === 'aspect' ? node : aspectOf(doc, node)) : undefined;
     const wanted = aspect?.provider ?? doc?.policy?.provider;
-    if (wanted && !supportsWorkspaceTools(wanted)) throw new Error(`${providerName(wanted)} cannot run team tools.`);
     if (wanted && this.opts.adapters[wanted]) return wanted;
     const onlyMock = Object.keys(this.opts.adapters).every((k) => k === 'mock');
     // Else the user's preferred CLI (as for any new agent), not always Claude Code first.
     if (!this.opts.demo && !onlyMock) {
       const preferred = this.preferredProvider();
-      if (preferred && supportsWorkspaceTools(preferred) && this.opts.adapters[preferred]) return preferred;
+      if (preferred && this.opts.adapters[preferred]) return preferred;
     }
-    const order: AgentProvider[] = this.opts.demo || onlyMock ? ['mock', 'claude', 'codex'] : CODING_PROVIDERS.filter(supportsWorkspaceTools);
+    const order: AgentProvider[] = this.opts.demo || onlyMock ? ['mock', 'claude', 'codex'] : ['claude', 'codex'];
     const p = order.find((x) => this.opts.adapters[x] && (x === 'mock' || this.capabilities.find((c) => c.provider === x)?.available));
-    if (!p) throw new Error('No available CLI supports team tools.');
+    if (!p) throw new Error('No signed-in Claude Code or Codex to start an agent.');
     return p;
   }
 
@@ -1894,7 +1893,6 @@ export class Workspace {
     if (!doc || !node) throw new Error('That node is not in the research.');
     // The CLI asked for (a variant meant for one), else its aspect's or the research's.
     const provider = opts.provider && this.opts.adapters[opts.provider] ? opts.provider : await this.researchProvider(projectId, nodeId);
-    if (provider && !supportsWorkspaceTools(provider)) throw new Error(`${providerName(provider)} cannot run team tools.`);
     const aspect = node.type === 'aspect' ? node : doc.nodes.find((n) => n.id === doc.nodes.find((m) => m.id === node.parent)?.parent);
     const zh = this.language() === 'zh';
     const task = await this.createTask({
@@ -1997,7 +1995,6 @@ export class Workspace {
 
   /** The CLI a research's agents start on, or an aspect's (null: back to the research's, or the default). */
   async researchSetProvider(id: string, nodeId: string | undefined, provider: AgentProvider | null): Promise<void> {
-    if (provider && !supportsWorkspaceTools(provider)) throw new Error(`${providerName(provider)} cannot run team tools.`);
     await this.researchReady(id);
     const doc = this.researchGet(id);
     if (!doc) throw new Error('No research.');
@@ -2014,7 +2011,6 @@ export class Workspace {
    * another CLI, in the same folder) and takes its place in the tree; the old one is set aside.
    */
   async researchSwitchAgent(id: string, taskId: string, provider: AgentProvider): Promise<Task> {
-    if (provider && !supportsWorkspaceTools(provider)) throw new Error(`${providerName(provider)} cannot run team tools.`);
     await this.researchReady(id);
     const role = this.researchRole(id, taskId);
     if (role === 'none') throw new Error('That agent is not in this research.');
@@ -2101,7 +2097,6 @@ export class Workspace {
   async researchFromTasks(projectId: string, taskIds: string[], title?: string, dir?: string): Promise<{ researchId: string }> {
     const tasks = taskIds.map((id) => this.findTask(id)).filter((t): t is Task => !!t);
     if (!tasks.length) throw new Error('Pick at least one conversation.');
-    if (tasks.some((t) => !supportsWorkspaceTools(t.provider))) throw new Error('Only agents with team tools can join a team.');
     if (tasks.some((t) => t.projectId !== projectId)) throw new Error('A research holds conversations of one project.');
     const name = title?.trim() || tasks[0].title || tasks[0].alias;
     await this.researchCreate(projectId, name, '', false, dir);
@@ -2119,7 +2114,6 @@ export class Workspace {
     const taken = new Set(taskIdsOf(doc));
     const tasks = taskIds.map((t) => this.findTask(t)).filter((t): t is Task => !!t && !taken.has(t.taskId) && t.projectId === parseResearchId(id).projectId);
     if (!tasks.length) throw new Error('Those conversations are already in it, or belong to another project.');
-    if (tasks.some((t) => !supportsWorkspaceTools(t.provider))) throw new Error('Only agents with team tools can join a team.');
     const lead = doc.leadTaskId ? this.findTask(doc.leadTaskId) : undefined;
     if (!lead) await this.researchStartLead(id, this.bringIn(tasks));
     else {
@@ -3727,7 +3721,7 @@ export class Workspace {
       await this.researchFiles.listed(task.projectId).catch(() => {});
       await Promise.all(this.researchFiles.ids(task.projectId).map((id) => withTimeout(this.researchFiles.ready(id), RESEARCH_FETCH_MS).catch(() => {})));
     }
-    const inResearch = !isMain && supportsWorkspaceTools(task.provider) && this.researchSummaries().some((r) => r.projectId === task.projectId);
+    const inResearch = !isMain && this.researchSummaries().some((r) => r.projectId === task.projectId);
     // On a host: the research tools are an MCP server there, through the research runtime (on that machine, with
     // the app or without it). Without the runtime there (it could not start), they are served from here as before.
     const runtimeTools = hostRuntimeTools();
@@ -3778,7 +3772,6 @@ export class Workspace {
         mockScript: task.mockScript,
         model: task.model,
         effort: task.effort,
-        language: this.language(),
         permissionMode: isMain ? 'ask' : this.permissionModeOf(task),
         tools: isMain ? [...workspaceTools(this), ...coordinatorTools(this), ...monitorTools(this, { kind: 'main', taskId: task.taskId })] : undefined,
         // In a project with a research, any agent may read the tree; what it may change is decided per call (its place in it).
@@ -4519,7 +4512,7 @@ export class Workspace {
     // Onto another CLI, or on a host where the CLI cannot copy a session there, the conversation is read and
     // passed on as text (to the same CLI, or the other one).
     if (acpAgent(task.provider)?.resumeOnly) throw new Error(`${providerName(task.provider)} cannot replay conversations for a fork.`);
-    const asText = elsewhere || !supportsWorkspaceTools(task.provider) || (!!task.host && !adapter?.forkOnHost);
+    const asText = elsewhere || task.provider === 'pi' || (!!task.host && !adapter?.forkOnHost);
     if (!adapter?.forkPoints || !(asText ? adapter.readHistory : adapter.forkSession))
       throw new Error(`${providerName(task.provider)} conversations cannot be forked${elsewhere ? ' onto another CLI' : ''} yet.`);
     if (elsewhere && !this.opts.adapters[onto]) throw new Error(`${providerName(onto)} is not available here.`);
@@ -7809,9 +7802,9 @@ export class Workspace {
 
   /** Ready CLIs, the preferred one first (what the main agent's create_agent starts on unless told otherwise). */
   availableProviders(): AgentProvider[] {
-    const ready = CODING_PROVIDERS.filter((p) => supportsWorkspaceTools(p) && this.providerReady(p));
+    const ready = CODING_PROVIDERS.filter((p) => this.providerReady(p));
     const first = this.preferredProvider();
-    return first && ready.includes(first) ? [first, ...ready.filter((p) => p !== first)] : ready;
+    return first ? [first, ...ready.filter((p) => p !== first)] : ready;
   }
 
   /**
