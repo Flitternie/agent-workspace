@@ -4,7 +4,7 @@ Record the exact CLI, CLI version, platform and transport. Run against a tempora
 
 ## Current evidence
 
-Local macOS checks used DeepSeek Harness 0.2.2-rc.1 and Pi 1.12.0. A loopback model endpoint generated deterministic tool calls. The CLIs and the workspace bridges were real. The listed research, coordinator and monitor tools returned fixture data. These checks did not run an experiment or contact a paid model.
+Local macOS checks used DeepSeek Harness 0.2.2-rc.1 and Pi 1.12.0. A loopback model endpoint generated deterministic tool calls. The CLIs and the workspace bridges were real. Coordinator probes used fixture tools. In a second check each CLI was the only available provider in a temporary workspace. Both started a team lead and read the test team goal and monitor list through the actual workspace tools. These checks did not run an experiment or contact a paid model.
 
 | Check | DeepSeek Harness | Pi |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ Local macOS checks used DeepSeek Harness 0.2.2-rc.1 and Pi 1.12.0. A loopback mo
 | Model and reasoning | Listed one model and changed effort from high to off | Switched between two local models. Effort levels come from the selected model |
 | File approvals | Observed a denied write and an allowed write. The CLI starts read-only. A write without an escalation request may fail until DSH retries with a permission request | Observed denied and approved writes. The first approval for Git covered a second invocation in the same session |
 | Coordinator | Called list_workspace_agents and list_projects | Called the same tools with only read enabled among built-in tools |
-| Team and monitor | Called research_overview and monitor_list | Called the same tools |
+| Team and monitor | Started a lead and called research_overview and monitor_list | Started a lead and called the same tools |
 | Workspace skills | Library location provided in instructions | Passed via --skill. Check the command menu with a real library |
 | SSH and offline takeover | Absolute Python launcher and resume path implemented. Live host pending | Detached transport with a local shell and fixture CLI tested. Live host pending |
 | Phone history | Native log reader unavailable | Fixture test covers the latest branch, excluding tools and reasoning |
@@ -32,4 +32,4 @@ Local macOS checks used DeepSeek Harness 0.2.2-rc.1 and Pi 1.12.0. A loopback mo
 - [ ] Test forks, side questions, session deletion, native memory sharing, quota and sub-agents. Hide unsupported actions and record gaps.
 - [ ] Run typecheck, build, unit tests and an interactive check on each supported platform. Record skipped checks separately.
 
-Run the focused suite from `app` with `npx vitest run tests/unit/acp.test.ts tests/unit/pi-rpc.test.ts tests/unit/session-history.test.ts tests/unit/acp-auth.test.ts tests/unit/acp-workspace.test.ts`.
+Run the focused suite from `app` with `npx vitest run tests/unit/acp.test.ts tests/unit/pi-rpc.test.ts tests/unit/session-history.test.ts tests/unit/acp-auth.test.ts tests/unit/acp-workspace.test.ts tests/unit/preferred-provider.test.ts`.

@@ -1796,9 +1796,9 @@ export class Workspace {
       const preferred = this.preferredProvider();
       if (preferred && this.opts.adapters[preferred]) return preferred;
     }
-    const order: AgentProvider[] = this.opts.demo || onlyMock ? ['mock', 'claude', 'codex'] : ['claude', 'codex'];
-    const p = order.find((x) => this.opts.adapters[x] && (x === 'mock' || this.capabilities.find((c) => c.provider === x)?.available));
-    if (!p) throw new Error('No signed-in Claude Code or Codex to start an agent.');
+    const order: AgentProvider[] = this.opts.demo || onlyMock ? ['mock', ...CODING_PROVIDERS] : CODING_PROVIDERS;
+    const p = order.find((x) => this.opts.adapters[x] && (x === 'mock' || this.providerReady(x)));
+    if (!p) throw new Error('No available coding agent to start the team. Check the connections in Settings.');
     return p;
   }
 
@@ -7810,7 +7810,7 @@ export class Workspace {
   /**
    * The CLI a new agent starts on when none is chosen for it (a team's agents, the coordinator's, the New agent
    * dialog's first pick): the one set for new agents in Settings, else (Last used) the one the user last started
-   * an agent on, else Claude Code or Codex. Only a ready one (installed, not signed out). Apart from the
+   * an agent on, else the first ready CLI. Only a ready one (installed, not signed out). Apart from the
    * coordinator's own CLI, which is a setting of its own.
    */
   preferredProvider(): CodingProvider | undefined {
@@ -7821,7 +7821,7 @@ export class Workspace {
       .filter((t) => !t.researchAgent && !t.researchManager && (CODING_PROVIDERS as AgentProvider[]).includes(t.provider))
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0]?.provider as CodingProvider | undefined;
     if (last && ready(last)) return last;
-    return (['claude', 'codex'] as const).find(ready);
+    return CODING_PROVIDERS.find(ready);
   }
 
   // ---------------------------------------------------------------- file preview
