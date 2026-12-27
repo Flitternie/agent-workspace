@@ -2,6 +2,17 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.25.11](https://github.com/Flitternie/agent-workspace/compare/v0.25.10...v0.25.11) (2026-12-28)
+
+### Features
+
+- **Create new folders directly when starting an agent or team (local & SSH).** The macOS folder picker now includes the native New Folder button; typing any non-existent path in the project chooser (local or over SSH) offers **Create & use folder** with one-click subfolder shortcuts, and the New Team folder field offers an explicit **Create folder** option instead of "No folder matches." ([#212](https://github.com/Flitternie/agent-workspace/pull/212))
+- **Agents draft their own phone notifications.** When a paired phone has notifications enabled, agents receive a no-approval `notify_phone` tool to write clear lock-screen summaries of what finished and what needs your decision; fallbacks strip Markdown to plain text and include the project name in the title. ([#209](https://github.com/Flitternie/agent-workspace/pull/209))
+
+### Bug Fixes
+
+- **Routine team monitor approvals and team sidebar icons.** Team leads can start bounded progress monitors and review member monitor checks online and offline (while keeping user-only policies, arbitrary scripts, and out-of-scope requests with the user), with single-request binding and 30-minute expiry. Sidebar team marks now stay visible even when a theme hides individual agent avatars. ([#210](https://github.com/Flitternie/agent-workspace/pull/210))
+
 ## [0.25.10](https://github.com/Flitternie/agent-workspace/compare/v0.25.9...v0.25.10) (2026-12-27)
 
 ### Bug Fixes
