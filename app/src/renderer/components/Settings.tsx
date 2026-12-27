@@ -13,7 +13,7 @@ import { Icon, Kbd, PROVIDER_LABEL, shortVersion } from './bits';
 import { PhoneAccess } from './PhoneAccess';
 import { ConfirmDialog } from './Dialogs';
 import { INSTALL_SCRIPT } from '../../shared/install';
-import { ACP_AGENTS, isAcpProvider, type AcpAgentSpec, type AcpProvider } from '../../shared/acp-agents';
+import { ACP_AGENTS, supportsWorkspaceTools, isAcpProvider, type AcpAgentSpec, type AcpProvider } from '../../shared/acp-agents';
 import { choiceControl } from '../choice-layout';
 import { CODING_PROVIDERS, hiddenProvidersFor, isProviderHidden, setProviderHidden, visibleCodingProviders, type CodingProvider } from '../../shared/types';
 import { MemorySettings } from './MemorySettings';
@@ -813,6 +813,7 @@ export function AcpAgentRow({ spec, cap, testId, onHide }: { spec: AcpAgentSpec;
           </button>
         ) : null}
       </div>
+      {spec.standalone ? <div className="muted small">{t('Pi runs commands and edits files without per-tool approval. Only standalone agents are supported.')}</div> : null}
       {state === 'ready' && switching && spec.signIn ? <AcpSignIn spec={spec} switchMode onClose={() => setSwitching(false)} /> : null}
       {state === 'ready' && !cap?.auth && !switching ? (
         <div className="muted small">
@@ -1296,7 +1297,7 @@ export function RemoteHosts({ snapshot, autoRecheck = false }: { snapshot: Works
                   const c = status.capabilities.find((x) => x.provider === p);
                   const r = readiness(c);
                   const detail = r === 'ready' ? (isAcpProvider(p) && !c?.auth ? t('Installed') : c?.auth?.method ? t('Signed in · {method}', { method: c.auth.method }) : t('Ready')) : r === 'signed_out' ? t('Not signed in') : t('Not installed');
-                  const acpSpec = isAcpProvider(p) ? ACP_AGENTS.find((a) => a.id === p) : undefined;
+                  const acpSpec: AcpAgentSpec | undefined = isAcpProvider(p) ? ACP_AGENTS.find((a) => a.id === p) : undefined;
                   const canSwitch = r === 'ready' && (!acpSpec || !!acpSpec.signIn);
                   const isSwitching = switching?.host === host && switching.provider === p;
                   return (
@@ -1946,7 +1947,7 @@ export function SettingsPage({
               </p>
               {(() => {
                 // Claude Code and Codex always; an ACP CLI once installed, minus hidden CLIs. Many choices: a dropdown (choice-layout.ts).
-                const choices = [...visibleCodingProviders(s, snapshot.capabilities), 'off' as const];
+                const choices = [...visibleCodingProviders(s, snapshot.capabilities).filter(supportsWorkspaceTools), 'off' as const];
                 const current = s.mainAgent ?? (snapshot.main?.provider as (typeof CODING_PROVIDERS)[number] | undefined) ?? 'off';
                 const usable = (p: (typeof choices)[number]) => p === 'off' || readiness(snapshot.capabilities.find((x) => x.provider === p)) === 'ready';
                 const label = (p: (typeof choices)[number]) => (p === 'off' ? t('Off') : PROVIDER_LABEL[p]);

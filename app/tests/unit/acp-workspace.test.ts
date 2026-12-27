@@ -130,3 +130,27 @@ it('lists an agent’s models before its first message (its session started quie
   // Nothing was sent to it.
   expect(ws.transcript(t.taskId).filter((i) => i.role === 'user')).toHaveLength(before);
 }, 30_000);
+
+it('routes Pi consent directly to the user, even in auto mode and in a project with a team', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'amw-pi-'));
+  process.env.FAKE_ACP_DIR = join(dir, 'sessions');
+  const pi = new AcpAdapter(acpAgent('pi')!, { command: ['node', FAKE] });
+  const ws = new Workspace({ dataDir: join(dir, 'workspace'), adapters: { pi } });
+  opened.push(ws);
+  const repo = join(dir, 'repo');
+  execFileSync('git', ['init', '-q', repo]);
+  const project = await ws.addProject(repo, 'shop');
+  await ws.researchCreate(project.projectId, 'Test team', 'Verify routing', false);
+  await expect(ws.researchSetProvider(project.projectId, undefined, 'pi')).rejects.toThrow('cannot run team tools');
+  const task = await ws.createTask({ projectId: project.projectId, provider: 'pi', isolate: false });
+  const pending = () => ws.snapshot().attention.find((a) => a.taskId === task.taskId && a.state === 'open' && a.kind === 'approval');
+  await ws.send(task.taskId, 'fixture', 'text');
+  await until(() => !!pending());
+  const approval = pending()!;
+  expect(approval.highRisk).toBe(true);
+  expect(approval.delegatedTo).toBeUndefined();
+  expect(ws.transcript(task.taskId).some((i) => i.role === 'assistant')).toBe(false);
+  await ws.respondAttention(approval.id, 'allow-pi-connection');
+  await until(() => ws.transcript(task.taskId).some((i) => i.role === 'assistant' && i.text.includes('Echo: fixture')));
+  expect(pending()).toBeUndefined();
+});

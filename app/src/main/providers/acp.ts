@@ -393,9 +393,9 @@ export class AcpAdapter implements ProviderAdapter {
   }
 
   /** The executable on this computer: PATH (incl. the usual install folders), then the installer's own folder. */
-  executable(): string | null {
+  executable(command = this.spec.command): string | null {
     for (const dir of this.spec.dirs) {
-      const candidate = join(homedir(), dir, this.spec.command);
+      const candidate = join(homedir(), dir, command);
       try {
         accessSync(candidate, constants.X_OK);
         return candidate;
@@ -403,7 +403,7 @@ export class AcpAdapter implements ProviderAdapter {
         /* keep looking */
       }
     }
-    return findExecutable(this.spec.command);
+    return findExecutable(command);
   }
 
   runner(host: string): RemoteRunner {
@@ -469,6 +469,11 @@ export class AcpAdapter implements ProviderAdapter {
     })();
     const [exe, ...args] = argv;
     const base = childEnv();
+    if (!override && this.spec.backend) {
+      const backend = this.executable(this.spec.backend);
+      if (!backend) throw new Error(`Install both ${this.spec.backend} and ${this.spec.command}.`);
+      base.PI_ACP_PI_COMMAND = backend;
+    }
     // $PWD set to the real folder too: some agents read it instead of the process's cwd.
     const real = (() => { try { return realpathSync(cwd); } catch { return cwd; } })();
     const proc = spawn(needsShell(exe) ? `"${exe}"` : exe, args, { cwd, env: { ...base, ...this.agentEnv(base, extraEnv), PWD: real }, stdio: 'pipe', detached: process.platform !== 'win32', shell: needsShell(exe) });
@@ -486,16 +491,16 @@ export class AcpAdapter implements ProviderAdapter {
       createSession: available,
       resumeHistorical: available,
       // session/list + session/load ("Continue a session"); a CLI without session/list lists nothing.
-      importHistory: available,
+      importHistory: available && !this.spec.resumeOnly,
       attachExternalRunning: false,
       readOnlyMonitor: false,
-      structuredApprovals: true,
+      structuredApprovals: !this.spec.standalone,
       // Forms the agent asks to fill in (ACP elicitation: OpenCode's question tool) become question cards.
-      structuredQuestions: available,
+      structuredQuestions: available && !this.spec.resumeOnly,
       // (Set by the workspace from forkSession/forkPoints.)
       fork: false,
       // A copy of the session (session/fork), else a new one given the conversation: both always possible.
-      sideQuestions: available,
+      sideQuestions: available && !this.spec.standalone,
     };
   }
 
@@ -503,7 +508,9 @@ export class AcpAdapter implements ProviderAdapter {
     const override = this.override();
     if (override) return this.describe(true, undefined, `${this.spec.label} (ACP) → ${override.join(' ')}`, await this.localAuth(this.cliArgv()!));
     const path = this.executable();
-    const version = path ? (await run(path, ['--version'], { timeoutMs: 15_000 })).stdout.trim().split('\n')[0] || undefined : undefined;
+    const product = this.spec.backend ? this.executable(this.spec.backend) : path;
+    if (this.spec.backend && !product) return this.describe(false, undefined, `Install both ${this.spec.backend} and ${this.spec.command}.`);
+    const version = path && product ? (await run(product, ['--version'], { timeoutMs: 15_000 })).stdout.trim().split('\n')[0] || undefined : undefined;
     this.versions.set('', version);
     const auth = path ? await this.localAuth([path]) : undefined;
     return this.describe(!!path, version, path ? `${this.spec.command} ${this.spec.args.join(' ')} (ACP over stdio) → ${path}. Uses its own sign-in.` : `${this.spec.label} CLI not found on PATH.`, auth);
@@ -521,10 +528,12 @@ export class AcpAdapter implements ProviderAdapter {
   async hostCapabilities(host: string): Promise<ProviderCapabilities> {
     const argv = this.cliArgv(host)!;
     const exe = argv.map(shq).join(' ');
+    const product = this.spec.backend ? shq(this.spec.backend) : exe;
+    const requireBackend = this.spec.backend ? `command -v ${product} >/dev/null || exit 127; ` : '';
     const kind = this.spec.signIn?.status;
     // One connection: the version, then the sign-in (acp-auth.ts), each output marked.
     const status = kind ? `; echo __AMW_VERSION_END__; ${authScript(kind, exe, shq)}` : '';
-    const r = await this.runner(host).run(`${this.remotePath()}; command -v ${shq(argv[0])} >/dev/null || exit 127; ${exe} --version 2>/dev/null </dev/null | head -n 1${status}`, 45_000);
+    const r = await this.runner(host).run(`${this.remotePath()}; command -v ${shq(argv[0])} >/dev/null || exit 127; ${requireBackend}${product} --version 2>/dev/null </dev/null | head -n 1${status}`, 45_000);
     if (r.code === 255) throw new Error(sshError(host, r.stderr));
     const found = r.code !== 127;
     const [head, rest = ''] = r.stdout.split('__AMW_VERSION_END__');
@@ -573,6 +582,7 @@ export class AcpAdapter implements ProviderAdapter {
 
   /** Saved sessions (ACP session/list): of one folder, or every folder. Sessions nothing was said in yet are left out. */
   async discoverSessions(filter: { cwd?: string; limit?: number; host?: string }): Promise<NativeSessionInfo[]> {
+    if (this.spec.resumeOnly) return [];
     const limit = filter.limit ?? 100;
     // Sessions started in the real folder (symlinks resolved) and older ones under the folder as given.
     const real = filter.cwd ? await this.physicalCwd(filter.cwd, filter.host) : undefined;
@@ -609,6 +619,7 @@ export class AcpAdapter implements ProviderAdapter {
   }
 
   private async readSaved(nativeSessionId: string, cwd: string, host?: string): Promise<{ events: ProviderEvent[]; said: SaidLine[]; prompts: Array<{ messageId?: string; text: string; index: number }> }> {
+    if (this.spec.resumeOnly) throw new Error(`${this.spec.label} does not support readSaved.`);
     const events: ProviderEvent[] = [];
     const session = new AcpSession(this, { cwd, host, title: '', resumeNativeSessionId: nativeSessionId }, (e) => events.push(e), true);
     try {
@@ -673,6 +684,7 @@ export class AcpAdapter implements ProviderAdapter {
    * conversation, not that prompt). Such a copy carries what was said and the tools' titles, not their output.
    */
   async forkSession(nativeSessionId: string, opts: ForkSessionOpts): Promise<string> {
+    if (this.spec.resumeOnly || this.spec.standalone) throw new Error(`${this.spec.label} does not support forkSession.`);
     const target = opts.targetCwd ?? opts.cwd;
     const up = opts.upToMessageId;
     // OpenCode keeps a session to its folder (loading or forking it elsewhere is refused): a fork into
@@ -1009,6 +1021,8 @@ class AcpSession implements ProviderSession {
 
   async start(): Promise<void> {
     // The workspace skills, through the CLI's own configuration (acp-native.ts).
+    if (this.adapter.spec.standalone && (this.args.tools?.length || this.args.noEdits || this.args.extraTools?.some((t) => t.name.startsWith('research_'))))
+      throw new Error(`${this.label} cannot run as a coordinator or team agent.`);
     const native = acpNative(this.adapter.spec, this.args.skills, this.adapter.versions.get(this.args.host ?? ''));
     // Antigravity (`agy acp --add-dir`) needs worktree shared `.git` dirs in its terminal sandbox so local git works without BypassSandbox.
     const addDirs =
@@ -1039,12 +1053,21 @@ class AcpSession implements ProviderSession {
       if (this.args.tools?.length && !this.args.host) this.bridge = await startMcpBridge(this.args.tools);
       // A research's agent: its research tools, the same way (on its host, through a tunnel back here).
       // Any agent: its monitor tools too. Those alone are not worth failing to start over: without the bridge it goes on.
-      const own = this.args.extraTools ?? [];
+      const own = this.adapter.spec.standalone ? [] : this.args.extraTools ?? [];
       if (own.length && !this.bridge) {
         const essential = own.some((t) => t.name.startsWith('research_'));
         try {
           this.toolBridge = this.args.researchMcp ? hostToolServer(own, this.args.researchMcp) : await this.adapter.researchBridge(own, this.args.host, this.args.taskId);
+          if (this.adapter.spec.id === 'dsh' && this.args.host && this.toolBridge.server.command === 'python3') {
+            // DSH rejects relative stdio executable names, even when they are on PATH.
+            const python = await this.adapter.runner(this.args.host).run('command -v python3', 15_000);
+            const path = python.stdout.trim();
+            if (python.code || !path.startsWith('/') || path.includes('\n')) throw new Error('DSH needs an absolute python3 path on the host.');
+            this.toolBridge.server.command = path;
+          }
         } catch (error) {
+          this.toolBridge?.close();
+          this.toolBridge = undefined;
           if (essential) throw error;
         }
       }
@@ -1129,6 +1152,9 @@ class AcpSession implements ProviderSession {
   }
 
   private exited(reason: string): void {
+    if (this.consent) this.emit({ type: 'requestResolved', requestId: this.consent.id, reason: 'disconnected' });
+    this.consent = undefined;
+    this.standaloneAllowed = false;
     for (const id of this.requests.keys()) this.emit({ type: 'requestResolved', requestId: id, reason: 'disconnected' });
     this.requests.clear();
     this.working = false;
@@ -1272,6 +1298,11 @@ class AcpSession implements ProviderSession {
     return true;
   }
 
+  // pi-acp does not expose ordinary tool calls for pre-execution review. Require explicit
+  // permission before the first prompt, scoped to this live connection, never to a folder.
+  private standaloneAllowed = false;
+  private consent?: { id: string; blocks: Rec[] };
+
   private startTurn(blocks: Rec[]): void {
     const conn = this.conn;
     if (!conn || conn.closed || !this.sessionId) return;
@@ -1280,6 +1311,27 @@ class AcpSession implements ProviderSession {
     this.lastAgentText = '';
     this.retried = false;
     this.emit({ type: 'turnStarted' });
+    if (this.adapter.spec.standalone && !this.standaloneAllowed) {
+      const id = 'pi-access-' + randomUUID();
+      this.consent = { id, blocks };
+      const zh = this.args.language === 'zh';
+      this.emit({
+        type: 'approvalRequested', requestId: id, highRisk: true,
+        headline: zh ? '允许 Pi 在本次连接中自行执行命令和编辑文件？' : 'Allow Pi to run commands and edit files for this connection?',
+        details: [this.args.host, this.workdir, zh ? 'Pi 不会逐项请求审批。重新连接后需要再次确认。' : 'Pi does not ask for each operation. Reconnecting requires approval again.'].filter(Boolean).join(' · '),
+        options: [
+          { id: 'allow-pi-connection', label: zh ? '允许本次连接' : 'Allow this connection', kind: 'allow_always' },
+          { id: 'deny', label: zh ? '拒绝' : 'Deny', kind: 'reject_once' },
+        ],
+      });
+      return;
+    }
+    this.submitPrompt(blocks);
+  }
+
+  private submitPrompt(blocks: Rec[]): void {
+    const conn = this.conn;
+    if (!conn || conn.closed || !this.sessionId) return this.finishTurn(undefined, new Error(`${this.label} disconnected.`));
     this.startWatch();
     const said = blocks.filter((b) => b.type === 'text').map((b) => str(b.text)).join('\n').trim();
     if (said) this.said.push({ role: 'user', text: said });
@@ -1427,6 +1479,13 @@ class AcpSession implements ProviderSession {
   private cancel(): void {
     if (!this.conn || this.conn.closed || !this.sessionId || !this.working) return;
     this.interruptRequested = true;
+    if (this.consent) {
+      const { id } = this.consent;
+      this.consent = undefined;
+      this.emit({ type: 'requestResolved', requestId: id, reason: 'cancelled' });
+      this.finishTurn({ stopReason: 'cancelled' });
+      return;
+    }
     if (this.background) {
       this.conn.notify('session/cancel', { sessionId: this.sessionId });
       this.finishTurn({ stopReason: 'cancelled' });
@@ -1450,6 +1509,15 @@ class AcpSession implements ProviderSession {
   }
 
   async respond(requestId: string, response: ApprovalResponse): Promise<void> {
+    if (this.consent?.id === requestId && this.conn && !this.conn.closed && !this.closed) {
+      const { blocks } = this.consent;
+      this.consent = undefined;
+      this.standaloneAllowed = response.decision === 'allow-pi-connection';
+      this.emit({ type: 'requestResolved', requestId, reason: response.decision ?? 'denied' });
+      if (this.standaloneAllowed) this.submitPrompt(blocks);
+      else this.finishTurn({ stopReason: 'cancelled' });
+      return;
+    }
     const r = this.requests.get(requestId);
     if (!r || !this.conn) throw new Error(`This ${this.label} request is no longer pending.`);
     if (r.form) {
@@ -1494,6 +1562,7 @@ class AcpSession implements ProviderSession {
    * anything (refused), and its answer goes nowhere else.
    */
   async askSide(question: string, history: Array<{ question: string; response: string }>): Promise<string> {
+    if (this.adapter.spec.standalone) throw new Error(`${this.label} cannot guarantee a read-only side question.`);
     const conn = this.conn;
     if (!conn || conn.closed || !this.sessionId) throw new Error(`${this.label} session is not connected.`);
     const caps = rec(this.agentCaps.sessionCapabilities);

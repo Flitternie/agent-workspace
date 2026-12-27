@@ -9,6 +9,7 @@
 //   acp     Agent Client Protocol (OpenCode, Antigravity): a result with a stopReason ends the prompt;
 //           session/request_permission asks.
 
+import { isAcpProvider } from '../shared/acp-agents';
 import type { AgentProvider, ToolCallInfo } from '../shared/types';
 import { elicitationApproval } from './providers/codex';
 import { allowedProgram, programOption, toolCommand, type ToolAsked } from './providers/acp-approvals';
@@ -18,7 +19,7 @@ export type RunProtocol = 'claude' | 'codex' | 'acp';
 export function protocolOf(provider: AgentProvider): RunProtocol | undefined {
   if (provider === 'claude') return 'claude';
   if (provider === 'codex') return 'codex';
-  if (provider === 'opencode' || provider === 'antigravity') return 'acp';
+  if (isAcpProvider(provider)) return 'acp';
   return undefined;
 }
 

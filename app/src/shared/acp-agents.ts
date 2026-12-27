@@ -10,6 +10,12 @@ export interface AcpAgentSpec {
   /** Executable and the arguments that start its ACP server. */
   command: string;
   args: readonly string[];
+  /** Required CLI behind a separate ACP executable. Probe this for the product version. */
+  backend?: string;
+  /** The bridge cannot provide workspace tools or intercept the CLI's own operations. */
+  standalone?: boolean;
+  /** Can resume a known conversation but not replay messages for import. */
+  resumeOnly?: boolean;
   /** Where its installer puts the executable besides PATH (relative to the home folder). */
   dirs: readonly string[];
   /** Official install command (copied by the user; never run by the app). */
@@ -175,6 +181,32 @@ export const ACP_AGENTS = [
     // `agy models` fails at once when signed out ("Please sign in…"); `-p /usage` would wait a minute for a login.
     signIn: { status: 'antigravity', acpMethod: 'oauth-personal', codeLogin: ['acp', '--login'] },
   },
+  {
+    id: 'dsh',
+    label: 'DeepSeek Harness',
+    command: 'dsh',
+    args: ['acp'],
+    dirs: ['.local/bin'],
+    install: 'npm install -g @deepseek-ai/dsh',
+    login: 'dsh tui',
+    docs: 'https://github.com/deepseek-ai/deepseek-harness',
+    mark: 'DS',
+    resumeOnly: true,
+  },
+  {
+    id: 'pi',
+    label: 'Pi',
+    command: 'pi-acp',
+    args: [],
+    backend: 'pi',
+    dirs: ['.local/bin'],
+    install: 'npm install -g @earendil-works/pi-coding-agent pi-acp',
+    login: 'pi',
+    docs: 'https://github.com/svkozak/pi-acp',
+    mark: 'π',
+    standalone: true,
+    env: { PI_SKIP_VERSION_CHECK: '1' },
+  },
 ] as const satisfies readonly AcpAgentSpec[];
 
 export type AcpProvider = (typeof ACP_AGENTS)[number]['id'];
@@ -183,6 +215,10 @@ export const ACP_IDS: AcpProvider[] = ACP_AGENTS.map((a) => a.id);
 
 export function acpAgent(id: string): AcpAgentSpec | undefined {
   return (ACP_AGENTS as readonly AcpAgentSpec[]).find((a) => a.id === id);
+}
+
+export function supportsWorkspaceTools(id: string): boolean {
+  return !acpAgent(id)?.standalone;
 }
 
 export function isAcpProvider(id: string | undefined): id is AcpProvider {

@@ -211,6 +211,7 @@ export function NewTaskDialog({ snapshot, onClose, onCreated, onContinue }: { sn
           </div>
         ) : null}
       </div>
+      {provider === 'pi' ? <div className="warn-text small">{t('Pi runs commands and edits files without per-tool approval. Only standalone agents are supported.')}</div> : null}
       {provider === 'mock' ? (
         <div className="field">
           <label>{t('Mock script')}</label>

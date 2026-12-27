@@ -5,6 +5,7 @@
 // dispatching and monitoring. It cannot answer another agent's permission requests on
 // its own — that stays with the user.
 import { z } from 'zod';
+import { supportsWorkspaceTools } from '../shared/acp-agents';
 import { CODING_PROVIDERS, type AgentProvider, type AttentionItem, type CodingProvider, type Task } from '../shared/types';
 
 export interface WorkspaceTool {
@@ -332,7 +333,7 @@ Reply in the user's language, concisely.`;
 /** Main-agent provider to use: the setting, else the first installed and signed-in CLI. */
 export function pickMainProvider(setting: CodingProvider | 'off' | undefined, ready: (p: CodingProvider) => boolean): CodingProvider | undefined {
   if (setting === 'off') return undefined;
-  if (setting) return ready(setting) ? setting : undefined;
+  if (setting) return supportsWorkspaceTools(setting) && ready(setting) ? setting : undefined;
   // Unset: Claude Code or Codex, as before; an ACP CLI only when chosen.
   return (['claude', 'codex'] as const).find(ready);
 }

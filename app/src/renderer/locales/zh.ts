@@ -1,6 +1,8 @@
 // Simplified Chinese UI strings, keyed by the English text used at the call site.
 // Provider names (Claude Code, Codex), agent names and agent output stay as-is.
 export const zh: Record<string, string> = {
+  'Pi runs commands and edits files without per-tool approval. Only standalone agents are supported.': 'Pi 执行命令和编辑文件时不会逐项请求审批。目前仅支持独立 Agent。',
+  'Pi manages permissions': '由 Pi 管理权限',
   // Time
   'just now': '刚刚',
   '{n}m ago': '{n} 分钟前',

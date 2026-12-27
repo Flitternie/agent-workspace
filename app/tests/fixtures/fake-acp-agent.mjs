@@ -352,7 +352,7 @@ async function handle(msg) {
       childUpdates = !!p.clientCapabilities?._meta?.['opencode/child-session-updates'];
       return reply({
         protocolVersion: 1,
-        agentCapabilities: { loadSession: true, promptCapabilities: { image: true, embeddedContext: false }, sessionCapabilities: { list: {}, close: {}, additionalDirectories: {}, ...(withFork ? { fork: {}, delete: {} } : {}) }, ...(process.env.FAKE_ACP_AGY_SYSPROMPT === '1' ? { _meta: { antigravity: { systemPrompt: { append: true } } } } : {}) },
+        agentCapabilities: { loadSession: !process.argv.includes('--resume-only'), promptCapabilities: { image: true, embeddedContext: false }, sessionCapabilities: { list: {}, close: {}, ...(process.argv.includes('--resume-only') ? { resume: {} } : {}), additionalDirectories: {}, ...(withFork ? { fork: {}, delete: {} } : {}) }, ...(process.env.FAKE_ACP_AGY_SYSPROMPT === '1' ? { _meta: { antigravity: { systemPrompt: { append: true } } } } : {}) },
         authMethods: [{ id: 'fake-login', name: 'Log in', description: 'Run fake login' }],
         agentInfo: { name: 'Fake ACP', version: '9.9.9' },
       });
@@ -362,13 +362,14 @@ async function handle(msg) {
       save(s);
       return reply({ sessionId: s.id, ...config(s), _meta: { fake: { tier: { name: 'Fake Tier' } } } });
     }
+    case 'session/resume':
     case 'session/load': {
       const s = session(p.sessionId);
       // FAKE_ACP_LOAD=hang: never answers; =strict: only in the folder the session was saved in.
       if (process.env.FAKE_ACP_LOAD === 'hang') return;
       if (!s || (process.env.FAKE_ACP_LOAD === 'strict' && p.cwd !== s.cwd)) return fail(-32002, `Session not found: ${p.sessionId}`);
       s.mcpServers = p.mcpServers ?? [];
-      for (const u of s.history) update(s, u, false);
+      if (msg.method === 'session/load') for (const u of s.history) update(s, u, false);
       return reply(config(s));
     }
     case 'session/list': {

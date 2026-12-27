@@ -526,7 +526,9 @@ export function FocusView({
   const EmptyStageSlot = activeSkin.slots?.EmptyStage;
   const centeredEmpty = !!activeSkin.options?.centeredEmpty && transcript.length === 0 && items.length === 0 && !task.retry;
   const modelControl = <ModelPicker task={task} placement={ComposerControlsSlot || controlsInBar ? 'up' : 'down'} />;
-  const permControl = isMainAgent(task) ? null : (
+  const permControl = isMainAgent(task) ? null : task.provider === 'pi' ? (
+    <span className="muted small" title={t('Pi runs commands and edits files without per-tool approval. Only standalone agents are supported.')}>{t('Pi manages permissions')}</span>
+  ) : (
     <span className="perm" data-tip={t('Permissions')}>
       <span className="perm-icon btn btn-icon" aria-hidden>
         <Icon name="shield" />

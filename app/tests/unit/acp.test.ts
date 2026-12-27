@@ -7,6 +7,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { protocolOf } from '../../src/main/away-run';
+import { pickMainProvider } from '../../src/main/main-agent';
 import { ACP_AGENTS, acpAgent } from '../../src/shared/acp-agents';
 import { lineDiffHunks } from '../../src/shared/content';
 import { ALLOW_FOLDER, AcpAdapter, type AcpAdapterOptions } from '../../src/main/providers/acp';
@@ -42,8 +44,8 @@ async function until(pred: () => boolean, ms = 8000, what = 'condition'): Promis
 const received = (): Array<{ method?: string; params?: Record<string, unknown> }> =>
   existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
 
-function open(args: Partial<StartArgs> = {}, opts: AcpAdapterOptions = {}) {
-  const adapter = new AcpAdapter(spec, { command: ['node', FAKE], ...opts });
+function open(args: Partial<StartArgs> = {}, opts: AcpAdapterOptions = {}, agent = spec) {
+  const adapter = new AcpAdapter(agent, { command: ['node', FAKE], ...opts });
   const events: ProviderEvent[] = [];
   const cwd = args.cwd ?? mkdtempSync(join(tmpdir(), 'amw-acp-work-'));
   const session = adapter.createSession({ cwd, title: 't', permissionMode: 'ask', ...args }, (e) => events.push(e));
@@ -53,6 +55,71 @@ function open(args: Partial<StartArgs> = {}, opts: AcpAdapterOptions = {}) {
   const turnDone = (n: number) => until(() => turns().length >= n, 8000, `turn ${n}`);
   return { adapter, session, events, of, turns, turnDone, cwd };
 }
+
+describe('DSH and Pi', () => {
+  it('requires both Pi executables and checks the backend version', async () => {
+    const adapter = new AcpAdapter(acpAgent('pi')!);
+    adapter.executable = (cmd) => cmd === 'pi' ? null : 'pi-acp';
+    expect((await adapter.capabilities()).available).toBe(false);
+    adapter.executable = (cmd) => cmd === 'pi' ? process.execPath : null;
+    expect((await adapter.capabilities()).available).toBe(false);
+    adapter.executable = (cmd) => cmd === 'pi' ? process.execPath : 'pi-acp';
+    expect(await adapter.capabilities()).toMatchObject({ available: true, version: process.version });
+  });
+
+  it('resumes a DSH session without replay or importing empty history', async () => {
+    const dsh = acpAgent('dsh')!;
+    expect(pickMainProvider('dsh', () => true)).toBe('dsh');
+    const first = open({}, { command: ['node', FAKE, '--resume-only'] }, dsh);
+    expect(await first.adapter.capabilities()).toMatchObject({ importHistory: false, resumeHistorical: true });
+    expect(await first.adapter.discoverSessions({})).toEqual([]);
+    await expect(first.adapter.readHistory('saved', first.cwd)).rejects.toThrow();
+    await first.session.start();
+    const id = first.session.nativeSessionId()!;
+    await first.session.close();
+    const next = open({ cwd: first.cwd, resumeNativeSessionId: id }, { command: ['node', FAKE, '--resume-only'] }, dsh);
+    await next.session.start();
+    expect(next.of('sessionStarted')[0]).toMatchObject({ nativeSessionId: id, resumed: true });
+    expect(received().some((m) => m.method === 'session/resume')).toBe(true);
+  });
+
+  it('requires explicit Pi consent before prompting and scopes it to a connection', async () => {
+    const pi = acpAgent('pi')!;
+    expect(pickMainProvider('pi', () => true)).toBeUndefined();
+    const { session, of, turnDone, adapter } = open({}, {}, pi);
+    expect(await adapter.capabilities()).toMatchObject({ sideQuestions: false, structuredApprovals: false });
+    await session.start();
+    const prompts = () => received().filter((m) => m.method === 'session/prompt');
+    await session.send('denied');
+    const first = of('approvalRequested')[0];
+    expect(first.highRisk).toBe(true);
+    await session.respond(first.requestId, { decision: 'deny' });
+    await turnDone(1);
+    expect(prompts()).toHaveLength(0);
+    await session.send('first allowed');
+    await expect(session.respond(first.requestId, { decision: 'allow-pi-connection' })).rejects.toThrow();
+    await session.respond(of('approvalRequested')[1].requestId, { decision: 'allow-pi-connection' });
+    await turnDone(2);
+    await session.send('second allowed');
+    await turnDone(3);
+    expect(prompts()).toHaveLength(2);
+    expect(of('approvalRequested')).toHaveLength(2);
+    await session.close();
+    const next = open({}, {}, pi);
+    await next.session.start();
+    await next.session.send('cancel me');
+    expect(next.of('approvalRequested')).toHaveLength(1);
+    await next.session.interrupt();
+    await next.turnDone(1);
+    expect(prompts()).toHaveLength(2);
+  });
+
+  it('does not start a Pi team lead or coordinator behind the picker', async () => {
+    const { session } = open({ noEdits: true }, {}, acpAgent('pi')!);
+    await expect(session.start()).rejects.toThrow('coordinator or team');
+    expect(received()).toHaveLength(0);
+  });
+});
 
 describe('ACP adapter (local)', () => {
   it('starts a session and streams a reply, with usage and the model', async () => {
@@ -355,7 +422,8 @@ describe('ACP adapter (local)', () => {
     expect(typeof adapter.forkSession === 'function' && typeof adapter.forkPoints === 'function').toBe(true);
     // Signed in, as its own `auth list` says (the fake's).
     expect(caps.auth).toEqual({ loggedIn: true, method: 'FakeCo' });
-    expect(ACP_AGENTS.map((a) => `${a.command} ${a.args.join(' ')}`)).toEqual(['opencode acp', 'agy acp']);
+    expect(ACP_AGENTS.map((a) => [a.command, ...a.args].join(' '))).toEqual(['opencode acp', 'agy acp', 'dsh acp', 'pi-acp']);
+    for (const agent of ACP_AGENTS) expect(protocolOf(agent.id)).toBe('acp');
   });
 });
 
