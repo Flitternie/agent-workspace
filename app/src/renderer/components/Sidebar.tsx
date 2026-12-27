@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from 'react';
+import { useEffect, useState, type CSSProperties, type MouseEvent } from 'react';
 import { AGENT_DRAG } from './Attachments';
 import { archivedProjectIds, needsYou, visibleOrder, type Team } from '../../shared/agent-order';
 import { isProviderHidden, type Task, type WorkspaceSnapshot } from '../../shared/types';
@@ -254,7 +254,7 @@ export function Sidebar({
     return (
       <div key={`${opts?.openApprovals ? 'needs-' : ''}research-${r.id}`} className={`agent-item${on ? ' active' : ''}`}>
         <button className={`agent-row research-row team-entry${on ? ' active' : ''}${waiting ? ' needs' : ''}`} onClick={() => onOpenResearch(r.id, opts?.openApprovals ? { approvals: true } : undefined)} onContextMenu={(e) => menu.open(menuAt(e, researchMenuItems(r)))} data-testid="research-row" title={details} aria-label={details}>
-          <span className="alias alias-sm research-mark" style={{ background: researchColor(r) }} aria-hidden data-testid="team-icon">
+          <span className="alias alias-sm research-mark" style={{ '--team-color': researchColor(r) } as CSSProperties} aria-hidden data-testid="team-icon">
             <Icon name="team" size={12} />
           </span>
           <span className="agent-row-text">

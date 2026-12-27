@@ -9223,7 +9223,7 @@ button.subtask-row:hover {
 }
 /* Sidebar: the research's one row, and starting one */
 .research-mark {
-  background: var(--ink);
+  background: var(--team-color, var(--ink));
   color: #fff;
 }
 .team-new-research {
@@ -9572,18 +9572,57 @@ button.subtask-row:hover {
 .team-entry .agent-row-name > .truncate {
   flex: 1;
 }
-:is([data-layout="studio"], [data-layout="editorial"]) .short-wait .agent-row-text {
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
-}
-:is([data-layout="studio"], [data-layout="editorial"]) .short-wait .agent-row-name {
-  flex: 1;
-  min-width: 0;
-}
-:is([data-layout="studio"], [data-layout="editorial"]) .short-wait .agent-row-sub {
-  flex: none;
-  white-space: nowrap;
+/* Team marks lead the row. Keep aliases aligned before the status dot. */
+:root:is([data-theme="studio"], [data-theme="studio-dark"], [data-theme="editorial"], [data-theme="editorial-dark"]) {
+  .team-entry {
+    gap: 6px;
+    --sidebar-row-name-weight: 550;
+  }
+  .research-mark {
+    width: 18px;
+    height: 18px;
+    border: 1px solid var(--border-strong);
+    border-radius: 5px;
+    background: var(--hover);
+    color: var(--text-2);
+  }
+  .research-mark > .icon {
+    width: 14px;
+    height: 14px;
+    stroke-width: 2;
+  }
+  .research-row.active .research-mark {
+    color: var(--text);
+    border-color: color-mix(in srgb, currentColor 25%, transparent);
+  }
+  .agent-row:not(.editing, .research-row) .agent-row-name > .truncate {
+    flex: 1;
+  }
+  .agent-row:not(.editing) .agent-row-name > .alias-tag {
+    order: 2;
+    margin: 0;
+    width: 48px;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .agent-row-name > .status {
+    order: 3;
+  }
+  .short-wait .agent-row-text {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+  }
+  .short-wait .agent-row-name {
+    display: contents;
+  }
+  .short-wait .agent-row-sub {
+    order: 1;
+    flex: none;
+    white-space: nowrap;
+  }
 }
 .research-row .team-count {
   flex: none;
