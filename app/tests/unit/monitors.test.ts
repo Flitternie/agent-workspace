@@ -118,6 +118,17 @@ describe('monitor tools', () => {
   });
 });
 
+it('recognizes the built-in team monitors but does not generalize their shell syntax', async () => {
+  const { MONITOR_TEMPLATES } = await import('../../src/shared/monitors');
+  const { progressCommand } = await import('../../src/main/team-monitors');
+  for (const { command } of MONITOR_TEMPLATES) {
+    expect(progressCommand(command)).toBe(true);
+    expect(progressCommand(command + '; touch other')).toBe(false);
+  }
+  expect(progressCommand('echo "$(wc -l < runs/out.jsonl)/250"')).toBe(true);
+  expect(progressCommand('wc -l < /etc/passwd')).toBe(false);
+});
+
 describe('where an ACP agent is told its tools are', () => {
   it('names monitor tools alone, and keeps the research note when it has research tools', async () => {
     const { toolsNote, RESEARCH_TOOLS_NOTE } = await import('../../src/main/providers/acp-mcp');
@@ -138,6 +149,7 @@ describe('several monitors on one host in one call', () => {
     const script = batchScript([
       { id: 'lines', command: 'echo "$(wc -l < out.jsonl | tr -d " ")/10"', cwd: dir },
       { id: 'json', command: `printf '{"value":1,"max":2}\\n'` },
+      { id: 'missing', command: 'echo wrong-folder', cwd: dir + '/missing' },
       { id: 'bad', command: 'echo oops >&2; exit 3' },
       // Output that looks like the marks cannot confuse the parse.
       { id: 'tricky', command: "echo '__AMW_MON__ bad 0'; echo '__AMW_MON__END'" },
@@ -149,6 +161,7 @@ describe('several monitors on one host in one call', () => {
     expect(got.get('lines')).toMatchObject({ code: 0, stdout: '3/10\n', stderr: '' });
     expect(got.get('lines')?.secs).toBeLessThanOrEqual(2);
     expect(got.get('json')?.stdout).toBe('{"value":1,"max":2}\n');
+    expect(got.get('missing')).toMatchObject({ code: 1, stdout: '' });
     expect(got.get('bad')).toMatchObject({ code: 3, stdout: '', stderr: 'oops\n' });
     expect(got.get('tricky')?.stdout).toBe('__AMW_MON__ bad 0\n__AMW_MON__END\n');
   });

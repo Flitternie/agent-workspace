@@ -214,7 +214,7 @@ export function newMonitorId(): string {
 
 /** A monitor's command: through the login shell (PATH as in a terminal), in its folder, here or on its host. */
 export function runMonitorCommand(command: string, o: { host?: string; cwd?: string; timeoutMs: number }): Promise<{ code: number; stdout: string; stderr: string }> {
-  const line = o.cwd ? `cd ${shq(o.cwd)} 2>/dev/null || cd ~; ${command}` : command;
+  const line = o.cwd ? `cd ${shq(o.cwd)} || exit 1; ${command}` : command;
   // On a host its time limit is kept there (timeout exits 124), with ssh given longer: a slow command is then told
   // apart from a host that cannot be reached (ssh's own 255, also what a killed ssh gives).
   if (o.host) {
@@ -242,7 +242,7 @@ export function batchScript(items: Array<{ id: string; command: string; cwd?: st
     `if command -v timeout >/dev/null 2>&1; then T="timeout ${timeoutSec}"; else T=""; fi`,
   ];
   items.forEach((it, n) => {
-    const line = it.cwd ? `cd ${shq(it.cwd)} 2>/dev/null || cd ~; ${it.command}` : it.command;
+    const line = it.cwd ? `cd ${shq(it.cwd)} || exit 1; ${it.command}` : it.command;
     lines.push(`( s=$(date +%s); $T sh -c ${shq(line)} >"$d/${n}.o" 2>"$d/${n}.e"; echo "$? $(( $(date +%s) - s ))" >"$d/${n}.c" ) &`);
   });
   lines.push('wait');

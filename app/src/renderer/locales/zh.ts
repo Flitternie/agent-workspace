@@ -1624,6 +1624,7 @@ export const zh: Record<string, string> = {
   '{n}/min': '每分钟 {n}',
   '~{time} left': '约剩 {time}',
   'Waiting for the first reading…': '等待第一次读数…',
+  'Waiting for team lead': '等待团队负责人审批',
   'Waiting for you': '等你确认',
   Paused: '已暂停',
   'Run now': '立即运行',

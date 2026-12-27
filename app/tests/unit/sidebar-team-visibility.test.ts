@@ -42,7 +42,11 @@ it('keeps the project and retry entry visible when no remote team metadata has b
 it('renders the saved team entry beside the connection error without exposing internal workers', () => {
   const html = render(true);
   expect(html).toContain('Saved research team');
+  expect(html).toContain('data-testid="team-icon"');
+  expect(html).not.toContain('data-skin-slot="sidebar-avatar"');
   expect(html).toContain('Saved team information');
+  const teamRow = html.split('data-testid="research-row"')[1].split('</button>')[0];
+  expect(teamRow).not.toContain('agent-row-sub');
   expect(html).toContain('research-retry');
   expect(html).not.toContain('Hidden worker');
 });

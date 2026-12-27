@@ -29,7 +29,9 @@ export interface Monitor {
   /** Also shown on its agent's card in the Overview. */
   onCard?: boolean;
   createdBy: 'user' | 'agent';
-  /** Made by an agent: runs only once the user allowed it. */
+  /** A fresh request per command revision. Only the assigned team lead may decide it. */
+  teamReview?: { request: string; lead: string; researchId: string; expiresAt: number };
+  /** Scheduled execution is gated by user consent or the team monitor policy. */
   approved: boolean;
   paused?: boolean;
   /** No change in its main value for this long (minutes) is flagged as stalled (0: never). */
@@ -37,6 +39,10 @@ export interface Monitor {
   /** An agent's monitor: its alerts (done, stalled, failing, warn/error) are also sent to the agent. */
   wake?: boolean;
   createdAt: string;
+}
+
+export function awaitingTeamLead(m: Monitor): boolean {
+  return !m.approved && !!m.teamReview && m.teamReview.expiresAt > Date.now();
 }
 
 export interface MonitorRow {

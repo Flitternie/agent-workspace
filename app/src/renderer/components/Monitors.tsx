@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Task, WorkspaceSnapshot } from '../../shared/types';
-import { etaMs, isDone, mainRow, MONITOR_TEMPLATES, ratePerMin, type Monitor, type MonitorAlert, type MonitorReading, type MonitorRow, type MonitorView } from '../../shared/monitors';
+import { awaitingTeamLead, etaMs, isDone, mainRow, MONITOR_TEMPLATES, ratePerMin, type Monitor, type MonitorAlert, type MonitorReading, type MonitorRow, type MonitorView } from '../../shared/monitors';
 import { call, errorText } from '../api';
 import { t } from '../i18n';
 import { timeAgo } from '../state';
@@ -98,7 +98,7 @@ export function MonitorLine({ monitor, reading, onClick, showPace = true }: { mo
   const main = mainRow(reading?.view);
   const first = reading?.view?.rows[0];
   const tone = !monitor.approved ? 'warn' : alertTone(reading?.alert);
-  const side = !monitor.approved ? t('Waiting for you') : monitor.paused ? t('Paused') : reading?.offline ? t('Disconnected') : reading?.alert ? t(ALERT_LABEL[reading.alert]) : showPace && reading ? pace(reading.view, reading.history) : '';
+  const side = awaitingTeamLead(monitor) ? t('Waiting for team lead') : !monitor.approved ? t('Waiting for you') : monitor.paused ? t('Paused') : reading?.offline ? t('Disconnected') : reading?.alert ? t(ALERT_LABEL[reading.alert]) : showPace && reading ? pace(reading.view, reading.history) : '';
   const shown = main ?? first;
   return (
     <button className={`mon-line${tone ? ` tone-${tone}` : ''}${monitor.paused ? ' paused' : ''}`} onClick={onClick} title={`${monitor.title}\n$ ${monitor.command}`} data-testid="monitor-line" data-id={monitor.id}>
@@ -175,7 +175,12 @@ export function MonitorCard({ monitor, reading, onEdit, now, onCollapse, source,
           </button>
         </span>
       </div>
-      {!monitor.approved ? (
+      {awaitingTeamLead(monitor) ? (
+        <div className="mon-ask" data-testid="monitor-team-review">
+          <div className="small">{t('Waiting for team lead')}</div>
+          <pre className="mon-command">{monitor.command}</pre>
+        </div>
+      ) : !monitor.approved ? (
         <div className="mon-ask" data-testid="monitor-ask">
           <div className="small">{t('An agent asks to run this every {n} s:', { n: monitor.intervalSec })}</div>
           <pre className="mon-command">{monitor.command}</pre>
@@ -358,7 +363,7 @@ function useNow(ms = 5000): number {
 function MonitorTile({ monitor, reading, source, onClick }: { monitor: Monitor; reading?: MonitorReading; source?: string; onClick: () => void }) {
   const view = reading?.view;
   const tone = !monitor.approved ? 'warn' : alertTone(reading?.alert);
-  const side = !monitor.approved ? t('Waiting for you') : monitor.paused ? t('Paused') : reading?.offline ? t('Disconnected') : reading?.alert ? t(ALERT_LABEL[reading.alert]) : reading && !reading.ok ? t('Failing') : '';
+  const side = awaitingTeamLead(monitor) ? t('Waiting for team lead') : !monitor.approved ? t('Waiting for you') : monitor.paused ? t('Paused') : reading?.offline ? t('Disconnected') : reading?.alert ? t(ALERT_LABEL[reading.alert]) : reading && !reading.ok ? t('Failing') : '';
   const rows = view?.rows.slice(0, 3) ?? [];
   const p = reading ? pace(view, reading.history) : '';
   return (
@@ -513,7 +518,7 @@ export function SidebarMonitors({ snapshot, onOpenAgent }: { snapshot: Workspace
   const all = (snapshot.monitors ?? []).filter((m) => m.pinned || !m.taskId);
   if (!all.length) return null;
   const readings = snapshot.monitorReadings ?? {};
-  const hot = all.some((m) => !m.approved || ['failing', 'error', 'stalled'].includes(readings[m.id]?.alert ?? ''));
+  const hot = all.some((m) => (!m.approved && !awaitingTeamLead(m)) || ['failing', 'error', 'stalled'].includes(readings[m.id]?.alert ?? ''));
   const nameOf = (m: Monitor) => {
     const t = m.taskId ? tasks.find((x) => x.taskId === m.taskId) : undefined;
     return t ? (t.name && t.name !== t.alias ? `${t.alias} · ${t.name}` : t.alias) : undefined;

@@ -45,6 +45,13 @@ describe('research page (demo)', () => {
     // The entry: one row in its project's team.
     const row = page.getByTestId('research-row');
     await expect.poll(() => row.count()).toBe(1);
+    const originalTheme = await page.evaluate(() => document.documentElement.dataset.theme ?? 'standard');
+    for (const theme of ['studio', 'studio-dark', 'editorial', 'editorial-dark', originalTheme]) {
+      await invoke(page, 'theme:set', { theme });
+      await page.waitForFunction((id) => (document.documentElement.dataset.theme ?? 'standard') === id, theme);
+      await expect.poll(() => row.getByTestId('team-icon').locator('svg').isVisible()).toBe(true);
+      expect(await row.locator('.agent-row-sub').count()).toBe(0);
+    }
     await row.click();
     await expect.poll(() => page.getByTestId('research').isVisible()).toBe(true);
 

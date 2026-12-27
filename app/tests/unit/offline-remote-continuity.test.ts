@@ -339,7 +339,14 @@ describe.runIf(process.platform !== 'win32')('offline remote continuity (P0 + P1
     await until(() => outOf(leadRun).includes('mon:mon_'), 'lead asked to approve offline monitor');
     const created = host.effectiveMonitors().find((m) => m.title === 'Eval progress')!;
     expect(created.approved).toBe(false);
-    await host.researchApprove('t-lead', `mon:${created.id}`, 'allow');
+    const request = created.teamReview!.request;
+    expect(host.researchPendingApprovals('p1').some((a) => a.id === request)).toBe(true);
+    await expect(host.researchApprove('t-exp', request, 'allow')).rejects.toThrow();
+    await host.researchApprove('t-lead', request, 'allow');
+    await expect(host.researchApprove('t-lead', request, 'allow')).rejects.toThrow();
+    const progress = await host.call('t-lead', 'monitor_watch', { title: 'Lead progress', command: 'wc -l < results.jsonl' });
+    expect(progress.isError).toBeFalsy();
+    expect(host.effectiveMonitors().find((m) => m.title === 'Lead progress')?.approved).toBe(true);
     expect(host.effectiveMonitors().find((m) => m.id === created.id)?.approved).toBe(true);
   }, 30_000);
 
