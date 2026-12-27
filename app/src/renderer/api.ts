@@ -148,7 +148,7 @@ export interface Outputs {
   'files:delete': { trashed?: string };
   'files:restore': void;
   'files:agent': FileMatch & { name: string };
-  'fs:listDirs': { dir: string; names: string[] };
+  'fs:listDirs': { dir: string; names: string[]; exists: boolean };
   'sessions:discoverHost': NativeSessionInfo[];
   'task:importSession': Task;
   'attention:respond': void;

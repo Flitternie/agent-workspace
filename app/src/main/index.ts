@@ -349,12 +349,13 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'update:install': () => updater?.install(),
   'transcript:get': (i: { taskId: string }) => workspace.transcript(i.taskId),
   'project:pickDirectory': async () => {
-    const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory'] });
+    const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory', 'createDirectory'] });
     return r.canceled ? null : (r.filePaths[0] ?? null);
   },
   'project:rename': (i: { projectId: string; name: string }) => workspace.renameProject(i.projectId, i.name),
   'project:archive': (i: { projectId: string; on: boolean }) => workspace.archiveProject(i.projectId, i.on),
-  'project:add': (i: { rootPath: string; name?: string; host?: string }) => workspace.addProject(i.rootPath, i.name, i.host),
+  'project:add': (i: { rootPath: string; name?: string; host?: string; create?: boolean }) =>
+    workspace.addProject(i.rootPath, i.name, i.host, i.create ? { create: true } : undefined),
   'research:get': (i: { researchId: string }) => workspace.researchLoad(i.researchId),
   'research:save': (i: { researchId: string; doc: ResearchDoc }) => workspace.researchSave(i.researchId, i.doc),
   'research:notes': (i: { researchId: string }) => workspace.researchLoadNotes(i.researchId),
