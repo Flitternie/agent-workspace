@@ -49,6 +49,25 @@ export function splitTyped(raw: string): { parent: string; prefix: string } | nu
   return { parent: q.slice(0, cut), prefix: q.slice(cut) };
 }
 
+export interface DirListing {
+  names: string[];
+  exists: boolean;
+  error?: boolean;
+}
+
+/** True when a typed path points to a folder that does not exist yet (safe to offer "Create & use folder"). */
+export function isNewTypedFolder(
+  typed: { parent: string; prefix: string } | null,
+  listing: DirListing | null | undefined,
+): boolean {
+  if (!typed || !listing || listing.error) return false;
+  const name = typed.prefix.trim();
+  if (name === '.' || name === '..') return false;
+  if (!listing.exists) return typed.parent !== '/' && typed.parent !== '~/';
+  if (!name) return false;
+  return !listing.names.includes(name);
+}
+
 interface Found {
   cwd: string;
   sessions: number;
@@ -61,8 +80,10 @@ type Item =
   | { kind: 'project'; project: Project }
   | { kind: 'found'; found: Found }
   | { kind: 'browse' }
+  | { kind: 'new_folder'; basePath: string; baseName?: string }
   | { kind: 'dir'; path: string; name: string }
-  | { kind: 'use'; path: string };
+  | { kind: 'use'; path: string }
+  | { kind: 'create'; path: string };
 
 export function ProjectChooser({ snapshot, value, onChange }: { snapshot: WorkspaceSnapshot; value: string; onChange: (id: string) => void }) {
   const [open, setOpen] = useState(false);
@@ -75,8 +96,8 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
   const [active, setActive] = useState(0);
   /** Folders where sessions ran, per place (null while being read). */
   const [found, setFound] = useState<Record<string, Found[] | null>>({});
-  /** Subfolder names per listed folder ("place\nfolder"), null while being read. */
-  const [dirs, setDirs] = useState<Record<string, string[] | null>>({});
+  /** Subfolder names & existence per listed folder ("place\nfolder"), null while being read. */
+  const [dirs, setDirs] = useState<Record<string, DirListing | null>>({});
   const [dirError, setDirError] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -171,11 +192,11 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
       call('fs:listDirs', { dir: parent, ...(place ? { host: place } : {}) })
         .then((r) => {
           setDirError('');
-          setDirs((d) => ({ ...d, [key]: r.names }));
+          setDirs((d) => ({ ...d, [key]: { names: r.names, exists: r.exists } }));
         })
         .catch((e) => {
           setDirError(errorText(e));
-          setDirs((d) => ({ ...d, [key]: [] }));
+          setDirs((d) => ({ ...d, [key]: { names: [], exists: false, error: true } }));
         });
     }, 120);
     return () => clearTimeout(id);
@@ -196,14 +217,18 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
       return keys.filter((k) => matches(query, placeLabel(k))).map((key) => ({ kind: 'place' as const, key }));
     }
     if (typed) {
-      const names = dirs[dirKey] ?? [];
+      const listingEntry = dirs[dirKey];
+      const names = listingEntry?.names ?? [];
       const want = typed.prefix.toLowerCase();
       const completions = names
         .filter((n) => n.toLowerCase().startsWith(want) && (want.startsWith('.') || !n.startsWith('.')))
         .slice(0, 60)
         .map((name) => ({ kind: 'dir' as const, name, path: `${typed.parent}${name}/` }));
       const use = query.length > 1 ? query.replace(/\/+$/, '') : query;
-      return [{ kind: 'use' as const, path: use }, ...completions];
+      const head: Item = isNewTypedFolder(typed, listingEntry)
+        ? { kind: 'create' as const, path: use }
+        : { kind: 'use' as const, path: use };
+      return [head, ...completions];
     }
     const here = snapshot.projects.filter((p) => (p.host ?? '') === place);
     const known = new Set(here.map((p) => p.rootPath));
@@ -217,7 +242,13 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
       .filter((f) => !known.has(f.cwd) && !inWorktree(f.cwd) && matches(query, f.cwd))
       .slice(0, 12)
       .map((f) => ({ kind: 'found' as const, found: f }));
-    return [...projects, ...folders, ...(place ? [] : [{ kind: 'browse' as const }])];
+    const anchor = selected && (selected.host ?? '') === place ? selected : undefined;
+    const basePath = anchor ? `${tilde(anchor.rootPath).replace(/\/+$/, '')}/` : '~/';
+    const actions: Item[] = [
+      ...(place ? [] : [{ kind: 'browse' as const }]),
+      { kind: 'new_folder' as const, basePath, ...(anchor ? { baseName: anchor.name } : {}) },
+    ];
+    return [...projects, ...folders, ...actions];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshot, stage, place, query, found, dirs, dirKey]);
 
@@ -239,11 +270,19 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
     list.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [active]);
 
-  const add = async (rootPath: string) => {
+  const add = async (rootPath: string, create = false) => {
     beginDraft();
     setBusy(true);
     try {
-      confirmProject((await call('project:add', { rootPath, ...(place ? { host: place } : {}) })).projectId);
+      const project = await call('project:add', { rootPath, ...(place ? { host: place } : {}), ...(create ? { create: true } : {}) });
+      if (create) {
+        setDirs((d) => {
+          const next = { ...d };
+          for (const k of Object.keys(next)) if (k.startsWith(`${place}\n`)) delete next[k];
+          return next;
+        });
+      }
+      confirmProject(project.projectId);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -254,6 +293,14 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
     if (!it || busy) return;
     setError('');
     if (it.kind === 'place') return goTo(it.key);
+    if (it.kind === 'new_folder') {
+      beginDraft();
+      completedPath.current = null;
+      setText(it.basePath);
+      input.current?.focus();
+      input.current?.setSelectionRange(it.basePath.length, it.basePath.length);
+      return;
+    }
     if (it.kind === 'dir') {
       if (!completeOnly) return add(it.path.replace(/\/+$/, ''));
       beginDraft();
@@ -268,6 +315,7 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
     if (it.kind === 'found') return add(it.found.cwd);
     // The path in the box now (a key pressed before the list caught up still means what is typed).
     if (it.kind === 'use') return add((input.current?.value || it.path).replace(/(.)\/+$/, '$1'));
+    if (it.kind === 'create') return add((input.current?.value || it.path).replace(/(.)\/+$/, '$1'), true);
     try {
       const dir = await call('project:pickDirectory', {});
       if (dir) await add(dir);
@@ -303,12 +351,22 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
   };
 
   const firstFound = items.findIndex((i) => i.kind === 'found');
-  const firstAction = items.findIndex((i) => i.kind === 'browse');
+  const firstAction = items.findIndex((i) => i.kind === 'browse' || i.kind === 'new_folder');
   const firstDir = items.findIndex((i) => i.kind === 'dir');
   const where = (p: Project) => `${p.host ? `${p.host}:` : ''}${tilde(p.rootPath)}`;
   const listing = !!typed && dirs[dirKey] === null;
   const keyOf = (it: Item) =>
-    it.kind === 'place' ? `p:${it.key}` : it.kind === 'project' ? it.project.projectId : it.kind === 'found' ? `f:${it.found.cwd}` : it.kind === 'dir' ? `d:${it.path}` : it.kind;
+    it.kind === 'place'
+      ? `p:${it.key}`
+      : it.kind === 'project'
+        ? it.project.projectId
+        : it.kind === 'found'
+          ? `f:${it.found.cwd}`
+          : it.kind === 'dir'
+            ? `d:${it.path}`
+            : it.kind === 'create'
+              ? `c:${it.path}`
+              : it.kind;
 
   return (
     <div className="field project-chooser" ref={box}>
@@ -425,15 +483,38 @@ export function ProjectChooser({ snapshot, value, onChange }: { snapshot: Worksp
                     </>
                   ) : it.kind === 'use' ? (
                     <>
-                      <Icon name="plus" />
+                      <Icon name="folder" />
                       <span className="project-item-text">
                         <span className="project-item-name">{t('Use this folder')}</span>
                         <span className="project-item-path mono truncate">{place ? `${place}:${it.path}` : it.path}</span>
                       </span>
                     </>
-                  ) : (
+                  ) : it.kind === 'create' ? (
                     <>
                       <Icon name="plus" />
+                      <span className="project-item-text">
+                        <span className="project-item-name">{t('Create & use folder')}</span>
+                        <span className="project-item-path mono truncate">{place ? `${place}:${it.path}` : it.path}</span>
+                      </span>
+                      <span className="tag">{t('New')}</span>
+                    </>
+                  ) : it.kind === 'new_folder' ? (
+                    <>
+                      <Icon name="plus" />
+                      <span className="project-item-text">
+                        <span className="project-item-name">
+                          {it.baseName
+                            ? t('New subfolder in {name}…', { name: it.baseName })
+                            : place
+                              ? t('New folder on {host}…', { host: place })
+                              : t('New folder by path…')}
+                        </span>
+                        <span className="project-item-path mono truncate">{place ? `${place}:${it.basePath}` : it.basePath}</span>
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Icon name="folder" />
                       <span className="project-item-name">{t('Open a folder…')}</span>
                     </>
                   )}

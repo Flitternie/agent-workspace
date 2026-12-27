@@ -118,7 +118,7 @@ export const ipcSchemas = {
   'update:install': z.object({}),
   'transcript:get': z.object({ taskId: id }),
   'project:pickDirectory': z.object({}),
-  'project:add': z.object({ rootPath: z.string().min(1).max(4096), name: z.string().max(200).optional(), host: host.optional() }),
+  'project:add': z.object({ rootPath: z.string().min(1).max(4096), name: z.string().max(200).optional(), host: host.optional(), create: z.boolean().optional() }),
   'project:rename': z.object({ projectId: id, name: z.string().min(1).max(200) }),
   'project:archive': z.object({ projectId: id, on: z.boolean() }),
   'ssh:hosts': z.object({}),

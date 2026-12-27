@@ -2899,18 +2899,27 @@ export class Workspace {
 
   // ---------------------------------------------------------------- projects
 
-  async addProject(rootPath: string, name?: string, host?: string): Promise<Project> {
-    if (host) return this.addRemoteProject(host, rootPath, name);
+  async addProject(rootPath: string, name?: string, host?: string, opts?: { create?: boolean }): Promise<Project> {
+    if (host) return this.addRemoteProject(host, rootPath, name, opts);
     const path = resolve(rootPath === '~' || rootPath.startsWith('~/') ? homedir() + rootPath.slice(1) : rootPath);
-    if (!existsSync(path) || !statSync(path).isDirectory()) throw new Error(`Not a directory: ${path}`);
-    const root = (await gitRoot(path)) ?? path;
+    let created = false;
+    if (existsSync(path)) {
+      if (!statSync(path).isDirectory()) throw new Error(`Not a directory: ${path}`);
+    } else if (opts?.create) {
+      mkdirSync(path, { recursive: true });
+      created = true;
+    } else {
+      throw new Error(`Not a directory: ${path}`);
+    }
+    // A brand-new folder created by the user stays its own project instead of collapsing into an ancestor git repo.
+    const root = created ? path : ((await gitRoot(path)) ?? path);
     const existing = this.store.data.projects.find((p) => !p.host && p.rootPath === root);
     if (existing) return existing;
     const project: Project = {
       projectId: `p-${randomUUID().slice(0, 8)}`,
       name: name?.trim() || basename(root),
       rootPath: root,
-      isGitRepo: !!(await gitRoot(root)),
+      isGitRepo: created ? false : !!(await gitRoot(root)),
       createdAt: now(),
     };
     this.store.data.projects.push(project);
@@ -2918,19 +2927,34 @@ export class Workspace {
     return project;
   }
 
-  /** A folder on an SSH host; agents there run that host's own CLI (Codex for now). */
-  private async addRemoteProject(host: string, rootPath: string, name?: string): Promise<Project> {
+  /** A folder on an SSH host; agents there run that host's own CLI. */
+  private async addRemoteProject(host: string, rootPath: string, name?: string, opts?: { create?: boolean }): Promise<Project> {
     this.requireHost(host);
     const path = rootPath.trim().replace(/\/+$/, '') || '/';
     if (!path.startsWith('/') && path !== '~' && !path.startsWith('~/')) throw new Error(`Use an absolute path on ${host} (or one starting with ~/).`);
-    const dir = path === '~' ? '~' : path.startsWith('~/') ? `~/${shq(path.slice(2))}` : shq(path);
-    // Markers: a login shell may print a banner before our output.
-    const r = await sshRun(host, `cd ${dir} && printf '__AMW_DIR__%s\\n' "$(pwd -P)" && printf '__AMW_GIT__%s\\n' "$(git rev-parse --show-toplevel 2>/dev/null)"`);
+    let r: { code: number | null; stdout: string; stderr: string };
+    if (opts?.create) {
+      const script = [
+        `d=${shq(path)}`,
+        'case "$d" in "~"|"~/"*) d="$HOME${d#?}";; esac',
+        'if [ -e "$d" ] && [ ! -d "$d" ]; then printf "__AMW_NOTDIR__\\n"; exit 4; fi',
+        'existed=1',
+        'if [ ! -d "$d" ]; then existed=0; mkdir -p -- "$d" || exit 1; fi',
+        'cd -- "$d" && printf "__AMW_DIR__%s\\n" "$(pwd -P)" && printf "__AMW_EXISTED__%s\\n" "$existed" && printf "__AMW_GIT__%s\\n" "$(git rev-parse --show-toplevel 2>/dev/null)"',
+      ].join('; ');
+      r = await sshRun(host, `sh -c ${shq(script)}`);
+    } else {
+      const dir = path === '~' ? '~' : path.startsWith('~/') ? `~/${shq(path.slice(2))}` : shq(path);
+      // Markers: a login shell may print a banner before our output.
+      r = await sshRun(host, `cd ${dir} && printf '__AMW_DIR__%s\\n' "$(pwd -P)" && printf '__AMW_EXISTED__1\\n' && printf '__AMW_GIT__%s\\n' "$(git rev-parse --show-toplevel 2>/dev/null)"`);
+    }
     if (r.code === 255) throw new Error(sshError(host, r.stderr));
+    if (r.stdout.includes('__AMW_NOTDIR__')) throw new Error(`Not a directory on ${host}: ${path}`);
     const found = /__AMW_DIR__(.*)/.exec(r.stdout)?.[1]?.trim();
-    if (r.code !== 0 || !found) throw new Error(`Not a directory on ${host}: ${path}`);
+    if (r.code !== 0 || !found) throw new Error(opts?.create ? `Could not create folder on ${host}: ${path}` : `Not a directory on ${host}: ${path}`);
+    const existed = /__AMW_EXISTED__([01])/.exec(r.stdout)?.[1] !== '0';
     const git = /__AMW_GIT__(.*)/.exec(r.stdout)?.[1]?.trim();
-    const root = git || found;
+    const root = existed ? (git || found) : found;
     const existing = this.store.data.projects.find((p) => p.host === host && p.rootPath === root);
     if (existing) return existing;
     const project: Project = {
@@ -2938,7 +2962,7 @@ export class Workspace {
       name: name?.trim() || basename(root),
       rootPath: root,
       host,
-      isGitRepo: !!git,
+      isGitRepo: existed ? !!git : false,
       createdAt: now(),
     };
     this.store.data.projects.push(project);
@@ -4348,28 +4372,29 @@ export class Workspace {
     return out;
   }
 
-  async listDirs(dir: string, host?: string): Promise<{ dir: string; names: string[] }> {
+  async listDirs(dir: string, host?: string): Promise<{ dir: string; names: string[]; exists: boolean }> {
     if (!host) {
       const home = homedir();
       const abs = resolve(dir === '~' || dir.startsWith('~/') ? home + dir.slice(1) : dir);
       try {
+        if (!existsSync(abs) || !statSync(abs).isDirectory()) return { dir: abs, names: [], exists: false };
         const names = readdirSync(abs, { withFileTypes: true })
           .filter((e) => e.isDirectory() || (e.isSymbolicLink() && (() => { try { return statSync(join(abs, e.name)).isDirectory(); } catch { return false; } })()))
           .map((e) => e.name)
           .sort((a, b) => a.localeCompare(b));
-        return { dir: abs, names: names.slice(0, 500) };
+        return { dir: abs, names: names.slice(0, 500), exists: true };
       } catch {
-        return { dir: abs, names: [] };
+        return { dir: abs, names: [], exists: false };
       }
     }
     this.requireHost(host);
     // On the machine: expand ~, list the subfolders (names ending in /), first line the folder as resolved.
     const script = `d=${shq(dir)}; case "$d" in "~"|"~/"*) d="$HOME\${d#?}";; esac; cd -- "$d" 2>/dev/null || exit 3; pwd; ls -1Ap | grep '/$' | head -500`;
     const r = await sshRun(host, `sh -c ${shq(script)}`, 15_000);
-    if (r.code === 3) return { dir, names: [] };
+    if (r.code === 3) return { dir, names: [], exists: false };
     if (r.code !== 0) throw new Error(sshError(host, r.stderr));
     const [resolved, ...rest] = r.stdout.split('\n');
-    return { dir: resolved.trim() || dir, names: rest.map((l) => l.replace(/\/$/, '')).filter(Boolean) };
+    return { dir: resolved.trim() || dir, names: rest.map((l) => l.replace(/\/$/, '')).filter(Boolean), exists: true };
   }
 
   /**
