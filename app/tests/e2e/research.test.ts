@@ -50,6 +50,7 @@ describe('research page (demo)', () => {
       await invoke(page, 'theme:set', { theme });
       await page.waitForFunction((id) => (document.documentElement.dataset.theme ?? 'standard') === id, theme);
       await expect.poll(() => row.getByTestId('team-icon').locator('svg').isVisible()).toBe(true);
+      expect(await row.locator('.agent-row-sub').count()).toBe(0);
     }
     await row.click();
     await expect.poll(() => page.getByTestId('research').isVisible()).toBe(true);

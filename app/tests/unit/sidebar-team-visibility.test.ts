@@ -45,6 +45,8 @@ it('renders the saved team entry beside the connection error without exposing in
   expect(html).toContain('data-testid="team-icon"');
   expect(html).not.toContain('data-skin-slot="sidebar-avatar"');
   expect(html).toContain('Saved team information');
+  const teamRow = html.split('data-testid="research-row"')[1].split('</button>')[0];
+  expect(teamRow).not.toContain('agent-row-sub');
   expect(html).toContain('research-retry');
   expect(html).not.toContain('Hidden worker');
 });

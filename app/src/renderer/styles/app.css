@@ -9566,6 +9566,25 @@ button.subtask-row:hover {
   box-shadow: inset 2px 0 0 var(--accent);
 }
 /* A research's row: its count of agents waiting stays on one line beside the title (which gives way). */
+.team-entry {
+  align-items: center;
+}
+.team-entry .agent-row-name > .truncate {
+  flex: 1;
+}
+:is([data-layout="studio"], [data-layout="editorial"]) .short-wait .agent-row-text {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+:is([data-layout="studio"], [data-layout="editorial"]) .short-wait .agent-row-name {
+  flex: 1;
+  min-width: 0;
+}
+:is([data-layout="studio"], [data-layout="editorial"]) .short-wait .agent-row-sub {
+  flex: none;
+  white-space: nowrap;
+}
 .research-row .team-count {
   flex: none;
   white-space: nowrap;

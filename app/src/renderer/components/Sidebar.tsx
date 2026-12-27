@@ -243,22 +243,25 @@ export function Sidebar({
     const running = snapshot.tasks.filter((x) => ids.has(x.taskId) && (x.status === 'running' || x.status === 'starting')).length;
     const waiting = new Set(snapshot.attention.filter((a) => a.state === 'open' && a.kind !== 'completion' && ids.has(a.taskId)).map((a) => a.taskId)).size;
     const on = researchOpen === r.id;
+    const details = [
+      tr('Team: {title}', { title: r.title }),
+      r.cached && tr('Saved team information'),
+      r.dir,
+      r.taskIds.length > 0 && (r.taskIds.length === 1 ? tr('1 agent') : tr('{n} agents', { n: r.taskIds.length })),
+      running > 0 && tr('{n} working', { n: running }),
+      waiting > 0 && tr('{n} need you', { n: waiting }),
+    ].filter(Boolean).join(' · ');
     return (
       <div key={`${opts?.openApprovals ? 'needs-' : ''}research-${r.id}`} className={`agent-item${on ? ' active' : ''}`}>
-        <button className={`agent-row research-row${on ? ' active' : ''}${waiting ? ' needs' : ''}`} onClick={() => onOpenResearch(r.id, opts?.openApprovals ? { approvals: true } : undefined)} onContextMenu={(e) => menu.open(menuAt(e, researchMenuItems(r)))} data-testid="research-row" title={tr('Team: {title}', { title: r.title })}>
+        <button className={`agent-row research-row team-entry${on ? ' active' : ''}${waiting ? ' needs' : ''}`} onClick={() => onOpenResearch(r.id, opts?.openApprovals ? { approvals: true } : undefined)} onContextMenu={(e) => menu.open(menuAt(e, researchMenuItems(r)))} data-testid="research-row" title={details} aria-label={details}>
           <span className="alias alias-sm research-mark" style={{ background: researchColor(r) }} aria-hidden data-testid="team-icon">
             <Icon name="team" size={12} />
           </span>
           <span className="agent-row-text">
             <span className="agent-row-name">
               <span className="truncate">{r.title}</span>
+              {running ? <span className="team-count running">{tr('{n} working', { n: running })}</span> : null}
               {waiting ? <span className="team-count needs">⚑ {waiting}</span> : null}
-            </span>
-            <span className="agent-row-sub" data-skin-slot="sidebar-subtitle">
-              {tr(r.cached ? 'Saved team information' : 'Team')}
-              {r.dir ? ` · ${r.dir}` : ''}
-              {r.taskIds.length ? ` · ${r.taskIds.length === 1 ? tr('1 agent') : tr('{n} agents', { n: r.taskIds.length })}` : ''}
-              {running ? ` · ${tr('{n} working', { n: running })}` : ''}
             </span>
           </span>
         </button>
@@ -397,7 +400,7 @@ export function Sidebar({
       }),
       ...researchItems(t),
     ];
-    const cls = `agent-row status-${t.status}${t.taskId === focusId ? ' active' : ''}${pending.length ? ' needs' : ''}${opts.needs ? ' compact' : ''}${picked.has(t.taskId) ? ' picked' : ''}`;
+    const cls = `agent-row status-${t.status}${pending.length && !subs?.length && !opts.project && !field ? ' short-wait' : ''}${t.taskId === focusId ? ' active' : ''}${pending.length ? ' needs' : ''}${opts.needs ? ' compact' : ''}${picked.has(t.taskId) ? ' picked' : ''}`;
     const inner = (
       <>
         <Alias alias={t.alias} size="sm" slot="sidebar-avatar" />
