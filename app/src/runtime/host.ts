@@ -23,12 +23,13 @@ import { AGENT_NAMES } from '../main/store';
 import { userDecides } from '../main/attention';
 import { appendApproval, readApprovals, readNotes, readResearch, writeNote, writeResearch } from '../main/research';
 import { researchBrief, researchTools, roleInstructions, type ResearchHost } from '../main/research-tools';
+import { monitorRequest, pendingMonitor, planTeamMonitor, teamMonitorEligible } from '../main/team-monitors';
 import { monitorTools, type MonitorHost } from '../main/monitor-tools';
 import { MIN_INTERVAL_SEC, MonitorRunner, newMonitorId, runMonitorCommand } from '../main/monitors';
 import type { WorkspaceTool } from '../main/main-agent';
 import type { RunProtocol, ToolCallInRun } from '../main/away-run';
 import { approvalSummaryForLead, aspectOf, asksTo, leadMayReviewApproval, parseSideApprovalJson, TEAM_APPROVAL_AUTHORITY, type PendingResearchApproval, type ResearchApprovalDecision, type ResearchApprovalRecord, type ResearchDoc, type ResearchNotes } from '../shared/research';
-import { mainRow, type Monitor, type MonitorAlert, type MonitorReading } from '../shared/monitors';
+import { awaitingTeamLead, mainRow, type Monitor, type MonitorAlert, type MonitorReading } from '../shared/monitors';
 import type { AgentProvider, CodingProvider, PermissionMode, Project, Task } from '../shared/types';
 import { RunFollower } from './follow';
 import { launch } from './launch';
@@ -644,24 +645,25 @@ export class HostResearch implements ResearchHost, MonitorHost {
     );
   }
 
-  /** Routes a newly created or modified monitor command from a team member to its superior for approval. */
-  private passOnMonitor(a: ReturnType<HostResearch['agents']>[number], m: Monitor): void {
-    const id = `mon:${m.id}`;
-    if (this.routed.has(id) || a.lead || a.research.plain) return;
-    const doc = this.researchGet(a.research.id);
-    if (!doc) return;
-    const to = this.approverOf(doc, a.research.id, a.task.taskId);
-    if (!to) return;
-    this.routed.add(id);
-    writeJson(join(this.paths.base, 'routed.json'), [...this.routed].slice(-200));
-    const zh = this.lang() === 'zh';
-    const up = to.lead ? (zh ? '交给用户' : 'leave it to the user') : zh ? '交给负责人' : 'pass it to the lead';
-    this.tell(
-      to.task.taskId,
-      zh
-        ? `【监控审批】${a.task.alias} 请求定时运行监控 "${m.title}"（每 ${m.intervalSec}s）：$ ${m.command}。用 research_approve（request: "${id}"，decision: allow / deny / ask_user）决定；拿不准就 ask_user ${up}。`
-        : `[Monitor approval] ${a.task.alias} wants to run monitor "${m.title}" every ${m.intervalSec}s: $ ${m.command}. Decide with research_approve (request: "${id}", decision: allow / deny / ask_user); when unsure, ask_user to ${up}.`,
-    );
+  private planMonitor(m: Monitor): void {
+    const owner = m.taskId ? this.agent(m.taskId) : undefined;
+    if (!owner || owner.research.plain || (owner.task.permissionMode ?? this.watch()?.defaults?.permissionMode) === 'ask') return;
+    const doc = this.researchGet(owner.research.id);
+    const lead = doc?.leadTaskId ? this.agent(doc.leadTaskId) : undefined;
+    if (!doc || !lead?.lead || lead.research.id !== owner.research.id) return;
+    planTeamMonitor(m, owner.task, doc, owner.research.id, lead.task, this.watch()?.host);
+  }
+
+  private notifyMonitor(m: Monitor): void {
+    if (!m.teamReview || !m.taskId) return;
+    const owner = this.agent(m.taskId);
+    if (!owner) return;
+    try {
+      this.tell(m.teamReview.lead, monitorRequest(m, owner.task.alias, this.lang() === 'zh'));
+    } catch {
+      this.monitorUpdate(m.id, { approved: false }, 'user');
+      delete m.teamReview;
+    }
   }
 
   // ------------------------------------------------------------------ telling agents
@@ -1054,8 +1056,13 @@ export class HostResearch implements ResearchHost, MonitorHost {
   researchPendingApprovals(id: string): PendingResearchApproval[] {
     const doc = this.researchGet(id);
     if (!doc) return [];
+    const monitors = this.effectiveMonitors().filter(awaitingTeamLead);
     return this.agents().filter((agent) => agent.research.id === id).flatMap((agent) => {
-      const pending: PendingResearchApproval[] = [];
+      const pending: PendingResearchApproval[] = monitors
+        .filter((m) => m.taskId === agent.task.taskId && m.teamReview?.researchId === id &&
+          (agent.task.permissionMode ?? this.watch()?.defaults?.permissionMode) !== 'ask' && leadMayReviewApproval(doc, agent.task.taskId) &&
+          m.teamReview.lead === doc.leadTaskId && teamMonitorEligible(m, agent.task, doc, this.watch()?.host))
+        .map((m) => pendingMonitor(m, agent.task.alias));
       if (this.onDaemon(agent)) {
         for (const [key, request] of this.daemon.threads.get(agent.sessionId!)?.requests ?? []) {
           pending.push({ id: `run:${agent.task.taskId}:${key}`, alias: agent.task.alias, headline: request.headline, details: request.command, leadCanReview: leadMayReviewApproval(doc, agent.task.taskId) });
@@ -1074,46 +1081,36 @@ export class HostResearch implements ResearchHost, MonitorHost {
   async researchApprove(holderTaskId: string, requestId: string, decision: 'allow' | 'deny' | 'ask_user' | 'not_a_question', note?: string, meta?: { sideChannel?: boolean }): Promise<string> {
     const zh0 = this.lang() === 'zh';
     const by0 = this.agent(holderTaskId)?.task.alias ?? 'the lead';
-    // Offline monitor approval (`mon:<monitorId>`): allow activates the monitor on the host right away.
-    const monMatch = /^mon:(.+)$/.exec(requestId);
-    if (monMatch) {
-      const m = this.effectiveMonitors().find((x) => x.id === monMatch[1]);
-      if (!m) throw new Error('That monitor request is no longer waiting.');
-      const owner = m.taskId ? this.agent(m.taskId) : undefined;
+    if (requestId.startsWith('mon:')) {
+      const m = this.effectiveMonitors().find((x) => x.teamReview?.request === requestId);
+      const owner = m?.taskId ? this.agent(m.taskId) : undefined;
+      const doc = owner && this.researchGet(owner.research.id);
+      if (!m?.teamReview || !awaitingTeamLead(m) || !owner || !doc || decision === 'not_a_question' ||
+          owner.research.id !== m.teamReview.researchId || m.teamReview.lead !== holderTaskId || doc.leadTaskId !== holderTaskId ||
+          !leadMayReviewApproval(doc, owner.task.taskId) || !teamMonitorEligible(m, owner.task, doc, this.watch()?.host) ||
+          (owner.task.permissionMode ?? this.watch()?.defaults?.permissionMode) === 'ask')
+        throw new Error('No monitor request waiting on you.');
       const headline = `Monitor "${m.title}": $ ${m.command}`;
-      if (owner) {
-        try {
-          const doc = this.researchGet(owner.research.id);
-          const node = doc?.nodes.find((n) => n.taskId === owner.task.taskId);
-          appendApproval(this.project(owner.research), {
-            id: `ap-${randomUUID().slice(0, 8)}`,
-            at: new Date().toISOString(),
-            taskId: owner.task.taskId,
-            alias: owner.task.alias,
-            ...(node ? { nodeId: node.id, nodeTitle: node.title } : {}),
-            decidedBy: by0,
-            decidedByTaskId: holderTaskId,
-            kind: 'approval',
-            headline: headline.slice(0, 300),
-            decision,
-            ...(note ? { reason: note.slice(0, 400) } : {}),
-          });
-        } catch {
-          // Best-effort log on host.
-        }
+      try {
+        const node = doc.nodes.find((n) => n.taskId === owner.task.taskId);
+        appendApproval(this.project(owner.research), {
+          id: `ap-${randomUUID().slice(0, 8)}`,
+          at: new Date().toISOString(),
+          taskId: owner.task.taskId,
+          alias: owner.task.alias,
+          ...(node ? { nodeId: node.id, nodeTitle: node.title } : {}),
+          decidedBy: by0,
+          decidedByTaskId: holderTaskId,
+          kind: 'approval',
+          headline: headline.slice(0, 300),
+          decision,
+          ...(note ? { reason: note.slice(0, 400) } : {}),
+        });
+      } catch {
+        // Best-effort log on host.
       }
-      if (decision === 'ask_user' || decision === 'not_a_question') {
-        const doc = owner ? this.researchGet(owner.research.id) : null;
-        const up = owner && doc ? this.approverOf(doc, owner.research.id, owner.task.taskId, holderTaskId) : undefined;
-        if (up && decision === 'ask_user') {
-          this.tell(
-            up.task.taskId,
-            zh0
-              ? `【监控审批（来自 ${by0} 转交）】${owner!.task.alias} 请求运行监控 "${m.title}"：$ ${m.command}${note ? `（说明：${note}）` : ''}。用 research_approve（request: "${requestId}"，decision: allow / deny / ask_user）决定。`
-              : `[Monitor approval (escalated by ${by0})] ${owner!.task.alias} wants to run monitor "${m.title}": $ ${m.command}${note ? ` (note: ${note})` : ''}. Decide with research_approve (request: "${requestId}", decision: allow / deny / ask_user).`,
-          );
-          return zh0 ? `已转交给 ${up.task.alias}。` : `Passed to ${up.task.alias}.`;
-        }
+      if (decision === 'ask_user') {
+        this.monitorUpdate(m.id, { approved: false }, 'user');
         this.recordActivity({ kind: 'ask_user', researchId: owner?.research.id, taskId: owner?.task.taskId, alias: owner?.task.alias, decidedBy: by0, headline });
         return zh0 ? '已留给用户：桌面端回来时会问用户。' : 'Left for the user: they are asked when the app is back.';
       }
@@ -1273,19 +1270,20 @@ export class HostResearch implements ResearchHost, MonitorHost {
       createdAt: new Date().toISOString(),
     };
     if (!m.command) throw new Error('A monitor needs a command.');
+    if (by === 'agent' && i.caller === m.taskId) this.planMonitor(m);
     const changes = this.monitorChanges();
     changes.deleted = changes.deleted.filter((id) => id !== m.id);
     changes.upserted = [...changes.upserted.filter((x) => x.id !== m.id), m];
     this.saveMonitorChanges(changes);
-    if (!m.approved && owner) this.passOnMonitor(owner, m);
+    this.notifyMonitor(m);
     if (m.approved) void this.monitorRunner.runOne(m);
     return m;
   }
 
-  monitorUpdate(id: string, patch: Partial<Monitor>, by: 'user' | 'agent' = 'user'): Monitor {
+  monitorUpdate(id: string, patch: Partial<Monitor>, by: 'user' | 'agent' = 'user', caller?: string): Monitor {
     const existing = this.effectiveMonitors().find((x) => x.id === id);
     if (!existing) throw new Error('No such monitor.');
-    const commandChanged = (patch.command !== undefined && patch.command.trim() !== existing.command) || ('cwd' in patch && patch.cwd !== existing.cwd);
+    const commandChanged = (patch.command !== undefined && patch.command.trim() !== existing.command) || ('host' in patch && patch.host !== existing.host) || ('cwd' in patch && patch.cwd !== existing.cwd);
     const updated: Monitor = {
       ...existing,
       ...patch,
@@ -1293,18 +1291,20 @@ export class HostResearch implements ResearchHost, MonitorHost {
       command: patch.command !== undefined ? patch.command.trim() : existing.command,
       intervalSec: patch.intervalSec !== undefined ? Math.max(MIN_INTERVAL_SEC, Math.round(patch.intervalSec)) : existing.intervalSec,
     };
-    if (commandChanged) {
-      if (by === 'agent') updated.approved = false;
-      this.monitorRunner.forget(id);
+    if (commandChanged) this.monitorRunner.forget(id);
+    const reviewChanged = commandChanged || existing.intervalSec !== updated.intervalSec || patch.approved !== undefined;
+    if (reviewChanged) {
+      delete updated.teamReview;
+      if (by === 'agent') {
+        updated.approved = false;
+        if (caller === updated.taskId) this.planMonitor(updated);
+      }
     }
     const changes = this.monitorChanges();
     changes.deleted = changes.deleted.filter((x) => x !== id);
     changes.upserted = [...changes.upserted.filter((x) => x.id !== id), updated];
     this.saveMonitorChanges(changes);
-    if (!updated.approved && commandChanged && updated.taskId) {
-      const owner = this.agent(updated.taskId);
-      if (owner) this.passOnMonitor(owner, updated);
-    }
+    if (reviewChanged) this.notifyMonitor(updated);
     if (updated.approved && !updated.paused && (commandChanged || patch.approved)) void this.monitorRunner.runOne(updated);
     return updated;
   }

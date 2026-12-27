@@ -98,8 +98,9 @@ import { activeResearchTaskIds, approvalDeltaForAgent, approvalSummaryForLead, a
 import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, sshRunInput, sshRunner, sshSpawn, unlockKeys, type SshHostEntry } from './util/ssh';
 import { settleStops } from './util/detached';
 import { monitorTools } from './monitor-tools';
+import { monitorRequest, pendingMonitor, planTeamMonitor, teamMonitorEligible } from './team-monitors';
 import { MIN_INTERVAL_SEC, MonitorRunner, newMonitorId, runMonitorBatch, runMonitorCommand } from './monitors';
-import { mainRow, parseMonitorOutput, type Monitor, type MonitorAlert, type MonitorReading, type MonitorView } from '../shared/monitors';
+import { awaitingTeamLead, mainRow, parseMonitorOutput, type Monitor, type MonitorAlert, type MonitorReading, type MonitorView } from '../shared/monitors';
 
 /** Words that clearly approve (zh / en). */
 const APPROVAL = /(批准|允许|同意|可以|行吧|没问题|好的|确认|执行吧|跑吧|(?:^|[\s，,。！!])行(?:$|[\s，,。！!吧啊的])|\b(yes|yep|allow|approve|approved|go ahead|ok|okay|sure|do it|confirm)\b)/i;
@@ -1517,7 +1518,12 @@ export class Workspace {
   researchPendingApprovals(id: string): PendingResearchApproval[] {
     const doc = this.researchGet(id);
     if (!doc) return [];
-    return this.store.data.attention.flatMap((item) => {
+    const monitors = (this.store.data.monitors ?? []).flatMap((m) => {
+      if (!awaitingTeamLead(m) || m.teamReview?.researchId !== id || m.teamReview.lead !== doc.leadTaskId || !m.taskId) return [];
+      const owner = this.findTask(m.taskId);
+      return owner && this.permissionModeOf(owner) !== 'ask' && leadMayReviewApproval(doc, owner.taskId) && teamMonitorEligible(m, owner, doc) ? [pendingMonitor(m, owner.alias)] : [];
+    });
+    return monitors.concat(this.store.data.attention.flatMap<PendingResearchApproval>((item) => {
       if (item.state !== 'open' || item.kind !== 'approval' || !item.providerRequestId) return [];
       const task = this.findTask(item.taskId);
       if (!task || this.researchPlace(task)?.id !== id) return [];
@@ -1530,7 +1536,7 @@ export class Workspace {
         highRisk: item.highRisk,
         leadCanReview: leadMayReviewApproval(doc, task.taskId) && (!item.delegatedTo || item.delegatedTo === doc.leadTaskId),
       }];
-    });
+    }));
   }
 
   async researchLoadApprovals(projectId: string): Promise<ResearchApprovalRecord[]> {
@@ -2295,6 +2301,30 @@ export class Workspace {
     return { to: target.alias, queued };
   }
 
+  private routeTeamMonitor(m: Monitor, caller?: string): void {
+    if (!m.taskId || caller !== m.taskId) return;
+    const owner = this.findTask(m.taskId);
+    const place = owner && this.researchPlace(owner);
+    if (!owner || !place) return;
+    const doc = this.researchGet(place.id);
+    // A recent request to add a monitor cannot authorize arbitrary recurring team commands.
+    if (m.approved) m.approved = !!doc && teamMonitorEligible(m, owner, doc) && this.permissionModeOf(owner) !== 'ask';
+    if (m.approved || this.permissionModeOf(owner) === 'ask') return;
+    if (!doc?.leadTaskId) return;
+    const lead = this.findTask(doc.leadTaskId);
+    if (!lead || lead.projectId !== owner.projectId) return;
+    planTeamMonitor(m, owner, doc, place.id, lead);
+    const review = m.teamReview;
+    if (!review) return;
+    void this.send(lead.taskId, monitorRequest(m, owner.alias, this.language() === 'zh'), 'agent', { keepAsks: true }).catch((error) => {
+      if (m.teamReview !== review) return;
+      delete m.teamReview;
+      this.log('monitor delegation failed', m.id, error);
+      this.changed();
+      if (m.host) this.scheduleWatchSync(m.host);
+    });
+  }
+
   monitorCreate(i: { title: string; command: string; host?: string; cwd?: string; intervalSec?: number; taskId?: string; stallMin?: number; wake?: boolean; by?: 'user' | 'agent'; caller?: string }): Monitor {
     const place = this.monitorPlace(i.taskId);
     const by = i.by ?? 'user';
@@ -2315,6 +2345,7 @@ export class Workspace {
     };
     if (!m.command) throw new Error('A monitor needs a command.');
     this.store.data.monitors = [...(this.store.data.monitors ?? []), m];
+    if (by === 'agent') this.routeTeamMonitor(m, i.caller);
     this.changed();
     if (m.approved) void this.monitors.runOne(m);
     if (m.host) this.scheduleWatchSync(m.host);
@@ -2325,15 +2356,19 @@ export class Workspace {
     const m = (this.store.data.monitors ?? []).find((x) => x.id === id);
     if (!m) throw new Error('No such monitor.');
     const commandChanged = (patch.command !== undefined && patch.command.trim() !== m.command) || ('host' in patch && patch.host !== m.host) || ('cwd' in patch && patch.cwd !== m.cwd);
+    const interval = m.intervalSec;
     Object.assign(m, patch);
     if (patch.title !== undefined) m.title = patch.title.trim().slice(0, 80) || m.title;
     if (patch.command !== undefined) m.command = patch.command.trim();
     if (patch.intervalSec !== undefined) m.intervalSec = Math.max(MIN_INTERVAL_SEC, Math.round(patch.intervalSec));
     for (const k of ['host', 'cwd'] as const) if (k in patch && !patch[k]) delete m[k];
-    // An agent changing what runs asks again; the reading starts over with a new command.
-    if (commandChanged) {
-      if (by === 'agent' && !this.askedFor(caller)) m.approved = false;
-      this.monitors.forget(m.id);
+    if (commandChanged) this.monitors.forget(m.id);
+    if (commandChanged || interval !== m.intervalSec || patch.approved !== undefined) {
+      delete m.teamReview;
+      if (by === 'agent') {
+        m.approved = this.askedFor(caller);
+        this.routeTeamMonitor(m, caller);
+      }
     }
     this.changed();
     if (m.approved && !m.paused && (commandChanged || patch.approved)) void this.monitors.runOne(m);
@@ -6325,6 +6360,24 @@ export class Workspace {
     note?: string,
     opts?: { sideChannel?: boolean },
   ): Promise<string> {
+    if (attentionId.startsWith('mon:')) {
+      const m = this.store.data.monitors?.find((item) => item.teamReview?.request === attentionId);
+      const owner = m?.taskId ? this.findTask(m.taskId) : undefined;
+      const lead = this.findTask(holderTaskId);
+      const place = owner && this.researchPlace(owner);
+      const doc = place && this.researchGet(place.id);
+      if (!m?.teamReview || !awaitingTeamLead(m) || !owner || !place || !doc || !lead || decision === 'not_a_question' ||
+          place.id !== m.teamReview.researchId || m.teamReview.lead !== holderTaskId || doc.leadTaskId !== holderTaskId ||
+          !leadMayReviewApproval(doc, owner.taskId) || !teamMonitorEligible(m, owner, doc) || this.permissionModeOf(owner) === 'ask')
+        throw new Error('No monitor request waiting on you.');
+      this.recordResearchApproval(place.id, {
+        taskId: owner.taskId, alias: owner.alias, decidedBy: lead.alias, decidedByTaskId: holderTaskId,
+        kind: 'approval', headline: 'Monitor: ' + m.title, details: m.command, decision, reason: note,
+      });
+      if (decision === 'deny') this.monitorDelete(m.id);
+      else this.monitorUpdate(m.id, { approved: decision === 'allow' });
+      return decision === 'allow' ? 'Allowed.' : decision === 'deny' ? 'Denied.' : 'Passed to the user.';
+    }
     const a = this.store.data.attention.find((x) => x.id === attentionId);
     if (!a) throw new Error(`No request ${attentionId} waiting on you.`);
     if (a.state !== 'open') throw new Error(`Request ${attentionId} is already ${a.state}.`);

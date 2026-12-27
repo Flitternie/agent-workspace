@@ -246,7 +246,7 @@ export function Sidebar({
     return (
       <div key={`${opts?.openApprovals ? 'needs-' : ''}research-${r.id}`} className={`agent-item${on ? ' active' : ''}`}>
         <button className={`agent-row research-row${on ? ' active' : ''}${waiting ? ' needs' : ''}`} onClick={() => onOpenResearch(r.id, opts?.openApprovals ? { approvals: true } : undefined)} onContextMenu={(e) => menu.open(menuAt(e, researchMenuItems(r)))} data-testid="research-row" title={tr('Team: {title}', { title: r.title })}>
-          <span className="alias alias-sm research-mark" style={{ background: researchColor(r) }} aria-hidden data-skin-slot="sidebar-avatar">
+          <span className="alias alias-sm research-mark" style={{ background: researchColor(r) }} aria-hidden data-testid="team-icon">
             <Icon name="team" size={12} />
           </span>
           <span className="agent-row-text">
