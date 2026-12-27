@@ -1031,6 +1031,18 @@ body.resizing .sidebar-resizer {
   font-size: 13.5px;
   line-height: 1.4;
 }
+.web-review {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.web-review-text {
+  max-height: 28vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 .attention-details {
   color: var(--text-2);
 }

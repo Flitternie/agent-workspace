@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { AttentionItem, Task } from '../../shared/types';
+import { GEMINI_WEB_MODELS, type GeminiWebModel, type AttentionItem, type Task } from '../../shared/types';
 import { call, errorText } from '../api';
 import { timeAgo } from '../state';
 import { attentionHeadline, Icon, KIND_LABEL, PROVIDER_LABEL } from './bits';
@@ -45,6 +45,9 @@ export function AttentionView({
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
   const native = !!item.providerRequestId;
+  const web = item.geminiWeb;
+  const [model, setModel] = useState<GeminiWebModel>(web?.model ?? 'Carbon');
+  const [paste, setPaste] = useState('');
   const openState = item.state === 'open';
 
   const act = async (fn: () => Promise<unknown>) => {
@@ -93,12 +96,50 @@ export function AttentionView({
         </div>
       ) : null}
       {item.preview?.length ? <ToolContentView content={item.preview} compact={compact && !expanded} /> : null}
-      {details && !shown ? (
+      {web && openState ? (
+        <div className="web-review">
+          <div className="hint">{web.manual ? t('Copy the question to Gemini Web, choose a model there and paste the answer here.') : t('Only this question goes to Gemini Web in a new tab.')}</div>
+          <div className="web-review-text">{item.details}</div>
+          {web.state === 'draft' && (web.manual ? <>
+            <div className="attention-actions">
+              <button className="btn" onClick={() => act(async () => { await navigator.clipboard.writeText(item.details); setCopied(true); })}>
+                {copied ? t('Copied') : t('Copy question')}
+              </button>
+              <a href="https://gemini.google.com/app" target="_blank" rel="noreferrer">{t('Open Gemini Web')}</a>
+            </div>
+            <textarea rows={4} maxLength={100000} aria-label={t('Paste answer')} placeholder={t('Paste answer')} value={paste} onChange={(e) => setPaste(e.target.value)} />
+          </> : <label>{t('Web model')}{' '}
+            <select value={model} disabled={busy} onChange={(e) => setModel(e.target.value as GeminiWebModel)}>
+              {GEMINI_WEB_MODELS.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          </label>)}
+          {web.error && <div className="error-text">{web.error}</div>}
+          {web.state === 'asking' && <span role="status">{t('Waiting for Gemini Web…')}</span>}
+          {web.answer && <>
+            <div className="web-review-text">{web.answer}</div>
+            {!web.manual && <div className="hint">{t('Requested {model} · Browser label: {label} · Unverified', { model: web.model || t('Unknown'), label: web.labels || t('Unknown') })}</div>}
+            {!web.manual && web.model !== 'auto' && (!web.labels || !web.model || !web.labels.includes(web.model) ||
+              GEMINI_WEB_MODELS.some((m) => m !== web.model && web.labels?.toLowerCase().includes(m.toLowerCase()))) &&
+              <div className="error-text" role="alert">{t('Check the model in the Gemini tab before returning this answer.')}</div>}
+          </>}
+          <div className="attention-actions">
+            <button className="btn btn-primary" disabled={busy || web.state === 'asking' || web.state === 'returning' || (web.manual && !web.answer && !paste.trim())}
+              onClick={() => act(() => call('attention:geminiWeb', web.answer ? { attentionId: item.id, action: 'return' }
+                : web.manual ? { attentionId: item.id, action: 'paste', answer: paste.trim() } : { attentionId: item.id, action: 'ask', model }))}>
+              {web.manual || web.answer ? t('Return answer to {alias}', { alias: task.alias }) : t('Send to Gemini Web')}
+            </button>
+            <button className="btn btn-ghost" disabled={web.state === 'returning'} onClick={() => act(() => call('attention:dismiss', { attentionId: item.id }))}>
+              {t('Dismiss')}
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {details && !shown && !web ? (
         <div className={`attention-details${compact && !expanded ? ' clamp' : ''}`}>
           {item.kind === 'approval' ? <pre>{details}</pre> : <Markdown text={details} />}
         </div>
       ) : null}
-      {((details && !shown) || item.preview?.length) && compact ? (
+      {!web && ((details && !shown) || item.preview?.length) && compact ? (
         <button className="link small" onClick={() => setExpanded(!expanded)}>
           {expanded ? t('Show less') : t('Show more')}
         </button>
@@ -191,7 +232,7 @@ export function AttentionView({
         </div>
       ) : null}
 
-      {openState && !native ? (
+      {openState && !native && !web ? (
         <div className="attention-actions">
           {item.signIn ? (
             <>

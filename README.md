@@ -46,6 +46,8 @@ If you run several coding agents at once, you know how it goes: a dozen terminal
   <img src="docs/assets/en/overview.png" alt="The Overview in the app: four agents, one asking for permission">
 </p>
 
+You can also [ask Gemini Web for a second opinion](docs/gemini-web.md) through an optional local MCP bridge. You decide what goes out and what comes back.
+
 ## Teams
 
 **One team, every CLI.**
