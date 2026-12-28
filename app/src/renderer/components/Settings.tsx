@@ -1498,6 +1498,7 @@ export const SETTINGS_TABS: Array<{ id: SettingsTabId; title: string; icon: impo
 const SECTIONS: Array<{ id: string; tab: SettingsTabId; title: string; keywords: string[] }> = [
   { id: 'language', tab: 'general', title: 'Language', keywords: ['English', '中文', 'locale'] },
   { id: 'sleep', tab: 'general', title: 'Sleep', keywords: ['Keep the computer awake while agents work', 'sleep', 'awake', 'caffeinate', 'lid'] },
+  { id: 'floating', tab: 'general', title: 'Floating window', keywords: ['floating', 'mini', 'overview', 'always on top', 'HUD', '悬浮窗', '后台'] },
   { id: 'update', tab: 'general', title: 'Updates', keywords: ['update', 'version', 'Check for updates', 'Restart to update', 'release', 'upgrade'] },
   { id: 'guide', tab: 'general', title: 'Setup guide', keywords: ['guide', 'onboarding', 'first run', 'setup', 'Open the guide'] },
   { id: 'data', tab: 'general', title: 'Data', keywords: ['Workspace data is stored in', 'demo', 'folder'] },
@@ -1851,6 +1852,15 @@ export function SettingsPage({
             </Section>
             <Section id="sleep" {...secProps}>
               <SettingSwitch checked={s.keepAwake !== false} onChange={(on) => update({ keepAwake: on })} label={t('Keep the computer awake while agents work')} hint={t('closing the lid still sleeps')} testId="keep-awake" />
+            </Section>
+            <Section id="floating" {...secProps}>
+              <SettingSwitch
+                checked={!!s.floatingWindow?.autoShow}
+                onChange={(on) => update({ floatingWindow: { autoShow: on } })}
+                label={t('Show floating status window when away')}
+                hint={t('opens automatically when the main window is in the background, hides when you return')}
+                testId="floating-autoshow"
+              />
             </Section>
             {snapshot.update ? (
               <Section id="update" {...secProps}>

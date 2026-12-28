@@ -312,7 +312,7 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
     backgroundColor: '#00000000',
     hasShadow: true,
     alwaysOnTop: true,
-    resizable: true,
+    resizable: false,
     maximizable: false,
     minimizable: false,
     fullscreenable: false,
@@ -390,7 +390,9 @@ function resizeFloatingWindow(width: number, height: number): void {
   const y = Math.max(display.y, Math.min(display.y + display.height - h, cur.y));
   floatingProgrammaticResize = true;
   try {
+    floatingWin.setResizable(true);
     floatingWin.setBounds({ x, y, width: w, height: h });
+    floatingWin.setResizable(false);
   } finally {
     setTimeout(() => (floatingProgrammaticResize = false), 80);
   }

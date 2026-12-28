@@ -40,6 +40,25 @@ export interface FloatingModel {
   rows: FloatingRow[];
 }
 
+function taskTitleOf(t: Task, workTitle?: string): string {
+  const alias = (t.alias ?? '').trim();
+  const name = (t.name ?? '').trim();
+  const titleLine = (t.title?.split('\n')[0] ?? '').replace(/\s+/g, ' ').trim();
+  if (name && name !== alias) {
+    if (t.nameSource !== 'user' && name.endsWith('…') && titleLine) {
+      const head = name.slice(0, -1).trim();
+      if (head && titleLine.length > head.length && titleLine.includes(head)) {
+        return titleLine.slice(titleLine.indexOf(head));
+      }
+    }
+    return name;
+  }
+  if (titleLine && titleLine !== alias) return titleLine;
+  const wt = (workTitle ?? '').replace(/\s+/g, ' ').trim();
+  if (wt) return wt;
+  return alias || name || titleLine;
+}
+
 function dotStatusOf(t: Task, open: AttentionItem[]): string {
   const hasOpen = open.some((a) => a.taskId === t.taskId && a.kind !== 'completion');
   if (hasOpen) return 'waiting_for_user';
@@ -129,24 +148,28 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
     const isWaiting = pending.length > 0 || t.status === 'waiting_for_user';
     if (opts?.activeOnly && !isWaiting && !isFailed && !isWorking && !isUnreadDone) continue;
 
-    const subtitle = pending[0]?.headline
-      || (isFailed ? (t.lastError ?? '') : '')
-      || activeSubStep
-      || snapshot.workTitles?.[t.taskId]
-      || t.summary
-      || t.title
-      || '';
+    const rowTitle = taskTitleOf(t, snapshot.workTitles?.[t.taskId]);
+    const rawSubCandidates = [
+      pending[0]?.headline,
+      isFailed ? (t.lastError ?? '') : '',
+      activeSubStep,
+      snapshot.workTitles?.[t.taskId],
+      t.summary,
+    ];
+    const subtitle = rawSubCandidates
+      .map((s) => (s ?? '').replace(/\s+/g, ' ').trim())
+      .find((s) => s.length > 0 && s !== rowTitle) ?? '';
 
     const timeIso = pending[0]?.createdAt ?? t.statusSince ?? t.lastUserActivityAt ?? t.createdAt;
     taskRows.push({
       kind: 'task',
       id: t.taskId,
       taskId: t.taskId,
-      name: t.alias || t.title,
+      name: rowTitle,
       projectName: projectById.get(t.projectId),
       status: isWaiting ? 'waiting_for_user' : t.status,
       dotStatus,
-      subtitle: subtitle.replace(/\s+/g, ' ').trim(),
+      subtitle,
       timeIso,
       pinned: pinnedIds.has(t.taskId),
       notifyOnFinish: notifyTasks.has(t.taskId) || undefined,

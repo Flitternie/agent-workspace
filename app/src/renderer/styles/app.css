@@ -4164,59 +4164,6 @@ details[open] > summary .tool-more {
   border-radius: var(--radius-md);
   overflow: hidden;
 }
-.overview-float-btn {
-  width: 30px;
-  height: 30px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--text-3);
-  transition: background 0.12s, color 0.12s, border-color 0.12s;
-}
-.overview-float-btn:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.overview-float-btn.on {
-  background: var(--accent-soft);
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 22%, transparent);
-}
-.overview-float-btn.on:hover {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-}
-.overview-float-btn .btn-dot {
-  top: 4px;
-  right: 4px;
-  width: 5px;
-  height: 5px;
-  background: var(--accent);
-}
-.stage-actions [data-tip] {
-  position: relative;
-}
-.stage-actions [data-tip]::after {
-  content: attr(data-tip);
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 60;
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: var(--ink);
-  color: #fff;
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1.4;
-  white-space: nowrap;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.1s;
-}
-.stage-actions [data-tip]:hover::after {
-  opacity: 1;
-  transition-delay: 0.2s;
-}
 .layout-opt {
   min-width: 28px;
   padding: 4px 8px;
@@ -13728,14 +13675,9 @@ html.floating-mac .floating-shell {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
+  flex: 1 1 auto;
   font-size: 11.5px;
   padding: 4px 2px;
-  cursor: pointer;
-  -webkit-app-region: no-drag;
 }
 .floating-head {
   height: 28px;
@@ -13857,17 +13799,12 @@ html.floating-mac .floating-shell {
   min-width: 0;
 }
 .floating-row-name {
+  flex: 1 1 auto;
   font-size: 12px;
   font-weight: 560;
   color: var(--text);
   min-width: 0;
   letter-spacing: -0.01em;
-}
-.floating-row-proj {
-  font-size: 10.5px;
-  color: var(--text-3);
-  max-width: 78px;
-  flex-shrink: 1;
 }
 .floating-row-subcount {
   font-size: 10px;

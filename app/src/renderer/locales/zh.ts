@@ -1958,6 +1958,8 @@ export const zh: Record<string, string> = {
   'Floating window settings': '悬浮窗设置',
   'Open floating window': '打开悬浮窗',
   'A compact always-on-top card showing each agent’s live status while you work in other apps (⇧⌘M).': '一个常驻最前的紧凑小卡片，在你使用其他应用时实时查看各 agent 状态（⇧⌘M）。',
+  'Show floating status window when away': '切到其他应用时显示悬浮窗',
+  'opens automatically when the main window is in the background, hides when you return': '主窗口不在前台时自动浮出，切回主窗口时自动隐藏',
   'Show automatically when switching away': '切到其他应用时自动浮出',
   'hides again when you return to the main window': '切回主窗口时自动隐藏',
   'Only show active and waiting agents': '仅显示进行中与待处理的 agent',

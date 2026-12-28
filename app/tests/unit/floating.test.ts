@@ -59,10 +59,10 @@ describe('buildFloatingModel', () => {
   const now = Date.parse('2026-12-28T08:00:00.000Z');
 
   it('summarizes waiting, running, failed, and unread done counts and respects Overview pins & hides', () => {
-    const tRun = makeTask({ taskId: 't-run', alias: '小张', status: 'running', subtasks: [{ id: 's1', description: 'scan', status: 'running', step: 'Running vitest', startedAt: '2026-12-28T07:59:00.000Z' }] });
-    const tWait = makeTask({ taskId: 't-wait', alias: '小李', status: 'waiting_for_user' });
+    const tRun = makeTask({ taskId: 't-run', alias: '小张', name: 'Run test suite', title: 'Run test suite', status: 'running', subtasks: [{ id: 's1', description: 'scan', status: 'running', step: 'Running vitest', startedAt: '2026-12-28T07:59:00.000Z' }] });
+    const tWait = makeTask({ taskId: 't-wait', alias: '小李', name: 'Check git status', title: 'Check git status', status: 'waiting_for_user' });
     const tFail = makeTask({ taskId: 't-fail', alias: '小王', status: 'failed', lastError: 'Rate limited' });
-    const tDone = makeTask({ taskId: 't-done', alias: '小陈', status: 'done', unread: true });
+    const tDone = makeTask({ taskId: 't-done', alias: '小陈', name: 'Parser cleanup', title: 'Parser cleanup', status: 'done', unread: true });
     const tHidden = makeTask({ taskId: 't-hide', alias: '小赵', status: 'running' });
 
     const approval: AttentionItem = {
@@ -99,11 +99,15 @@ describe('buildFloatingModel', () => {
       highRisk: false,
     });
     const runRow = model.rows.find((r) => r.id === 't-run')!;
+    expect(runRow.name).toBe('Run test suite');
     expect(runRow.subtitle).toBe('Running vitest');
     expect(runRow.runningSubtasks).toBe(1);
     const doneRow = model.rows.find((r) => r.id === 't-done')!;
+    expect(doneRow.name).toBe('Parser cleanup');
     expect(doneRow.pinned).toBe(true);
     expect(doneRow.subtitle).toBe('Fixed parser bug');
+    const failRow = model.rows.find((r) => r.id === 't-fail')!;
+    expect(failRow.name).toBe('小王');
   });
 
   it('surfaces unpinned team member approvals as a team row and filters activeOnly cleanly', () => {

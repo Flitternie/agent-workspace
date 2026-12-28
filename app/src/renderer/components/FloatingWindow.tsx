@@ -6,12 +6,12 @@ import { timeAgo, useTick, useWorkspace } from '../state';
 import { useThemeHost } from '../theme-host';
 import { Icon } from './bits';
 
-const DEFAULT_WIDTH = 258;
+const DEFAULT_WIDTH = 264;
 const PILL_HEIGHT = 32;
 const HEADER_HEIGHT = 28;
 const ROW_HEIGHT = 40;
 const EMPTY_HEIGHT = 44;
-const PREFS_HEIGHT = 114;
+const PREFS_HEIGHT = 76;
 const MAX_EXPANDED_HEIGHT = 312;
 
 /**
@@ -50,7 +50,6 @@ export function FloatingWindow() {
   const pref = snapshot?.settings.floatingWindow;
   const compact = !!pref?.compact;
   const activeOnly = !!pref?.activeOnly;
-  const autoShow = !!pref?.autoShow;
   const opacityPct = Math.round((pref?.opacity ?? 0.95) * 100);
   const savedWidth = Math.min(380, Math.max(230, pref?.width ?? DEFAULT_WIDTH));
 
@@ -142,15 +141,7 @@ export function FloatingWindow() {
   if (compact) {
     return (
       <div className="floating-shell floating-pill" data-testid="floating-pill">
-        <button
-          type="button"
-          className="floating-pill-main"
-          onClick={() => updatePref({ compact: false })}
-          title={t('Expand floating overview')}
-          data-testid="floating-expand"
-        >
-          {summaryDots}
-        </button>
+        <div className="floating-pill-main">{summaryDots}</div>
         <div className="floating-actions">
           <button
             type="button"
@@ -158,6 +149,7 @@ export function FloatingWindow() {
             onClick={() => updatePref({ compact: false })}
             title={t('Expand floating overview')}
             aria-label={t('Expand floating overview')}
+            data-testid="floating-expand"
           >
             <Icon name="expand" size={10} />
           </button>
@@ -177,7 +169,7 @@ export function FloatingWindow() {
 
   return (
     <div className="floating-shell floating-card" data-testid="floating-window">
-      <header className="floating-head" onDoubleClick={() => (setShowPrefs(false), updatePref({ compact: true }))}>
+      <header className="floating-head">
         <div className="floating-summary">{summaryDots}</div>
         <div className="floating-actions">
           <button
@@ -234,17 +226,6 @@ export function FloatingWindow() {
             <span className="floating-opacity-val mono">{opacityPct}%</span>
           </div>
           <label className="floating-pref-toggle">
-            <span>{t('Auto-show when switching apps')}</span>
-            <input
-              type="checkbox"
-              role="switch"
-              className="switch switch-sm"
-              checked={autoShow}
-              onChange={(e) => updatePref({ autoShow: e.target.checked })}
-              data-testid="floating-auto"
-            />
-          </label>
-          <label className="floating-pref-toggle">
             <span>{t('Show active & waiting only')}</span>
             <input
               type="checkbox"
@@ -286,7 +267,6 @@ export function FloatingWindow() {
                 </span>
                 {row.kind === 'team' ? <Icon name="team" size={10} /> : null}
                 <span className="floating-row-name truncate">{row.name}</span>
-                {row.projectName ? <span className="floating-row-proj truncate">{row.projectName}</span> : null}
                 {row.notifyOnFinish ? (
                   <span className="floating-row-bell" title={t('Will notify when turn finishes')}>
                     <Icon name="bell" size={9} />
@@ -301,7 +281,7 @@ export function FloatingWindow() {
               </div>
               <div className="floating-row-bottom">
                 <span className="floating-row-sub truncate">
-                  {row.subtitle || (row.dotStatus === 'running' ? t('Working') : row.dotStatus === 'done' ? t('Done') : t('Idle'))}
+                  {row.subtitle || (row.projectName ? `${row.projectName} · ${row.dotStatus === 'running' ? t('Working') : row.dotStatus === 'done' ? t('Done') : t('Idle')}` : (row.dotStatus === 'running' ? t('Working') : row.dotStatus === 'done' ? t('Done') : t('Idle')))}
                 </span>
                 {row.approval && !row.approval.highRisk ? (
                   <span className="floating-row-approve">
