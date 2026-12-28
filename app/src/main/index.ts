@@ -276,20 +276,30 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
   }
   const pref = workspace.snapshot().settings.floatingWindow ?? {};
   const compact = !!pref.compact;
-  const width = compact ? 236 : Math.min(400, Math.max(236, pref.width ?? 272));
-  const height = compact ? 36 : Math.min(360, Math.max(96, pref.height ?? 196));
+  const isMac = process.platform === 'darwin';
+  const width = compact ? 188 : Math.min(380, Math.max(230, pref.width ?? 258));
+  const height = compact ? 32 : Math.min(320, Math.max(80, pref.height ?? 176));
   const pos = clampFloatingBounds(pref.x, pref.y, width, height);
   floatingWin = new BrowserWindow({
     width,
     height,
     x: pos.x,
     y: pos.y,
-    minWidth: 164,
-    minHeight: 34,
-    maxWidth: 440,
-    maxHeight: 520,
+    minWidth: 152,
+    minHeight: 32,
+    maxWidth: 420,
+    maxHeight: 480,
     frame: false,
-    transparent: true,
+    ...(isMac
+      ? {
+          transparent: false,
+          vibrancy: 'popover' as const,
+          visualEffectState: 'active' as const,
+          roundedCorners: true,
+        }
+      : {
+          transparent: true,
+        }),
     backgroundColor: '#00000000',
     hasShadow: true,
     alwaysOnTop: true,
@@ -333,11 +343,12 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
     notifyFloatingState();
   });
   const devUrl = process.env.VITE_DEV_SERVER_URL;
+  const macParam = isMac ? '&mac=1' : '';
   if (!app.isPackaged && devUrl && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(devUrl)) {
     const sep = devUrl.includes('?') ? '&' : '?';
-    void floatingWin.loadURL(`${devUrl}${sep}window=floating`);
+    void floatingWin.loadURL(`${devUrl}${sep}window=floating${macParam}`);
   } else {
-    void floatingWin.loadFile(join(appRoot, 'out/renderer/index.html'), { query: { window: 'floating' } });
+    void floatingWin.loadFile(join(appRoot, 'out/renderer/index.html'), { query: isMac ? { window: 'floating', mac: '1' } : { window: 'floating' } });
   }
 }
 

@@ -6,53 +6,53 @@ import { timeAgo, useTick, useWorkspace } from '../state';
 import { useThemeHost } from '../theme-host';
 import { Icon } from './bits';
 
-const DEFAULT_WIDTH = 276;
-const PILL_HEIGHT = 36;
-const HEADER_HEIGHT = 32;
-const ROW_HEIGHT = 44;
-const EMPTY_HEIGHT = 50;
-const MAX_EXPANDED_HEIGHT = 338;
+const DEFAULT_WIDTH = 258;
+const PILL_HEIGHT = 32;
+const HEADER_HEIGHT = 28;
+const ROW_HEIGHT = 40;
+const EMPTY_HEIGHT = 44;
+const MAX_EXPANDED_HEIGHT = 312;
 
 /**
- * Compact always-on-top mini overview HUD window (`?window=floating`).
- * Keeps active agents' progress and pending approvals visible in a small corner while you work in other apps.
+ * Compact always-on-top mini overview card (`?window=floating`).
+ * Clean, quiet, native-feeling status card for watching agents while working in other apps.
  */
 export function FloatingWindow() {
   const snapshot = useWorkspace();
   const now = useTick(15_000);
   const [busyApproval, setBusyApproval] = useState<string | null>(null);
+  const isMac = useMemo(() => new URLSearchParams(window.location.search).get('mac') === '1', []);
 
   useThemeHost(false, !!snapshot);
   if (snapshot) setLanguage(snapshot.settings.language === 'zh' ? 'zh' : 'en');
 
-  // Make the frameless transparent BrowserWindow show crisp rounded corners without an outer solid page backdrop.
   useEffect(() => {
     document.documentElement.classList.add('floating-mode');
     document.body.classList.add('floating-mode');
+    if (isMac) document.documentElement.classList.add('floating-mac');
     return () => {
-      document.documentElement.classList.remove('floating-mode');
+      document.documentElement.classList.remove('floating-mode', 'floating-mac');
       document.body.classList.remove('floating-mode');
     };
-  }, []);
+  }, [isMac]);
 
   const pref = snapshot?.settings.floatingWindow;
   const compact = !!pref?.compact;
   const activeOnly = !!pref?.activeOnly;
-  const autoShow = !!pref?.autoShow;
-  const savedWidth = Math.min(400, Math.max(236, pref?.width ?? DEFAULT_WIDTH));
+  const savedWidth = Math.min(380, Math.max(230, pref?.width ?? DEFAULT_WIDTH));
 
   const model = useMemo(
     () => (snapshot ? buildFloatingModel(snapshot, now, { activeOnly, limit: 12 }) : { summary: { waiting: 0, running: 0, failed: 0, doneUnread: 0, total: 0 }, rows: [] }),
     [snapshot, now, activeOnly],
   );
 
-  // Auto-fit window height to compact pill or exact row count (capped so it stays small on top of other apps).
+  // Auto-fit height tightly to row count (capped so it stays unobtrusive above other apps).
   const lastSize = useRef('');
   useEffect(() => {
     if (!snapshot) return;
     const { waiting, running, failed, doneUnread } = model.summary;
     const activeChips = [waiting, failed, running, doneUnread].filter((n) => n > 0).length;
-    const targetW = compact ? Math.max(180, Math.min(272, 92 + Math.max(1, activeChips) * 44)) : savedWidth;
+    const targetW = compact ? Math.max(156, Math.min(232, 74 + Math.max(1, activeChips) * 38)) : savedWidth;
     const contentH = model.rows.length ? model.rows.length * ROW_HEIGHT : EMPTY_HEIGHT;
     const targetH = compact ? PILL_HEIGHT : Math.min(MAX_EXPANDED_HEIGHT, HEADER_HEIGHT + contentH + 10);
     const sig = `${compact ? 'p' : 'l'}:${targetW}x${targetH}`;
@@ -80,18 +80,51 @@ export function FloatingWindow() {
     try {
       await call('attention:respond', { attentionId, decision });
     } catch {
-      /* snapshot will reflect any error or remaining request */
+      /* snapshot reflects remaining state */
     } finally {
       setBusyApproval(null);
     }
   };
 
   const { waiting, running, failed, doneUnread } = model.summary;
-  const urgent = waiting > 0 || failed > 0;
+  const summaryDots = (
+    <>
+      {waiting > 0 ? (
+        <span className="floating-chip" title={t('Needs you')}>
+          <span className="status status-waiting_for_user"><span className="dot" /></span>
+          <span>{waiting}</span>
+        </span>
+      ) : null}
+      {failed > 0 ? (
+        <span className="floating-chip" title={t('Failed')}>
+          <span className="status status-failed"><span className="dot" /></span>
+          <span>{failed}</span>
+        </span>
+      ) : null}
+      {running > 0 ? (
+        <span className="floating-chip" title={t('Working')}>
+          <span className="status status-running"><span className="dot" /></span>
+          <span>{running}</span>
+        </span>
+      ) : null}
+      {doneUnread > 0 ? (
+        <span className="floating-chip" title={t('Done')}>
+          <span className="status status-done"><span className="dot" /></span>
+          <span>{doneUnread}</span>
+        </span>
+      ) : null}
+      {!waiting && !failed && !running && !doneUnread ? (
+        <span className="floating-chip chip-idle">
+          <span className="status status-idle"><span className="dot" /></span>
+          <span>{t('All quiet')}</span>
+        </span>
+      ) : null}
+    </>
+  );
 
   if (compact) {
     return (
-      <div className={`floating-shell floating-pill${urgent ? ' urgent' : ''}`} data-testid="floating-pill">
+      <div className="floating-shell floating-pill" data-testid="floating-pill">
         <button
           type="button"
           className="floating-pill-main"
@@ -99,36 +132,7 @@ export function FloatingWindow() {
           title={t('Expand floating overview')}
           data-testid="floating-expand"
         >
-          {waiting > 0 ? (
-            <span className="floating-chip chip-waiting" title={t('Needs you')}>
-              <span className="status status-waiting_for_user"><span className="dot" /></span>
-              {waiting}
-            </span>
-          ) : null}
-          {failed > 0 ? (
-            <span className="floating-chip chip-failed" title={t('Failed')}>
-              <span className="status status-failed"><span className="dot" /></span>
-              {failed}
-            </span>
-          ) : null}
-          {running > 0 ? (
-            <span className="floating-chip chip-running" title={t('Working')}>
-              <span className="status status-running"><span className="dot" /></span>
-              {running}
-            </span>
-          ) : null}
-          {doneUnread > 0 ? (
-            <span className="floating-chip chip-done" title={t('Done')}>
-              <span className="status status-done"><span className="dot" /></span>
-              {doneUnread}
-            </span>
-          ) : null}
-          {!waiting && !failed && !running && !doneUnread ? (
-            <span className="floating-chip chip-idle">
-              <span className="status status-idle"><span className="dot" /></span>
-              <span>{t('All quiet')}</span>
-            </span>
-          ) : null}
+          {summaryDots}
         </button>
         <div className="floating-actions">
           <button
@@ -138,7 +142,7 @@ export function FloatingWindow() {
             title={t('Expand floating overview')}
             aria-label={t('Expand floating overview')}
           >
-            <Icon name="expand" size={11} />
+            <Icon name="expand" size={10} />
           </button>
           <button
             type="button"
@@ -147,7 +151,7 @@ export function FloatingWindow() {
             title={t('Hide floating window')}
             aria-label={t('Hide floating window')}
           >
-            <Icon name="x" size={11} />
+            <Icon name="x" size={10} />
           </button>
         </div>
       </div>
@@ -155,63 +159,13 @@ export function FloatingWindow() {
   }
 
   return (
-    <div className={`floating-shell floating-card${urgent ? ' urgent' : ''}`} data-testid="floating-window">
+    <div className="floating-shell floating-card" data-testid="floating-window">
       <header className="floating-head" onDoubleClick={() => updatePref({ compact: true })}>
-        <div className="floating-summary">
-          {waiting > 0 ? (
-            <span className="floating-chip chip-waiting" title={t('Needs you')}>
-              <span className="status status-waiting_for_user"><span className="dot" /></span>
-              {waiting}
-            </span>
-          ) : null}
-          {failed > 0 ? (
-            <span className="floating-chip chip-failed" title={t('Failed')}>
-              <span className="status status-failed"><span className="dot" /></span>
-              {failed}
-            </span>
-          ) : null}
-          {running > 0 ? (
-            <span className="floating-chip chip-running" title={t('Working')}>
-              <span className="status status-running"><span className="dot" /></span>
-              {running}
-            </span>
-          ) : null}
-          {doneUnread > 0 ? (
-            <span className="floating-chip chip-done" title={t('Done')}>
-              <span className="status status-done"><span className="dot" /></span>
-              {doneUnread}
-            </span>
-          ) : null}
-          {!waiting && !failed && !running && !doneUnread ? (
-            <span className="floating-title">{t('Mini overview')}</span>
-          ) : null}
-        </div>
+        <div className="floating-summary">{summaryDots}</div>
         <div className="floating-actions">
           <button
             type="button"
-            className={`floating-icon-btn${autoShow ? ' on' : ''}`}
-            onClick={() => updatePref({ autoShow: !autoShow })}
-            title={autoShow ? t('Auto-show when switching apps (on)') : t('Auto-show when switching apps')}
-            aria-label={t('Auto-show when switching apps')}
-            aria-pressed={autoShow}
-            data-testid="floating-auto"
-          >
-            <Icon name="pip" size={12} />
-          </button>
-          <button
-            type="button"
-            className={`floating-icon-btn${activeOnly ? ' on' : ''}`}
-            onClick={() => updatePref({ activeOnly: !activeOnly })}
-            title={activeOnly ? t('Showing active & waiting only') : t('Show active & waiting only')}
-            aria-label={t('Show active & waiting only')}
-            aria-pressed={activeOnly}
-            data-testid="floating-filter"
-          >
-            <Icon name="pulse" size={12} />
-          </button>
-          <button
-            type="button"
-            className="floating-icon-btn"
+            className="floating-icon-btn floating-hover-action"
             onClick={() => void call('floating:focusMain', { settingsSection: 'floating' })}
             title={t('Floating window settings')}
             aria-label={t('Floating window settings')}
@@ -227,7 +181,7 @@ export function FloatingWindow() {
             aria-label={t('Collapse to status bar')}
             data-testid="floating-collapse"
           >
-            <Icon name="collapse" size={11} />
+            <Icon name="collapse" size={10} />
           </button>
           <button
             type="button"
@@ -237,7 +191,7 @@ export function FloatingWindow() {
             aria-label={t('Hide floating window')}
             data-testid="floating-close"
           >
-            <Icon name="x" size={11} />
+            <Icon name="x" size={10} />
           </button>
         </div>
       </header>
@@ -268,12 +222,12 @@ export function FloatingWindow() {
                 <span className={`status status-${row.dotStatus}`}>
                   <span className="dot" aria-hidden />
                 </span>
-                {row.kind === 'team' ? <Icon name="team" size={11} /> : null}
+                {row.kind === 'team' ? <Icon name="team" size={10} /> : null}
                 <span className="floating-row-name truncate">{row.name}</span>
                 {row.projectName ? <span className="floating-row-proj truncate">{row.projectName}</span> : null}
                 {row.notifyOnFinish ? (
                   <span className="floating-row-bell" title={t('Will notify when turn finishes')}>
-                    <Icon name="bell" size={10} />
+                    <Icon name="bell" size={9} />
                   </span>
                 ) : null}
                 {row.runningSubtasks ? (
@@ -284,7 +238,7 @@ export function FloatingWindow() {
                 {row.timeIso ? <span className="floating-row-time">{timeAgo(row.timeIso, now)}</span> : null}
               </div>
               <div className="floating-row-bottom">
-                <span className={`floating-row-sub truncate${row.dotStatus === 'waiting_for_user' ? ' needs' : row.dotStatus === 'failed' ? ' risk' : ''}`}>
+                <span className="floating-row-sub truncate">
                   {row.subtitle || (row.dotStatus === 'running' ? t('Working') : row.dotStatus === 'done' ? t('Done') : t('Idle'))}
                 </span>
                 {row.approval && !row.approval.highRisk ? (
@@ -298,7 +252,7 @@ export function FloatingWindow() {
                       onClick={(e) => void respondApproval(e, row.approval!.attentionId, row.approval!.allowValue)}
                       data-testid="floating-approve"
                     >
-                      <Icon name="check" size={10} />
+                      <Icon name="check" size={9} />
                     </button>
                     <button
                       type="button"
@@ -309,7 +263,7 @@ export function FloatingWindow() {
                       onClick={(e) => void respondApproval(e, row.approval!.attentionId, row.approval!.denyValue)}
                       data-testid="floating-deny"
                     >
-                      <Icon name="x" size={10} />
+                      <Icon name="x" size={9} />
                     </button>
                   </span>
                 ) : row.pendingCount && row.pendingCount > 1 ? (
