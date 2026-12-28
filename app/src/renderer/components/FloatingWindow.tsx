@@ -409,7 +409,7 @@ export function FloatingWindow() {
                 <span className={`status status-${row.dotStatus}`}>
                   <span className="dot" aria-hidden />
                 </span>
-                {row.kind === 'team' ? <Icon name="team" size={10} /> : null}
+                {row.kind === 'team' || row.isTeamLead ? <Icon name="team" size={10} /> : null}
                 <span className="floating-row-name truncate">{row.name}</span>
                 {row.notifyOnFinish ? (
                   <span className="floating-row-bell" title={t('Will notify when turn finishes')}>

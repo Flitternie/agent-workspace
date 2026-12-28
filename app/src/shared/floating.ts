@@ -1,4 +1,4 @@
-import { archivedProjectIds, fillSlots, overviewCandidates, researchMemberIds, tierOf } from './agent-order';
+import { archivedProjectIds, fillSlots, overviewCandidates, researchMemberIds, slotsFor, tierOf } from './agent-order';
 import type { AgentStatus, AttentionItem, Task, WorkspaceSnapshot } from './types';
 
 export interface FloatingApproval {
@@ -14,6 +14,7 @@ export interface FloatingRow {
   id: string;
   taskId?: string;
   researchId?: string;
+  isTeamLead?: boolean;
   name: string;
   projectName?: string;
   status: AgentStatus;
@@ -186,7 +187,9 @@ function quickApprovalFor(items: AttentionItem[]): FloatingApproval | undefined 
 
 /**
  * Builds the compact always-on-top mini-overview rows & live summary from a workspace snapshot.
- * Reuses the Overview's pin/hide/order/team-member rules so what you monitor stays consistent.
+ * Strictly mirrors Overview's exact rules:
+ * - Shows team leads & standalone agents (non-lead team members stay hidden unless explicitly pinned in Overview).
+ * - Respects Overview's `overviewPinned`, `overviewHidden`, `overviewSlots`, and dragged `overviewOrder` 1:1.
  */
 export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opts?: { activeOnly?: boolean; limit?: number }): FloatingModel {
   const openAll = snapshot.attention.filter((a) => a.state === 'open');
@@ -195,48 +198,37 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
   const pinnedIds = new Set(snapshot.settings.overviewPinned ?? []);
   const hiddenIds = new Set(snapshot.settings.overviewHidden ?? []);
   const customOrder = snapshot.settings.overviewOrder ?? [];
+  const layout = snapshot.settings.overviewSlots ?? 0;
   const hiddenMemberIds = researchMemberIds(snapshot.research ?? [], snapshot.tasks);
   const projectById = new Map(snapshot.projects.map((p) => [p.projectId, p.name]));
+  const leadToResearch = new Map(
+    (snapshot.research ?? [])
+      .filter((r): r is typeof r & { leadTaskId: string } => !!r.leadTaskId)
+      .map((r) => [r.leadTaskId, r]),
+  );
 
   const candidates = overviewCandidates(snapshot.tasks, openAll, now, archivedProjects, {
     pinnedIds,
     hiddenMemberIds,
     hiddenIds,
   });
+  const pinnedCandidateCount = candidates.filter((t) => pinnedIds.has(t.taskId)).length;
   const limit = opts?.limit ?? 12;
-  const orderedIds = fillSlots([], candidates, openAll, Math.min(limit, Math.max(candidates.length, 1)), null, {
+  const slots = Math.min(limit, slotsFor(layout, candidates.length, pinnedCandidateCount));
+  const orderedIds = fillSlots([], candidates, openAll, slots, null, {
     pinnedIds,
     customOrder,
   });
 
-  // Surface any team that has pending user-facing requests from non-pinned members so approvals never hide.
-  const shownTaskSet = new Set(orderedIds);
   const notifyTasks = new Set(snapshot.notifyOnFinish?.tasks ?? []);
   const notifyResearch = new Set(snapshot.notifyOnFinish?.research ?? []);
-  const teamRows: FloatingRow[] = [];
-  for (const r of snapshot.research ?? []) {
-    const memberSet = new Set(r.taskIds);
-    const pending = open.filter((a) => memberSet.has(a.taskId) && !shownTaskSet.has(a.taskId));
-    if (!pending.length) continue;
-    teamRows.push({
-      kind: 'team',
-      id: `team:${r.id}`,
-      researchId: r.id,
-      name: r.title,
-      projectName: projectById.get(r.projectId),
-      status: 'waiting_for_user',
-      dotStatus: 'waiting_for_user',
-      subtitle: pending[0]?.headline ?? '',
-      timeIso: pending[0]?.createdAt,
-      notifyOnFinish: notifyResearch.has(r.id) || undefined,
-      pendingCount: pending.length,
-    });
-  }
+  const orderedTasks = orderedIds
+    .map((id) => snapshot.tasks.find((x) => x.taskId === id))
+    .filter((t): t is Task => !!t);
 
-  const taskRows: FloatingRow[] = [];
-  for (const id of orderedIds) {
-    const t = snapshot.tasks.find((x) => x.taskId === id);
-    if (!t) continue;
+  const rows: FloatingRow[] = [];
+  for (const t of orderedTasks) {
+    const team = leadToResearch.get(t.taskId);
     const pending = open.filter((a) => a.taskId === t.taskId);
     const runningSubtasks = (t.subtasks ?? []).filter((s) => s.status === 'running').length;
     const activeSubStep = (t.subtasks ?? []).find((s) => s.status === 'running' && s.step)?.step;
@@ -247,7 +239,8 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
     const isWaiting = pending.length > 0 || t.status === 'waiting_for_user';
     if (opts?.activeOnly && !isWaiting && !isFailed && !isWorking && !isUnreadDone) continue;
 
-    const rowTitle = taskTitleOf(t, snapshot.workTitles?.[t.taskId]);
+    const rawTitle = taskTitleOf(t, snapshot.workTitles?.[t.taskId]);
+    const rowTitle = team && (!rawTitle || rawTitle === (t.alias ?? '').trim()) ? team.title : rawTitle;
     const rawSubCandidates = [
       pending[0]?.headline,
       isFailed ? (t.lastError ?? '') : '',
@@ -260,10 +253,12 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
       .find((s) => s.length > 0 && s !== rowTitle) ?? '';
 
     const timeIso = pending[0]?.createdAt ?? t.statusSince ?? t.lastUserActivityAt ?? t.createdAt;
-    taskRows.push({
+    rows.push({
       kind: 'task',
       id: t.taskId,
       taskId: t.taskId,
+      researchId: team?.id,
+      isTeamLead: !!team || undefined,
       name: rowTitle,
       projectName: projectById.get(t.projectId),
       status: isWaiting ? 'waiting_for_user' : t.status,
@@ -271,20 +266,19 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
       subtitle,
       timeIso,
       pinned: pinnedIds.has(t.taskId),
-      notifyOnFinish: notifyTasks.has(t.taskId) || undefined,
+      notifyOnFinish: (notifyTasks.has(t.taskId) || (team ? notifyResearch.has(team.id) : false)) || undefined,
       runningSubtasks: runningSubtasks || undefined,
       pendingCount: pending.length || undefined,
       approval: pending.length ? quickApprovalFor(pending) : undefined,
     });
   }
 
-  // Summary counts reflect all non-archived, non-aside tasks across the workspace (never silently miss a working/waiting agent).
-  const activeTasks = snapshot.tasks.filter((t) => !t.setAside && !archivedProjects.has(t.projectId));
+  // Summary counts reflect the exact Overview-scoped agents (excluding hidden tasks and unpinned team members).
   let waiting = 0;
   let running = 0;
   let failed = 0;
   let doneUnread = 0;
-  for (const t of activeTasks) {
+  for (const t of orderedTasks) {
     const tier = tierOf(t, openAll);
     if (tier === 0) waiting++;
     else if (t.status === 'failed') failed++;
@@ -293,7 +287,7 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
   }
 
   return {
-    summary: { waiting, running, failed, doneUnread, total: activeTasks.length },
-    rows: [...teamRows, ...taskRows].slice(0, limit),
+    summary: { waiting, running, failed, doneUnread, total: orderedTasks.length },
+    rows: rows.slice(0, limit),
   };
 }

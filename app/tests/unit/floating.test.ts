@@ -88,7 +88,7 @@ describe('buildFloatingModel', () => {
     });
 
     const model = buildFloatingModel(snap, now);
-    expect(model.summary).toEqual({ waiting: 1, running: 2, failed: 1, doneUnread: 1, total: 5 });
+    expect(model.summary).toEqual({ waiting: 1, running: 1, failed: 1, doneUnread: 1, total: 4 });
     expect(model.rows.map((r) => r.id)).not.toContain('t-hide');
     const waitRow = model.rows.find((r) => r.id === 't-wait')!;
     expect(waitRow.approval).toEqual({
@@ -110,10 +110,11 @@ describe('buildFloatingModel', () => {
     expect(failRow.name).toBe('小王');
   });
 
-  it('surfaces unpinned team member approvals as a team row and filters activeOnly cleanly', () => {
-    const lead = makeTask({ taskId: 't-lead', alias: '队长', status: 'done', unread: false });
-    const worker = makeTask({ taskId: 't-w1', alias: '成员1', status: 'waiting_for_user' });
-    const idle = makeTask({ taskId: 't-idle', alias: '空闲', status: 'done', unread: false });
+  it('shows only team leads (excluding unpinned team members) and mirrors Overview pin + custom order 1:1', () => {
+    const lead = makeTask({ taskId: 't-lead', alias: '队长', name: 'Pretraining Lead', title: 'Pretraining Lead', status: 'running' });
+    const worker = makeTask({ taskId: 't-w1', alias: '成员1', name: 'Ablation A', title: 'Ablation A', status: 'waiting_for_user' });
+    const worker2 = makeTask({ taskId: 't-w2', alias: '成员2', name: 'Ablation B', title: 'Ablation B', status: 'running' });
+    const solo = makeTask({ taskId: 't-solo', alias: '独立', name: 'Fix auth bug', title: 'Fix auth bug', status: 'done', unread: false });
     const req: AttentionItem = {
       id: 'a-team',
       taskId: 't-w1',
@@ -129,19 +130,25 @@ describe('buildFloatingModel', () => {
       createdAt: '2026-12-28T07:59:00.000Z',
     };
     const snap = makeSnapshot({
-      tasks: [lead, worker, idle],
+      tasks: [lead, worker, worker2, solo],
       attention: [req],
-      research: [{ id: 'p-1', projectId: 'p-1', title: 'Pretraining', taskIds: ['t-lead', 't-w1'], leadTaskId: 't-lead', color: 0, updatedAt: '2026-12-28T07:59:00.000Z' }],
-      settings: { alwaysConfirmVoice: false, autoListen: false, overviewPinned: ['t-idle'] },
+      research: [{ id: 'p-1', projectId: 'p-1', title: 'Pretraining', taskIds: ['t-lead', 't-w1', 't-w2'], leadTaskId: 't-lead', color: 0, updatedAt: '2026-12-28T07:59:00.000Z' }],
+      settings: { alwaysConfirmVoice: false, autoListen: false, overviewPinned: ['t-solo'], overviewOrder: ['t-solo', 't-lead'] },
     });
 
-    const active = buildFloatingModel(snap, now, { activeOnly: true });
-    expect(active.rows.map((r) => r.id)).toEqual(['team:p-1']);
-    expect(active.rows[0].kind).toBe('team');
-    expect(active.rows[0].pendingCount).toBe(1);
+    // Unpinned team members (t-w1, t-w2) stay out; team lead & Overview-pinned solo appear in exact Overview order.
+    const model = buildFloatingModel(snap, now, { activeOnly: false });
+    expect(model.rows.map((r) => r.id)).toEqual(['t-solo', 't-lead']);
+    expect(model.rows[1].isTeamLead).toBe(true);
+    expect(model.summary).toEqual({ waiting: 0, running: 1, failed: 0, doneUnread: 0, total: 2 });
 
-    const all = buildFloatingModel(snap, now, { activeOnly: false });
-    expect(all.rows.map((r) => r.id)).toContain('t-idle');
+    // If user explicitly pins a team member in Overview, it follows Overview pin & order into the floating window.
+    const pinnedMemberSnap = makeSnapshot({
+      ...snap,
+      settings: { alwaysConfirmVoice: false, autoListen: false, overviewPinned: ['t-w2', 't-solo'], overviewOrder: ['t-w2', 't-lead', 't-solo'] },
+    });
+    const pinnedModel = buildFloatingModel(pinnedMemberSnap, now, { activeOnly: false });
+    expect(pinnedModel.rows.map((r) => r.id)).toEqual(['t-w2', 't-lead', 't-solo']);
   });
 
   it('magnetically snaps to screen edges and top-center notch, and anchors collapse/expand steadily', () => {
