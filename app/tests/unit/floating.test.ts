@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MockAdapter } from '../../src/main/providers/mock';
 import { Workspace } from '../../src/main/workspace';
-import { buildFloatingModel } from '../../src/shared/floating';
+import { anchorFloatingResize, buildFloatingModel, snapFloatingBounds } from '../../src/shared/floating';
 import type { AttentionItem, Task, WorkspaceSnapshot } from '../../src/shared/types';
 
 const temps: string[] = [];
@@ -142,6 +142,20 @@ describe('buildFloatingModel', () => {
 
     const all = buildFloatingModel(snap, now, { activeOnly: false });
     expect(all.rows.map((r) => r.id)).toContain('t-idle');
+  });
+
+  it('magnetically snaps to screen edges and top-center notch, and anchors collapse/expand steadily', () => {
+    const workArea = { x: 0, y: 25, width: 1440, height: 875 };
+    // Near top-right snaps snugly with margin
+    expect(snapFloatingBounds({ x: 1160, y: 30, width: 264, height: 160 }, workArea)).toEqual({ x: 1164, y: 35 });
+    // Near top-center snaps directly under the notch/menu bar center
+    expect(snapFloatingBounds({ x: 600, y: 32, width: 264, height: 160 }, workArea)).toEqual({ x: 588, y: 35 });
+    // Near left edge snaps to left margin
+    expect(snapFloatingBounds({ x: 4, y: 240, width: 264, height: 160 }, workArea)).toEqual({ x: 12, y: 240 });
+    // Collapsing while parked at top-center stays center-anchored
+    expect(anchorFloatingResize({ x: 588, y: 35, width: 264, height: 160 }, 140, 28, workArea)).toEqual({ x: 650, y: 35, width: 140, height: 28 });
+    // Collapsing while parked at top-right stays right-anchored
+    expect(anchorFloatingResize({ x: 1164, y: 35, width: 264, height: 160 }, 140, 28, workArea)).toEqual({ x: 1288, y: 35, width: 140, height: 28 });
   });
 
   it('fires a one-shot system finish notification when an armed agent completes its turn', async () => {

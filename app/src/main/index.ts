@@ -18,6 +18,7 @@ import { AcpLogins } from './providers/acp-login';
 import { ACP_AGENTS } from '../shared/acp-agents';
 import { MockAdapter } from './providers/mock';
 import { LocalStt } from './stt/local';
+import { anchorFloatingResize, snapFloatingBounds } from '../shared/floating';
 import { Workspace } from './workspace';
 import { ThemeService } from './themes';
 import { buildVibeSkinPrompt } from './vibe-skin';
@@ -209,8 +210,11 @@ async function useBestKey(): Promise<void> {
 let win: BrowserWindow | null = null;
 let floatingWin: BrowserWindow | null = null;
 let floatingDismissedWhileAway = false;
+let floatingHovered = false;
 let floatingProgrammaticResize = false;
 let floatingBoundsTimer: NodeJS.Timeout | undefined;
+let floatingSnapTimer: NodeJS.Timeout | undefined;
+let floatingOpacityTimer: NodeJS.Timeout | undefined;
 let floatingBlurTimer: NodeJS.Timeout | undefined;
 
 const isMainFocused = (): boolean => !!win && !win.isDestroyed() && win.isFocused();
@@ -241,14 +245,42 @@ function clampFloatingBounds(x: number | undefined, y: number | undefined, width
     }
   }
   const a = screen.getPrimaryDisplay().workArea;
-  return { x: Math.round(a.x + a.width - width - 16), y: Math.round(a.y + 16) };
+  return { x: Math.round(a.x + a.width - width - 12), y: Math.round(a.y + 10) };
+}
+
+function snapFloatingWindowToEdge(): void {
+  if (!floatingWin || floatingWin.isDestroyed() || floatingProgrammaticResize) return;
+  const cur = floatingWin.getBounds();
+  const display = screen.getDisplayMatching(cur).workArea;
+  const snapped = snapFloatingBounds(cur, display);
+  if (snapped.x !== cur.x || snapped.y !== cur.y) {
+    floatingProgrammaticResize = true;
+    try {
+      floatingWin.setPosition(snapped.x, snapped.y, process.platform === 'darwin');
+    } finally {
+      setTimeout(() => (floatingProgrammaticResize = false), 100);
+    }
+  }
+  const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
+  workspace.updateSettings({
+    floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: cur.width, height: cur.height },
+  });
 }
 
 function saveFloatingBounds(): void {
   if (!floatingWin || floatingWin.isDestroyed() || floatingProgrammaticResize) return;
+  if (floatingBoundsTimer) clearTimeout(floatingBoundsTimer);
+  if (floatingSnapTimer) clearTimeout(floatingSnapTimer);
+  // On non-macOS (where 'moved' does not fire on mouseup), snap cleanly after drag settles.
+  if (process.platform !== 'darwin') {
+    floatingSnapTimer = setTimeout(() => {
+      floatingSnapTimer = undefined;
+      snapFloatingWindowToEdge();
+    }, 240);
+    return;
+  }
   const b = floatingWin.getBounds();
   const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
-  if (floatingBoundsTimer) clearTimeout(floatingBoundsTimer);
   floatingBoundsTimer = setTimeout(() => {
     floatingBoundsTimer = undefined;
     workspace.updateSettings({
@@ -257,17 +289,59 @@ function saveFloatingBounds(): void {
   }, 350);
 }
 
-function syncFloatingOpacity(opacity?: number): void {
+function floatingBaseOpacity(opacity?: number): number {
+  return Math.min(1, Math.max(0.4, opacity ?? workspace.snapshot().settings.floatingWindow?.opacity ?? 0.95));
+}
+
+function animateFloatingOpacity(target: number, immediate = false): void {
+  if (floatingOpacityTimer) {
+    clearInterval(floatingOpacityTimer);
+    floatingOpacityTimer = undefined;
+  }
   if (!floatingWin || floatingWin.isDestroyed()) return;
-  const val = Math.min(1, Math.max(0.4, opacity ?? workspace.snapshot().settings.floatingWindow?.opacity ?? 0.95));
   try {
-    floatingWin.setOpacity(val);
+    const start = floatingWin.getOpacity();
+    if (immediate || Math.abs(target - start) < 0.015) {
+      floatingWin.setOpacity(target);
+      return;
+    }
+    const steps = 5;
+    let step = 0;
+    floatingOpacityTimer = setInterval(() => {
+      step++;
+      if (!floatingWin || floatingWin.isDestroyed()) {
+        if (floatingOpacityTimer) clearInterval(floatingOpacityTimer);
+        floatingOpacityTimer = undefined;
+        return;
+      }
+      const next = step >= steps ? target : start + ((target - start) * step) / steps;
+      try {
+        floatingWin.setOpacity(next);
+      } catch {
+        /* ignore on unsupported platforms */
+      }
+      if (step >= steps && floatingOpacityTimer) {
+        clearInterval(floatingOpacityTimer);
+        floatingOpacityTimer = undefined;
+      }
+    }, 22);
   } catch {
     /* ignore on unsupported platforms */
   }
 }
 
+function syncFloatingOpacity(opacity?: number, opts?: { immediate?: boolean }): void {
+  const base = floatingBaseOpacity(opacity);
+  const target = floatingHovered ? Math.max(base, 0.98) : base;
+  animateFloatingOpacity(target, !!opts?.immediate);
+}
+
 function hideFloatingWindow(): void {
+  floatingHovered = false;
+  if (floatingOpacityTimer) {
+    clearInterval(floatingOpacityTimer);
+    floatingOpacityTimer = undefined;
+  }
   if (floatingWin && !floatingWin.isDestroyed() && floatingWin.isVisible()) {
     floatingWin.hide();
   }
@@ -288,16 +362,16 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
   const pref = workspace.snapshot().settings.floatingWindow ?? {};
   const compact = !!pref.compact;
   const isMac = process.platform === 'darwin';
-  const width = compact ? 188 : Math.min(380, Math.max(230, pref.width ?? 258));
-  const height = compact ? 32 : Math.min(320, Math.max(80, pref.height ?? 176));
+  const width = compact ? 168 : Math.min(380, Math.max(230, pref.width ?? 264));
+  const height = compact ? 28 : Math.min(320, Math.max(80, pref.height ?? 176));
   const pos = clampFloatingBounds(pref.x, pref.y, width, height);
   floatingWin = new BrowserWindow({
     width,
     height,
     x: pos.x,
     y: pos.y,
-    minWidth: 152,
-    minHeight: 32,
+    minWidth: 120,
+    minHeight: 28,
     maxWidth: 420,
     maxHeight: 480,
     frame: false,
@@ -349,6 +423,7 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
     if (isMainFocused()) hideFloatingWindow();
   });
   floatingWin.on('move', saveFloatingBounds);
+  floatingWin.on('moved', snapFloatingWindowToEdge);
   floatingWin.on('resize', saveFloatingBounds);
   floatingWin.on('closed', () => {
     floatingWin = null;
@@ -387,17 +462,13 @@ function resizeFloatingWindow(width: number, height: number): void {
   if (!floatingWin || floatingWin.isDestroyed()) return;
   const cur = floatingWin.getBounds();
   const display = screen.getDisplayMatching(cur).workArea;
-  const w = Math.min(440, Math.max(164, Math.round(width)));
-  const h = Math.min(520, Math.max(34, Math.round(height)));
-  // Keep right edge anchored when parked on the right half of the screen so folding/expanding feels steady.
-  const onRight = cur.x + cur.width / 2 > display.x + display.width / 2;
-  const rawX = onRight ? cur.x + cur.width - w : cur.x;
-  const x = Math.max(display.x, Math.min(display.x + display.width - w, Math.round(rawX)));
-  const y = Math.max(display.y, Math.min(display.y + display.height - h, cur.y));
+  const w = Math.min(440, Math.max(120, Math.round(width)));
+  const h = Math.min(520, Math.max(28, Math.round(height)));
+  const next = anchorFloatingResize(cur, w, h, display);
   floatingProgrammaticResize = true;
   try {
     floatingWin.setResizable(true);
-    floatingWin.setBounds({ x, y, width: w, height: h });
+    floatingWin.setBounds(next);
     floatingWin.setResizable(false);
   } finally {
     setTimeout(() => (floatingProgrammaticResize = false), 80);
@@ -788,7 +859,8 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'settings:update': (i: Partial<Settings>) => {
     workspace.updateSettings(i);
     if (i.floatingWindow && typeof i.floatingWindow.opacity === 'number') {
-      syncFloatingOpacity(i.floatingWindow.opacity);
+      // Immediate preview while the user drags the opacity slider.
+      animateFloatingOpacity(floatingBaseOpacity(i.floatingWindow.opacity), true);
     }
     if (i.floatingWindow?.autoShow === false) {
       hideFloatingWindow();
@@ -802,6 +874,10 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'floating:toggle': (i: { open?: boolean }) => ({ open: toggleFloatingWindow(i.open) }),
   'floating:state': () => ({ open: isFloatingEnabled() }),
   'floating:resize': (i: { width: number; height: number }) => resizeFloatingWindow(i.width, i.height),
+  'floating:hover': (i: { hovered: boolean }) => {
+    floatingHovered = i.hovered;
+    syncFloatingOpacity();
+  },
   'floating:focusMain': (i: { taskId?: string; researchId?: string; approvals?: boolean }) => {
     if (floatingBlurTimer) {
       clearTimeout(floatingBlurTimer);

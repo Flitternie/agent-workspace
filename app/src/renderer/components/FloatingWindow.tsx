@@ -7,7 +7,7 @@ import { useThemeHost } from '../theme-host';
 import { Icon } from './bits';
 
 const DEFAULT_WIDTH = 264;
-const PILL_HEIGHT = 32;
+const PILL_HEIGHT = 28;
 const HEADER_HEIGHT = 28;
 const ROW_HEIGHT = 40;
 const EMPTY_HEIGHT = 44;
@@ -23,6 +23,7 @@ export function FloatingWindow() {
   const now = useTick(15_000);
   const [busyApproval, setBusyApproval] = useState<string | null>(null);
   const [showPrefs, setShowPrefs] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const isMac = useMemo(() => new URLSearchParams(window.location.search).get('mac') === '1', []);
 
   useThemeHost(false, !!snapshot);
@@ -37,6 +38,21 @@ export function FloatingWindow() {
       document.body.classList.remove('floating-mode');
     };
   }, [isMac]);
+
+  // Hover Clarity: smoothly brighten to ~98% while hovering so semi-transparent cards stay effortlessly readable;
+  // pause while the inline settings drawer is open so dragging the opacity slider previews the real level live.
+  useEffect(() => {
+    void call('floating:hover', { hovered: hovered && !showPrefs }).catch(() => {});
+  }, [hovered, showPrefs]);
+  useEffect(() => {
+    const clear = () => setHovered(false);
+    document.addEventListener('mouseleave', clear);
+    window.addEventListener('blur', clear);
+    return () => {
+      document.removeEventListener('mouseleave', clear);
+      window.removeEventListener('blur', clear);
+    };
+  }, []);
 
   useEffect(() => {
     if (!showPrefs) return;
@@ -64,7 +80,7 @@ export function FloatingWindow() {
     if (!snapshot) return;
     const { waiting, running, failed, doneUnread } = model.summary;
     const activeChips = [waiting, failed, running, doneUnread].filter((n) => n > 0).length;
-    const targetW = compact ? Math.max(156, Math.min(232, 74 + Math.max(1, activeChips) * 38)) : savedWidth;
+    const targetW = compact ? Math.max(128, Math.min(220, 62 + Math.max(1, activeChips) * 34)) : savedWidth;
     const listH = model.rows.length ? model.rows.length * ROW_HEIGHT : EMPTY_HEIGHT;
     const targetH = compact
       ? PILL_HEIGHT
@@ -140,7 +156,12 @@ export function FloatingWindow() {
 
   if (compact) {
     return (
-      <div className="floating-shell floating-pill" data-testid="floating-pill">
+      <div
+        className="floating-shell floating-pill"
+        data-testid="floating-pill"
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+      >
         <div className="floating-pill-main">{summaryDots}</div>
         <div className="floating-actions">
           <button
@@ -155,7 +176,7 @@ export function FloatingWindow() {
           </button>
           <button
             type="button"
-            className="floating-icon-btn"
+            className="floating-icon-btn floating-hover-action"
             onClick={() => void call('floating:toggle', { open: false })}
             title={t('Hide floating window')}
             aria-label={t('Hide floating window')}
@@ -168,7 +189,12 @@ export function FloatingWindow() {
   }
 
   return (
-    <div className="floating-shell floating-card" data-testid="floating-window">
+    <div
+      className="floating-shell floating-card"
+      data-testid="floating-window"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
       <header className="floating-head">
         <div className="floating-summary">{summaryDots}</div>
         <div className="floating-actions">

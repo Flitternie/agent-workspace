@@ -13666,9 +13666,13 @@ html.floating-mac .floating-shell {
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  padding: 0 6px 0 10px;
+  padding: 0 5px 0 9px;
+  border-radius: 999px;
   -webkit-app-region: drag;
-  gap: 6px;
+  gap: 4px;
+}
+html.floating-mac .floating-pill {
+  border-radius: 0;
 }
 .floating-pill-main {
   display: inline-flex;

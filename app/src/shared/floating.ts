@@ -35,6 +35,77 @@ export interface FloatingSummary {
   total: number;
 }
 
+export interface FloatingRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+const EDGE_MARGIN = 12;
+const TOP_MARGIN = 10;
+const SNAP_DIST = 28;
+const CENTER_SNAP_DIST = 36;
+
+/**
+ * Magnetically snaps a floating window to nearby screen edges or top-center (under the macOS notch/menu bar),
+ * keeping it clear of the lower-middle reading/terminal area when docked.
+ */
+export function snapFloatingBounds(cur: FloatingRect, workArea: FloatingRect): { x: number; y: number } {
+  const minX = workArea.x;
+  const maxX = workArea.x + Math.max(0, workArea.width - cur.width);
+  const minY = workArea.y;
+  const maxY = workArea.y + Math.max(0, workArea.height - cur.height);
+
+  let x = Math.max(minX, Math.min(maxX, Math.round(cur.x)));
+  let y = Math.max(minY, Math.min(maxY, Math.round(cur.y)));
+
+  const nearTop = y - workArea.y <= SNAP_DIST + TOP_MARGIN;
+  const nearBottom = workArea.y + workArea.height - (y + cur.height) <= SNAP_DIST + EDGE_MARGIN;
+  if (nearTop) y = Math.min(maxY, workArea.y + TOP_MARGIN);
+  else if (nearBottom) y = Math.max(minY, workArea.y + workArea.height - cur.height - EDGE_MARGIN);
+
+  const centerX = workArea.x + workArea.width / 2;
+  const winCenterX = x + cur.width / 2;
+  if (nearTop && Math.abs(winCenterX - centerX) <= CENTER_SNAP_DIST) {
+    x = Math.round(centerX - cur.width / 2);
+  } else if (x - workArea.x <= SNAP_DIST + EDGE_MARGIN) {
+    x = Math.min(maxX, workArea.x + EDGE_MARGIN);
+  } else if (workArea.x + workArea.width - (x + cur.width) <= SNAP_DIST + EDGE_MARGIN) {
+    x = Math.max(minX, workArea.x + workArea.width - cur.width - EDGE_MARGIN);
+  }
+
+  return {
+    x: Math.max(minX, Math.min(maxX, Math.round(x))),
+    y: Math.max(minY, Math.min(maxY, Math.round(y))),
+  };
+}
+
+/**
+ * Keeps the floating window anchored to its docked edge (left, right, top-center, or bottom)
+ * when folding into the compact status capsule or expanding back into the card.
+ */
+export function anchorFloatingResize(cur: FloatingRect, nextWidth: number, nextHeight: number, workArea: FloatingRect): FloatingRect {
+  const w = Math.min(workArea.width, Math.round(nextWidth));
+  const h = Math.min(workArea.height, Math.round(nextHeight));
+  const centerX = workArea.x + workArea.width / 2;
+  const curCenterX = cur.x + cur.width / 2;
+  const nearTopCenter = cur.y - workArea.y <= SNAP_DIST + TOP_MARGIN && Math.abs(curCenterX - centerX) <= 48;
+  const onRight = curCenterX > centerX;
+  const nearBottom = workArea.y + workArea.height - (cur.y + cur.height) <= SNAP_DIST + EDGE_MARGIN;
+
+  const rawX = nearTopCenter
+    ? centerX - w / 2
+    : onRight
+      ? cur.x + cur.width - w
+      : cur.x;
+  const rawY = nearBottom ? cur.y + cur.height - h : cur.y;
+
+  const x = Math.max(workArea.x, Math.min(workArea.x + workArea.width - w, Math.round(rawX)));
+  const y = Math.max(workArea.y, Math.min(workArea.y + workArea.height - h, Math.round(rawY)));
+  return { x, y, width: w, height: h };
+}
+
 export interface FloatingModel {
   summary: FloatingSummary;
   rows: FloatingRow[];

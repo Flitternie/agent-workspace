@@ -177,6 +177,7 @@ export interface Outputs {
   'floating:toggle': { open: boolean };
   'floating:state': { open: boolean };
   'floating:resize': void;
+  'floating:hover': void;
   'floating:focusMain': void;
   'task:notifyOnFinish': void;
   'research:notifyOnFinish': void;
