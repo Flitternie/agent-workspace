@@ -18,10 +18,21 @@ function useWidth<T extends HTMLElement>(dep: unknown): [RefObject<T | null>, nu
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
+    let raf = 0;
     setWidth(el.clientWidth);
-    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
+    const ro = new ResizeObserver(() => {
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        const next = el.clientWidth;
+        setWidth((cur) => (cur === next ? cur : next));
+      });
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   }, [dep]);
   return [ref, width];
 }

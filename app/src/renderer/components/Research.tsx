@@ -220,23 +220,32 @@ export function ResearchView({
   // The room the page and its side column share: the column never takes so much that the graph (or the
   // column's own title row, with its buttons) is pushed out; a narrower window narrows it too.
   const rootRef = useRef<HTMLDivElement>(null);
-  // Measured from the page's left edge to the window's right one: the same whatever the column's width is
-  // (the page's own width shrinks as the column grows, and is measured a moment later).
-  const [shared, setShared] = useState(0);
+  // Only measure when the side panel is actually open, coalesced to rAF so window resize never re-renders the SVG tree per pixel.
+  const [maxPanel, setMaxPanel] = useState<number>(Infinity);
   useLayoutEffect(() => {
     const el = rootRef.current;
-    if (!el) return;
-    const measure = () => setShared(Math.max(0, window.innerWidth - el.getBoundingClientRect().left));
-    const ro = new ResizeObserver(measure);
+    if (!el || !panel) return;
+    let raf = 0;
+    const measure = () => {
+      const room = Math.max(0, window.innerWidth - el.getBoundingClientRect().left);
+      const next = room ? Math.round(Math.max(320, Math.min(room * 0.7, room - GRAPH_MIN))) : Infinity;
+      setMaxPanel((cur) => (cur === next ? cur : next));
+    };
+    const schedule = () => {
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        measure();
+      });
+    };
+    const ro = new ResizeObserver(schedule);
     ro.observe(document.body);
-    window.addEventListener('resize', measure);
     measure();
     return () => {
+      if (raf) window.cancelAnimationFrame(raf);
       ro.disconnect();
-      window.removeEventListener('resize', measure);
     };
-  }, [!!doc]);
-  const maxPanel = shared ? Math.max(320, Math.min(shared * 0.7, shared - GRAPH_MIN)) : Infinity;
+  }, [!!doc, panel]);
   const shownW = Math.min(panelW, maxPanel);
 
   // Read again whenever the tree changes (an agent's tool call writes it; the summary's stamp moves).

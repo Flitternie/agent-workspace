@@ -108,17 +108,26 @@ function SidebarResizer({ width, min, onChange, side = 'left' }: { width: number
       onPointerDown={(e) => {
         e.preventDefault();
         stop.current?.();
+        const appEl = e.currentTarget.closest<HTMLElement>('.app');
         const startX = e.clientX;
         const startW = width;
         let w = width;
+        let raf = 0;
         document.body.classList.add('resizing');
+        const applyWidth = () => {
+          raf = 0;
+          // Mutate the CSS custom property directly during drag to avoid full-App React re-renders per mousemove.
+          if (appEl) appEl.style.setProperty('--sidebar-w', `${w}px`);
+          else onChange(w);
+        };
         // On the window, so a fast drag that outruns the thin bar keeps going.
         const move = (ev: PointerEvent) => {
           const delta = side === 'right' ? startX - ev.clientX : ev.clientX - startX;
           w = clampSidebar(startW + delta, min);
-          onChange(w);
+          if (!raf) raf = window.requestAnimationFrame(applyWidth);
         };
         const up = () => {
+          if (raf) window.cancelAnimationFrame(raf);
           document.body.classList.remove('resizing');
           window.removeEventListener('pointermove', move);
           window.removeEventListener('pointerup', up);
@@ -168,16 +177,33 @@ function fitColumns(width: number): number {
   return Math.max(1, Math.floor((width + GALLERY_GAP) / (MIN_TILE + GALLERY_GAP)));
 }
 
-/** An element's content width, kept current as it resizes. */
-function useElementWidth(el: HTMLElement | null): number {
-  const [width, setWidth] = useState(0);
+/** Maximum tile columns fitting the gallery width (only triggers re-render when the integer column count changes). */
+function useGalleryColumns(el: HTMLElement | null): number {
+  const [cols, setCols] = useState(0);
   useEffect(() => {
     if (!el) return;
-    const ro = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    let raf = 0;
+    const update = (w: number) => {
+      if (w <= 0) return;
+      const next = fitColumns(w);
+      setCols((cur) => (cur === next ? cur : next));
+    };
+    update(el.clientWidth);
+    const ro = new ResizeObserver(([entry]) => {
+      const w = entry?.contentRect.width ?? el.clientWidth;
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        update(w);
+      });
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   }, [el]);
-  return width;
+  return cols;
 }
 
 /** Gallery columns like a video call: fill the window, keep tiles roughly square-ish. */
@@ -279,7 +305,9 @@ export function App() {
     const need = Math.ceil(px(top, 'paddingLeft') + name + toggleW + px(bar, 'paddingLeft') + px(bar, 'paddingRight') + 16);
     if (need !== sidebarMin) setSidebarMin(need);
     if (sidebarW < need) setSidebarW(need);
-  });
+    // Re-measure only when skin/locale/demo/collapse-toggle chrome changes, not on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [skinKey, snapshot?.demo, snapshot?.settings.language, canCollapseSidebar, sidebarCollapsed]);
   // The Overview holds still while the pointer is over it; tiles settle when it leaves.
   const [hovering, setHovering] = useState(false);
   const [dragTileId, setDragTileId] = useState<string | null>(null);
@@ -298,13 +326,25 @@ export function App() {
     setPinDropTargetId(null);
     setGalleryPinDrop(false);
   }, [focusId, settingsOpen, researchOf]);
-  // The Overview's own width: columns follow it (window size, sidebar width).
+  // The Overview's own width: columns follow it (window size, sidebar width), re-rendering only when column count changes.
   const [galleryEl, setGalleryEl] = useState<HTMLDivElement | null>(null);
-  const galleryW = useElementWidth(galleryEl);
-  const openAll = snapshot?.attention.filter((a) => a.state === 'open') ?? [];
+  const fitCols = useGalleryColumns(galleryEl);
+  const openAll = useMemo(() => snapshot?.attention.filter((a) => a.state === 'open') ?? [], [snapshot?.attention]);
   // A research's agents live on its page (its one row in the sidebar), not one by one in their project's team.
   const idleDays = snapshot?.settings.idleAfterDays;
-  const teamList = snapshot ? teams(projectAgents(snapshot.tasks, snapshot.research), snapshot.projects, openAll, now, idleDays === undefined ? IDLE_AFTER_MS : idleDays === 0 ? Infinity : idleDays * 86_400_000) : [];
+  const teamList = useMemo(
+    () =>
+      snapshot
+        ? teams(
+            projectAgents(snapshot.tasks, snapshot.research),
+            snapshot.projects,
+            openAll,
+            now,
+            idleDays === undefined ? IDLE_AFTER_MS : idleDays === 0 ? Infinity : idleDays * 86_400_000,
+          )
+        : [],
+    [snapshot, openAll, now, idleDays],
+  );
   const order = visibleOrder(teamList, expanded);
   // Overview: pinned agents plus busy/recently busy standalone agents & research leads (unpinned team members stay in their team page).
   const layout = snapshot?.settings.overviewSlots ?? 0;
@@ -432,6 +472,36 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [dialog, snapshot, settingsOpen, focusId, subView, researchOf, canCollapseSidebar]);
 
+  const onSelectTask = useCallback((id: string) => {
+    setSettingsOpen(false);
+    setSubView(null);
+    setResearchOf(null);
+    setFocusId(id);
+  }, []);
+  const onOverviewNav = useCallback(() => {
+    setSettingsOpen(false);
+    setSubView(null);
+    setResearchOf(null);
+    setFocusId(null);
+  }, []);
+  const onOpenResearchNav = useCallback((id: string, opts?: { approvals?: boolean }) => {
+    setSettingsOpen(false);
+    setSubView(null);
+    setFocusId(null);
+    setResearchOf(id);
+    if (opts?.approvals) setResearchTabReq((cur) => ({ tab: 'approvals', nonce: (cur?.nonce ?? 0) + 1 }));
+  }, []);
+  const onOpenSettingsNav = useCallback((section?: string) => {
+    openSettingsAt(section);
+  }, [openSettingsAt]);
+  const onOpenSubtaskNav = useCallback((taskId: string, subtaskId: string) => {
+    setSettingsOpen(false);
+    setSubView({ taskId, subtaskId });
+  }, []);
+  const onNewTaskNav = useCallback(() => setDialog('new'), []);
+  const onResumeNav = useCallback(() => setDialog('import'), []);
+  const onSidebarSettings = useCallback(() => openSettingsAt(), [openSettingsAt]);
+
   if (!snapshot) return <div className="loading">{t('Loading workspace…')}</div>;
   // First run: the guide takes the Overview's place on a fresh workspace until finished or skipped
   // (it stays while the user brings work in). Not in the demo, which seeds its own agents.
@@ -444,7 +514,7 @@ export function App() {
   // A layout keeps its number of tiles; when the Overview is too narrow for its columns, the same
   // tiles go into fewer columns (3×2 becomes 2×3) rather than squeezing below a readable width.
   const baseCols = layout ? LAYOUT_COLUMNS[layout] : columnsFor(shown.length);
-  const cols = galleryW ? Math.min(baseCols, fitColumns(galleryW)) : baseCols;
+  const cols = fitCols ? Math.min(baseCols, fitCols) : baseCols;
 
   const loadDemo = () =>
     call('demo:seed', {})
@@ -489,28 +559,6 @@ export function App() {
   };
 
   const collapsed = sidebarCollapsed && canCollapseSidebar;
-  const onSelectTask = (id: string) => {
-    setSettingsOpen(false);
-    setSubView(null);
-    setResearchOf(null);
-    setFocusId(id);
-  };
-  const onOverviewNav = () => {
-    setSettingsOpen(false);
-    setSubView(null);
-    setResearchOf(null);
-    setFocusId(null);
-  };
-  const onOpenResearchNav = (id: string, opts?: { approvals?: boolean }) => {
-    setSettingsOpen(false);
-    setSubView(null);
-    setFocusId(null);
-    setResearchOf(id);
-    if (opts?.approvals) setResearchTabReq((cur) => ({ tab: 'approvals', nonce: (cur?.nonce ?? 0) + 1 }));
-  };
-  const onOpenSettingsNav = (section?: string) => {
-    openSettingsAt(section);
-  };
 
   const renderSidebar = (opts?: { hideHeader?: boolean; hideSettings?: boolean; onCollapse?: () => void }) => (
     <Sidebar
@@ -521,13 +569,10 @@ export function App() {
       researchOpen={!focusTask && !settingsOpen ? researchOf : null}
       onOpenResearch={onOpenResearchNav}
       onNewResearch={setNewResearchIn}
-      onOpenSubtask={(taskId, subtaskId) => {
-        setSettingsOpen(false);
-        setSubView({ taskId, subtaskId });
-      }}
-      onNewTask={() => setDialog('new')}
-      onResume={() => setDialog('import')}
-      onSettings={() => onOpenSettingsNav()}
+      onOpenSubtask={onOpenSubtaskNav}
+      onNewTask={onNewTaskNav}
+      onResume={onResumeNav}
+      onSettings={onSidebarSettings}
       settingsOpen={settingsOpen}
       teamList={teamList}
       expanded={expanded}

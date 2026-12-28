@@ -64,15 +64,22 @@ export function SideTabs<Id extends string = string>({
   const measure = () => {
     const el = strip.current;
     if (!el) return;
-    setEdges({ left: el.scrollLeft > 1, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 1 });
+    const left = el.scrollLeft > 1;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setEdges((cur) => (cur.left === left && cur.right === right ? cur : { left, right }));
   };
   useEffect(() => {
     const el = strip.current;
     if (!el) return;
+    let raf = 0;
     measure();
     const ro = new ResizeObserver(() => {
-      reveal();
-      measure();
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        reveal();
+        measure();
+      });
     });
     ro.observe(el);
     // A mouse wheel scrolls the row sideways (a trackpad already does).
@@ -83,6 +90,7 @@ export function SideTabs<Id extends string = string>({
     };
     el.addEventListener('wheel', wheel, { passive: false });
     return () => {
+      if (raf) window.cancelAnimationFrame(raf);
       ro.disconnect();
       el.removeEventListener('wheel', wheel);
     };

@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type MouseEvent } from 'react';
+import { memo, useEffect, useState, type CSSProperties, type MouseEvent } from 'react';
 import { AGENT_DRAG } from './Attachments';
 import { archivedProjectIds, needsYou, visibleOrder, type Team } from '../../shared/agent-order';
 import { isProviderHidden, type Task, type WorkspaceSnapshot } from '../../shared/types';
@@ -31,7 +31,7 @@ function dotStatus(t: Task, archivedProject = false): string {
   return t.status;
 }
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   snapshot,
   focusId,
   onSelect,
@@ -671,7 +671,7 @@ export function Sidebar({
       {removing ? <RemoveAgentDialog task={removing} snapshot={snapshot} onClose={() => setRemoving(null)} /> : null}
     </aside>
   );
-}
+});
 
 /** The list's scrollbar shows while it scrolls and fades a moment after (also with "always show" on). */
 const scrollTimers = new WeakMap<Element, ReturnType<typeof setTimeout>>();
