@@ -1,12 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { buildFloatingModel, type FloatingRow } from '../../shared/floating';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { buildFloatingModel, FLOATING_DEFAULT_WIDTH, FLOATING_MAX_WIDTH, FLOATING_MIN_WIDTH, type FloatingRow } from '../../shared/floating';
 import { call } from '../api';
 import { setLanguage, t } from '../i18n';
 import { timeAgo, useTick, useWorkspace } from '../state';
 import { useThemeHost } from '../theme-host';
 import { Icon } from './bits';
 
-const DEFAULT_WIDTH = 264;
 const PILL_HEIGHT = 28;
 const HEADER_HEIGHT = 28;
 const ROW_HEIGHT = 40;
@@ -24,6 +23,7 @@ export function FloatingWindow() {
   const [busyApproval, setBusyApproval] = useState<string | null>(null);
   const [showPrefs, setShowPrefs] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const [resizingEdge, setResizingEdge] = useState<'left' | 'right' | null>(null);
   const isMac = useMemo(() => new URLSearchParams(window.location.search).get('mac') === '1', []);
 
   useThemeHost(false, !!snapshot);
@@ -67,17 +67,19 @@ export function FloatingWindow() {
   const compact = !!pref?.compact;
   const activeOnly = !!pref?.activeOnly;
   const opacityPct = Math.round((pref?.opacity ?? 0.95) * 100);
-  const savedWidth = Math.min(380, Math.max(230, pref?.width ?? DEFAULT_WIDTH));
+  const opacityFillPct = Math.round(((opacityPct - 40) / 60) * 100);
+  const savedWidth = Math.min(FLOATING_MAX_WIDTH, Math.max(FLOATING_MIN_WIDTH, pref?.width ?? FLOATING_DEFAULT_WIDTH));
 
   const model = useMemo(
     () => (snapshot ? buildFloatingModel(snapshot, now, { activeOnly, limit: 12 }) : { summary: { waiting: 0, running: 0, failed: 0, doneUnread: 0, total: 0 }, rows: [] }),
     [snapshot, now, activeOnly],
   );
 
-  // Auto-fit height tightly to pill, inline prefs, or exact row count (capped so it stays unobtrusive).
+  // Auto-fit height tightly to pill, inline prefs, or exact row count (capped so it stays unobtrusive);
+  // width follows the user's saved horizontal resize and is never overridden during an active edge drag.
   const lastSize = useRef('');
   useEffect(() => {
-    if (!snapshot) return;
+    if (!snapshot || resizingEdge) return;
     const { waiting, running, failed, doneUnread } = model.summary;
     const activeChips = [waiting, failed, running, doneUnread].filter((n) => n > 0).length;
     const targetW = compact ? Math.max(128, Math.min(220, 62 + Math.max(1, activeChips) * 34)) : savedWidth;
@@ -91,7 +93,48 @@ export function FloatingWindow() {
     if (sig === lastSize.current) return;
     lastSize.current = sig;
     void call('floating:resize', { width: targetW, height: targetH }).catch(() => {});
-  }, [snapshot, compact, showPrefs, savedWidth, model.rows.length, model.summary]);
+  }, [snapshot, compact, showPrefs, savedWidth, resizingEdge, model.rows.length, model.summary]);
+
+  const startEdgeResize = (edge: 'left' | 'right') => (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const target = e.currentTarget;
+    target.setPointerCapture(e.pointerId);
+    const startX = e.screenX;
+    let lastDx = 0;
+    let raf = 0;
+    setResizingEdge(edge);
+    void call('floating:widthDrag', { phase: 'start', edge }).catch(() => {});
+    const flushMove = () => {
+      raf = 0;
+      void call('floating:widthDrag', { phase: 'move', edge, dx: lastDx }).catch(() => {});
+    };
+    const onMove = (ev: PointerEvent) => {
+      lastDx = ev.screenX - startX;
+      if (!raf) raf = window.requestAnimationFrame(flushMove);
+    };
+    const finish = (ev: PointerEvent) => {
+      if (raf) window.cancelAnimationFrame(raf);
+      lastDx = ev.screenX - startX;
+      target.removeEventListener('pointermove', onMove);
+      target.removeEventListener('pointerup', finish);
+      target.removeEventListener('pointercancel', finish);
+      try {
+        target.releasePointerCapture(ev.pointerId);
+      } catch {
+        /* ignore */
+      }
+      setResizingEdge(null);
+      void call('floating:widthDrag', { phase: 'end', edge, dx: lastDx })
+        .then((res) => {
+          if (res?.width) lastSize.current = '';
+        })
+        .catch(() => {});
+    };
+    target.addEventListener('pointermove', onMove);
+    target.addEventListener('pointerup', finish);
+    target.addEventListener('pointercancel', finish);
+  };
 
   const updatePref = (patch: Partial<NonNullable<typeof pref>>) => {
     void call('settings:update', { floatingWindow: patch }).catch(() => {});
@@ -190,11 +233,21 @@ export function FloatingWindow() {
 
   return (
     <div
-      className="floating-shell floating-card"
+      className={`floating-shell floating-card${resizingEdge ? ' resizing' : ''}`}
       data-testid="floating-window"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
+      <div
+        className={`floating-resize-edge left${resizingEdge === 'left' ? ' active' : ''}`}
+        onPointerDown={startEdgeResize('left')}
+        aria-hidden
+      />
+      <div
+        className={`floating-resize-edge right${resizingEdge === 'right' ? ' active' : ''}`}
+        onPointerDown={startEdgeResize('right')}
+        aria-hidden
+      />
       <header className="floating-head">
         <div className="floating-summary">{summaryDots}</div>
         <div className="floating-actions">
@@ -246,6 +299,7 @@ export function FloatingWindow() {
               max={100}
               step={5}
               value={opacityPct}
+              style={{ ['--pct' as string]: `${opacityFillPct}%` } as CSSProperties}
               onChange={(e) => updatePref({ opacity: Number(e.target.value) / 100 })}
               data-testid="floating-opacity"
             />

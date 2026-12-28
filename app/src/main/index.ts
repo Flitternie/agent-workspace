@@ -18,7 +18,7 @@ import { AcpLogins } from './providers/acp-login';
 import { ACP_AGENTS } from '../shared/acp-agents';
 import { MockAdapter } from './providers/mock';
 import { LocalStt } from './stt/local';
-import { anchorFloatingResize, snapFloatingBounds } from '../shared/floating';
+import { anchorFloatingResize, FLOATING_DEFAULT_WIDTH, FLOATING_MAX_WIDTH, FLOATING_MIN_WIDTH, resizeFloatingWidthFromEdge, snapFloatingBounds, type FloatingRect } from '../shared/floating';
 import { Workspace } from './workspace';
 import { ThemeService } from './themes';
 import { buildVibeSkinPrompt } from './vibe-skin';
@@ -212,6 +212,7 @@ let floatingWin: BrowserWindow | null = null;
 let floatingDismissedWhileAway = false;
 let floatingHovered = false;
 let floatingProgrammaticResize = false;
+let floatingWidthDragStart: FloatingRect | null = null;
 let floatingBoundsTimer: NodeJS.Timeout | undefined;
 let floatingSnapTimer: NodeJS.Timeout | undefined;
 let floatingOpacityTimer: NodeJS.Timeout | undefined;
@@ -362,7 +363,7 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
   const pref = workspace.snapshot().settings.floatingWindow ?? {};
   const compact = !!pref.compact;
   const isMac = process.platform === 'darwin';
-  const width = compact ? 168 : Math.min(380, Math.max(230, pref.width ?? 264));
+  const width = compact ? 168 : Math.min(FLOATING_MAX_WIDTH, Math.max(FLOATING_MIN_WIDTH, pref.width ?? FLOATING_DEFAULT_WIDTH));
   const height = compact ? 28 : Math.min(320, Math.max(80, pref.height ?? 176));
   const pos = clampFloatingBounds(pref.x, pref.y, width, height);
   floatingWin = new BrowserWindow({
@@ -462,7 +463,7 @@ function resizeFloatingWindow(width: number, height: number): void {
   if (!floatingWin || floatingWin.isDestroyed()) return;
   const cur = floatingWin.getBounds();
   const display = screen.getDisplayMatching(cur).workArea;
-  const w = Math.min(440, Math.max(120, Math.round(width)));
+  const w = Math.min(FLOATING_MAX_WIDTH, Math.max(120, Math.round(width)));
   const h = Math.min(520, Math.max(28, Math.round(height)));
   const next = anchorFloatingResize(cur, w, h, display);
   floatingProgrammaticResize = true;
@@ -473,6 +474,30 @@ function resizeFloatingWindow(width: number, height: number): void {
   } finally {
     setTimeout(() => (floatingProgrammaticResize = false), 80);
   }
+}
+
+function dragFloatingWidth(phase: 'start' | 'move' | 'end', edge: 'left' | 'right', dx = 0): { width: number } | null {
+  if (!floatingWin || floatingWin.isDestroyed()) return null;
+  if (phase === 'start') {
+    floatingWidthDragStart = floatingWin.getBounds();
+    return { width: floatingWidthDragStart.width };
+  }
+  const start = floatingWidthDragStart ?? floatingWin.getBounds();
+  const display = screen.getDisplayMatching(start).workArea;
+  const next = resizeFloatingWidthFromEdge(start, edge, dx, display);
+  floatingProgrammaticResize = true;
+  try {
+    floatingWin.setResizable(true);
+    floatingWin.setBounds(next);
+    floatingWin.setResizable(false);
+  } finally {
+    setTimeout(() => (floatingProgrammaticResize = false), 80);
+  }
+  if (phase === 'end') {
+    floatingWidthDragStart = null;
+    workspace.updateSettings({ floatingWindow: { x: next.x, y: next.y, width: next.width } });
+  }
+  return { width: next.width };
 }
 
 const BUILTIN_WINDOW_BG: Record<BuiltinThemeId, string> = {
@@ -874,6 +899,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'floating:toggle': (i: { open?: boolean }) => ({ open: toggleFloatingWindow(i.open) }),
   'floating:state': () => ({ open: isFloatingEnabled() }),
   'floating:resize': (i: { width: number; height: number }) => resizeFloatingWindow(i.width, i.height),
+  'floating:widthDrag': (i: { phase: 'start' | 'move' | 'end'; edge: 'left' | 'right'; dx?: number }) => dragFloatingWidth(i.phase, i.edge, i.dx),
   'floating:hover': (i: { hovered: boolean }) => {
     floatingHovered = i.hovered;
     syncFloatingOpacity();

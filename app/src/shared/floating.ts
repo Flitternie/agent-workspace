@@ -42,6 +42,10 @@ export interface FloatingRect {
   height: number;
 }
 
+export const FLOATING_MIN_WIDTH = 228;
+export const FLOATING_DEFAULT_WIDTH = 268;
+export const FLOATING_MAX_WIDTH = 440;
+
 const EDGE_MARGIN = 12;
 const TOP_MARGIN = 10;
 const SNAP_DIST = 28;
@@ -104,6 +108,30 @@ export function anchorFloatingResize(cur: FloatingRect, nextWidth: number, nextH
   const x = Math.max(workArea.x, Math.min(workArea.x + workArea.width - w, Math.round(rawX)));
   const y = Math.max(workArea.y, Math.min(workArea.y + workArea.height - h, Math.round(rawY)));
   return { x, y, width: w, height: h };
+}
+
+/**
+ * Resizes the floating card horizontally from either the left or right edge while keeping the opposite edge
+ * pinned, clamping to a comfortable minimum width so titles and metadata stay readable.
+ */
+export function resizeFloatingWidthFromEdge(
+  start: FloatingRect,
+  edge: 'left' | 'right',
+  dx: number,
+  workArea: FloatingRect,
+): FloatingRect {
+  const minW = Math.min(FLOATING_MIN_WIDTH, workArea.width);
+  if (edge === 'right') {
+    const maxW = Math.max(minW, Math.min(FLOATING_MAX_WIDTH, workArea.x + workArea.width - start.x));
+    const width = Math.max(minW, Math.min(maxW, Math.round(start.width + dx)));
+    const x = Math.max(workArea.x, Math.min(workArea.x + workArea.width - width, start.x));
+    return { x, y: start.y, width, height: start.height };
+  }
+  const rightEdge = start.x + start.width;
+  const maxW = Math.max(minW, Math.min(FLOATING_MAX_WIDTH, rightEdge - workArea.x));
+  const width = Math.max(minW, Math.min(maxW, Math.round(start.width - dx)));
+  const x = Math.max(workArea.x, rightEdge - width);
+  return { x, y: start.y, width, height: start.height };
 }
 
 export interface FloatingModel {

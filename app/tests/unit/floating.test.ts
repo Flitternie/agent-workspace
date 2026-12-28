@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MockAdapter } from '../../src/main/providers/mock';
 import { Workspace } from '../../src/main/workspace';
-import { anchorFloatingResize, buildFloatingModel, snapFloatingBounds } from '../../src/shared/floating';
+import { anchorFloatingResize, buildFloatingModel, FLOATING_MAX_WIDTH, FLOATING_MIN_WIDTH, resizeFloatingWidthFromEdge, snapFloatingBounds } from '../../src/shared/floating';
 import type { AttentionItem, Task, WorkspaceSnapshot } from '../../src/shared/types';
 
 const temps: string[] = [];
@@ -156,6 +156,16 @@ describe('buildFloatingModel', () => {
     expect(anchorFloatingResize({ x: 588, y: 35, width: 264, height: 160 }, 140, 28, workArea)).toEqual({ x: 650, y: 35, width: 140, height: 28 });
     // Collapsing while parked at top-right stays right-anchored
     expect(anchorFloatingResize({ x: 1164, y: 35, width: 264, height: 160 }, 140, 28, workArea)).toEqual({ x: 1288, y: 35, width: 140, height: 28 });
+
+    // Horizontal width resize from left edge pins right edge and enforces min/max width
+    const start = { x: 1100, y: 35, width: 268, height: 160 };
+    expect(resizeFloatingWidthFromEdge(start, 'left', -50, workArea)).toEqual({ x: 1050, y: 35, width: 318, height: 160 });
+    expect(resizeFloatingWidthFromEdge(start, 'left', 200, workArea)).toEqual({ x: 1368 - FLOATING_MIN_WIDTH, y: 35, width: FLOATING_MIN_WIDTH, height: 160 });
+    expect(resizeFloatingWidthFromEdge(start, 'left', -400, workArea)).toEqual({ x: 1368 - FLOATING_MAX_WIDTH, y: 35, width: FLOATING_MAX_WIDTH, height: 160 });
+    // Horizontal width resize from right edge pins left edge and clamps to screen width
+    const leftStart = { x: 12, y: 35, width: 268, height: 160 };
+    expect(resizeFloatingWidthFromEdge(leftStart, 'right', 60, workArea)).toEqual({ x: 12, y: 35, width: 328, height: 160 });
+    expect(resizeFloatingWidthFromEdge(leftStart, 'right', -200, workArea)).toEqual({ x: 12, y: 35, width: FLOATING_MIN_WIDTH, height: 160 });
   });
 
   it('fires a one-shot system finish notification when an armed agent completes its turn', async () => {
