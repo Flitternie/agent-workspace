@@ -13914,17 +13914,6 @@ html.floating-mac .floating-shell {
   background: color-mix(in srgb, var(--text) 7%, transparent);
   color: var(--text);
 }
-.sidebar-top-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex: none;
-  -webkit-app-region: no-drag;
-}
-.sidebar-top-toggle.on {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-}
 .row-bell-mark,
 .floating-row-bell {
   display: inline-flex;

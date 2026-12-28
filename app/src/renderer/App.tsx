@@ -567,8 +567,6 @@ export function App() {
       hideHeader={opts?.hideHeader}
       hideSettings={opts?.hideSettings}
       onCollapse={opts?.onCollapse}
-      floatingOpen={floatingOpen}
-      onToggleFloating={toggleFloating}
     />
   );
 
