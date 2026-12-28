@@ -4000,6 +4000,7 @@ export class Workspace {
         throw error;
       }
       task.status = 'failed';
+      task.unread = true;
       task.summary = `Could not ${resumeId ? 'resume' : 'start'} the ${providerName(task.provider)} session: ${clip(message, 140)}`;
       if (!this.trouble(task, 'failed', message)) this.addAttention({ taskId, kind: 'error', headline: task.summary, details: message });
       this.changed();
@@ -5887,6 +5888,7 @@ export class Workspace {
             // Reachable, but the agent itself cannot start: that is for the user.
             r.tasks.delete(taskId);
             task.status = 'failed';
+            task.unread = true;
             task.lastError = message;
             task.summary = `Could not reconnect: ${clip(message, 140)}`;
             this.addAttention({ taskId, kind: 'error', headline: task.summary, details: message });
@@ -6034,6 +6036,7 @@ export class Workspace {
 
   private recordTurnFailed(task: Task, error: string | undefined, transient: TransientKind | undefined, attempts: number): void {
     task.status = 'failed';
+    task.unread = true;
     task.lastError = error;
     const why = clip(error ?? 'unknown error', 160);
     task.summary = attempts > 1 ? `Turn failed after ${attempts} attempts: ${why}` : `Turn failed: ${why}`;

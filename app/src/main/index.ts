@@ -18,7 +18,7 @@ import { AcpLogins } from './providers/acp-login';
 import { ACP_AGENTS } from '../shared/acp-agents';
 import { MockAdapter } from './providers/mock';
 import { LocalStt } from './stt/local';
-import { anchorFloatingResize, FLOATING_DEFAULT_WIDTH, FLOATING_MAX_WIDTH, FLOATING_MIN_WIDTH, resizeFloatingWidthFromEdge, snapFloatingBounds, type FloatingRect } from '../shared/floating';
+import { anchorFloatingResize, buildFloatingModel, FLOATING_DEFAULT_WIDTH, FLOATING_MAX_WIDTH, FLOATING_MIN_WIDTH, resizeFloatingWidthFromEdge, snapFloatingBounds, type FloatingRect } from '../shared/floating';
 import { Workspace } from './workspace';
 import { ThemeService } from './themes';
 import { buildVibeSkinPrompt } from './vibe-skin';
@@ -349,10 +349,24 @@ function hideFloatingWindow(): void {
   }
 }
 
+function hasFloatingItems(snap = workspace.snapshot()): boolean {
+  const activeOnly = snap.settings.floatingWindow?.activeOnly !== false;
+  return buildFloatingModel(snap, Date.now(), { activeOnly, limit: 12 }).rows.length > 0;
+}
+
+function syncFloatingForSnapshot(snap = workspace.snapshot()): void {
+  if (!isFloatingEnabled() || isMainFocused()) return;
+  if (!hasFloatingItems(snap)) {
+    hideFloatingWindow();
+  } else if (!isFloatingVisible() && !floatingDismissedWhileAway) {
+    showFloatingWindow({ inactive: true });
+  }
+}
+
 function showFloatingWindow(opts?: { inactive?: boolean }): void {
   if (background) return;
-  // Never cover the main window while it is in the foreground.
-  if (isMainFocused()) return;
+  // Never cover the main window while it is in the foreground, and stay hidden when nothing needs attention.
+  if (isMainFocused() || !hasFloatingItems()) return;
   if (floatingWin && !floatingWin.isDestroyed()) {
     syncFloatingOpacity();
     if (!floatingWin.isVisible()) {
@@ -417,7 +431,7 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
   floatingWin.webContents.on('will-attach-webview', (e) => e.preventDefault());
   floatingWin.once('ready-to-show', () => {
     if (!floatingWin || floatingWin.isDestroyed()) return;
-    if (isMainFocused() || !isFloatingEnabled() || floatingDismissedWhileAway) return;
+    if (isMainFocused() || !isFloatingEnabled() || floatingDismissedWhileAway || !hasFloatingItems()) return;
     if (opts?.inactive) floatingWin.showInactive();
     else floatingWin.show();
   });
@@ -923,8 +937,10 @@ const handlers: { [C in IpcChannel]: Handler } = {
       notifyFloatingState();
     } else if (i.floatingWindow?.autoShow === true) {
       floatingDismissedWhileAway = false;
-      if (!isMainFocused()) showFloatingWindow({ inactive: true });
+      syncFloatingForSnapshot();
       notifyFloatingState();
+    } else if (i.floatingWindow && 'activeOnly' in i.floatingWindow) {
+      syncFloatingForSnapshot();
     }
   },
   'floating:toggle': (i: { open?: boolean }) => ({ open: toggleFloatingWindow(i.open) }),
@@ -1112,6 +1128,7 @@ function wireEvents(): void {
       snapshotTimer = undefined;
       const snap = workspace.snapshot();
       sendToWin(EVENT_WORKSPACE, snap);
+      syncFloatingForSnapshot(snap);
       keepAwake(snap.settings.keepAwake !== false && snap.tasks.some((t) => t.status === 'running' || t.status === 'starting'));
     }, 30);
   });

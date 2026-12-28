@@ -13699,6 +13699,26 @@ html.floating-mac .floating-shell {
   width: var(--floating-dot-size);
   height: var(--floating-dot-size);
 }
+@keyframes floating-dot-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.86);
+  }
+}
+.floating-shell .status-running .dot,
+.floating-shell .status-starting .dot {
+  animation: floating-dot-pulse 1.8s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .floating-shell .status-running .dot,
+  .floating-shell .status-starting .dot {
+    animation: none;
+  }
+}
 .floating-pill {
   flex-direction: row;
   align-items: center;

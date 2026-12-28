@@ -61,8 +61,10 @@ describe('buildFloatingModel', () => {
   it('summarizes waiting, running, failed, and unread done counts and respects Overview pins & hides', () => {
     const tRun = makeTask({ taskId: 't-run', alias: '小张', name: 'Run test suite', title: 'Run test suite', status: 'running', subtasks: [{ id: 's1', description: 'scan', status: 'running', step: 'Running vitest', startedAt: '2026-12-28T07:59:00.000Z' }] });
     const tWait = makeTask({ taskId: 't-wait', alias: '小李', name: 'Check git status', title: 'Check git status', status: 'waiting_for_user' });
-    const tFail = makeTask({ taskId: 't-fail', alias: '小王', status: 'failed', lastError: 'Rate limited' });
+    const tFail = makeTask({ taskId: 't-fail', alias: '小王', status: 'failed', unread: true, lastError: 'Rate limited' });
+    const tFailSeen = makeTask({ taskId: 't-fail-seen', alias: '小孙', name: 'Old failure', title: 'Old failure', status: 'failed', unread: false, lastError: 'Old error' });
     const tDone = makeTask({ taskId: 't-done', alias: '小陈', name: 'Parser cleanup', title: 'Parser cleanup', status: 'done', unread: true });
+    const tDoneSeen = makeTask({ taskId: 't-done-seen', alias: '小钱', name: 'Already read', title: 'Already read', status: 'done', unread: false });
     const tHidden = makeTask({ taskId: 't-hide', alias: '小赵', status: 'running' });
 
     const approval: AttentionItem = {
@@ -81,15 +83,18 @@ describe('buildFloatingModel', () => {
     };
 
     const snap = makeSnapshot({
-      tasks: [tRun, tWait, tFail, tDone, tHidden],
+      tasks: [tRun, tWait, tFail, tFailSeen, tDone, tDoneSeen, tHidden],
       attention: [approval],
       workTitles: { 't-done': 'Fixed parser bug' },
-      settings: { alwaysConfirmVoice: false, autoListen: false, overviewHidden: ['t-hide'], overviewPinned: ['t-done'] },
+      settings: { alwaysConfirmVoice: false, autoListen: false, overviewHidden: ['t-hide'], overviewPinned: ['t-done', 't-done-seen', 't-fail-seen'] },
     });
 
+    // Default activeOnly keeps only waiting / running / unread-done / unread-failed — even pinned read/idle items drop out.
     const model = buildFloatingModel(snap, now);
     expect(model.summary).toEqual({ waiting: 1, running: 1, failed: 1, doneUnread: 1, total: 4 });
     expect(model.rows.map((r) => r.id)).not.toContain('t-hide');
+    expect(model.rows.map((r) => r.id)).not.toContain('t-done-seen');
+    expect(model.rows.map((r) => r.id)).not.toContain('t-fail-seen');
     const waitRow = model.rows.find((r) => r.id === 't-wait')!;
     expect(waitRow.approval).toEqual({
       attentionId: 'a-1',

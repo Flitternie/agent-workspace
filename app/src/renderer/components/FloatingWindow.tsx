@@ -67,7 +67,8 @@ export function FloatingWindow() {
 
   const pref = snapshot?.settings.floatingWindow;
   const compact = !!pref?.compact;
-  const activeOnly = !!pref?.activeOnly;
+  // Default true: floating HUD is the dynamic subset of Overview (running / waiting / unread done / unread failed).
+  const activeOnly = pref?.activeOnly !== false;
   const opacityPct = Math.round((pref?.opacity ?? 0.95) * 100);
   const opacityFillPct = Math.round(((opacityPct - 40) / 60) * 100);
   const savedWidth = Math.min(FLOATING_MAX_WIDTH, Math.max(FLOATING_MIN_WIDTH, pref?.width ?? FLOATING_DEFAULT_WIDTH));
@@ -369,13 +370,13 @@ export function FloatingWindow() {
             <span className="floating-opacity-val mono">{opacityPct}%</span>
           </div>
           <label className="floating-pref-toggle">
-            <span>{t('Show active & waiting only')}</span>
+            <span>{t('Show idle & read items')}</span>
             <input
               type="checkbox"
               role="switch"
               className="switch switch-sm"
-              checked={activeOnly}
-              onChange={(e) => updatePref({ activeOnly: e.target.checked })}
+              checked={!activeOnly}
+              onChange={(e) => updatePref({ activeOnly: !e.target.checked })}
               data-testid="floating-filter"
             />
           </label>
