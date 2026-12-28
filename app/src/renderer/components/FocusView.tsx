@@ -599,11 +599,6 @@ export function FocusView({
                   <Icon name="branch" size={12} /> <span className="truncate">{task.worktree.branch}</span>
                 </span>
               ) : null}
-              {task.forkedFrom ? (
-                <span>
-                  <Icon name="branch" size={12} /> <span className="truncate">{t('forked from {name}', { name: task.forkedFrom.alias })}</span>
-                </span>
-              ) : null}
             </div>
           </div>
           <div className="focus-actions">

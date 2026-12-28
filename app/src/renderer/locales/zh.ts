@@ -706,7 +706,6 @@ export const zh: Record<string, string> = {
   'Only the conversation goes back; files stay as they are now.': '只回退对话，文件保持现在的状态。',
   'On {host} the conversation is carried over as it is now.': '在 {host} 上会把对话按现在的样子带过去。',
   '(with {name}’s files as they are now, uncommitted changes included)': '（带上 {name} 现在的文件，包括未提交的改动）',
-  'forked from {name}': '分叉自 {name}',
   'Fork once this turn ends.': '等这一轮结束后再分叉。',
   'Start a new agent from a copy of this conversation, now or from an earlier prompt.': '用这段对话的副本开一个新 Agent，可以从现在或更早的某条消息开始。',
   '(not a git repo — will share the folder)': '（非 git 仓库，将直接在该目录工作）',
