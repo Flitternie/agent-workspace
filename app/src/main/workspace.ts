@@ -118,6 +118,7 @@ const slugify = (s: string) =>
     .slice(0, 30) || 'task';
 
 interface LiveSession {
+  retired?: boolean;
   localId: string;
   session: ProviderSession;
   turnActive: boolean;
@@ -224,6 +225,12 @@ export interface WorkspaceOptions {
   reconnectGiveUpMs?: number;
   /** Restarts a host's Codex app-server daemon after an account switch (overridden in tests). */
   restartCodexDaemon?: (host: string) => Promise<void>;
+}
+
+class SessionRecycledError extends Error {
+  constructor() {
+    super('Session closed during startup. Please reconnect before sending.');
+  }
 }
 
 /**
@@ -3714,7 +3721,7 @@ export class Workspace {
         (l) => this.claim(taskId, l),
         (error) => {
           // A foreground send already waited for this timeout. Leave retry to the user.
-          if (!quiet || /timed out/i.test(String(error))) throw error;
+          if (!quiet || error instanceof SessionRecycledError || /timed out/i.test(String(error))) throw error;
           return this.connect(taskId);
         },
       );
@@ -3902,7 +3909,17 @@ export class Workspace {
     this.live.set(taskId, live);
     try {
       await session.start();
+      if (this.live.get(taskId) !== live) throw new SessionRecycledError();
     } catch (error) {
+      // Account changes and explicit stops can retire the session during startup.
+      // A late completion must not deliver a pending message or replace cached history.
+      if (live.retired || error instanceof SessionRecycledError) {
+        if (task.sessionLocalId === record.localId && task.status === 'starting') {
+          task.status = 'disconnected';
+          this.changed();
+        }
+        throw new SessionRecycledError();
+      }
       this.live.delete(taskId);
       if (before) {
         // Nothing the user asked for failed: no error, no attention; the agent is as it was.
@@ -3990,6 +4007,7 @@ export class Workspace {
     this.dropReconnect(taskId);
     const l = this.live.get(taskId);
     if (!l) return;
+    l.retired = true;
     this.live.delete(taskId);
     await l.session.close().catch(() => {});
     const t = this.findTask(taskId);
@@ -4042,6 +4060,7 @@ export class Workspace {
       const live = this.live.get(t.taskId);
       if (!live) continue;
       if (live.turnActive && t.taskId !== opts?.includeTaskId) continue;
+      live.retired = true;
       this.live.delete(t.taskId);
       await live.session.close().catch(() => {});
       if (t.status === 'idle') t.status = 'disconnected';

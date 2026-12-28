@@ -1258,7 +1258,7 @@ class CodexSession implements ProviderSession {
     for (const entry of this.pendingSteers.values()) clearTimeout(entry.timer);
     this.pendingSteers.clear();
     this.stopRemotePoll();
-    this.server?.kill();
+    await this.server?.stop();
   }
 
   private request(rpcId: string | number, method: string, p: Rec): void {

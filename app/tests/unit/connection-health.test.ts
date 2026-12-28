@@ -131,3 +131,31 @@ it('does not start a second timeout for a send waiting on a background resume', 
   expect(workspace.snapshot().connectedTaskIds).not.toContain(taskId);
   expect(workspace.snapshot().connectingTaskIds).not.toContain(taskId);
 });
+
+it('never hands a pending send to a session retired by an account switch', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'amw-account-switch-'));
+  const adapter = new MockAdapter(join(dataDir, 'mock'), 5);
+  Object.defineProperty(adapter, 'provider', { value: 'codex' });
+  const workspace = new Workspace({ dataDir, adapters: { codex: adapter }, noMonitors: true });
+  opened.push(workspace);
+  const project = await workspace.addProject(dataDir);
+  const { taskId } = await workspace.createTask({ projectId: project.projectId, provider: 'codex', isolate: false });
+  const create = adapter.createSession.bind(adapter);
+  let started = false;
+  let sends = 0;
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  adapter.createSession = (args, listen) => {
+    const session = create(args, listen);
+    session.start = async () => { started = true; await pending; };
+    session.send = async () => { sends++; return 'turn'; };
+    return session;
+  };
+  const sending = workspace.send(taskId, 'Pending message', 'text');
+  await until(() => started);
+  await workspace.onAccountChanged('codex', undefined, { resumeRecentFailed: false });
+  finish();
+  expect((await sending).ok).toBe(false);
+  expect(sends).toBe(0);
+  expect(workspace.snapshot().connectedTaskIds).not.toContain(taskId);
+});
