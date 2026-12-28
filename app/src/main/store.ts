@@ -1,4 +1,5 @@
 import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
   AttentionItem,
@@ -68,26 +69,54 @@ const empty = (): WorkspaceData => ({
   aliasCounter: 0,
 });
 
+let asyncTmpSeq = 0;
+
+function backupBeforeSwap(file: string): void {
+  if (!existsSync(file)) return;
+  // Keep the previous save as .bak by hard-linking it: the rename below swaps in the new inode and
+  // leaves the old one under .bak, so the backup costs no copy (workspace.json can be many MB).
+  const bak = `${file}.bak`;
+  try {
+    rmSync(bak, { force: true });
+    linkSync(file, bak);
+  } catch {
+    try {
+      copyFileSync(file, bak);
+    } catch {
+      /* best-effort backup */
+    }
+  }
+}
+
 /** Write-then-rename so a crash mid-write never leaves a truncated file. */
 export function atomicWrite(file: string, content: string, backup = false): void {
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, content, { mode: 0o600 });
-  if (backup && existsSync(file)) {
-    // Keep the previous save as .bak by hard-linking it: the rename below swaps in the new inode and
-    // leaves the old one under .bak, so the backup costs no copy (workspace.json can be many MB).
-    const bak = `${file}.bak`;
-    try {
-      rmSync(bak, { force: true });
-      linkSync(file, bak);
-    } catch {
-      try {
-        copyFileSync(file, bak);
-      } catch {
-        /* best-effort backup */
-      }
-    }
-  }
+  if (backup) backupBeforeSwap(file);
   renameSync(tmp, file);
+}
+
+/**
+ * Async write-then-atomic-swap for background persistence so large JSON payloads never block the
+ * Electron main thread during streaming. The payload is written asynchronously to a unique temp
+ * file; the final staleness check + inode swap runs synchronously in one event-loop turn so a
+ * concurrent synchronous flush() or dropTranscript() can never be overwritten by an older write.
+ */
+async function atomicWriteAsync(file: string, content: string, backup: boolean, isStale: () => boolean): Promise<boolean> {
+  const tmp = `${file}.${process.pid}.${++asyncTmpSeq}.tmp`;
+  try {
+    await writeFile(tmp, content, { mode: 0o600 });
+    if (isStale()) {
+      await rm(tmp, { force: true }).catch(() => {});
+      return false;
+    }
+    if (backup) backupBeforeSwap(file);
+    renameSync(tmp, file);
+    return true;
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 function readJsonSafe<T>(file: string, fallback: () => T): T {
@@ -124,12 +153,23 @@ export class JsonStore {
   private transcripts = new Map<string, TranscriptItem[]>();
   private dirtyTranscripts = new Set<string>();
   private dirty = false;
-  private timer?: NodeJS.Timeout;
+  private workspaceTimer?: NodeJS.Timeout;
+  private transcriptTimer?: NodeJS.Timeout;
+  private workspaceGen = 0;
+  private transcriptGens = new Map<string, number>();
+  private workspaceWriting = false;
+  private writingTranscripts = new Set<string>();
+  private pendingWrites = new Set<Promise<unknown>>();
+  private readonly transcriptDebounceMs: number;
 
   constructor(
     readonly dir: string,
     private debounceMs = 150,
+    transcriptDebounceMs?: number,
   ) {
+    // Transcripts are display caches written on every streaming delta: coalesce them longer than
+    // workspace state in production, while keeping small test debounce values snappy.
+    this.transcriptDebounceMs = transcriptDebounceMs ?? (debounceMs >= 100 ? Math.max(debounceMs, 800) : debounceMs);
     mkdirSync(join(dir, 'transcripts'), { recursive: true });
     const file = join(dir, 'workspace.json');
     const parsed = readJsonSafe<Partial<WorkspaceData>>(file, () => ({}));
@@ -154,6 +194,7 @@ export class JsonStore {
 
   /** Forgets a task's transcript cache, on disk too. */
   dropTranscript(taskId: string): void {
+    this.bumpTranscriptGen(taskId);
     this.transcripts.delete(taskId);
     this.dirtyTranscripts.delete(taskId);
     try {
@@ -165,43 +206,151 @@ export class JsonStore {
 
   touchTranscript(taskId: string): void {
     this.dirtyTranscripts.add(taskId);
-    this.schedule();
+    this.scheduleTranscripts();
   }
 
   save(): void {
     this.dirty = true;
-    this.schedule();
+    this.scheduleWorkspace();
   }
 
+  /** Synchronous flush for shutdown and tests: supersedes any in-flight async writes. */
   flush(): void {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = undefined;
-    if (this.dirty) {
+    if (this.workspaceTimer) clearTimeout(this.workspaceTimer);
+    this.workspaceTimer = undefined;
+    if (this.transcriptTimer) clearTimeout(this.transcriptTimer);
+    this.transcriptTimer = undefined;
+    if (this.dirty || this.workspaceWriting) {
+      const gen = ++this.workspaceGen;
       try {
         atomicWrite(join(this.dir, 'workspace.json'), JSON.stringify(this.data, null, 2), true);
-        this.dirty = false;
+        if (this.workspaceGen === gen) this.dirty = false;
       } catch (error) {
         console.error('[store] failed to save workspace.json:', (error as Error).message);
       }
     }
-    for (const id of [...this.dirtyTranscripts]) {
+    const idsToFlush = new Set<string>([...this.dirtyTranscripts, ...this.writingTranscripts]);
+    for (const id of idsToFlush) {
       const items = this.transcripts.get(id);
       if (!items) {
         this.dirtyTranscripts.delete(id);
         continue;
       }
+      const gen = this.bumpTranscriptGen(id);
       try {
         atomicWrite(this.transcriptFile(id), JSON.stringify(items));
-        this.dirtyTranscripts.delete(id);
+        if (this.transcriptGens.get(id) === gen) this.dirtyTranscripts.delete(id);
       } catch (error) {
         console.error('[store] failed to save transcript:', id, (error as Error).message);
       }
     }
   }
 
-  private schedule(): void {
-    if (this.timer) return;
-    this.timer = setTimeout(() => this.flush(), this.debounceMs);
+  /** Resolves once all currently queued async background writes have settled (useful in tests). */
+  async whenIdle(): Promise<void> {
+    while (this.pendingWrites.size > 0) {
+      await Promise.all([...this.pendingWrites]);
+    }
+  }
+
+  private bumpTranscriptGen(taskId: string): number {
+    const next = (this.transcriptGens.get(taskId) ?? 0) + 1;
+    this.transcriptGens.set(taskId, next);
+    return next;
+  }
+
+  private trackWrite(p: Promise<unknown>): void {
+    this.pendingWrites.add(p);
+    void p.finally(() => this.pendingWrites.delete(p));
+  }
+
+  private scheduleWorkspace(): void {
+    if (this.workspaceTimer) return;
+    this.workspaceTimer = setTimeout(() => {
+      this.workspaceTimer = undefined;
+      this.flushWorkspaceAsync();
+    }, this.debounceMs);
+    this.workspaceTimer.unref?.();
+  }
+
+  private scheduleTranscripts(): void {
+    if (this.transcriptTimer) return;
+    this.transcriptTimer = setTimeout(() => {
+      this.transcriptTimer = undefined;
+      this.flushTranscriptsAsync();
+    }, this.transcriptDebounceMs);
+    this.transcriptTimer.unref?.();
+  }
+
+  private flushWorkspaceAsync(): void {
+    if (!this.dirty || this.workspaceWriting) return;
+    if (!existsSync(this.dir)) {
+      this.dirty = false;
+      return;
+    }
+    this.workspaceWriting = true;
+    this.dirty = false;
+    const gen = ++this.workspaceGen;
+    let payload: string;
+    try {
+      payload = JSON.stringify(this.data, null, 2);
+    } catch (error) {
+      this.workspaceWriting = false;
+      this.dirty = true;
+      console.error('[store] failed to serialize workspace.json:', (error as Error).message);
+      return;
+    }
+    const file = join(this.dir, 'workspace.json');
+    const job = atomicWriteAsync(file, payload, true, () => this.workspaceGen !== gen)
+      .catch((error) => {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT' && !existsSync(this.dir)) return;
+        if (this.workspaceGen === gen) this.dirty = true;
+        console.error('[store] failed to save workspace.json:', (error as Error).message);
+      })
+      .finally(() => {
+        this.workspaceWriting = false;
+        if (this.dirty) this.scheduleWorkspace();
+      });
+    this.trackWrite(job);
+  }
+
+  private flushTranscriptsAsync(): void {
+    if (!existsSync(this.dir)) {
+      this.dirtyTranscripts.clear();
+      return;
+    }
+    for (const id of [...this.dirtyTranscripts]) {
+      if (this.writingTranscripts.has(id)) continue;
+      const items = this.transcripts.get(id);
+      if (!items) {
+        this.dirtyTranscripts.delete(id);
+        continue;
+      }
+      this.dirtyTranscripts.delete(id);
+      this.writingTranscripts.add(id);
+      const gen = this.bumpTranscriptGen(id);
+      let payload: string;
+      try {
+        payload = JSON.stringify(items);
+      } catch (error) {
+        this.writingTranscripts.delete(id);
+        if (this.transcripts.has(id)) this.dirtyTranscripts.add(id);
+        console.error('[store] failed to serialize transcript:', id, (error as Error).message);
+        continue;
+      }
+      const file = this.transcriptFile(id);
+      const job = atomicWriteAsync(file, payload, false, () => this.transcriptGens.get(id) !== gen)
+        .catch((error) => {
+          if ((error as NodeJS.ErrnoException)?.code === 'ENOENT' && !existsSync(this.dir)) return;
+          if (this.transcriptGens.get(id) === gen && this.transcripts.has(id)) this.dirtyTranscripts.add(id);
+          console.error('[store] failed to save transcript:', id, (error as Error).message);
+        })
+        .finally(() => {
+          this.writingTranscripts.delete(id);
+          if (this.dirtyTranscripts.has(id)) this.scheduleTranscripts();
+        });
+      this.trackWrite(job);
+    }
   }
 
   private transcriptFile(taskId: string): string {

@@ -813,13 +813,13 @@ export class Workspace {
     this.changed();
   }
 
-  private buildBriefing(): AwayBriefing | undefined {
+  private buildBriefing(summaries?: ResearchSummary[]): AwayBriefing | undefined {
     if (this.briefingDismissed || !this.briefingState) return undefined;
     const b = this.briefingState;
     const hosts = [...b.hosts];
     const pinned = new Set(this.store.data.settings.overviewPinned ?? []);
     const hidden = new Set(this.store.data.settings.overviewHidden ?? []);
-    const visible = overviewVisibility(this.researchSummaries(), pinned, this.store.data.tasks, hidden);
+    const visible = overviewVisibility(summaries ?? this.researchSummaries(), pinned, this.store.data.tasks, hidden);
     const active: AwayBriefingItem[] = this.store.data.tasks
       .filter((t) => {
         if (!t.host) return false;
@@ -2155,14 +2155,39 @@ export class Workspace {
     this.stampStatus();
     const d = this.store.data;
     const research = this.researchSummaries();
+    const projectById = new Map(d.projects.map((p) => [p.projectId, p]));
     // An earlier failed lookup can leave an empty list in the workspace index.
     for (const project of d.projects) if (project.host) this.researchFiles.retryFailed(project.projectId);
     const liveIds = new Set(research.map((team) => team.id));
-    const cached = (d.researchCache ?? []).filter((entry) => !liveIds.has(entry.summary.id) && d.projects.some((project) => project.projectId === entry.summary.projectId && project.host === entry.host && project.rootPath === entry.rootPath));
-    const researchPending = d.projects.filter((project) => project.host &&
-      (d.tasks.some((task) => task.projectId === project.projectId && (task.researchAgent || task.researchManager || task.researchId)) || cached.some((entry) => entry.summary.projectId === project.projectId)) &&
-      (this.researchFiles.loading(project.projectId) || !!this.researchFiles.failure(project.projectId) || cached.some((entry) => entry.summary.projectId === project.projectId)))
-      .map((project) => ({ projectId: project.projectId, ...(this.researchFiles.failure(project.projectId) ? { error: this.researchFiles.failure(project.projectId) } : {}) }));
+    const cached = (d.researchCache ?? []).filter((entry) => {
+      if (liveIds.has(entry.summary.id)) return false;
+      const project = projectById.get(entry.summary.projectId);
+      return !!project && project.host === entry.host && project.rootPath === entry.rootPath;
+    });
+    const researchTaskProjects = new Set<string>();
+    for (const task of d.tasks) {
+      if (task.researchAgent || task.researchManager || task.researchId) researchTaskProjects.add(task.projectId);
+    }
+    const cachedProjects = new Set(cached.map((entry) => entry.summary.projectId));
+    const researchPending: Array<{ projectId: string; error?: string }> = [];
+    for (const project of d.projects) {
+      if (!project.host) continue;
+      const hasCached = cachedProjects.has(project.projectId);
+      if (!researchTaskProjects.has(project.projectId) && !hasCached) continue;
+      const failure = this.researchFiles.failure(project.projectId);
+      if (this.researchFiles.loading(project.projectId) || !!failure || hasCached) {
+        researchPending.push({ projectId: project.projectId, ...(failure ? { error: failure } : {}) });
+      }
+    }
+    const sttAvailable = this.sttReady();
+    const liveRemote = this.liveRemote();
+    const remoteControl: Record<string, string> = {};
+    const codexRemote: Record<string, CodexRemoteControl> = {};
+    for (const [id, r] of liveRemote) {
+      if (r.url) remoteControl[id] = r.url;
+      if (r.codex) codexRemote[id] = r.codex;
+    }
+    const awayBriefing = this.buildBriefing(research);
     return {
       research: [...research, ...cached.map((entry) => ({ ...entry.summary, cached: true }))].map((r) => {
         const atRoot = this.researchAgentsAtRoot(r.id).length;
@@ -2182,12 +2207,12 @@ export class Workspace {
       remoteHosts: this.enabledHosts().map((host) => this.hostStatus.get(host) ?? { host, ssh: 'checking', capabilities: [] }),
       settings: d.settings,
       voice: {
-        sttAvailable: this.sttReady(),
+        sttAvailable,
         routerLlmAvailable: !!this.opts.openai,
         sttModel: this.localModelId() ? d.settings.sttModel : this.opts.openai?.sttModel,
         routerModel: this.opts.openai?.routerModel,
         // Meeting-style: the mic is open from launch unless disabled (tests, kiosk use).
-        autoListen: this.sttReady() && process.env.AMW_NO_AUTOLISTEN !== '1' && d.settings.autoListen,
+        autoListen: sttAvailable && process.env.AMW_NO_AUTOLISTEN !== '1' && d.settings.autoListen,
         cloudAvailable: !!this.opts.openai,
         openaiKey: this.keyInfo,
         localModels: this.opts.localStt?.states() ?? [],
@@ -2196,8 +2221,8 @@ export class Workspace {
       main: d.mainAgent,
       demo: !!this.opts.demo,
       connectedTaskIds: [...this.live.keys()],
-      remoteControl: Object.fromEntries(this.liveRemote().flatMap(([id, r]) => (r.url ? [[id, r.url]] : []))),
-      codexRemote: Object.fromEntries(this.liveRemote().flatMap(([id, r]) => (r.codex ? [[id, r.codex]] : []))),
+      remoteControl,
+      codexRemote,
       // Read from the cached groupings only: nothing is asked of a model to fill it.
       limits: d.limits ?? {},
       commands: d.commandsByAccount,
@@ -2207,7 +2232,7 @@ export class Workspace {
       preferredProvider: this.preferredProvider(),
       monitors: d.monitors ?? [],
       monitorReadings: Object.fromEntries(this.monitors.readings),
-      ...(this.buildBriefing() ? { awayBriefing: this.buildBriefing() } : {}),
+      ...(awayBriefing ? { awayBriefing } : {}),
     };
   }
 

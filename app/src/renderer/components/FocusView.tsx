@@ -49,22 +49,25 @@ import { CommandMenu, CommandOutputView, splitUserCommand, useCommandMenu } from
 import { activeSlashCommand, composerMenu } from '../../shared/commandMenu';
 import { fileKey, readActive, readTabs, saveActive, savedPreview, savePreview, saveTabs, tabFile, tabTool, toolKey, withTab, type PreviewState, type TabKey, type ToolTab } from '../preview-store';
 import { draftText, setDraftText, useDraft } from '../drafts';
+import { useRegisterComposerVoiceSlot, useTaskTranscript } from '../state';
 
 export function FocusView({
   snapshot,
   task,
-  transcript,
+  transcript: transcriptProp,
   now,
   onOpen,
   onOpenResearchApprovals,
 }: {
   snapshot: WorkspaceSnapshot;
   task: Task;
-  transcript: TranscriptItem[];
+  transcript?: TranscriptItem[];
   now: number;
   onOpen?: (taskId: string) => void;
   onOpenResearchApprovals?: (researchId: string) => void;
 }) {
+  const liveTranscript = useTaskTranscript(transcriptProp ? null : task.taskId);
+  const transcript = transcriptProp ?? liveTranscript;
   /** An @name that is another agent (dropped from the sidebar), and that agent's name as shown. */
   const isAgentRef = (ref: string) => !!findAgentIn(snapshot.tasks, ref);
   const agentNamed = (ref: string) => {
@@ -1902,6 +1905,7 @@ export function Composer({
   /** The "/" commands the agent's CLI accepts (`commandsFor`). */
   commands?: SlashCommand[];
 }) {
+  const composerVoiceRef = useRegisterComposerVoiceSlot();
   // The unsent message is the agent's, not the box's: it is still there after the Overview or another
   // agent, and the agent's Overview tile shows the same text.
   // (On the research page the box may have no agent yet: its draft is the page's.)
@@ -2133,7 +2137,7 @@ export function Composer({
         </div>
         <div className="composer-foot">
           {/* The mic, on an agent's page: here, like the buttons on the right (VoiceDock renders into it). */}
-          <span id="composer-voice" className="composer-voice" />
+          <span id="composer-voice" className="composer-voice" ref={composerVoiceRef} />
           {!shell ? <AttachButton imagesOnly={!task} onFiles={(files) => void attach.add(files)} /> : null}
           {footerControls ? <span className="composer-controls" data-testid="composer-controls">{footerControls}</span> : null}
           {!shell && activeCommand ? (

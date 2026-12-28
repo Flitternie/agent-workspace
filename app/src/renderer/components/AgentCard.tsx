@@ -1,7 +1,7 @@
-import { useRef, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import type { AttentionItem, Project, Task, TranscriptItem, WorkspaceSnapshot } from '../../shared/types';
 import { call, errorText } from '../api';
-import { timeAgo } from '../state';
+import { timeAgo, useTaskActivity } from '../state';
 import { diffStat } from '../../shared/content';
 import { AttentionView } from './AttentionView';
 import { DiffStat, KIND_ICON, PlanChecklist, touchedPaths } from './Content';
@@ -20,11 +20,11 @@ import { agentMenuItems, EditableAgentName, type AgentField, RemoveAgentDialog }
 export const OVERVIEW_TILE_DRAG = 'application/x-amw-overview-tile';
 
 /** One participant tile in the meeting-style Overview. */
-export function AgentCard({
+export const AgentCard = memo(function AgentCard({
   task,
   project,
   items,
-  activity,
+  activity: activityProp,
   onPreview,
   connected,
   tasks,
@@ -50,32 +50,34 @@ export function AgentCard({
   task: Task;
   project?: Project;
   items: AttentionItem[];
-  activity: TranscriptItem[];
+  activity?: TranscriptItem[];
   /** Open this agent with a file it touched in the preview column. */
-  onPreview?: (path: string, line?: number) => void;
+  onPreview?: (taskId: string, path: string, line?: number) => void;
   connected: boolean;
   /** Every agent (a new name must be unique). */
   tasks: Task[];
   flash: boolean;
   selected: boolean;
   pinned?: boolean;
-  onTogglePin?: () => void;
-  onRemoveFromOverview?: () => void;
+  onTogglePin?: (taskId: string) => void;
+  onRemoveFromOverview?: (taskId: string) => void;
   dragging?: boolean;
   pinDropTarget?: boolean;
-  onDragStartTile?: () => void;
-  onDragOverTile?: () => void;
+  onDragStartTile?: (taskId: string) => void;
+  onDragOverTile?: (taskId: string) => void;
   onDropTile?: () => void;
   onDragEndTile?: () => void;
-  onDragOverPinTarget?: () => void;
-  onDropSidebarAgent?: (taskId: string) => void;
-  onSelect: () => void;
-  onOpen: () => void;
+  onDragOverPinTarget?: (taskId: string) => void;
+  onDropSidebarAgent?: (agentId: string, targetId: string) => void;
+  onSelect: (taskId: string) => void;
+  onOpen: (taskId: string) => void;
   onOpenSubtask: (taskId: string, subtaskId: string) => void;
   now: number;
   /** For the remove confirmation (whether its CLI's conversations can be continued here). */
   snapshot: Pick<WorkspaceSnapshot, 'capabilities' | 'monitors' | 'monitorReadings'>;
 }) {
+  const liveActivity = useTaskActivity(activityProp ? null : task.taskId, 5);
+  const activity = activityProp ?? liveActivity;
   const articleRef = useRef<HTMLElement>(null);
   // The same unsent message as on the agent's page: started here, finished there, or the other way round.
   const [draft, setDraft] = useDraft(task.taskId);
@@ -126,8 +128,8 @@ export function AgentCard({
       aria-selected={selected}
       title={selected ? t('Selected — messages without a name go here. Double-click to open.') : undefined}
       // Click selects (the voice/typed default target); double-click opens. Controls inside keep their own clicks.
-      onClick={(e) => !isControl(e.target) && onSelect()}
-      onDoubleClick={(e) => !isControl(e.target) && onOpen()}
+      onClick={(e) => !isControl(e.target) && onSelect(task.taskId)}
+      onDoubleClick={(e) => !isControl(e.target) && onOpen(task.taskId)}
       onContextMenu={(e) => {
         if (renaming) return;
         if (e.target instanceof Element && e.target.closest('input, textarea, a, [contenteditable]')) return;
@@ -136,11 +138,11 @@ export function AgentCard({
             e,
             agentMenuItems(task, {
               onRename: setRenaming,
-              onOpen,
+              onOpen: () => onOpen(task.taskId),
               onRemove: () => setRemoving(true),
               pinned,
-              onTogglePin,
-              onRemoveFromOverview,
+              onTogglePin: onTogglePin ? () => onTogglePin(task.taskId) : undefined,
+              onRemoveFromOverview: onRemoveFromOverview ? () => onRemoveFromOverview(task.taskId) : undefined,
             }),
           ),
         );
@@ -149,11 +151,11 @@ export function AgentCard({
         if (onDragOverTile && e.dataTransfer.types.includes(OVERVIEW_TILE_DRAG)) {
           e.preventDefault();
           e.dataTransfer.dropEffect = 'move';
-          onDragOverTile();
+          onDragOverTile(task.taskId);
         } else if (onDropSidebarAgent && e.dataTransfer.types.includes(AGENT_DRAG) && !(e.target instanceof Element && e.target.closest('.tile-composer'))) {
           e.preventDefault();
           e.dataTransfer.dropEffect = 'copy';
-          onDragOverPinTarget?.();
+          onDragOverPinTarget?.(task.taskId);
         }
       }}
       onDrop={(e) => {
@@ -166,7 +168,7 @@ export function AgentCard({
           if (agentId) {
             e.preventDefault();
             e.stopPropagation();
-            onDropSidebarAgent(agentId);
+            onDropSidebarAgent(agentId, task.taskId);
           }
         }
       }}
@@ -184,7 +186,7 @@ export function AgentCard({
           if (articleRef.current) {
             e.dataTransfer.setDragImage(articleRef.current, Math.min(56, Math.round(articleRef.current.offsetWidth / 2)), 28);
           }
-          onDragStartTile();
+          onDragStartTile(task.taskId);
         }}
         onDragEnd={() => onDragEndTile?.()}
       >
@@ -218,13 +220,13 @@ export function AgentCard({
             data-testid="tile-pin-btn"
             onClick={(e) => {
               e.stopPropagation();
-              onTogglePin();
+              onTogglePin(task.taskId);
             }}
           >
             <Icon name="pin" size={13} />
           </button>
         ) : null}
-        <button className="icon-btn" aria-label={t('Open')} title={t('Open (⌘1–9)')} onClick={onOpen}>
+        <button className="icon-btn" aria-label={t('Open')} title={t('Open (⌘1–9)')} onClick={() => onOpen(task.taskId)}>
           <Icon name="expand" />
         </button>
         {menu.element}
@@ -265,7 +267,7 @@ export function AgentCard({
         </section>
 
         {task.plan ? <PlanChecklist plan={task.plan} compact /> : null}
-        <CardMonitors task={task} snapshot={snapshot} onOpen={onOpen} />
+        <CardMonitors task={task} snapshot={snapshot} onOpen={() => onOpen(task.taskId)} />
 
         {activity.length ? (
           <section>
@@ -294,7 +296,7 @@ export function AgentCard({
                           data-testid="card-preview-file"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onPreview?.(file, line);
+                            onPreview?.(task.taskId, file, line);
                           }}
                         >
                           {stepText(a)}
@@ -336,7 +338,7 @@ export function AgentCard({
       {error || attach.error ? <div className="error-text tile-error">{error || attach.error}</div> : null}
     </article>
   );
-}
+});
 
 function isControl(target: EventTarget): boolean {
   return target instanceof Element && !!target.closest('button, a, textarea, input, select, details, summary, [role="radio"]');
