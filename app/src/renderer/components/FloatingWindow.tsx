@@ -24,6 +24,7 @@ export function FloatingWindow() {
   const [showPrefs, setShowPrefs] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [resizingEdge, setResizingEdge] = useState<'left' | 'right' | null>(null);
+  const [draggingMove, setDraggingMove] = useState(false);
   const isMac = useMemo(() => new URLSearchParams(window.location.search).get('mac') === '1', []);
 
   useThemeHost(false, !!snapshot);
@@ -136,6 +137,65 @@ export function FloatingWindow() {
     target.addEventListener('pointercancel', finish);
   };
 
+  // Pointer-based titlebar drag (instead of -webkit-app-region: drag) so double-click to open main window
+  // works 100% reliably on macOS and dragging snaps magnetically on release.
+  const startWindowDrag = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as Element | null)?.closest('button, input, label, .floating-resize-edge')) return;
+    const target = e.currentTarget;
+    const startX = e.screenX;
+    const startY = e.screenY;
+    let moved = false;
+    let lastDx = 0;
+    let lastDy = 0;
+    let raf = 0;
+    const flushMove = () => {
+      raf = 0;
+      void call('floating:moveDrag', { phase: 'move', dx: lastDx, dy: lastDy }).catch(() => {});
+    };
+    const onMove = (ev: PointerEvent) => {
+      lastDx = ev.screenX - startX;
+      lastDy = ev.screenY - startY;
+      if (!moved) {
+        if (Math.hypot(lastDx, lastDy) < 4) return;
+        moved = true;
+        setDraggingMove(true);
+        try {
+          target.setPointerCapture(e.pointerId);
+        } catch {
+          /* ignore */
+        }
+        void call('floating:moveDrag', { phase: 'start' }).catch(() => {});
+      }
+      if (!raf) raf = window.requestAnimationFrame(flushMove);
+    };
+    const finish = (ev: PointerEvent) => {
+      if (raf) window.cancelAnimationFrame(raf);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      if (moved) {
+        lastDx = ev.screenX - startX;
+        lastDy = ev.screenY - startY;
+        try {
+          target.releasePointerCapture(ev.pointerId);
+        } catch {
+          /* ignore */
+        }
+        setDraggingMove(false);
+        void call('floating:moveDrag', { phase: 'end', dx: lastDx, dy: lastDy }).catch(() => {});
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+  };
+
+  const openMainFromBar = (e: React.MouseEvent<HTMLElement>) => {
+    if ((e.target as Element | null)?.closest('button, input, label, .floating-resize-edge')) return;
+    void call('floating:focusMain', {}).catch(() => {});
+  };
+
   const updatePref = (patch: Partial<NonNullable<typeof pref>>) => {
     void call('settings:update', { floatingWindow: patch }).catch(() => {});
   };
@@ -200,10 +260,12 @@ export function FloatingWindow() {
   if (compact) {
     return (
       <div
-        className="floating-shell floating-pill"
+        className={`floating-shell floating-pill${draggingMove ? ' dragging' : ''}`}
         data-testid="floating-pill"
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
+        onPointerDown={startWindowDrag}
+        onDoubleClick={openMainFromBar}
       >
         <div className="floating-pill-main">{summaryDots}</div>
         <div className="floating-actions">
@@ -233,7 +295,7 @@ export function FloatingWindow() {
 
   return (
     <div
-      className={`floating-shell floating-card${resizingEdge ? ' resizing' : ''}`}
+      className={`floating-shell floating-card${resizingEdge ? ' resizing' : ''}${draggingMove ? ' dragging' : ''}`}
       data-testid="floating-window"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
@@ -248,7 +310,7 @@ export function FloatingWindow() {
         onPointerDown={startEdgeResize('right')}
         aria-hidden
       />
-      <header className="floating-head">
+      <header className="floating-head" onPointerDown={startWindowDrag} onDoubleClick={openMainFromBar}>
         <div className="floating-summary">{summaryDots}</div>
         <div className="floating-actions">
           <button

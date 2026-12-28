@@ -178,6 +178,7 @@ export interface Outputs {
   'floating:state': { open: boolean };
   'floating:resize': void;
   'floating:widthDrag': { width: number } | null;
+  'floating:moveDrag': void;
   'floating:hover': void;
   'floating:focusMain': void;
   'task:notifyOnFinish': void;

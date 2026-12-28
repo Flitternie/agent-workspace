@@ -13705,7 +13705,7 @@ html.floating-mac .floating-shell {
   justify-content: space-between;
   padding: 0 5px 0 9px;
   border-radius: 999px;
-  -webkit-app-region: drag;
+  cursor: grab;
   gap: 4px;
 }
 html.floating-mac .floating-pill {
@@ -13729,7 +13729,12 @@ html.floating-mac .floating-pill {
   gap: 6px;
   padding: 0 6px 0 10px;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
-  -webkit-app-region: drag;
+  cursor: grab;
+}
+.floating-shell.dragging,
+.floating-shell.dragging .floating-head,
+.floating-shell.dragging .floating-pill {
+  cursor: grabbing;
 }
 .floating-summary {
   display: inline-flex;

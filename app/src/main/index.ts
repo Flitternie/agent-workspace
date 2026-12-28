@@ -213,6 +213,7 @@ let floatingDismissedWhileAway = false;
 let floatingHovered = false;
 let floatingProgrammaticResize = false;
 let floatingWidthDragStart: FloatingRect | null = null;
+let floatingMoveDragStart: FloatingRect | null = null;
 let floatingBoundsTimer: NodeJS.Timeout | undefined;
 let floatingSnapTimer: NodeJS.Timeout | undefined;
 let floatingOpacityTimer: NodeJS.Timeout | undefined;
@@ -498,6 +499,36 @@ function dragFloatingWidth(phase: 'start' | 'move' | 'end', edge: 'left' | 'righ
     workspace.updateSettings({ floatingWindow: { x: next.x, y: next.y, width: next.width } });
   }
   return { width: next.width };
+}
+
+function dragFloatingMove(phase: 'start' | 'move' | 'end', dx = 0, dy = 0): void {
+  if (!floatingWin || floatingWin.isDestroyed()) return;
+  if (phase === 'start') {
+    floatingMoveDragStart = floatingWin.getBounds();
+    return;
+  }
+  const start = floatingMoveDragStart ?? floatingWin.getBounds();
+  const rawX = Math.round(start.x + dx);
+  const rawY = Math.round(start.y + dy);
+  if (phase === 'move') {
+    floatingProgrammaticResize = true;
+    floatingWin.setPosition(rawX, rawY, false);
+    return;
+  }
+  floatingMoveDragStart = null;
+  const candidate: FloatingRect = { x: rawX, y: rawY, width: start.width, height: start.height };
+  const display = screen.getDisplayMatching(candidate).workArea;
+  const snapped = snapFloatingBounds(candidate, display);
+  floatingProgrammaticResize = true;
+  try {
+    floatingWin.setPosition(snapped.x, snapped.y, process.platform === 'darwin');
+  } finally {
+    setTimeout(() => (floatingProgrammaticResize = false), 100);
+  }
+  const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
+  workspace.updateSettings({
+    floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: start.width, height: start.height },
+  });
 }
 
 const BUILTIN_WINDOW_BG: Record<BuiltinThemeId, string> = {
@@ -900,6 +931,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'floating:state': () => ({ open: isFloatingEnabled() }),
   'floating:resize': (i: { width: number; height: number }) => resizeFloatingWindow(i.width, i.height),
   'floating:widthDrag': (i: { phase: 'start' | 'move' | 'end'; edge: 'left' | 'right'; dx?: number }) => dragFloatingWidth(i.phase, i.edge, i.dx),
+  'floating:moveDrag': (i: { phase: 'start' | 'move' | 'end'; dx?: number; dy?: number }) => dragFloatingMove(i.phase, i.dx, i.dy),
   'floating:hover': (i: { hovered: boolean }) => {
     floatingHovered = i.hovered;
     syncFloatingOpacity();
