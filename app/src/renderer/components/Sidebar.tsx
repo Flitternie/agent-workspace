@@ -50,6 +50,8 @@ export function Sidebar({
   hideHeader,
   hideSettings,
   onCollapse,
+  floatingOpen,
+  onToggleFloating,
 }: {
   snapshot: WorkspaceSnapshot;
   focusId: string | null;
@@ -65,6 +67,9 @@ export function Sidebar({
   hideSettings?: boolean;
   /** Renders a crisp collapse toggle inside `.sidebar-top` (Codex / Claude desktop behavior). */
   onCollapse?: () => void;
+  /** Whether the always-on-top floating mini overview window is currently open. */
+  floatingOpen?: boolean;
+  onToggleFloating?: () => void;
   /** Opens a sub-agent's read-only view. */
   onOpenSubtask: (taskId: string, subtaskId: string) => void;
   /** Project teams, in order (App computes them so ⌘1–9 match). */
@@ -494,18 +499,33 @@ export function Sidebar({
             Agent Workspace
             {snapshot.demo ? <span className="demo-badge" title={tr('Demo entry: mock agents, separate data (npm run demo)')}>{tr('Demo')}</span> : null}
           </span>
-          {onCollapse ? (
-            <button
-              type="button"
-              className="btn btn-icon sidebar-top-toggle"
-              onClick={onCollapse}
-              title={tr('Toggle sidebar')}
-              aria-label={tr('Toggle sidebar')}
-              data-testid="toggle-sidebar"
-            >
-              <Icon name="sidebar" size={14} />
-            </button>
-          ) : null}
+          <span className="sidebar-top-actions">
+            {onToggleFloating ? (
+              <button
+                type="button"
+                className={`btn btn-icon sidebar-top-toggle${floatingOpen ? ' on' : ''}`}
+                onClick={onToggleFloating}
+                title={tr('Floating mini overview (⇧⌘M)')}
+                aria-label={tr('Floating mini overview')}
+                aria-pressed={floatingOpen}
+                data-testid="toggle-floating"
+              >
+                <Icon name="pip" size={14} />
+              </button>
+            ) : null}
+            {onCollapse ? (
+              <button
+                type="button"
+                className="btn btn-icon sidebar-top-toggle"
+                onClick={onCollapse}
+                title={tr('Toggle sidebar')}
+                aria-label={tr('Toggle sidebar')}
+                data-testid="toggle-sidebar"
+              >
+                <Icon name="sidebar" size={14} />
+              </button>
+            ) : null}
+          </span>
         </div>
       ) : null}
 

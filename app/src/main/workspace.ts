@@ -7577,7 +7577,10 @@ export class Workspace {
 
   updateSettings(patch: Partial<Settings>): void {
     if (patch.memorySync && this.store.data.settings.memorySync === false) queueMicrotask(() => void this.syncMemory(true));
-    Object.assign(this.store.data.settings, patch);
+    const merged = patch.floatingWindow
+      ? { ...patch, floatingWindow: { ...this.store.data.settings.floatingWindow, ...patch.floatingWindow } }
+      : patch;
+    Object.assign(this.store.data.settings, merged);
     if ('hiddenProviders' in patch) {
       const s = this.store.data.settings;
       if (s.defaultProvider && s.defaultProvider !== 'auto' && isProviderHidden(s, s.defaultProvider)) {

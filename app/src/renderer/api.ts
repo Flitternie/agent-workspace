@@ -174,6 +174,10 @@ export interface Outputs {
   'memory:import': number;
   'memory:syncNow': MemorySyncStatus | undefined;
   'settings:update': void;
+  'floating:toggle': { open: boolean };
+  'floating:state': { open: boolean };
+  'floating:resize': void;
+  'floating:focusMain': void;
   'theme:get': ThemePayload;
   'theme:set': ThemePayload;
   'theme:setShell': ThemePayload;

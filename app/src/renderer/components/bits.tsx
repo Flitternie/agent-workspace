@@ -228,6 +228,8 @@ const ICONS = {
   pulse: 'M3 12h4l3-7 4 14 3-7h4',
   // A conversation: two speech bubbles, one answering the other.
   chat: 'M3 4h12v8H8l-3 3v-3H3z M9 15v2h7l3 3v-3h2V9h-4',
+  // Floating picture-in-picture mini overview window.
+  pip: 'M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z M12 12h6v5h-6z',
 } as const;
 
 export type IconName = keyof typeof ICONS;

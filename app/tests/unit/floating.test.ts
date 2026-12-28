@@ -1,0 +1,132 @@
+import { describe, expect, it } from 'vitest';
+import { buildFloatingModel } from '../../src/shared/floating';
+import type { AttentionItem, Task, WorkspaceSnapshot } from '../../src/shared/types';
+
+function makeTask(partial: Partial<Task> & { taskId: string; alias: string }): Task {
+  return {
+    projectId: 'p-1',
+    provider: 'codex',
+    name: partial.alias,
+    title: partial.alias,
+    summary: '',
+    cwd: '/repo',
+    status: 'idle',
+    createdAt: '2026-12-28T07:00:00.000Z',
+    updatedAt: '2026-12-28T07:50:00.000Z',
+    statusSince: '2026-12-28T07:50:00.000Z',
+    lastUserActivityAt: '2026-12-28T07:50:00.000Z',
+    ...partial,
+  };
+}
+
+function makeSnapshot(partial: Partial<WorkspaceSnapshot>): WorkspaceSnapshot {
+  return {
+    projects: [{ projectId: 'p-1', name: 'agent_workspace', rootPath: '/repo', isGitRepo: true, createdAt: '2026-12-28T07:00:00.000Z' }],
+    tasks: [],
+    sessions: [],
+    attention: [],
+    memory: [],
+    memorySync: { running: false },
+    memoryShare: {},
+    coordinator: [],
+    capabilities: [],
+    remoteHosts: [],
+    research: [],
+    settings: { alwaysConfirmVoice: false, autoListen: false },
+    voice: { sttAvailable: false, routerLlmAvailable: false, autoListen: false, cloudAvailable: false, openaiKey: { source: null }, localModels: [] },
+    dataDir: '/tmp',
+    demo: false,
+    connectedTaskIds: [],
+    remoteControl: {},
+    codexRemote: {},
+    workTitles: {},
+    limits: {},
+    ...partial,
+  };
+}
+
+describe('buildFloatingModel', () => {
+  const now = Date.parse('2026-12-28T08:00:00.000Z');
+
+  it('summarizes waiting, running, failed, and unread done counts and respects Overview pins & hides', () => {
+    const tRun = makeTask({ taskId: 't-run', alias: '小张', status: 'running', subtasks: [{ id: 's1', description: 'scan', status: 'running', step: 'Running vitest', startedAt: '2026-12-28T07:59:00.000Z' }] });
+    const tWait = makeTask({ taskId: 't-wait', alias: '小李', status: 'waiting_for_user' });
+    const tFail = makeTask({ taskId: 't-fail', alias: '小王', status: 'failed', lastError: 'Rate limited' });
+    const tDone = makeTask({ taskId: 't-done', alias: '小陈', status: 'done', unread: true });
+    const tHidden = makeTask({ taskId: 't-hide', alias: '小赵', status: 'running' });
+
+    const approval: AttentionItem = {
+      id: 'a-1',
+      taskId: 't-wait',
+      kind: 'approval',
+      state: 'open',
+      headline: 'Allow git status',
+      details: 'git status',
+      highRisk: false,
+      options: [
+        { id: 'allow', label: 'Allow', kind: 'allow_once' },
+        { id: 'deny', label: 'Deny', kind: 'reject_once' },
+      ],
+      createdAt: '2026-12-28T07:59:30.000Z',
+    };
+
+    const snap = makeSnapshot({
+      tasks: [tRun, tWait, tFail, tDone, tHidden],
+      attention: [approval],
+      workTitles: { 't-done': 'Fixed parser bug' },
+      settings: { alwaysConfirmVoice: false, autoListen: false, overviewHidden: ['t-hide'], overviewPinned: ['t-done'] },
+    });
+
+    const model = buildFloatingModel(snap, now);
+    expect(model.summary).toEqual({ waiting: 1, running: 2, failed: 1, doneUnread: 1, total: 5 });
+    expect(model.rows.map((r) => r.id)).not.toContain('t-hide');
+    const waitRow = model.rows.find((r) => r.id === 't-wait')!;
+    expect(waitRow.approval).toEqual({
+      attentionId: 'a-1',
+      headline: 'Allow git status',
+      allowValue: 'allow',
+      denyValue: 'deny',
+      highRisk: false,
+    });
+    const runRow = model.rows.find((r) => r.id === 't-run')!;
+    expect(runRow.subtitle).toBe('Running vitest');
+    expect(runRow.runningSubtasks).toBe(1);
+    const doneRow = model.rows.find((r) => r.id === 't-done')!;
+    expect(doneRow.pinned).toBe(true);
+    expect(doneRow.subtitle).toBe('Fixed parser bug');
+  });
+
+  it('surfaces unpinned team member approvals as a team row and filters activeOnly cleanly', () => {
+    const lead = makeTask({ taskId: 't-lead', alias: '队长', status: 'done', unread: false });
+    const worker = makeTask({ taskId: 't-w1', alias: '成员1', status: 'waiting_for_user' });
+    const idle = makeTask({ taskId: 't-idle', alias: '空闲', status: 'done', unread: false });
+    const req: AttentionItem = {
+      id: 'a-team',
+      taskId: 't-w1',
+      kind: 'approval',
+      state: 'open',
+      headline: 'Run training script',
+      details: 'python train.py',
+      highRisk: true,
+      options: [
+        { id: 'allow', label: 'Allow', kind: 'allow_once' },
+        { id: 'deny', label: 'Deny', kind: 'reject_once' },
+      ],
+      createdAt: '2026-12-28T07:59:00.000Z',
+    };
+    const snap = makeSnapshot({
+      tasks: [lead, worker, idle],
+      attention: [req],
+      research: [{ id: 'p-1', projectId: 'p-1', title: 'Pretraining', taskIds: ['t-lead', 't-w1'], leadTaskId: 't-lead', color: 0, updatedAt: '2026-12-28T07:59:00.000Z' }],
+      settings: { alwaysConfirmVoice: false, autoListen: false, overviewPinned: ['t-idle'] },
+    });
+
+    const active = buildFloatingModel(snap, now, { activeOnly: true });
+    expect(active.rows.map((r) => r.id)).toEqual(['team:p-1']);
+    expect(active.rows[0].kind).toBe('team');
+    expect(active.rows[0].pendingCount).toBe(1);
+
+    const all = buildFloatingModel(snap, now, { activeOnly: false });
+    expect(all.rows.map((r) => r.id)).toContain('t-idle');
+  });
+});

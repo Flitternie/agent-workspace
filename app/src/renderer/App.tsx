@@ -224,6 +224,17 @@ export function App() {
     setSettingsSection(section);
     setSettingsOpen(true);
   }, []);
+  const [floatingOpen, setFloatingOpen] = useState(false);
+  useEffect(() => {
+    void call('floating:state', {})
+      .then((r) => setFloatingOpen(r.open))
+      .catch(() => {});
+  }, []);
+  const toggleFloating = useCallback(() => {
+    void call('floating:toggle', {})
+      .then((r) => setFloatingOpen(r.open))
+      .catch(() => {});
+  }, []);
   useEffect(() => {
     const open = (e: Event) => {
       openSettingsAt((e as CustomEvent<{ section?: string }>).detail?.section);
@@ -239,6 +250,27 @@ export function App() {
         openSettingsAt(evt.section);
       } else if (evt.action === 'reset-theme') {
         dismissRecovery();
+      } else if (evt.action === 'floating-state') {
+        setFloatingOpen(evt.open);
+      } else if (evt.action === 'focus-task') {
+        setSettingsOpen(false);
+        setSettingsSection(undefined);
+        setSubView(null);
+        setResearchOf(null);
+        setFocusId(evt.taskId);
+      } else if (evt.action === 'focus-research') {
+        setSettingsOpen(false);
+        setSettingsSection(undefined);
+        setSubView(null);
+        setFocusId(null);
+        setResearchOf(evt.researchId);
+        if (evt.approvals) setResearchTabReq((cur) => ({ tab: 'approvals', nonce: (cur?.nonce ?? 0) + 1 }));
+      } else if (evt.action === 'focus-overview') {
+        setSettingsOpen(false);
+        setSettingsSection(undefined);
+        setSubView(null);
+        setResearchOf(null);
+        setFocusId(null);
       }
     });
     window.addEventListener('amw:open-settings', open);
@@ -535,6 +567,8 @@ export function App() {
       hideHeader={opts?.hideHeader}
       hideSettings={opts?.hideSettings}
       onCollapse={opts?.onCollapse}
+      floatingOpen={floatingOpen}
+      onToggleFloating={toggleFloating}
     />
   );
 
@@ -658,6 +692,16 @@ export function App() {
                     </button>
                   ))}
                 </div>
+                <button
+                  type="button"
+                  className={`btn btn-sm${floatingOpen ? ' btn-primary' : ''}`}
+                  onClick={toggleFloating}
+                  title={t('Floating mini overview (⇧⌘M)')}
+                  aria-pressed={floatingOpen}
+                  data-testid="overview-toggle-floating"
+                >
+                  <Icon name="pip" size={13} /> {t('Float')}
+                </button>
                 <button className="btn btn-primary" onClick={() => setDialog('new')} data-testid="new-task">
                   <Icon name="plus" /> {t('New agent')}
                 </button>

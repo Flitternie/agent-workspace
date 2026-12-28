@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { hostname } from 'node:os';
 import { RemoteAccess } from './remote-access';
 import { createHash, randomUUID } from 'node:crypto';
-import { app, BrowserWindow, dialog, safeStorage, ipcMain, Menu, net, Notification, powerMonitor, powerSaveBlocker, protocol, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, dialog, safeStorage, ipcMain, Menu, net, Notification, powerMonitor, powerSaveBlocker, protocol, screen, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
 import { EVENT_APP_ACTION, EVENT_THEME, EVENT_TRANSCRIPT, EVENT_WORKSPACE, ipcSchemas, type AppActionEvent, type IpcChannel } from '../shared/ipc';
 import { parseThemeSwatch, type BuiltinThemeId, type ThemePayload, type ThemeShellId } from '../shared/themes';
 import { openableKind } from '../shared/preview';
@@ -169,10 +169,163 @@ async function useBestKey(): Promise<void> {
 }
 
 let win: BrowserWindow | null = null;
+let floatingWin: BrowserWindow | null = null;
+let floatingManualOpen = false;
+let floatingProgrammaticResize = false;
+let floatingBoundsTimer: NodeJS.Timeout | undefined;
+let floatingBlurTimer: NodeJS.Timeout | undefined;
+
+const isFloatingVisible = (): boolean => !!floatingWin && !floatingWin.isDestroyed() && floatingWin.isVisible();
 const sendToWin = (channel: string, payload: unknown) => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+  if ((channel === EVENT_WORKSPACE || channel === EVENT_THEME) && floatingWin && !floatingWin.isDestroyed()) {
+    floatingWin.webContents.send(channel, payload);
+  }
 };
 const sendAppAction = (action: AppActionEvent) => sendToWin(EVENT_APP_ACTION, action);
+const notifyFloatingState = () => sendAppAction({ action: 'floating-state', open: isFloatingVisible() });
+
+function clampFloatingBounds(x: number | undefined, y: number | undefined, width: number, height: number): { x: number; y: number } {
+  const displays = screen.getAllDisplays();
+  if (typeof x === 'number' && typeof y === 'number') {
+    const match = displays.find((d) => {
+      const a = d.workArea;
+      return x + width > a.x + 32 && x < a.x + a.width - 32 && y + height > a.y + 24 && y < a.y + a.height - 24;
+    });
+    if (match) {
+      const a = match.workArea;
+      return {
+        x: Math.max(a.x, Math.min(a.x + a.width - width, Math.round(x))),
+        y: Math.max(a.y, Math.min(a.y + a.height - height, Math.round(y))),
+      };
+    }
+  }
+  const a = screen.getPrimaryDisplay().workArea;
+  return { x: Math.round(a.x + a.width - width - 16), y: Math.round(a.y + 16) };
+}
+
+function saveFloatingBounds(): void {
+  if (!floatingWin || floatingWin.isDestroyed() || floatingProgrammaticResize) return;
+  const b = floatingWin.getBounds();
+  const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
+  if (floatingBoundsTimer) clearTimeout(floatingBoundsTimer);
+  floatingBoundsTimer = setTimeout(() => {
+    floatingBoundsTimer = undefined;
+    workspace.updateSettings({
+      floatingWindow: compact ? { x: b.x, y: b.y } : { x: b.x, y: b.y, width: b.width, height: b.height },
+    });
+  }, 350);
+}
+
+function showFloatingWindow(opts?: { inactive?: boolean }): void {
+  if (background) return;
+  if (floatingWin && !floatingWin.isDestroyed()) {
+    if (!floatingWin.isVisible()) {
+      if (opts?.inactive) floatingWin.showInactive();
+      else floatingWin.show();
+    }
+    notifyFloatingState();
+    return;
+  }
+  const pref = workspace.snapshot().settings.floatingWindow ?? {};
+  const compact = !!pref.compact;
+  const width = compact ? 236 : Math.min(400, Math.max(236, pref.width ?? 272));
+  const height = compact ? 36 : Math.min(360, Math.max(96, pref.height ?? 196));
+  const pos = clampFloatingBounds(pref.x, pref.y, width, height);
+  floatingWin = new BrowserWindow({
+    width,
+    height,
+    x: pos.x,
+    y: pos.y,
+    minWidth: 164,
+    minHeight: 34,
+    maxWidth: 440,
+    maxHeight: 520,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: true,
+    alwaysOnTop: true,
+    resizable: true,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    show: false,
+    title: 'Agent Workspace — Mini Overview',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      webSecurity: true,
+    },
+  });
+  floatingWin.setAlwaysOnTop(true, 'floating');
+  if (process.platform === 'darwin') floatingWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  floatingWin.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) void openLink(url);
+    return { action: 'deny' };
+  });
+  floatingWin.webContents.on('will-navigate', (e) => e.preventDefault());
+  floatingWin.webContents.on('will-attach-webview', (e) => e.preventDefault());
+  floatingWin.once('ready-to-show', () => {
+    if (!floatingWin || floatingWin.isDestroyed()) return;
+    if (opts?.inactive) floatingWin.showInactive();
+    else floatingWin.show();
+    notifyFloatingState();
+  });
+  floatingWin.on('move', saveFloatingBounds);
+  floatingWin.on('resize', saveFloatingBounds);
+  floatingWin.on('hide', notifyFloatingState);
+  floatingWin.on('show', notifyFloatingState);
+  floatingWin.on('closed', () => {
+    floatingWin = null;
+    floatingManualOpen = false;
+    notifyFloatingState();
+  });
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (!app.isPackaged && devUrl && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(devUrl)) {
+    const sep = devUrl.includes('?') ? '&' : '?';
+    void floatingWin.loadURL(`${devUrl}${sep}window=floating`);
+  } else {
+    void floatingWin.loadFile(join(appRoot, 'out/renderer/index.html'), { query: { window: 'floating' } });
+  }
+}
+
+function toggleFloatingWindow(open?: boolean): boolean {
+  const want = open ?? !isFloatingVisible();
+  if (want) {
+    floatingManualOpen = true;
+    showFloatingWindow({ inactive: false });
+    return true;
+  }
+  floatingManualOpen = false;
+  if (floatingWin && !floatingWin.isDestroyed()) {
+    floatingWin.hide();
+    notifyFloatingState();
+  }
+  return false;
+}
+
+function resizeFloatingWindow(width: number, height: number): void {
+  if (!floatingWin || floatingWin.isDestroyed()) return;
+  const cur = floatingWin.getBounds();
+  const display = screen.getDisplayMatching(cur).workArea;
+  const w = Math.min(440, Math.max(164, Math.round(width)));
+  const h = Math.min(520, Math.max(34, Math.round(height)));
+  // Keep right edge anchored when parked on the right half of the screen so folding/expanding feels steady.
+  const onRight = cur.x + cur.width / 2 > display.x + display.width / 2;
+  const rawX = onRight ? cur.x + cur.width - w : cur.x;
+  const x = Math.max(display.x, Math.min(display.x + display.width - w, Math.round(rawX)));
+  const y = Math.max(display.y, Math.min(display.y + display.height - h, cur.y));
+  floatingProgrammaticResize = true;
+  try {
+    floatingWin.setBounds({ x, y, width: w, height: h });
+  } finally {
+    setTimeout(() => (floatingProgrammaticResize = false), 80);
+  }
+}
 
 const BUILTIN_WINDOW_BG: Record<BuiltinThemeId, string> = {
   standard: '#f4f5f7',
@@ -556,6 +709,19 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'memory:import': (i: { items: Parameters<Workspace['importMemory']>[0] }) => workspace.importMemory(i.items),
   'memory:syncNow': () => workspace.syncMemory(true),
   'settings:update': (i: Partial<Settings>) => workspace.updateSettings(i),
+  'floating:toggle': (i: { open?: boolean }) => ({ open: toggleFloatingWindow(i.open) }),
+  'floating:state': () => ({ open: isFloatingVisible() }),
+  'floating:resize': (i: { width: number; height: number }) => resizeFloatingWindow(i.width, i.height),
+  'floating:focusMain': (i: { taskId?: string; researchId?: string; approvals?: boolean }) => {
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+      if (i.taskId) sendAppAction({ action: 'focus-task', taskId: i.taskId });
+      else if (i.researchId) sendAppAction({ action: 'focus-research', researchId: i.researchId, ...(i.approvals ? { approvals: true } : {}) });
+      else sendAppAction({ action: 'focus-overview' });
+    }
+  },
   'theme:get': () => themeService.current(),
   'theme:set': (i: { theme: BuiltinThemeId }) => themeService.setTheme(i.theme),
   'theme:setShell': (i: { shell: ThemeShellId }) => themeService.setShell(i.shell),
@@ -667,9 +833,12 @@ const handlers: { [C in IpcChannel]: Handler } = {
 };
 
 function registerIpc(): void {
+  const isTrusted = (sender: Electron.WebContents, frame: Electron.WebFrameMain | null): boolean =>
+    (!!win && !win.isDestroyed() && sender === win.webContents && frame === win.webContents.mainFrame) ||
+    (!!floatingWin && !floatingWin.isDestroyed() && sender === floatingWin.webContents && frame === floatingWin.webContents.mainFrame);
   for (const channel of Object.keys(ipcSchemas) as IpcChannel[]) {
     ipcMain.handle(channel, async (event, raw: unknown) => {
-      if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame)
+      if (!isTrusted(event.sender, event.senderFrame))
         throw new Error('Unknown sender.');
       const parsed = ipcSchemas[channel].safeParse(raw ?? {});
       if (!parsed.success) throw new Error(`Invalid input for ${channel}: ${parsed.error.issues[0]?.message ?? ''}`);
@@ -796,7 +965,37 @@ function createWindow(): void {
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (!app.isPackaged && devUrl && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(devUrl)) void win.loadURL(devUrl);
   else void win.loadFile(join(appRoot, 'out/renderer/index.html'));
-  win.on('closed', () => (win = null));
+  win.on('blur', () => {
+    if (floatingBlurTimer) clearTimeout(floatingBlurTimer);
+    floatingBlurTimer = setTimeout(() => {
+      floatingBlurTimer = undefined;
+      if (!workspace.snapshot().settings.floatingWindow?.autoShow) return;
+      if (!win || win.isDestroyed() || win.isFocused()) return;
+      if (floatingWin && !floatingWin.isDestroyed() && floatingWin.isFocused()) return;
+      showFloatingWindow({ inactive: true });
+    }, 90);
+  });
+  win.on('minimize', () => {
+    if (!workspace.snapshot().settings.floatingWindow?.autoShow) return;
+    showFloatingWindow({ inactive: true });
+  });
+  win.on('focus', () => {
+    if (floatingBlurTimer) {
+      clearTimeout(floatingBlurTimer);
+      floatingBlurTimer = undefined;
+    }
+    if (!floatingManualOpen && floatingWin && !floatingWin.isDestroyed() && floatingWin.isVisible()) {
+      floatingWin.hide();
+      notifyFloatingState();
+    }
+  });
+  win.on('closed', () => {
+    win = null;
+    if (floatingWin && !floatingWin.isDestroyed()) {
+      floatingWin.destroy();
+      floatingWin = null;
+    }
+  });
 }
 
 app.on('second-instance', () => {
@@ -854,6 +1053,13 @@ function installMenu(): void {
         { role: 'forceReload' },
         { role: 'toggleDevTools' },
         { type: 'separator' },
+        {
+          label: 'Floating Mini Overview',
+          accelerator: 'CmdOrCtrl+Shift+M',
+          click: () => {
+            toggleFloatingWindow();
+          },
+        },
         resetAppearanceItem,
         { type: 'separator' },
         { role: 'resetZoom' },
@@ -890,7 +1096,7 @@ function startRemoteAccess(): void {
         }
       : {}),
     onStatus: () => {
-      if (win && !win.isDestroyed()) win.webContents.send('event:workspace', workspace.snapshot());
+      sendToWin(EVENT_WORKSPACE, workspace.snapshot());
     },
     log: (...a: unknown[]) => console.warn(...a),
   });

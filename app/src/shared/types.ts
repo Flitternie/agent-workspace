@@ -639,6 +639,19 @@ export interface Settings {
   overviewHidden?: string[];
   /** Custom tile order in the Overview (task IDs), updated when the user drags tiles to rearrange them. */
   overviewOrder?: string[];
+  /** Always-on-top compact mini-overview floating window preferences & saved bounds. */
+  floatingWindow?: {
+    /** Automatically show when the main window loses focus or minimizes; hide when returning to main. */
+    autoShow?: boolean;
+    /** Collapsed status pill vs expanded mini overview list. */
+    compact?: boolean;
+    /** Show only running, failed, waiting, or unread-done agents. */
+    activeOnly?: boolean;
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+  };
   /**
    * CLIs manually hidden by the user per machine (`'local'` for this computer, or an SSH host alias).
    * Hidden CLIs are omitted from pickers, default selection, and status banners until added back.

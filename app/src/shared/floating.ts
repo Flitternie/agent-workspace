@@ -1,0 +1,172 @@
+import { archivedProjectIds, fillSlots, overviewCandidates, researchMemberIds, tierOf } from './agent-order';
+import type { AgentStatus, AttentionItem, Task, WorkspaceSnapshot } from './types';
+
+export interface FloatingApproval {
+  attentionId: string;
+  headline: string;
+  allowValue: string;
+  denyValue: string;
+  highRisk?: boolean;
+}
+
+export interface FloatingRow {
+  kind: 'task' | 'team';
+  id: string;
+  taskId?: string;
+  researchId?: string;
+  name: string;
+  projectName?: string;
+  status: AgentStatus;
+  dotStatus: string;
+  subtitle: string;
+  timeIso?: string;
+  pinned?: boolean;
+  runningSubtasks?: number;
+  pendingCount?: number;
+  approval?: FloatingApproval;
+}
+
+export interface FloatingSummary {
+  waiting: number;
+  running: number;
+  failed: number;
+  doneUnread: number;
+  total: number;
+}
+
+export interface FloatingModel {
+  summary: FloatingSummary;
+  rows: FloatingRow[];
+}
+
+function dotStatusOf(t: Task, open: AttentionItem[]): string {
+  const hasOpen = open.some((a) => a.taskId === t.taskId && a.kind !== 'completion');
+  if (hasOpen) return 'waiting_for_user';
+  if (t.status === 'done' && !t.unread) return 'seen';
+  return t.status;
+}
+
+function quickApprovalFor(items: AttentionItem[]): FloatingApproval | undefined {
+  const approval = items.find((a) => a.kind === 'approval');
+  if (!approval || !approval.options?.length) return undefined;
+  const allow = approval.options.find(
+    (o) => o.kind === 'allow_once' || o.id === 'allow' || o.id === 'approve' || o.id === 'accept',
+  );
+  const deny = approval.options.find(
+    (o) => o.kind === 'reject_once' || o.id === 'deny' || o.id === 'reject' || o.id === 'decline',
+  );
+  if (!allow || !deny) return undefined;
+  return {
+    attentionId: approval.id,
+    headline: approval.headline,
+    allowValue: allow.id,
+    denyValue: deny.id,
+    highRisk: !!approval.highRisk,
+  };
+}
+
+/**
+ * Builds the compact always-on-top mini-overview rows & live summary from a workspace snapshot.
+ * Reuses the Overview's pin/hide/order/team-member rules so what you monitor stays consistent.
+ */
+export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opts?: { activeOnly?: boolean; limit?: number }): FloatingModel {
+  const openAll = snapshot.attention.filter((a) => a.state === 'open');
+  const open = openAll.filter((a) => a.kind !== 'completion');
+  const archivedProjects = archivedProjectIds(snapshot.projects);
+  const pinnedIds = new Set(snapshot.settings.overviewPinned ?? []);
+  const hiddenIds = new Set(snapshot.settings.overviewHidden ?? []);
+  const customOrder = snapshot.settings.overviewOrder ?? [];
+  const hiddenMemberIds = researchMemberIds(snapshot.research ?? [], snapshot.tasks);
+  const projectById = new Map(snapshot.projects.map((p) => [p.projectId, p.name]));
+
+  const candidates = overviewCandidates(snapshot.tasks, openAll, now, archivedProjects, {
+    pinnedIds,
+    hiddenMemberIds,
+    hiddenIds,
+  });
+  const limit = opts?.limit ?? 12;
+  const orderedIds = fillSlots([], candidates, openAll, Math.min(limit, Math.max(candidates.length, 1)), null, {
+    pinnedIds,
+    customOrder,
+  });
+
+  // Surface any team that has pending user-facing requests from non-pinned members so approvals never hide.
+  const shownTaskSet = new Set(orderedIds);
+  const teamRows: FloatingRow[] = [];
+  for (const r of snapshot.research ?? []) {
+    const memberSet = new Set(r.taskIds);
+    const pending = open.filter((a) => memberSet.has(a.taskId) && !shownTaskSet.has(a.taskId));
+    if (!pending.length) continue;
+    teamRows.push({
+      kind: 'team',
+      id: `team:${r.id}`,
+      researchId: r.id,
+      name: r.title,
+      projectName: projectById.get(r.projectId),
+      status: 'waiting_for_user',
+      dotStatus: 'waiting_for_user',
+      subtitle: pending[0]?.headline ?? '',
+      timeIso: pending[0]?.createdAt,
+      pendingCount: pending.length,
+    });
+  }
+
+  const taskRows: FloatingRow[] = [];
+  for (const id of orderedIds) {
+    const t = snapshot.tasks.find((x) => x.taskId === id);
+    if (!t) continue;
+    const pending = open.filter((a) => a.taskId === t.taskId);
+    const runningSubtasks = (t.subtasks ?? []).filter((s) => s.status === 'running').length;
+    const activeSubStep = (t.subtasks ?? []).find((s) => s.status === 'running' && s.step)?.step;
+    const dotStatus = dotStatusOf(t, open);
+    const isFailed = t.status === 'failed';
+    const isWorking = t.status === 'running' || t.status === 'starting';
+    const isUnreadDone = t.status === 'done' && !!t.unread;
+    const isWaiting = pending.length > 0 || t.status === 'waiting_for_user';
+    if (opts?.activeOnly && !isWaiting && !isFailed && !isWorking && !isUnreadDone) continue;
+
+    const subtitle = pending[0]?.headline
+      || (isFailed ? (t.lastError ?? '') : '')
+      || activeSubStep
+      || snapshot.workTitles?.[t.taskId]
+      || t.summary
+      || t.title
+      || '';
+
+    const timeIso = pending[0]?.createdAt ?? t.statusSince ?? t.lastUserActivityAt ?? t.createdAt;
+    taskRows.push({
+      kind: 'task',
+      id: t.taskId,
+      taskId: t.taskId,
+      name: t.alias || t.title,
+      projectName: projectById.get(t.projectId),
+      status: isWaiting ? 'waiting_for_user' : t.status,
+      dotStatus,
+      subtitle: subtitle.replace(/\s+/g, ' ').trim(),
+      timeIso,
+      pinned: pinnedIds.has(t.taskId),
+      runningSubtasks: runningSubtasks || undefined,
+      pendingCount: pending.length || undefined,
+      approval: pending.length ? quickApprovalFor(pending) : undefined,
+    });
+  }
+
+  // Summary counts reflect all non-archived, non-aside tasks across the workspace (never silently miss a working/waiting agent).
+  const activeTasks = snapshot.tasks.filter((t) => !t.setAside && !archivedProjects.has(t.projectId));
+  let waiting = 0;
+  let running = 0;
+  let failed = 0;
+  let doneUnread = 0;
+  for (const t of activeTasks) {
+    const tier = tierOf(t, openAll);
+    if (tier === 0) waiting++;
+    else if (t.status === 'failed') failed++;
+    else if (t.status === 'running' || t.status === 'starting') running++;
+    else if (t.status === 'done' && t.unread) doneUnread++;
+  }
+
+  return {
+    summary: { waiting, running, failed, doneUnread, total: activeTasks.length },
+    rows: [...teamRows, ...taskRows].slice(0, limit),
+  };
+}
