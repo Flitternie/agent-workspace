@@ -95,6 +95,7 @@ export function FocusView({
   const lastAsked = open.filter(asked).at(-1);
   const items = open.filter((a) => !asked(a) || a === lastAsked);
   const connected = snapshot.connectedTaskIds.includes(task.taskId);
+  const connecting = snapshot.connectingTaskIds?.includes(task.taskId);
   const session = snapshot.sessions.find((s) => s.localId === task.sessionLocalId);
   const project = snapshot.projects.find((p) => p.projectId === task.projectId);
   const researchTeam = snapshot.research.find((r) => r.taskIds.includes(task.taskId));
@@ -560,7 +561,7 @@ export function FocusView({
           )}
           <div className="focus-ident">
             <div className="focus-name">
-              <TaskName task={task} tasks={snapshot.tasks} snapshot={snapshot} /> <SessionTag provider={task.provider} id={session?.nativeSessionId} mode={session?.integrationMode} /> {!hideHeaderControls ? modelControl : null} <StatusDot status={task.status} connected={connected} />
+              <TaskName task={task} tasks={snapshot.tasks} snapshot={snapshot} /> <SessionTag provider={task.provider} id={session?.nativeSessionId} mode={connected ? session?.integrationMode : undefined} /> {!hideHeaderControls ? modelControl : null} {connecting ? <span role="status" className="muted small">{t('Connecting…')}</span> : <StatusDot status={task.status} connected={connected} />}
             </div>
             <div className="focus-meta mono" data-skin-slot="header-meta">
               <MemoryChip
@@ -617,6 +618,7 @@ export function FocusView({
             {!connected ? (
               <button
                 className="btn btn-icon"
+                disabled={connecting}
                 onClick={() => run(() => call('task:resume', { taskId: task.taskId }))}
                 aria-label={session?.nativeSessionId ? t('Resume session') : t('Start session')}
                 data-tip={session?.nativeSessionId ? t('Resume') : t('Start')}
@@ -2133,6 +2135,7 @@ export function Composer({
         {side ? <div className="composer-side">{side}</div> : null}
       </div>
       {under ? <div className="composer-under">{under}</div> : null}
+      {sending && !shell ? <div role="status" className="muted small">{t('Sending…')}</div> : null}
       {error || attach.error ? <div className="error-text">{error || attach.error}</div> : null}
     </div>
   );

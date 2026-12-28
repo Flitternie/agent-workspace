@@ -112,17 +112,30 @@ class AppServer {
 
   rpc(method: string, params: unknown, timeoutMs = 60_000): Promise<unknown> {
     const id = ++this.seq;
+    const start = Date.now();
+    // Record only stages and timings. Requests and responses can contain private conversations.
+    const trace = (outcome: string) => {
+      if (process.env.AMW_DEBUG_CODEX && /^(initialize|skills\/extraRoots\/set|thread\/(resume|turns\/list|read|fork))$/.test(method))
+        console.info('[codex]', method, outcome, Date.now() - start, 'ms');
+    };
+    trace('start');
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        trace('timeout');
         reject(new Error(`Codex timed out during ${method}.`));
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, {
+        timer,
+        resolve: (result) => { trace('ok'); resolve(result); },
+        reject: (error) => { trace('failed'); reject(error); },
+      });
       try {
         this.write({ id, method, params });
       } catch (error) {
         clearTimeout(timer);
         this.pending.delete(id);
+        trace('write failed');
         reject(error as Error);
       }
     });
@@ -212,13 +225,37 @@ class AppServer {
       if (!p) return;
       this.pending.delete(id);
       clearTimeout(p.timer);
-      if (msg.error) p.reject(new Error(str(rec(msg.error).message) || 'Codex request failed.'));
+      if (msg.error) p.reject(Object.assign(new Error(str(rec(msg.error).message) || 'Codex request failed.'), { rpcCode: rec(msg.error).code }));
       else p.resolve(msg.result);
       return;
     }
     if (method && (typeof id === 'string' || typeof id === 'number')) this.onRequest(id, method, rec(msg.params));
     else if (method) this.onNotification(method, rec(msg.params));
   }
+}
+
+// Keep large histories out of the resume response. Fork pickers only need prompts.
+async function localTurns(server: AppServer, threadId: string, view: 'summary' | 'full'): Promise<unknown[]> {
+  const turns: unknown[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = rec(await server.rpc('thread/turns/list', {
+      threadId, cursor, itemsView: view, sortDirection: 'asc', limit: view === 'summary' ? 32 : 4,
+      ...(view === 'summary' ? { deferImages: true } : {}),
+    }).catch(async (error) => {
+      // Old CLIs without pagination. Never retry a timeout with an even larger response.
+      if (cursor || ![-32601, -32602].includes(error.rpcCode)) throw error;
+      const { thread } = rec(await server.rpc('thread/read', { threadId, includeTurns: true }));
+      return { data: rec(thread).turns };
+    }));
+    if (!Array.isArray(page.data)) throw new Error('Codex did not return the conversation history.');
+    turns.push(...page.data);
+    cursor = str(page.nextCursor);
+    if (cursor && seen.has(cursor)) throw new Error('Codex repeated a history cursor.');
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+  return turns;
 }
 
 function itemEvents(value: unknown, history: boolean, completed: boolean, cwd: string): ProviderEvent[] {
@@ -593,8 +630,8 @@ export class CodexAdapter implements ProviderAdapter {
     const server = AppServer.spawn(host || existsSync(cwd) ? cwd : homedir(), host);
     try {
       await server.initialize();
-      const thread = rec(rec(await server.rpc('thread/read', { threadId: nativeSessionId, includeTurns: true })).thread);
-      const turns = Array.isArray(thread.turns) ? thread.turns : [];
+      const thread = host ? rec(rec(await server.rpc('thread/read', { threadId: nativeSessionId, includeTurns: true })).thread) : undefined;
+      const turns = thread ? (Array.isArray(thread.turns) ? thread.turns : []) : await localTurns(server, nativeSessionId, 'full');
       return turns.flatMap((turn) => (Array.isArray(rec(turn).items) ? (rec(turn).items as unknown[]) : []).flatMap((item) => itemEvents(item, true, true, cwd)));
     } finally {
       server.kill();
@@ -609,6 +646,7 @@ export class CodexAdapter implements ProviderAdapter {
     const server = AppServer.spawn(host || existsSync(cwd) ? cwd : homedir(), host);
     try {
       await server.initialize();
+      if (!host) return codexForkPoints(await localTurns(server, nativeSessionId, 'summary'));
       const thread = rec(rec(await server.rpc('thread/read', { threadId: nativeSessionId, includeTurns: true })).thread);
       return codexForkPoints(Array.isArray(thread.turns) ? thread.turns : []);
     } finally {
@@ -723,7 +761,7 @@ class CodexSession implements ProviderSession {
       let resumed = !!resumeId;
       let result = rec(
         resumeId
-          ? await server.rpc('thread/resume', { threadId: resumeId, ...fresh }).catch(async (error: Error) => {
+          ? await server.rpc('thread/resume', { threadId: resumeId, ...fresh, ...(!this.args.host ? { excludeTurns: true } : {}) }).catch(async (error: Error) => {
               // A thread that never had a message has nothing saved (no rollout) to resume: start it afresh.
               if (!/no rollout found/i.test(error.message)) throw error;
               resumed = false;
@@ -735,6 +773,9 @@ class CodexSession implements ProviderSession {
       let thread = rec(result.thread);
       this.threadId = str(thread.id);
       if (!this.threadId) throw new Error('Codex did not return a thread id.');
+      if (resumed && !this.args.host && !(Array.isArray(thread.turns) && thread.turns.length)) {
+        thread.turns = await localTurns(server, this.threadId, 'full');
+      }
       // If a managed daemon already held this thread without its research MCP server (e.g. resumed by an
       // older runtime or after a bridge drop), Codex rejoins the in-memory thread and ignores `config.mcp_servers`.
       // Verify the `research` MCP server is actually attached with tools; if not (and idle), unload & reload it.
@@ -760,7 +801,7 @@ class CodexSession implements ProviderSession {
         this.emit({ type: 'turnStarted' });
       }
     } catch (error) {
-      server.kill();
+      await server.stop();
       if (this.server === server) this.server = undefined;
       throw error;
     }

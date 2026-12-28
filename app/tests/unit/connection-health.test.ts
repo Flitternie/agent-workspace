@@ -63,9 +63,13 @@ it('waits for a connection already starting before sending either message', asyn
   await until(() => starts === 1);
   const second = workspace.send(task.taskId, 'Second message', 'text');
   expect(messages).toEqual([]);
+  expect(workspace.snapshot().connectedTaskIds).not.toContain(task.taskId);
+  expect(workspace.snapshot().connectingTaskIds).toContain(task.taskId);
   releaseStart();
   const results = await Promise.all([first, second]);
   expect(results.every((result) => result.ok)).toBe(true);
+  expect(workspace.snapshot().connectedTaskIds).toContain(task.taskId);
+  expect(workspace.snapshot().connectingTaskIds).not.toContain(task.taskId);
   expect(starts).toBe(1);
   expect(messages).toEqual(['First message', 'Second message']);
   expect(workspace.transcript(task.taskId).some((item) => item.text.includes('Message not delivered'))).toBe(false);
@@ -98,4 +102,32 @@ it('replaces a disconnected cached session and resumes the same native conversat
   expect(connections[1].resumeId).toBe(originalNativeId);
   expect(workspace.transcript(task.taskId).filter((item) => item.role === 'user' && item.text === 'Next message')).toHaveLength(1);
   expect(workspace.transcript(task.taskId).some((item) => item.text.includes('Message not delivered'))).toBe(false);
+});
+
+it('does not start a second timeout for a send waiting on a background resume', async () => {
+  const { workspace, adapter, project } = await setup();
+  const { taskId } = await workspace.createTask({ projectId: project.projectId, provider: 'mock', isolate: false, instruction: 'Original' });
+  await until(() => workspace.snapshot().tasks.find((t) => t.taskId === taskId)?.status === 'done');
+  await workspace.stop(taskId);
+  const create = adapter.createSession.bind(adapter);
+  let attempts = 0;
+  let expire!: () => void;
+  const waiting = new Promise<void>((resolve) => { expire = resolve; });
+  adapter.createSession = (args, listen) => {
+    const session = create(args, listen);
+    session.start = async () => {
+      attempts++;
+      await waiting;
+      throw new Error('Codex timed out during thread/resume.');
+    };
+    return session;
+  };
+  workspace.warm(taskId);
+  await until(() => attempts === 1);
+  const sending = workspace.send(taskId, 'Still unsent', 'text');
+  expire();
+  expect(await sending).toMatchObject({ ok: false, error: 'Codex timed out during thread/resume.' });
+  expect(attempts).toBe(1);
+  expect(workspace.snapshot().connectedTaskIds).not.toContain(taskId);
+  expect(workspace.snapshot().connectingTaskIds).not.toContain(taskId);
 });

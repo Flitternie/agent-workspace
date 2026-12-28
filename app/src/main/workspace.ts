@@ -2195,7 +2195,8 @@ export class Workspace {
       dataDir: this.opts.dataDir,
       main: d.mainAgent,
       demo: !!this.opts.demo,
-      connectedTaskIds: [...this.live.keys()],
+      connectedTaskIds: [...this.live.keys()].filter((id) => !this.connecting.has(id)),
+      connectingTaskIds: [...this.connecting.keys()],
       remoteControl: Object.fromEntries(this.liveRemote().flatMap(([id, r]) => (r.url ? [[id, r.url]] : []))),
       codexRemote: Object.fromEntries(this.liveRemote().flatMap(([id, r]) => (r.codex ? [[id, r.codex]] : []))),
       // Read from the cached groupings only: nothing is asked of a model to fill it.
@@ -3711,7 +3712,11 @@ export class Workspace {
       const quiet = this.warming.has(taskId);
       return pending.then(
         (l) => this.claim(taskId, l),
-        (error) => (quiet ? this.connect(taskId) : Promise.reject(error)),
+        (error) => {
+          // A foreground send already waited for this timeout. Leave retry to the user.
+          if (!quiet || /timed out/i.test(String(error))) throw error;
+          return this.connect(taskId);
+        },
       );
     }
     const existing = this.live.get(taskId);
@@ -3725,8 +3730,10 @@ export class Workspace {
     const p = this.doConnect(taskId, background).finally(() => {
       this.connecting.delete(taskId);
       this.warming.delete(taskId);
+      this.shown();
     });
     this.connecting.set(taskId, p);
+    this.shown();
     return background ? p : p.then((l) => this.claim(taskId, l));
   }
 
@@ -7742,7 +7749,7 @@ export class Workspace {
       task: t,
       projectName: d.projects.find((p) => p.projectId === t.projectId)?.name ?? '',
       pending: d.attention.filter((a) => a.taskId === t.taskId && a.state === 'open' && a.kind !== 'completion').map((a) => clip(a.headline, 160)),
-      connected: this.live.has(t.taskId),
+      connected: this.live.has(t.taskId) && !this.connecting.has(t.taskId),
     }));
   }
 
