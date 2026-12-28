@@ -96,11 +96,21 @@ export function agentMenuItems(
     hiddenFromOverview?: boolean;
     onTogglePin?: () => void;
     onRemoveFromOverview?: () => void;
+    notifyOnFinish?: boolean;
   },
 ): Array<MenuItem | '-'> {
   if (isMainAgent(task)) return opts.onOpen ? [{ id: 'open', label: t('Open'), icon: 'expand', onSelect: opts.onOpen }] : [];
   const items: Array<MenuItem | '-'> = [];
-  if (opts.onTogglePin || opts.onRemoveFromOverview) {
+  if (opts.onTogglePin || opts.onRemoveFromOverview || opts.notifyOnFinish !== undefined) {
+    if (opts.notifyOnFinish !== undefined) {
+      items.push({
+        id: 'notify-finish',
+        label: opts.notifyOnFinish ? t('Cancel finish notification') : t('Notify when turn finishes'),
+        icon: 'bell',
+        checked: opts.notifyOnFinish,
+        onSelect: () => void call('task:notifyOnFinish', { taskId: task.taskId, on: !opts.notifyOnFinish }).catch(() => {}),
+      });
+    }
     if (opts.onTogglePin) {
       items.push({
         id: 'pin-overview',

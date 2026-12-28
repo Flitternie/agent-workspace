@@ -74,7 +74,7 @@ export function AgentCard({
   onOpenSubtask: (taskId: string, subtaskId: string) => void;
   now: number;
   /** For the remove confirmation (whether its CLI's conversations can be continued here). */
-  snapshot: Pick<WorkspaceSnapshot, 'capabilities' | 'monitors' | 'monitorReadings'>;
+  snapshot: Pick<WorkspaceSnapshot, 'capabilities' | 'monitors' | 'monitorReadings' | 'notifyOnFinish'>;
 }) {
   const articleRef = useRef<HTMLElement>(null);
   // The same unsent message as on the agent's page: started here, finished there, or the other way round.
@@ -141,6 +141,7 @@ export function AgentCard({
               pinned,
               onTogglePin,
               onRemoveFromOverview,
+              notifyOnFinish: !!snapshot.notifyOnFinish?.tasks.includes(task.taskId),
             }),
           ),
         );

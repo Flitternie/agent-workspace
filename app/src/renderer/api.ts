@@ -178,6 +178,8 @@ export interface Outputs {
   'floating:state': { open: boolean };
   'floating:resize': void;
   'floating:focusMain': void;
+  'task:notifyOnFinish': void;
+  'research:notifyOnFinish': void;
   'theme:get': ThemePayload;
   'theme:set': ThemePayload;
   'theme:setShell': ThemePayload;

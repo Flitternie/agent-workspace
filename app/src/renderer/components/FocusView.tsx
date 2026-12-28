@@ -1139,6 +1139,7 @@ function TaskName({ task, tasks, snapshot }: { task: Task; tasks: Task[]; snapsh
               pinned: isOverviewPinned(snapshot.settings, task.taskId),
               hiddenFromOverview: isOverviewHidden(snapshot.settings, task.taskId),
               onTogglePin: () => void toggleOverviewPin(snapshot, task.taskId).catch(() => {}),
+              notifyOnFinish: !!snapshot.notifyOnFinish?.tasks.includes(task.taskId),
             }),
           ),
         )

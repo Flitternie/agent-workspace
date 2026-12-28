@@ -189,9 +189,17 @@ export function Sidebar({
         })),
       });
     }
+    const researchNotifying = !!snapshot.notifyOnFinish?.research.includes(r.id);
     return [
+      {
+        id: 'notify-research-finish',
+        label: researchNotifying ? tr('Cancel finish notification') : tr('Notify when team finishes'),
+        icon: 'bell',
+        checked: researchNotifying,
+        onSelect: () => void call('research:notifyOnFinish', { researchId: r.id, on: !researchNotifying }).catch(() => {}),
+      },
       ...pinItems,
-      ...(pinItems.length ? (['-'] as const) : []),
+      '-',
       { id: 'rename', label: tr('Rename…'), icon: 'pencil', onSelect: () => setDlg({ kind: 'rename', research: r }) },
       { id: 'colour', label: tr('Colour…'), onSelect: () => setDlg({ kind: 'colour', research: r }) },
       ...(r.atRoot
@@ -265,6 +273,11 @@ export function Sidebar({
           <span className="agent-row-text">
             <span className="agent-row-name">
               <span className="truncate">{r.title}</span>
+              {snapshot.notifyOnFinish?.research.includes(r.id) ? (
+                <span className="row-bell-mark" title={tr('Will notify when team finishes')} aria-label={tr('Will notify when team finishes')} data-testid="row-bell-mark">
+                  <Icon name="bell" size={10} />
+                </span>
+              ) : null}
               {running ? <span className="team-count running">{tr('{n} working', { n: running })}</span> : null}
               {waiting ? <span className="team-count needs">⚑ {waiting}</span> : null}
             </span>
@@ -393,6 +406,7 @@ export function Sidebar({
     const field = editingField(t, !!opts.needs);
     const pinned = isOverviewPinned(snapshot.settings, t.taskId);
     const hiddenFromOverview = isOverviewHidden(snapshot.settings, t.taskId);
+    const notifyOnFinish = !!snapshot.notifyOnFinish?.tasks.includes(t.taskId);
     const items = () => [
       ...agentMenuItems(t, {
         onRename: (f) => setEditing({ taskId: t.taskId, field: f, needs: !!opts.needs }),
@@ -402,6 +416,7 @@ export function Sidebar({
         pinned,
         hiddenFromOverview,
         onTogglePin: () => void toggleOverviewPin(snapshot, t.taskId).catch(() => {}),
+        notifyOnFinish,
       }),
       ...researchItems(t),
     ];
@@ -413,6 +428,11 @@ export function Sidebar({
           <span className="agent-row-name">
             <EditableAgentName task={t} tasks={snapshot.tasks} editing={field} onDone={() => setEditing(null)} />
             {n && !field ? <span className="kbd-hint" data-skin-slot="kbd-hints">⌘{n}</span> : null}
+            {notifyOnFinish && !field ? (
+              <span className="row-bell-mark" title={tr('Will notify when turn finishes')} aria-label={tr('Will notify when turn finishes')} data-testid="row-bell-mark">
+                <Icon name="bell" size={10} />
+              </span>
+            ) : null}
             {pinned && !field ? (
               <span className="row-pin-mark" title={tr('Pinned to Overview')} aria-label={tr('Pinned to Overview')} data-testid="row-pin-mark">
                 <Icon name="pin" size={10} />

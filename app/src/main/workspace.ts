@@ -181,6 +181,8 @@ export interface WorkspaceOptions {
   dataDir: string;
   /** A monitor's alert showed (the app tells the user: a system notification). */
   onMonitorAlert?: (m: Monitor, alert: MonitorAlert, reading: MonitorReading) => void;
+  /** User armed a one-shot turn-completion notification on an agent or team. */
+  onFinishNotify?: (info: { kind: 'task' | 'research'; id: string; title: string; body: string; failed: boolean }) => void;
   /** Monitors are not run (tests that do not need them). */
   noMonitors?: boolean;
   adapters: Partial<Record<AgentProvider, ProviderAdapter>>;
@@ -1189,8 +1191,88 @@ export class Workspace {
     }
   }
 
+  private notifyFinishTasks = new Map<string, { seenRunning: boolean }>();
+  private notifyFinishResearch = new Map<string, { seenRunning: boolean }>();
+
+  /** Arms or cancels a one-shot system notification for when an agent finishes its current turn. */
+  setTaskNotifyOnFinish(taskId: string, on: boolean): void {
+    const t = this.store.data.tasks.find((x) => x.taskId === taskId);
+    if (!on || !t) {
+      this.notifyFinishTasks.delete(taskId);
+      this.changed();
+      return;
+    }
+    const running = t.status === 'running' || t.status === 'starting' || !!t.retry;
+    this.notifyFinishTasks.set(taskId, { seenRunning: running });
+    this.changed();
+  }
+
+  /** Arms or cancels a one-shot system notification for when a team finishes its current round of work. */
+  setResearchNotifyOnFinish(researchId: string, on: boolean): void {
+    const r = this.researchSummaries().find((x) => x.id === researchId);
+    if (!on || !r) {
+      this.notifyFinishResearch.delete(researchId);
+      this.changed();
+      return;
+    }
+    const ids = new Set(r.taskIds);
+    const running = this.store.data.tasks.some((t) => ids.has(t.taskId) && (t.status === 'running' || t.status === 'starting' || !!t.retry));
+    this.notifyFinishResearch.set(researchId, { seenRunning: running });
+    this.changed();
+  }
+
+  private checkFinishNotifications(): void {
+    if (!this.notifyFinishTasks.size && !this.notifyFinishResearch.size) return;
+    const toFire: Array<{ kind: 'task' | 'research'; id: string; title: string; body: string; failed: boolean }> = [];
+    for (const [taskId, entry] of [...this.notifyFinishTasks]) {
+      const t = this.store.data.tasks.find((x) => x.taskId === taskId);
+      if (!t) {
+        this.notifyFinishTasks.delete(taskId);
+        continue;
+      }
+      if (t.status === 'running' || t.status === 'starting' || !!t.retry) {
+        entry.seenRunning = true;
+        continue;
+      }
+      if (!entry.seenRunning) continue;
+      // Still mid-turn waiting for an approval/answer: wait until the full turn completes.
+      if (t.status === 'waiting_for_user') continue;
+      this.notifyFinishTasks.delete(taskId);
+      const failed = t.status === 'failed';
+      const project = this.store.data.projects.find((p) => p.projectId === t.projectId)?.name;
+      const title = project ? `${t.alias} · ${project}` : t.alias;
+      const body = failed ? (t.lastError ?? '') : (this.store.data.sessionMaps?.[t.taskId]?.tasks.at(-1)?.title || t.summary || t.title || '');
+      toFire.push({ kind: 'task', id: taskId, title, body, failed });
+    }
+    if (this.notifyFinishResearch.size) {
+      const summaries = this.researchSummaries();
+      for (const [researchId, entry] of [...this.notifyFinishResearch]) {
+        const r = summaries.find((x) => x.id === researchId);
+        if (!r) {
+          this.notifyFinishResearch.delete(researchId);
+          continue;
+        }
+        const ids = new Set(r.taskIds);
+        const members = this.store.data.tasks.filter((t) => ids.has(t.taskId));
+        if (members.some((t) => t.status === 'running' || t.status === 'starting' || !!t.retry)) {
+          entry.seenRunning = true;
+          continue;
+        }
+        if (!entry.seenRunning) continue;
+        if (members.some((t) => t.status === 'waiting_for_user')) continue;
+        this.notifyFinishResearch.delete(researchId);
+        const lead = r.leadTaskId ? members.find((t) => t.taskId === r.leadTaskId) : undefined;
+        const failed = members.some((t) => t.status === 'failed');
+        const body = (lead && (this.store.data.sessionMaps?.[lead.taskId]?.tasks.at(-1)?.title || lead.summary)) || members.find((t) => t.summary)?.summary || '';
+        toFire.push({ kind: 'research', id: researchId, title: r.title, body, failed });
+      }
+    }
+    for (const item of toFire) this.opts.onFinishNotify?.(item);
+  }
+
   private changed(): void {
     this.stampStatus();
+    this.checkFinishNotifications();
     this.store.save();
     for (const cb of this.changeListeners) cb();
   }
@@ -2208,6 +2290,10 @@ export class Workspace {
       monitors: d.monitors ?? [],
       monitorReadings: Object.fromEntries(this.monitors.readings),
       ...(this.buildBriefing() ? { awayBriefing: this.buildBriefing() } : {}),
+      notifyOnFinish: {
+        tasks: [...this.notifyFinishTasks.keys()],
+        research: [...this.notifyFinishResearch.keys()],
+      },
     };
   }
 

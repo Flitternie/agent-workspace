@@ -21,6 +21,7 @@ export interface FloatingRow {
   subtitle: string;
   timeIso?: string;
   pinned?: boolean;
+  notifyOnFinish?: boolean;
   runningSubtasks?: number;
   pendingCount?: number;
   approval?: FloatingApproval;
@@ -92,6 +93,8 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
 
   // Surface any team that has pending user-facing requests from non-pinned members so approvals never hide.
   const shownTaskSet = new Set(orderedIds);
+  const notifyTasks = new Set(snapshot.notifyOnFinish?.tasks ?? []);
+  const notifyResearch = new Set(snapshot.notifyOnFinish?.research ?? []);
   const teamRows: FloatingRow[] = [];
   for (const r of snapshot.research ?? []) {
     const memberSet = new Set(r.taskIds);
@@ -107,6 +110,7 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
       dotStatus: 'waiting_for_user',
       subtitle: pending[0]?.headline ?? '',
       timeIso: pending[0]?.createdAt,
+      notifyOnFinish: notifyResearch.has(r.id) || undefined,
       pendingCount: pending.length,
     });
   }
@@ -145,6 +149,7 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
       subtitle: subtitle.replace(/\s+/g, ' ').trim(),
       timeIso,
       pinned: pinnedIds.has(t.taskId),
+      notifyOnFinish: notifyTasks.has(t.taskId) || undefined,
       runningSubtasks: runningSubtasks || undefined,
       pendingCount: pending.length || undefined,
       approval: pending.length ? quickApprovalFor(pending) : undefined,

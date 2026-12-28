@@ -647,6 +647,8 @@ export interface Settings {
     compact?: boolean;
     /** Show only running, failed, waiting, or unread-done agents. */
     activeOnly?: boolean;
+    /** Window opacity from 0.4 (40%) to 1.0 (100%). */
+    opacity?: number;
     x?: number;
     y?: number;
     width?: number;
@@ -890,6 +892,8 @@ export interface WorkspaceSnapshot {
   monitorReadings?: Record<string, import('./monitors').MonitorReading>;
   /** Catch-up briefing of what happened on remote SSH hosts while the desktop app was away. */
   awayBriefing?: AwayBriefing;
+  /** One-shot system-notification reminders armed for when an agent or team finishes its current turn. */
+  notifyOnFinish?: { tasks: string[]; research: string[] };
 }
 
 export interface DispatchResult {

@@ -13912,3 +13912,32 @@ body.floating-mode #root {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
+.row-bell-mark,
+.floating-row-bell {
+  display: inline-flex;
+  align-items: center;
+  color: var(--needs);
+  flex: none;
+}
+.floating-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.floating-opacity-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 0;
+}
+.floating-opacity-slider {
+  flex: 1 1 auto;
+  max-width: 220px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.floating-opacity-val {
+  min-width: 36px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

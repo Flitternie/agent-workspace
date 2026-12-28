@@ -1,6 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { MockAdapter } from '../../src/main/providers/mock';
+import { Workspace } from '../../src/main/workspace';
 import { buildFloatingModel } from '../../src/shared/floating';
 import type { AttentionItem, Task, WorkspaceSnapshot } from '../../src/shared/types';
+
+const temps: string[] = [];
+afterEach(() => {
+  while (temps.length) rmSync(temps.pop()!, { recursive: true, force: true });
+});
 
 function makeTask(partial: Partial<Task> & { taskId: string; alias: string }): Task {
   return {
@@ -128,5 +138,36 @@ describe('buildFloatingModel', () => {
 
     const all = buildFloatingModel(snap, now, { activeOnly: false });
     expect(all.rows.map((r) => r.id)).toContain('t-idle');
+  });
+
+  it('fires a one-shot system finish notification when an armed agent completes its turn', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-flt-data-'));
+    const repoDir = mkdtempSync(join(tmpdir(), 'amw-flt-repo-'));
+    temps.push(dataDir, repoDir);
+    const fired: Array<{ kind: 'task' | 'research'; id: string; title: string; body: string; failed: boolean }> = [];
+    const ws = new Workspace({
+      dataDir,
+      adapters: { mock: new MockAdapter(join(dataDir, 'mock-sessions'), 15) },
+      onFinishNotify: (info) => fired.push(info),
+    });
+    try {
+      const proj = await ws.addProject(repoDir, 'shop');
+      const task = await ws.createTask({ projectId: proj.projectId, provider: 'mock', isolate: false, mockScript: 'work' });
+      // Arm before sending; should stay armed until the turn actually runs and finishes.
+      ws.setTaskNotifyOnFinish(task.taskId, true);
+      expect(ws.snapshot().notifyOnFinish?.tasks).toContain(task.taskId);
+      expect(fired).toHaveLength(0);
+
+      await ws.send(task.taskId, 'Run task', 'text');
+      const deadline = Date.now() + 4000;
+      while (fired.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+
+      expect(fired).toHaveLength(1);
+      expect(fired[0]).toMatchObject({ kind: 'task', id: task.taskId, failed: false });
+      // One-shot: automatically cleared after firing.
+      expect(ws.snapshot().notifyOnFinish?.tasks).not.toContain(task.taskId);
+    } finally {
+      await ws.shutdown();
+    }
   });
 });

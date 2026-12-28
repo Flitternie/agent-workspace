@@ -1498,6 +1498,7 @@ export const SETTINGS_TABS: Array<{ id: SettingsTabId; title: string; icon: impo
 const SECTIONS: Array<{ id: string; tab: SettingsTabId; title: string; keywords: string[] }> = [
   { id: 'language', tab: 'general', title: 'Language', keywords: ['English', '中文', 'locale'] },
   { id: 'sleep', tab: 'general', title: 'Sleep', keywords: ['Keep the computer awake while agents work', 'sleep', 'awake', 'caffeinate', 'lid'] },
+  { id: 'floating', tab: 'general', title: 'Floating window', keywords: ['floating', 'always on top', 'mini overview', 'opacity', 'transparent', 'auto show', 'notification', '悬浮窗', '置顶', '透明度', '迷你总览', '完成提醒'] },
   { id: 'update', tab: 'general', title: 'Updates', keywords: ['update', 'version', 'Check for updates', 'Restart to update', 'release', 'upgrade'] },
   { id: 'guide', tab: 'general', title: 'Setup guide', keywords: ['guide', 'onboarding', 'first run', 'setup', 'Open the guide'] },
   { id: 'data', tab: 'general', title: 'Data', keywords: ['Workspace data is stored in', 'demo', 'folder'] },
@@ -1543,6 +1544,77 @@ const ADVANCED: Array<{ key: 'openTurns' | 'toolsOpen' | 'idleAfterDays' | 'main
   { key: 'mainForksPerTurn', label: 'Coordinator: forks per message', def: 3, options: [1, 2, 3, 4, 5].map((n) => ({ v: n, label: () => (n === 1 ? t('1 agent') : t('{n} agents', { n })) })) },
   { key: 'commandTimeoutMin', label: 'Timeout for commands run with !', def: 10, options: [5, 10, 30, 60].map((n) => ({ v: n, label: () => t('{n} min', { n }) })) },
 ];
+
+function FloatingWindowSettings({
+  settings,
+  onUpdate,
+}: {
+  settings: WorkspaceSnapshot['settings'];
+  onUpdate: (patch: { floatingWindow: NonNullable<WorkspaceSnapshot['settings']['floatingWindow']> }) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    void call('floating:state', {})
+      .then((r) => setOpen(r.open))
+      .catch(() => {});
+    const off = window.amw.onAppAction?.((evt) => {
+      if (evt.action === 'floating-state') setOpen(evt.open);
+    });
+    return () => off?.();
+  }, []);
+  const fw = settings.floatingWindow ?? {};
+  const opacityPct = Math.round((fw.opacity ?? 0.95) * 100);
+  return (
+    <div className="floating-settings">
+      <div className="settings-row-inline">
+        <span className="muted small">{t('A compact always-on-top card showing each agent’s live status while you work in other apps (⇧⌘M).')}</span>
+        <button
+          type="button"
+          className={`btn btn-sm${open ? '' : ' btn-primary'}`}
+          onClick={() =>
+            void call('floating:toggle', {})
+              .then((r) => setOpen(r.open))
+              .catch(() => {})
+          }
+          data-testid="settings-floating-toggle"
+        >
+          {open ? t('Hide floating window') : t('Open floating window')}
+        </button>
+      </div>
+      <SettingSwitch
+        checked={!!fw.autoShow}
+        onChange={(on) => onUpdate({ floatingWindow: { autoShow: on } })}
+        label={t('Show automatically when switching away')}
+        hint={t('hides again when you return to the main window')}
+        testId="settings-floating-auto"
+      />
+      <SettingSwitch
+        checked={!!fw.activeOnly}
+        onChange={(on) => onUpdate({ floatingWindow: { activeOnly: on } })}
+        label={t('Only show active and waiting agents')}
+        testId="settings-floating-active-only"
+      />
+      <div className="floating-opacity-row">
+        <label htmlFor="floating-opacity-slider" className="small">
+          {t('Opacity')}
+        </label>
+        <input
+          id="floating-opacity-slider"
+          type="range"
+          className="floating-opacity-slider"
+          min={40}
+          max={100}
+          step={5}
+          value={opacityPct}
+          onChange={(e) => onUpdate({ floatingWindow: { opacity: Number(e.target.value) / 100 } })}
+          data-testid="settings-floating-opacity"
+        />
+        <span className="small mono muted floating-opacity-val">{opacityPct}%</span>
+      </div>
+      <div className="muted small">{t('Tip: right-click any agent or team to request a one-shot system popup notification when its current turn finishes.')}</div>
+    </div>
+  );
+}
 
 /** A settings section; shown when its tab is active or when cross-tab search matches it. */
 function Section({
@@ -1851,6 +1923,9 @@ export function SettingsPage({
             </Section>
             <Section id="sleep" {...secProps}>
               <SettingSwitch checked={s.keepAwake !== false} onChange={(on) => update({ keepAwake: on })} label={t('Keep the computer awake while agents work')} hint={t('closing the lid still sleeps')} testId="keep-awake" />
+            </Section>
+            <Section id="floating" {...secProps}>
+              <FloatingWindowSettings settings={s} onUpdate={update} />
             </Section>
             {snapshot.update ? (
               <Section id="update" {...secProps}>

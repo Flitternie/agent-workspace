@@ -212,6 +212,16 @@ export function FloatingWindow() {
           <button
             type="button"
             className="floating-icon-btn"
+            onClick={() => void call('floating:focusMain', { settingsSection: 'floating' })}
+            title={t('Floating window settings')}
+            aria-label={t('Floating window settings')}
+            data-testid="floating-settings"
+          >
+            <Icon name="gear" size={11} />
+          </button>
+          <button
+            type="button"
+            className="floating-icon-btn"
             onClick={() => updatePref({ compact: true })}
             title={t('Collapse to status bar')}
             aria-label={t('Collapse to status bar')}
@@ -261,6 +271,11 @@ export function FloatingWindow() {
                 {row.kind === 'team' ? <Icon name="team" size={11} /> : null}
                 <span className="floating-row-name truncate">{row.name}</span>
                 {row.projectName ? <span className="floating-row-proj truncate">{row.projectName}</span> : null}
+                {row.notifyOnFinish ? (
+                  <span className="floating-row-bell" title={t('Will notify when turn finishes')}>
+                    <Icon name="bell" size={10} />
+                  </span>
+                ) : null}
                 {row.runningSubtasks ? (
                   <span className="floating-row-subcount" title={t('{n} sub-agents running', { n: row.runningSubtasks })}>
                     +{row.runningSubtasks}

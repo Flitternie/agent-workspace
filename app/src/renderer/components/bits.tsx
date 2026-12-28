@@ -230,6 +230,8 @@ const ICONS = {
   chat: 'M3 4h12v8H8l-3 3v-3H3z M9 15v2h7l3 3v-3h2V9h-4',
   // Floating picture-in-picture mini overview window.
   pip: 'M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z M12 12h6v5h-6z',
+  // System notification reminder bell.
+  bell: 'M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9 M13.73 21a2 2 0 0 1-3.46 0',
 } as const;
 
 export type IconName = keyof typeof ICONS;

@@ -125,6 +125,42 @@ const workspace = new Workspace({
     n.on('click', () => win?.show());
     n.show();
   },
+  // User right-clicked an agent or team to request a one-shot system notification when the current turn finishes.
+  onFinishNotify: (info) => {
+    if (!Notification.isSupported()) return;
+    const zh = workspace.snapshot().settings.language === 'zh';
+    const suffix =
+      info.kind === 'research'
+        ? info.failed
+          ? zh
+            ? '团队本轮出错停止'
+            : 'team stopped with an error'
+          : zh
+            ? '团队已完成本轮'
+            : 'team finished its turn'
+        : info.failed
+          ? zh
+            ? '出错停止'
+            : 'stopped with an error'
+          : zh
+            ? '已完成当前轮次'
+            : 'finished its turn';
+    const n = new Notification({
+      title: `${info.title} · ${suffix}`,
+      body: info.body.replace(/\s+/g, ' ').trim().slice(0, 200),
+      silent: false,
+    });
+    n.on('click', () => {
+      if (win && !win.isDestroyed()) {
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+        if (info.kind === 'research') sendAppAction({ action: 'focus-research', researchId: info.id });
+        else sendAppAction({ action: 'focus-task', taskId: info.id });
+      }
+    });
+    n.show();
+  },
   hiddenSessionDirs: [join(appRoot, '.cache')],
   // Tests: the background model answers from a file (never a real CLI), e.g. a session map grouping.
   ...(process.env.AMW_BACKGROUND_ANSWER ? { backgroundModel: async () => readFileSync(process.env.AMW_BACKGROUND_ANSWER!, 'utf8') } : {}),
@@ -217,9 +253,20 @@ function saveFloatingBounds(): void {
   }, 350);
 }
 
+function syncFloatingOpacity(opacity?: number): void {
+  if (!floatingWin || floatingWin.isDestroyed()) return;
+  const val = Math.min(1, Math.max(0.4, opacity ?? workspace.snapshot().settings.floatingWindow?.opacity ?? 0.95));
+  try {
+    floatingWin.setOpacity(val);
+  } catch {
+    /* ignore on unsupported platforms */
+  }
+}
+
 function showFloatingWindow(opts?: { inactive?: boolean }): void {
   if (background) return;
   if (floatingWin && !floatingWin.isDestroyed()) {
+    syncFloatingOpacity();
     if (!floatingWin.isVisible()) {
       if (opts?.inactive) floatingWin.showInactive();
       else floatingWin.show();
@@ -263,6 +310,7 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
   });
   floatingWin.setAlwaysOnTop(true, 'floating');
   if (process.platform === 'darwin') floatingWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  syncFloatingOpacity(pref.opacity);
   floatingWin.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) void openLink(url);
     return { action: 'deny' };
@@ -708,20 +756,28 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'memory:scanImports': () => workspace.scanMemoryImports(),
   'memory:import': (i: { items: Parameters<Workspace['importMemory']>[0] }) => workspace.importMemory(i.items),
   'memory:syncNow': () => workspace.syncMemory(true),
-  'settings:update': (i: Partial<Settings>) => workspace.updateSettings(i),
+  'settings:update': (i: Partial<Settings>) => {
+    workspace.updateSettings(i);
+    if (i.floatingWindow && typeof i.floatingWindow.opacity === 'number') {
+      syncFloatingOpacity(i.floatingWindow.opacity);
+    }
+  },
   'floating:toggle': (i: { open?: boolean }) => ({ open: toggleFloatingWindow(i.open) }),
   'floating:state': () => ({ open: isFloatingVisible() }),
   'floating:resize': (i: { width: number; height: number }) => resizeFloatingWindow(i.width, i.height),
-  'floating:focusMain': (i: { taskId?: string; researchId?: string; approvals?: boolean }) => {
+  'floating:focusMain': (i: { taskId?: string; researchId?: string; approvals?: boolean; settingsSection?: string }) => {
     if (win && !win.isDestroyed()) {
       if (win.isMinimized()) win.restore();
       win.show();
       win.focus();
-      if (i.taskId) sendAppAction({ action: 'focus-task', taskId: i.taskId });
+      if (i.settingsSection) sendAppAction({ action: 'open-settings', section: i.settingsSection });
+      else if (i.taskId) sendAppAction({ action: 'focus-task', taskId: i.taskId });
       else if (i.researchId) sendAppAction({ action: 'focus-research', researchId: i.researchId, ...(i.approvals ? { approvals: true } : {}) });
       else sendAppAction({ action: 'focus-overview' });
     }
   },
+  'task:notifyOnFinish': (i: { taskId: string; on: boolean }) => workspace.setTaskNotifyOnFinish(i.taskId, i.on),
+  'research:notifyOnFinish': (i: { researchId: string; on: boolean }) => workspace.setResearchNotifyOnFinish(i.researchId, i.on),
   'theme:get': () => themeService.current(),
   'theme:set': (i: { theme: BuiltinThemeId }) => themeService.setTheme(i.theme),
   'theme:setShell': (i: { shell: ThemeShellId }) => themeService.setShell(i.shell),
