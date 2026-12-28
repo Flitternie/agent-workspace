@@ -4,6 +4,7 @@ import { call } from '../api';
 import { setLanguage, t } from '../i18n';
 import { timeAgo, useTick, useWorkspace } from '../state';
 import { useThemeHost } from '../theme-host';
+import { SkinErrorBoundary } from '../skins/SkinErrorBoundary';
 import { Icon } from './bits';
 
 const PILL_HEIGHT = 28;
@@ -27,7 +28,7 @@ export function FloatingWindow() {
   const [draggingMove, setDraggingMove] = useState(false);
   const isMac = useMemo(() => new URLSearchParams(window.location.search).get('mac') === '1', []);
 
-  useThemeHost(false, !!snapshot);
+  const { resolved, skinKey, onSkinCrash } = useThemeHost(false, !!snapshot);
   if (snapshot) setLanguage(snapshot.settings.language === 'zh' ? 'zh' : 'en');
 
   useEffect(() => {
@@ -257,11 +258,13 @@ export function FloatingWindow() {
     </>
   );
 
-  if (compact) {
-    return (
+  const CustomFloating = resolved.module.slots?.Floating;
+
+  const defaultBody = compact ? (
       <div
         className={`floating-shell floating-pill${draggingMove ? ' dragging' : ''}`}
         data-testid="floating-pill"
+        data-skin="floating"
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
         onPointerDown={startWindowDrag}
@@ -290,13 +293,11 @@ export function FloatingWindow() {
           </button>
         </div>
       </div>
-    );
-  }
-
-  return (
+  ) : (
     <div
       className={`floating-shell floating-card${resizingEdge ? ' resizing' : ''}${draggingMove ? ' dragging' : ''}`}
       data-testid="floating-window"
+      data-skin="floating"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
@@ -310,7 +311,7 @@ export function FloatingWindow() {
         onPointerDown={startEdgeResize('right')}
         aria-hidden
       />
-      <header className="floating-head" onPointerDown={startWindowDrag} onDoubleClick={openMainFromBar}>
+      <header className="floating-head" data-skin="floating-head" onPointerDown={startWindowDrag} onDoubleClick={openMainFromBar}>
         <div className="floating-summary">{summaryDots}</div>
         <div className="floating-actions">
           <button
@@ -348,7 +349,7 @@ export function FloatingWindow() {
       </header>
 
       {showPrefs ? (
-        <div className="floating-prefs" data-testid="floating-prefs">
+        <div className="floating-prefs" data-testid="floating-prefs" data-skin="floating-prefs">
           <div className="floating-pref-row">
             <label htmlFor="floating-opacity-slider" className="floating-pref-label">
               {t('Opacity')}
@@ -402,6 +403,7 @@ export function FloatingWindow() {
               onClick={() => focusRow(row)}
               title={`${row.name}${row.projectName ? ` · ${row.projectName}` : ''}${row.subtitle ? `\n${row.subtitle}` : ''}`}
               data-testid="floating-row"
+              data-skin="floating-row"
             >
               <div className="floating-row-top">
                 <span className={`status status-${row.dotStatus}`}>
@@ -419,9 +421,9 @@ export function FloatingWindow() {
                     +{row.runningSubtasks}
                   </span>
                 ) : null}
-                {row.timeIso ? <span className="floating-row-time">{timeAgo(row.timeIso, now)}</span> : null}
+                {row.timeIso ? <span className="floating-row-time" data-skin-slot="floating-time">{timeAgo(row.timeIso, now)}</span> : null}
               </div>
-              <div className="floating-row-bottom">
+              <div className="floating-row-bottom" data-skin-slot="floating-subtitle">
                 <span className="floating-row-sub truncate">
                   {row.subtitle || (row.projectName ? `${row.projectName} · ${row.dotStatus === 'running' ? t('Working') : row.dotStatus === 'done' ? t('Done') : t('Idle')}` : (row.dotStatus === 'running' ? t('Working') : row.dotStatus === 'done' ? t('Done') : t('Idle')))}
                 </span>
@@ -460,4 +462,48 @@ export function FloatingWindow() {
       </div>
     </div>
   );
+
+  if (CustomFloating && snapshot) {
+    return (
+      <SkinErrorBoundary resetKey={skinKey} fallback={defaultBody} onCrash={onSkinCrash}>
+        <div
+          className={`floating-shell${compact ? ' floating-pill' : ' floating-card'}${resizingEdge ? ' resizing' : ''}${draggingMove ? ' dragging' : ''}`}
+          data-testid={compact ? 'floating-pill' : 'floating-window'}
+          data-skin="floating"
+          onMouseEnter={() => setHovered(true)}
+          onMouseLeave={() => setHovered(false)}
+        >
+          {!compact ? (
+            <>
+              <div className={`floating-resize-edge left${resizingEdge === 'left' ? ' active' : ''}`} onPointerDown={startEdgeResize('left')} aria-hidden />
+              <div className={`floating-resize-edge right${resizingEdge === 'right' ? ' active' : ''}`} onPointerDown={startEdgeResize('right')} aria-hidden />
+            </>
+          ) : null}
+          <CustomFloating
+            snapshot={snapshot}
+            model={model}
+            now={now}
+            compact={compact}
+            activeOnly={activeOnly}
+            opacityPct={opacityPct}
+            showPrefs={showPrefs}
+            onTogglePrefs={() => setShowPrefs((v) => !v)}
+            onSetCompact={(v) => (setShowPrefs(false), updatePref({ compact: v }))}
+            onSetActiveOnly={(v) => updatePref({ activeOnly: v })}
+            onSetOpacity={(v) => updatePref({ opacity: v })}
+            onFocusRow={focusRow}
+            onOpenMain={() => void call('floating:focusMain', {}).catch(() => {})}
+            onHide={() => void call('floating:toggle', { open: false }).catch(() => {})}
+            onApprove={(attentionId, decision) => {
+              void call('attention:respond', { attentionId, decision }).catch(() => {});
+            }}
+            onDragStart={startWindowDrag}
+            onHeaderDoubleClick={openMainFromBar}
+          />
+        </div>
+      </SkinErrorBoundary>
+    );
+  }
+
+  return defaultBody;
 }
