@@ -206,12 +206,14 @@ async function useBestKey(): Promise<void> {
 
 let win: BrowserWindow | null = null;
 let floatingWin: BrowserWindow | null = null;
-let floatingManualOpen = false;
+let floatingDismissedWhileAway = false;
 let floatingProgrammaticResize = false;
 let floatingBoundsTimer: NodeJS.Timeout | undefined;
 let floatingBlurTimer: NodeJS.Timeout | undefined;
 
+const isMainFocused = (): boolean => !!win && !win.isDestroyed() && win.isFocused();
 const isFloatingVisible = (): boolean => !!floatingWin && !floatingWin.isDestroyed() && floatingWin.isVisible();
+const isFloatingEnabled = (): boolean => !!workspace.snapshot().settings.floatingWindow?.autoShow;
 const sendToWin = (channel: string, payload: unknown) => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
   if ((channel === EVENT_WORKSPACE || channel === EVENT_THEME) && floatingWin && !floatingWin.isDestroyed()) {
@@ -219,7 +221,7 @@ const sendToWin = (channel: string, payload: unknown) => {
   }
 };
 const sendAppAction = (action: AppActionEvent) => sendToWin(EVENT_APP_ACTION, action);
-const notifyFloatingState = () => sendAppAction({ action: 'floating-state', open: isFloatingVisible() });
+const notifyFloatingState = () => sendAppAction({ action: 'floating-state', open: isFloatingEnabled() });
 
 function clampFloatingBounds(x: number | undefined, y: number | undefined, width: number, height: number): { x: number; y: number } {
   const displays = screen.getAllDisplays();
@@ -263,15 +265,22 @@ function syncFloatingOpacity(opacity?: number): void {
   }
 }
 
+function hideFloatingWindow(): void {
+  if (floatingWin && !floatingWin.isDestroyed() && floatingWin.isVisible()) {
+    floatingWin.hide();
+  }
+}
+
 function showFloatingWindow(opts?: { inactive?: boolean }): void {
   if (background) return;
+  // Never cover the main window while it is in the foreground.
+  if (isMainFocused()) return;
   if (floatingWin && !floatingWin.isDestroyed()) {
     syncFloatingOpacity();
     if (!floatingWin.isVisible()) {
       if (opts?.inactive) floatingWin.showInactive();
       else floatingWin.show();
     }
-    notifyFloatingState();
     return;
   }
   const pref = workspace.snapshot().settings.floatingWindow ?? {};
@@ -329,18 +338,14 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
   floatingWin.webContents.on('will-attach-webview', (e) => e.preventDefault());
   floatingWin.once('ready-to-show', () => {
     if (!floatingWin || floatingWin.isDestroyed()) return;
+    if (isMainFocused() || !isFloatingEnabled() || floatingDismissedWhileAway) return;
     if (opts?.inactive) floatingWin.showInactive();
     else floatingWin.show();
-    notifyFloatingState();
   });
   floatingWin.on('move', saveFloatingBounds);
   floatingWin.on('resize', saveFloatingBounds);
-  floatingWin.on('hide', notifyFloatingState);
-  floatingWin.on('show', notifyFloatingState);
   floatingWin.on('closed', () => {
     floatingWin = null;
-    floatingManualOpen = false;
-    notifyFloatingState();
   });
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   const macParam = isMac ? '&mac=1' : '';
@@ -353,18 +358,23 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
 }
 
 function toggleFloatingWindow(open?: boolean): boolean {
-  const want = open ?? !isFloatingVisible();
-  if (want) {
-    floatingManualOpen = true;
-    showFloatingWindow({ inactive: false });
-    return true;
+  // Explicit hide from inside the floating card (× button): dismiss for this away-session
+  // without erasing the user's background auto-float preference.
+  if (open === false && isFloatingVisible()) {
+    floatingDismissedWhileAway = !isMainFocused();
+    hideFloatingWindow();
+    return isFloatingEnabled();
   }
-  floatingManualOpen = false;
-  if (floatingWin && !floatingWin.isDestroyed()) {
-    floatingWin.hide();
-    notifyFloatingState();
+  const next = open ?? !isFloatingEnabled();
+  floatingDismissedWhileAway = false;
+  workspace.updateSettings({ floatingWindow: { autoShow: next } });
+  if (!next) {
+    hideFloatingWindow();
+  } else if (!isMainFocused()) {
+    showFloatingWindow({ inactive: true });
   }
-  return false;
+  notifyFloatingState();
+  return next;
 }
 
 function resizeFloatingWindow(width: number, height: number): void {
@@ -772,9 +782,17 @@ const handlers: { [C in IpcChannel]: Handler } = {
     if (i.floatingWindow && typeof i.floatingWindow.opacity === 'number') {
       syncFloatingOpacity(i.floatingWindow.opacity);
     }
+    if (i.floatingWindow?.autoShow === false) {
+      hideFloatingWindow();
+      notifyFloatingState();
+    } else if (i.floatingWindow?.autoShow === true) {
+      floatingDismissedWhileAway = false;
+      if (!isMainFocused()) showFloatingWindow({ inactive: true });
+      notifyFloatingState();
+    }
   },
   'floating:toggle': (i: { open?: boolean }) => ({ open: toggleFloatingWindow(i.open) }),
-  'floating:state': () => ({ open: isFloatingVisible() }),
+  'floating:state': () => ({ open: isFloatingEnabled() }),
   'floating:resize': (i: { width: number; height: number }) => resizeFloatingWindow(i.width, i.height),
   'floating:focusMain': (i: { taskId?: string; researchId?: string; approvals?: boolean }) => {
     if (win && !win.isDestroyed()) {
@@ -1035,14 +1053,14 @@ function createWindow(): void {
     if (floatingBlurTimer) clearTimeout(floatingBlurTimer);
     floatingBlurTimer = setTimeout(() => {
       floatingBlurTimer = undefined;
-      if (!workspace.snapshot().settings.floatingWindow?.autoShow) return;
+      if (!isFloatingEnabled() || floatingDismissedWhileAway) return;
       if (!win || win.isDestroyed() || win.isFocused()) return;
       if (floatingWin && !floatingWin.isDestroyed() && floatingWin.isFocused()) return;
       showFloatingWindow({ inactive: true });
-    }, 90);
+    }, 100);
   });
   win.on('minimize', () => {
-    if (!workspace.snapshot().settings.floatingWindow?.autoShow) return;
+    if (!isFloatingEnabled() || floatingDismissedWhileAway) return;
     showFloatingWindow({ inactive: true });
   });
   win.on('focus', () => {
@@ -1050,10 +1068,8 @@ function createWindow(): void {
       clearTimeout(floatingBlurTimer);
       floatingBlurTimer = undefined;
     }
-    if (!floatingManualOpen && floatingWin && !floatingWin.isDestroyed() && floatingWin.isVisible()) {
-      floatingWin.hide();
-      notifyFloatingState();
-    }
+    floatingDismissedWhileAway = false;
+    hideFloatingWindow();
   });
   win.on('closed', () => {
     win = null;

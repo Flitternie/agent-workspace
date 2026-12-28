@@ -230,11 +230,6 @@ export function App() {
       .then((r) => setFloatingOpen(r.open))
       .catch(() => {});
   }, []);
-  const toggleFloating = useCallback(() => {
-    void call('floating:toggle', {})
-      .then((r) => setFloatingOpen(r.open))
-      .catch(() => {});
-  }, []);
   useEffect(() => {
     const open = (e: Event) => {
       openSettingsAt((e as CustomEvent<{ section?: string }>).detail?.section);
@@ -418,6 +413,16 @@ export function App() {
       setTimeout(() => setFlash((f) => (f === taskId ? null : f)), 1600);
     }
   }, []);
+
+  const floatingEnabled = snapshot ? !!snapshot.settings.floatingWindow?.autoShow : floatingOpen;
+  const toggleFloating = useCallback(() => {
+    void call('floating:toggle', {})
+      .then((r) => {
+        setFloatingOpen(r.open);
+        if (r.open) toast(t('Floating overview on — shows when you switch to another app'));
+      })
+      .catch(() => {});
+  }, [toast]);
 
   // Dock sends are confirmed in the captions; the receiving tile lights up briefly.
   const flashTile = useCallback((taskId?: string) => {
@@ -692,13 +697,27 @@ export function App() {
                 </div>
                 <button
                   type="button"
-                  className={`btn btn-sm${floatingOpen ? ' btn-primary' : ''}`}
+                  className={`btn btn-icon overview-float-btn${floatingEnabled ? ' on' : ''}`}
                   onClick={toggleFloating}
-                  title={t('Floating mini overview (⇧⌘M)')}
-                  aria-pressed={floatingOpen}
+                  aria-label={floatingEnabled ? t('Floating overview: on (shows when away · ⇧⌘M)') : t('Floating overview: off (shows when away · ⇧⌘M)')}
+                  aria-pressed={floatingEnabled}
+                  data-tip={floatingEnabled ? t('Floating overview: on (shows when away · ⇧⌘M)') : t('Floating overview: off (shows when away · ⇧⌘M)')}
                   data-testid="overview-toggle-floating"
                 >
-                  <Icon name="pip" size={13} /> {t('Float')}
+                  <svg className="icon" width={16} height={16} viewBox="0 0 24 24" aria-hidden>
+                    <rect x="2.5" y="4" width="19" height="16" rx="3" fill="none" stroke="currentColor" strokeWidth="1.7" />
+                    <rect
+                      x={floatingEnabled ? '11' : '11.5'}
+                      y={floatingEnabled ? '10.5' : '11'}
+                      width={floatingEnabled ? '7.8' : '7'}
+                      height={floatingEnabled ? '6.2' : '5.5'}
+                      rx="1.3"
+                      fill={floatingEnabled ? 'currentColor' : 'none'}
+                      stroke={floatingEnabled ? 'none' : 'currentColor'}
+                      strokeWidth={floatingEnabled ? undefined : '1.6'}
+                    />
+                  </svg>
+                  {floatingEnabled ? <span className="btn-dot" aria-hidden /> : null}
                 </button>
                 <button className="btn btn-primary" onClick={() => setDialog('new')} data-testid="new-task">
                   <Icon name="plus" /> {t('New agent')}
