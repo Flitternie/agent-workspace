@@ -152,8 +152,10 @@ const workspace = new Workspace({
     });
     n.on('click', () => {
       if (win && !win.isDestroyed()) {
+        hideFloatingWindow();
         if (win.isMinimized()) win.restore();
         win.show();
+        if (process.platform === 'darwin') app.focus({ steal: true });
         win.focus();
         if (info.kind === 'research') sendAppAction({ action: 'focus-research', researchId: info.id });
         else sendAppAction({ action: 'focus-task', taskId: info.id });
@@ -301,6 +303,7 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
     frame: false,
     ...(isMac
       ? {
+          type: 'panel',
           transparent: false,
           vibrancy: 'popover' as const,
           visualEffectState: 'active' as const,
@@ -341,6 +344,9 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
     if (isMainFocused() || !isFloatingEnabled() || floatingDismissedWhileAway) return;
     if (opts?.inactive) floatingWin.showInactive();
     else floatingWin.show();
+  });
+  floatingWin.on('show', () => {
+    if (isMainFocused()) hideFloatingWindow();
   });
   floatingWin.on('move', saveFloatingBounds);
   floatingWin.on('resize', saveFloatingBounds);
@@ -797,9 +803,16 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'floating:state': () => ({ open: isFloatingEnabled() }),
   'floating:resize': (i: { width: number; height: number }) => resizeFloatingWindow(i.width, i.height),
   'floating:focusMain': (i: { taskId?: string; researchId?: string; approvals?: boolean }) => {
+    if (floatingBlurTimer) {
+      clearTimeout(floatingBlurTimer);
+      floatingBlurTimer = undefined;
+    }
+    floatingDismissedWhileAway = false;
+    hideFloatingWindow();
     if (win && !win.isDestroyed()) {
       if (win.isMinimized()) win.restore();
       win.show();
+      if (process.platform === 'darwin') app.focus({ steal: true });
       win.focus();
       if (i.taskId) sendAppAction({ action: 'focus-task', taskId: i.taskId });
       else if (i.researchId) sendAppAction({ action: 'focus-research', researchId: i.researchId, ...(i.approvals ? { approvals: true } : {}) });
@@ -1065,13 +1078,18 @@ function createWindow(): void {
     if (!isFloatingEnabled() || floatingDismissedWhileAway) return;
     showFloatingWindow({ inactive: true });
   });
-  win.on('focus', () => {
+  const onMainReturned = () => {
     if (floatingBlurTimer) {
       clearTimeout(floatingBlurTimer);
       floatingBlurTimer = undefined;
     }
     floatingDismissedWhileAway = false;
     hideFloatingWindow();
+  };
+  win.on('focus', onMainReturned);
+  win.on('restore', onMainReturned);
+  win.on('show', () => {
+    if (isMainFocused()) onMainReturned();
   });
   win.on('closed', () => {
     win = null;
@@ -1082,8 +1100,34 @@ function createWindow(): void {
   });
 }
 
+app.on('activate', () => {
+  if (floatingBlurTimer) {
+    clearTimeout(floatingBlurTimer);
+    floatingBlurTimer = undefined;
+  }
+  floatingDismissedWhileAway = false;
+  hideFloatingWindow();
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+});
+
+app.on('browser-window-focus', (_e, focusedWin) => {
+  if (win && !win.isDestroyed() && focusedWin === win) {
+    if (floatingBlurTimer) {
+      clearTimeout(floatingBlurTimer);
+      floatingBlurTimer = undefined;
+    }
+    floatingDismissedWhileAway = false;
+    hideFloatingWindow();
+  }
+});
+
 app.on('second-instance', () => {
   if (!win || win.isDestroyed()) return;
+  hideFloatingWindow();
   if (win.isMinimized()) win.restore();
   win.focus();
 });
