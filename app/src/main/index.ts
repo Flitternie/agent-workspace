@@ -776,13 +776,12 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'floating:toggle': (i: { open?: boolean }) => ({ open: toggleFloatingWindow(i.open) }),
   'floating:state': () => ({ open: isFloatingVisible() }),
   'floating:resize': (i: { width: number; height: number }) => resizeFloatingWindow(i.width, i.height),
-  'floating:focusMain': (i: { taskId?: string; researchId?: string; approvals?: boolean; settingsSection?: string }) => {
+  'floating:focusMain': (i: { taskId?: string; researchId?: string; approvals?: boolean }) => {
     if (win && !win.isDestroyed()) {
       if (win.isMinimized()) win.restore();
       win.show();
       win.focus();
-      if (i.settingsSection) sendAppAction({ action: 'open-settings', section: i.settingsSection });
-      else if (i.taskId) sendAppAction({ action: 'focus-task', taskId: i.taskId });
+      if (i.taskId) sendAppAction({ action: 'focus-task', taskId: i.taskId });
       else if (i.researchId) sendAppAction({ action: 'focus-research', researchId: i.researchId, ...(i.approvals ? { approvals: true } : {}) });
       else sendAppAction({ action: 'focus-overview' });
     }

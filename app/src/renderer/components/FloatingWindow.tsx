@@ -11,16 +11,18 @@ const PILL_HEIGHT = 32;
 const HEADER_HEIGHT = 28;
 const ROW_HEIGHT = 40;
 const EMPTY_HEIGHT = 44;
+const PREFS_HEIGHT = 114;
 const MAX_EXPANDED_HEIGHT = 312;
 
 /**
  * Compact always-on-top mini overview card (`?window=floating`).
- * Clean, quiet, native-feeling status card for watching agents while working in other apps.
+ * Clean, quiet, native-feeling status card with all its own preferences built right in.
  */
 export function FloatingWindow() {
   const snapshot = useWorkspace();
   const now = useTick(15_000);
   const [busyApproval, setBusyApproval] = useState<string | null>(null);
+  const [showPrefs, setShowPrefs] = useState(false);
   const isMac = useMemo(() => new URLSearchParams(window.location.search).get('mac') === '1', []);
 
   useThemeHost(false, !!snapshot);
@@ -36,9 +38,20 @@ export function FloatingWindow() {
     };
   }, [isMac]);
 
+  useEffect(() => {
+    if (!showPrefs) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowPrefs(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showPrefs]);
+
   const pref = snapshot?.settings.floatingWindow;
   const compact = !!pref?.compact;
   const activeOnly = !!pref?.activeOnly;
+  const autoShow = !!pref?.autoShow;
+  const opacityPct = Math.round((pref?.opacity ?? 0.95) * 100);
   const savedWidth = Math.min(380, Math.max(230, pref?.width ?? DEFAULT_WIDTH));
 
   const model = useMemo(
@@ -46,20 +59,24 @@ export function FloatingWindow() {
     [snapshot, now, activeOnly],
   );
 
-  // Auto-fit height tightly to row count (capped so it stays unobtrusive above other apps).
+  // Auto-fit height tightly to pill, inline prefs, or exact row count (capped so it stays unobtrusive).
   const lastSize = useRef('');
   useEffect(() => {
     if (!snapshot) return;
     const { waiting, running, failed, doneUnread } = model.summary;
     const activeChips = [waiting, failed, running, doneUnread].filter((n) => n > 0).length;
     const targetW = compact ? Math.max(156, Math.min(232, 74 + Math.max(1, activeChips) * 38)) : savedWidth;
-    const contentH = model.rows.length ? model.rows.length * ROW_HEIGHT : EMPTY_HEIGHT;
-    const targetH = compact ? PILL_HEIGHT : Math.min(MAX_EXPANDED_HEIGHT, HEADER_HEIGHT + contentH + 10);
-    const sig = `${compact ? 'p' : 'l'}:${targetW}x${targetH}`;
+    const listH = model.rows.length ? model.rows.length * ROW_HEIGHT : EMPTY_HEIGHT;
+    const targetH = compact
+      ? PILL_HEIGHT
+      : showPrefs
+        ? Math.min(MAX_EXPANDED_HEIGHT, HEADER_HEIGHT + PREFS_HEIGHT + Math.min(listH, 160) + 12)
+        : Math.min(MAX_EXPANDED_HEIGHT, HEADER_HEIGHT + listH + 10);
+    const sig = `${compact ? 'p' : showPrefs ? 's' : 'l'}:${targetW}x${targetH}`;
     if (sig === lastSize.current) return;
     lastSize.current = sig;
     void call('floating:resize', { width: targetW, height: targetH }).catch(() => {});
-  }, [snapshot, compact, savedWidth, model.rows.length, model.summary]);
+  }, [snapshot, compact, showPrefs, savedWidth, model.rows.length, model.summary]);
 
   const updatePref = (patch: Partial<NonNullable<typeof pref>>) => {
     void call('settings:update', { floatingWindow: patch }).catch(() => {});
@@ -160,15 +177,16 @@ export function FloatingWindow() {
 
   return (
     <div className="floating-shell floating-card" data-testid="floating-window">
-      <header className="floating-head" onDoubleClick={() => updatePref({ compact: true })}>
+      <header className="floating-head" onDoubleClick={() => (setShowPrefs(false), updatePref({ compact: true }))}>
         <div className="floating-summary">{summaryDots}</div>
         <div className="floating-actions">
           <button
             type="button"
-            className="floating-icon-btn floating-hover-action"
-            onClick={() => void call('floating:focusMain', { settingsSection: 'floating' })}
+            className={`floating-icon-btn${showPrefs ? ' on' : ' floating-hover-action'}`}
+            onClick={() => setShowPrefs((v) => !v)}
             title={t('Floating window settings')}
             aria-label={t('Floating window settings')}
+            aria-expanded={showPrefs}
             data-testid="floating-settings"
           >
             <Icon name="gear" size={11} />
@@ -176,7 +194,7 @@ export function FloatingWindow() {
           <button
             type="button"
             className="floating-icon-btn"
-            onClick={() => updatePref({ compact: true })}
+            onClick={() => (setShowPrefs(false), updatePref({ compact: true }))}
             title={t('Collapse to status bar')}
             aria-label={t('Collapse to status bar')}
             data-testid="floating-collapse"
@@ -195,6 +213,50 @@ export function FloatingWindow() {
           </button>
         </div>
       </header>
+
+      {showPrefs ? (
+        <div className="floating-prefs" data-testid="floating-prefs">
+          <div className="floating-pref-row">
+            <label htmlFor="floating-opacity-slider" className="floating-pref-label">
+              {t('Opacity')}
+            </label>
+            <input
+              id="floating-opacity-slider"
+              type="range"
+              className="floating-opacity-slider"
+              min={40}
+              max={100}
+              step={5}
+              value={opacityPct}
+              onChange={(e) => updatePref({ opacity: Number(e.target.value) / 100 })}
+              data-testid="floating-opacity"
+            />
+            <span className="floating-opacity-val mono">{opacityPct}%</span>
+          </div>
+          <label className="floating-pref-toggle">
+            <span>{t('Auto-show when switching apps')}</span>
+            <input
+              type="checkbox"
+              role="switch"
+              className="switch switch-sm"
+              checked={autoShow}
+              onChange={(e) => updatePref({ autoShow: e.target.checked })}
+              data-testid="floating-auto"
+            />
+          </label>
+          <label className="floating-pref-toggle">
+            <span>{t('Show active & waiting only')}</span>
+            <input
+              type="checkbox"
+              role="switch"
+              className="switch switch-sm"
+              checked={activeOnly}
+              onChange={(e) => updatePref({ activeOnly: e.target.checked })}
+              data-testid="floating-filter"
+            />
+          </label>
+        </div>
+      ) : null}
 
       <div className="floating-list" role="list">
         {model.rows.length === 0 ? (

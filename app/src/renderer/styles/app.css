@@ -13739,10 +13739,38 @@ html.floating-mac .floating-shell {
 .floating-shell:hover .floating-hover-action {
   opacity: 0.65;
 }
-.floating-icon-btn:hover {
+.floating-icon-btn:hover,
+.floating-icon-btn.on {
   opacity: 1 !important;
   background: color-mix(in srgb, var(--text) 8%, transparent);
   color: var(--text);
+}
+.floating-prefs {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+  font-size: 11px;
+  color: var(--text-2);
+}
+.floating-pref-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.floating-pref-label {
+  flex: none;
+  color: var(--text-2);
+}
+.floating-pref-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
 }
 .floating-list {
   flex: 1 1 auto;
@@ -13904,25 +13932,17 @@ html.floating-mac .floating-shell {
   color: var(--needs);
   flex: none;
 }
-.floating-settings {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.floating-opacity-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 2px 0;
-}
 .floating-opacity-slider {
   flex: 1 1 auto;
-  max-width: 220px;
+  min-width: 0;
+  height: 14px;
   accent-color: var(--accent);
   cursor: pointer;
 }
 .floating-opacity-val {
-  min-width: 36px;
+  min-width: 32px;
   text-align: right;
+  font-size: 10.5px;
+  color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
