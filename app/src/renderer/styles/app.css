@@ -13986,11 +13986,11 @@ html.floating-mac .floating-pill {
   background: color-mix(in srgb, var(--text) 7%, transparent);
   color: var(--text);
 }
-.row-bell-mark,
-.floating-row-bell {
+.row-mute-mark {
   display: inline-flex;
   align-items: center;
-  color: var(--needs);
+  color: var(--text-3);
+  opacity: 0.72;
   flex: none;
 }
 .floating-opacity-slider {

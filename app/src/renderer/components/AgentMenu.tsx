@@ -18,6 +18,40 @@ export function isOverviewHidden(settings: Pick<Settings, 'overviewHidden'> | un
   return !!settings?.overviewHidden?.includes(taskId);
 }
 
+export function isTaskNotificationMuted(settings: Pick<Settings, 'notifications'> | undefined, taskId: string): boolean {
+  return !!settings?.notifications?.mutedTasks?.includes(taskId);
+}
+
+export function isResearchNotificationMuted(settings: Pick<Settings, 'notifications'> | undefined, researchId: string): boolean {
+  return !!settings?.notifications?.mutedResearch?.includes(researchId);
+}
+
+/** Mute or unmute desktop notification banners for a single conversation (pruning stale IDs). */
+export async function toggleTaskNotificationMute(
+  snapshot: Pick<WorkspaceSnapshot, 'settings' | 'tasks'>,
+  taskId: string,
+  mute?: boolean,
+): Promise<void> {
+  const live = new Set(snapshot.tasks.map((x) => x.taskId));
+  const cur = (snapshot.settings.notifications?.mutedTasks ?? []).filter((id) => live.has(id));
+  const want = mute ?? !cur.includes(taskId);
+  const next = want ? (cur.includes(taskId) ? cur : [...cur, taskId]) : cur.filter((id) => id !== taskId);
+  await call('settings:update', { notifications: { mutedTasks: next } });
+}
+
+/** Mute or unmute desktop notification banners for an entire research team (lead + members). */
+export async function toggleResearchNotificationMute(
+  snapshot: Pick<WorkspaceSnapshot, 'settings' | 'research'>,
+  researchId: string,
+  mute?: boolean,
+): Promise<void> {
+  const live = new Set(snapshot.research.map((x) => x.id));
+  const cur = (snapshot.settings.notifications?.mutedResearch ?? []).filter((id) => live.has(id));
+  const want = mute ?? !cur.includes(researchId);
+  const next = want ? (cur.includes(researchId) ? cur : [...cur, researchId]) : cur.filter((id) => id !== researchId);
+  await call('settings:update', { notifications: { mutedResearch: next } });
+}
+
 /** Pin or unpin an agent in the Overview, pruning stale IDs, un-hiding and unarchiving if explicitly pinned. */
 export async function toggleOverviewPin(
   snapshot: Pick<WorkspaceSnapshot, 'settings' | 'tasks'>,
@@ -96,19 +130,20 @@ export function agentMenuItems(
     hiddenFromOverview?: boolean;
     onTogglePin?: () => void;
     onRemoveFromOverview?: () => void;
-    notifyOnFinish?: boolean;
+    notificationsMuted?: boolean;
+    onToggleMute?: () => void;
   },
 ): Array<MenuItem | '-'> {
   if (isMainAgent(task)) return opts.onOpen ? [{ id: 'open', label: t('Open'), icon: 'expand', onSelect: opts.onOpen }] : [];
   const items: Array<MenuItem | '-'> = [];
-  if (opts.onTogglePin || opts.onRemoveFromOverview || opts.notifyOnFinish !== undefined) {
-    if (opts.notifyOnFinish !== undefined) {
+  if (opts.onTogglePin || opts.onRemoveFromOverview || opts.onToggleMute) {
+    if (opts.onToggleMute) {
       items.push({
-        id: 'notify-finish',
-        label: opts.notifyOnFinish ? t('Cancel finish notification') : t('Notify when turn finishes'),
-        icon: 'bell',
-        checked: opts.notifyOnFinish,
-        onSelect: () => void call('task:notifyOnFinish', { taskId: task.taskId, on: !opts.notifyOnFinish }).catch(() => {}),
+        id: 'mute-notifications',
+        label: opts.notificationsMuted ? t('Unmute notifications') : t('Mute notifications'),
+        icon: opts.notificationsMuted ? 'bell' : 'bellOff',
+        checked: !!opts.notificationsMuted,
+        onSelect: opts.onToggleMute,
       });
     }
     if (opts.onTogglePin) {

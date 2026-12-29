@@ -9,9 +9,11 @@ import {
   buildFloatingModel,
   FLOATING_MAX_WIDTH,
   FLOATING_MIN_WIDTH,
+  isNotificationMutedFor,
   resizeFloatingWidthFromEdge,
   shouldFloatingBeVisible,
   shouldHideFloatingWhenMainFocused,
+  shouldNotifyFinishForTask,
   shouldSendSystemNotification,
   snapFloatingBounds,
 } from '../../src/shared/floating';
@@ -190,7 +192,7 @@ describe('buildFloatingModel', () => {
     expect(resizeFloatingWidthFromEdge(leftStart, 'right', -200, workArea)).toEqual({ x: 12, y: 35, width: FLOATING_MIN_WIDTH, height: 160 });
   });
 
-  it('fires a one-shot system finish notification when an armed agent completes its turn', async () => {
+  it('automatically fires a desktop finish notification when a standalone agent completes its turn and honors per-task muting', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'amw-flt-data-'));
     const repoDir = mkdtempSync(join(tmpdir(), 'amw-flt-repo-'));
     temps.push(dataDir, repoDir);
@@ -203,22 +205,59 @@ describe('buildFloatingModel', () => {
     try {
       const proj = await ws.addProject(repoDir, 'shop');
       const task = await ws.createTask({ projectId: proj.projectId, provider: 'mock', isolate: false, mockScript: 'work' });
-      // Arm before sending; should stay armed until the turn actually runs and finishes.
-      ws.setTaskNotifyOnFinish(task.taskId, true);
-      expect(ws.snapshot().notifyOnFinish?.tasks).toContain(task.taskId);
       expect(fired).toHaveLength(0);
 
+      // No manual right-click arming needed: completing a turn notifies automatically.
       await ws.send(task.taskId, 'Run task', 'text');
       const deadline = Date.now() + 4000;
       while (fired.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
 
       expect(fired).toHaveLength(1);
       expect(fired[0]).toMatchObject({ kind: 'task', id: task.taskId, failed: false });
-      // One-shot: automatically cleared after firing.
-      expect(ws.snapshot().notifyOnFinish?.tasks).not.toContain(task.taskId);
+
+      // Muting this conversation suppresses subsequent turn-finish banners.
+      ws.updateSettings({ notifications: { mutedTasks: [task.taskId] } });
+      await ws.send(task.taskId, 'Run muted task', 'text');
+      await new Promise((r) => setTimeout(r, 150));
+      expect(fired).toHaveLength(1);
     } finally {
       await ws.shutdown();
     }
+  });
+
+  it('filters automatic finish notifications to standalone agents, team leads, and pinned members, honoring conversation & team mutes', () => {
+    const lead = makeTask({ taskId: 't-lead', alias: '队长', status: 'done' });
+    const member = makeTask({ taskId: 't-member', alias: '成员', status: 'done' });
+    const pinnedMember = makeTask({ taskId: 't-pinned', alias: '置顶成员', status: 'done' });
+    const solo = makeTask({ taskId: 't-solo', alias: '独立', status: 'done' });
+    const snap = makeSnapshot({
+      tasks: [lead, member, pinnedMember, solo],
+      research: [{ id: 'team-1', projectId: 'p-1', title: 'Research Team', taskIds: ['t-lead', 't-member', 't-pinned'], leadTaskId: 't-lead', color: 0, updatedAt: '2026-12-28T07:59:00.000Z' }],
+      settings: { alwaysConfirmVoice: false, autoListen: false, overviewPinned: ['t-pinned'] },
+    });
+
+    // Standalone agent, team lead, and Overview-pinned member notify; unpinned team member stays quiet.
+    expect(shouldNotifyFinishForTask(snap, 't-solo')).toBe(true);
+    expect(shouldNotifyFinishForTask(snap, 't-lead')).toBe(true);
+    expect(shouldNotifyFinishForTask(snap, 't-pinned')).toBe(true);
+    expect(shouldNotifyFinishForTask(snap, 't-member')).toBe(false);
+
+    // Muting a team silences the lead and all members (even pinned ones), while leaving standalone agents active.
+    const teamMuted = makeSnapshot({
+      ...snap,
+      settings: { ...snap.settings, notifications: { mutedResearch: ['team-1'] } },
+    });
+    expect(isNotificationMutedFor(teamMuted.settings, { taskId: 't-lead', researchId: 'team-1' })).toBe(true);
+    expect(shouldNotifyFinishForTask(teamMuted, 't-lead')).toBe(false);
+    expect(shouldNotifyFinishForTask(teamMuted, 't-pinned')).toBe(false);
+    expect(shouldNotifyFinishForTask(teamMuted, 't-solo')).toBe(true);
+
+    // Turning off notifyOnFinish globally stops all finish banners.
+    const finishOff = makeSnapshot({
+      ...snap,
+      settings: { ...snap.settings, notifications: { notifyOnFinish: false } },
+    });
+    expect(shouldNotifyFinishForTask(finishOff, 't-solo')).toBe(false);
   });
 
   it('controls floating window visibility and system notification muting when the main window is focused', () => {

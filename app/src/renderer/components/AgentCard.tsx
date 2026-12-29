@@ -14,7 +14,7 @@ import { agentMention, fileCards } from './Mentions';
 import { mentionText } from '../../shared/file-match';
 import { useDraft } from '../drafts';
 import { menuAt, useContextMenu } from './ContextMenu';
-import { agentMenuItems, EditableAgentName, type AgentField, RemoveAgentDialog } from './AgentMenu';
+import { agentMenuItems, EditableAgentName, isTaskNotificationMuted, type AgentField, RemoveAgentDialog, toggleTaskNotificationMute } from './AgentMenu';
 
 /** Drag MIME type for reordering blocks inside the Overview grid. */
 export const OVERVIEW_TILE_DRAG = 'application/x-amw-overview-tile';
@@ -73,8 +73,8 @@ export function AgentCard({
   onOpen: () => void;
   onOpenSubtask: (taskId: string, subtaskId: string) => void;
   now: number;
-  /** For the remove confirmation (whether its CLI's conversations can be continued here). */
-  snapshot: Pick<WorkspaceSnapshot, 'capabilities' | 'monitors' | 'monitorReadings' | 'notifyOnFinish'>;
+  /** For the remove confirmation and mute menu (whether its CLI's conversations can be continued here). */
+  snapshot: Pick<WorkspaceSnapshot, 'capabilities' | 'monitors' | 'monitorReadings' | 'settings' | 'tasks'>;
 }) {
   const articleRef = useRef<HTMLElement>(null);
   // The same unsent message as on the agent's page: started here, finished there, or the other way round.
@@ -141,7 +141,8 @@ export function AgentCard({
               pinned,
               onTogglePin,
               onRemoveFromOverview,
-              notifyOnFinish: !!snapshot.notifyOnFinish?.tasks.includes(task.taskId),
+              notificationsMuted: isTaskNotificationMuted(snapshot.settings, task.taskId),
+              onToggleMute: () => void toggleTaskNotificationMute(snapshot, task.taskId).catch(() => {}),
             }),
           ),
         );

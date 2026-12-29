@@ -1876,7 +1876,7 @@ export function SettingsPage({
                 checked={s.notifications?.enabled !== false}
                 onChange={(on) => update({ notifications: { enabled: on } })}
                 label={t('Enable system notification banners')}
-                hint={t('native macOS & Windows banners for turn-finish reminders, monitors, and agent alerts')}
+                hint={t('native macOS & Windows banners; right-click any conversation or team to mute it')}
                 testId="notifications-enabled"
               />
               {s.notifications?.enabled !== false ? (
@@ -1892,8 +1892,14 @@ export function SettingsPage({
                     checked={s.notifications?.notifyOnAttention !== false}
                     onChange={(on) => update({ notifications: { notifyOnAttention: on } })}
                     label={t('Notify when an agent needs approval, asks a question, or fails')}
-                    hint={t('right-click any agent or team to also request a one-shot turn-finish banner')}
                     testId="notifications-on-attention"
+                  />
+                  <SettingSwitch
+                    checked={s.notifications?.notifyOnFinish !== false}
+                    onChange={(on) => update({ notifications: { notifyOnFinish: on } })}
+                    label={t('Notify when an agent finishes its turn')}
+                    hint={t('notifies standalone agents, team leads, and pinned members automatically')}
+                    testId="notifications-on-finish"
                   />
                 </div>
               ) : null}

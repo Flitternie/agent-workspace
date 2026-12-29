@@ -12,7 +12,7 @@ import { call, errorText } from '../api';
 import { RESEARCH_COLORS, researchColor, type ResearchDoc, type ResearchSummary } from '../../shared/research';
 import { Modal } from './Dialogs';
 import { InlineEdit, menuAt, menuKey, useContextMenu, type MenuItem } from './ContextMenu';
-import { agentMenuItems, canFork, EditableAgentName, isOverviewHidden, isOverviewPinned, type AgentField, RemoveAgentDialog, toggleOverviewPin } from './AgentMenu';
+import { agentMenuItems, canFork, EditableAgentName, isOverviewHidden, isOverviewPinned, isResearchNotificationMuted, isTaskNotificationMuted, type AgentField, RemoveAgentDialog, toggleOverviewPin, toggleResearchNotificationMute, toggleTaskNotificationMute } from './AgentMenu';
 import { ForkDialog } from './Dialogs';
 import { UpdateNotice } from './Update';
 import { ResearchFolderField } from './ResearchFolderField';
@@ -184,14 +184,14 @@ export function Sidebar({
         })),
       });
     }
-    const researchNotifying = !!snapshot.notifyOnFinish?.research.includes(r.id);
+    const researchMuted = isResearchNotificationMuted(snapshot.settings, r.id);
     return [
       {
-        id: 'notify-research-finish',
-        label: researchNotifying ? tr('Cancel finish notification') : tr('Notify when team finishes'),
-        icon: 'bell',
-        checked: researchNotifying,
-        onSelect: () => void call('research:notifyOnFinish', { researchId: r.id, on: !researchNotifying }).catch(() => {}),
+        id: 'mute-research-notifications',
+        label: researchMuted ? tr('Unmute team notifications') : tr('Mute team notifications'),
+        icon: researchMuted ? 'bell' : 'bellOff',
+        checked: researchMuted,
+        onSelect: () => void toggleResearchNotificationMute(snapshot, r.id).catch(() => {}),
       },
       ...pinItems,
       '-',
@@ -268,9 +268,9 @@ export function Sidebar({
           <span className="agent-row-text">
             <span className="agent-row-name">
               <span className="truncate">{r.title}</span>
-              {snapshot.notifyOnFinish?.research.includes(r.id) ? (
-                <span className="row-bell-mark" title={tr('Will notify when team finishes')} aria-label={tr('Will notify when team finishes')} data-testid="row-bell-mark">
-                  <Icon name="bell" size={10} />
+              {isResearchNotificationMuted(snapshot.settings, r.id) ? (
+                <span className="row-mute-mark" title={tr('Notifications muted')} aria-label={tr('Notifications muted')} data-testid="row-mute-mark">
+                  <Icon name="bellOff" size={10} />
                 </span>
               ) : null}
               {running ? <span className="team-count running">{tr('{n} working', { n: running })}</span> : null}
@@ -401,7 +401,7 @@ export function Sidebar({
     const field = editingField(t, !!opts.needs);
     const pinned = isOverviewPinned(snapshot.settings, t.taskId);
     const hiddenFromOverview = isOverviewHidden(snapshot.settings, t.taskId);
-    const notifyOnFinish = !!snapshot.notifyOnFinish?.tasks.includes(t.taskId);
+    const notificationsMuted = isTaskNotificationMuted(snapshot.settings, t.taskId);
     const items = () => [
       ...agentMenuItems(t, {
         onRename: (f) => setEditing({ taskId: t.taskId, field: f, needs: !!opts.needs }),
@@ -411,7 +411,8 @@ export function Sidebar({
         pinned,
         hiddenFromOverview,
         onTogglePin: () => void toggleOverviewPin(snapshot, t.taskId).catch(() => {}),
-        notifyOnFinish,
+        notificationsMuted,
+        onToggleMute: () => void toggleTaskNotificationMute(snapshot, t.taskId).catch(() => {}),
       }),
       ...researchItems(t),
     ];
@@ -423,9 +424,9 @@ export function Sidebar({
           <span className="agent-row-name">
             <EditableAgentName task={t} tasks={snapshot.tasks} editing={field} onDone={() => setEditing(null)} />
             {n && !field ? <span className="kbd-hint" data-skin-slot="kbd-hints">⌘{n}</span> : null}
-            {notifyOnFinish && !field ? (
-              <span className="row-bell-mark" title={tr('Will notify when turn finishes')} aria-label={tr('Will notify when turn finishes')} data-testid="row-bell-mark">
-                <Icon name="bell" size={10} />
+            {notificationsMuted && !field ? (
+              <span className="row-mute-mark" title={tr('Notifications muted')} aria-label={tr('Notifications muted')} data-testid="row-mute-mark">
+                <Icon name="bellOff" size={10} />
               </span>
             ) : null}
             {pinned && !field ? (

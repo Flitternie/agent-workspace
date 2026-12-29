@@ -181,8 +181,6 @@ export interface Outputs {
   'floating:moveDrag': void;
   'floating:hover': void;
   'floating:focusMain': void;
-  'task:notifyOnFinish': void;
-  'research:notifyOnFinish': void;
   'theme:get': ThemePayload;
   'theme:set': ThemePayload;
   'theme:setShell': ThemePayload;

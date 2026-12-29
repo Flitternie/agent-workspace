@@ -1032,8 +1032,6 @@ const handlers: { [C in IpcChannel]: Handler } = {
         : { action: 'focus-overview' };
     bringMainToFront(action);
   },
-  'task:notifyOnFinish': (i: { taskId: string; on: boolean }) => workspace.setTaskNotifyOnFinish(i.taskId, i.on),
-  'research:notifyOnFinish': (i: { researchId: string; on: boolean }) => workspace.setResearchNotifyOnFinish(i.researchId, i.on),
   'theme:get': () => themeService.current(),
   'theme:set': (i: { theme: BuiltinThemeId }) => themeService.setTheme(i.theme),
   'theme:setShell': (i: { shell: ThemeShellId }) => themeService.setShell(i.shell),

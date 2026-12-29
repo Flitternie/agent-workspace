@@ -412,11 +412,6 @@ export function FloatingWindow() {
                 </span>
                 {row.kind === 'team' || row.isTeamLead ? <Icon name="team" size={10} /> : null}
                 <span className="floating-row-name truncate">{row.name}</span>
-                {row.notifyOnFinish ? (
-                  <span className="floating-row-bell" title={t('Will notify when turn finishes')}>
-                    <Icon name="bell" size={9} />
-                  </span>
-                ) : null}
                 {row.runningSubtasks ? (
                   <span className="floating-row-subcount" title={t('{n} sub-agents running', { n: row.runningSubtasks })}>
                     +{row.runningSubtasks}

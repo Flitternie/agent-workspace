@@ -664,6 +664,12 @@ export interface Settings {
     muteWhenMainFocused?: boolean;
     /** Automatically show a system notification banner when an agent needs approval, asks a question, or fails (default: true). */
     notifyOnAttention?: boolean;
+    /** Automatically show a system notification banner when a standalone agent, team lead, or pinned member finishes a turn (default: true). */
+    notifyOnFinish?: boolean;
+    /** Per-conversation Do Not Disturb: task IDs muted from desktop system notification banners. */
+    mutedTasks?: string[];
+    /** Per-team Do Not Disturb: research team IDs muted from desktop system notification banners (mutes lead & members). */
+    mutedResearch?: string[];
   };
   /**
    * CLIs manually hidden by the user per machine (`'local'` for this computer, or an SSH host alias).
@@ -903,8 +909,6 @@ export interface WorkspaceSnapshot {
   monitorReadings?: Record<string, import('./monitors').MonitorReading>;
   /** Catch-up briefing of what happened on remote SSH hosts while the desktop app was away. */
   awayBriefing?: AwayBriefing;
-  /** One-shot system-notification reminders armed for when an agent or team finishes its current turn. */
-  notifyOnFinish?: { tasks: string[]; research: string[] };
 }
 
 export interface DispatchResult {

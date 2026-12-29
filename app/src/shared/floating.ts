@@ -22,7 +22,6 @@ export interface FloatingRow {
   subtitle: string;
   timeIso?: string;
   pinned?: boolean;
-  notifyOnFinish?: boolean;
   runningSubtasks?: number;
   pendingCount?: number;
   approval?: FloatingApproval;
@@ -223,8 +222,6 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
     customOrder,
   });
 
-  const notifyTasks = new Set(snapshot.notifyOnFinish?.tasks ?? []);
-  const notifyResearch = new Set(snapshot.notifyOnFinish?.research ?? []);
   const orderedTasks = orderedIds
     .map((id) => snapshot.tasks.find((x) => x.taskId === id))
     .filter((t): t is Task => !!t);
@@ -280,7 +277,6 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
       subtitle,
       timeIso,
       pinned: pinnedIds.has(t.taskId),
-      notifyOnFinish: (notifyTasks.has(t.taskId) || (team ? notifyResearch.has(team.id) : false)) || undefined,
       runningSubtasks: runningSubtasks || undefined,
       pendingCount: decisionPending.length || undefined,
       approval: decisionPending.length ? quickApprovalFor(decisionPending) : undefined,
@@ -317,5 +313,39 @@ export function shouldSendSystemNotification(
 ): boolean {
   if (settings.notifications?.enabled === false) return false;
   if (settings.notifications?.muteWhenMainFocused !== false && mainFocused) return false;
+  return true;
+}
+
+/** Whether desktop notifications are muted for a specific conversation or its parent research team. */
+export function isNotificationMutedFor(
+  settings: Pick<WorkspaceSnapshot['settings'], 'notifications'>,
+  target: { taskId?: string; researchId?: string },
+): boolean {
+  const n = settings.notifications;
+  if (!n) return false;
+  if (target.taskId && n.mutedTasks?.includes(target.taskId)) return true;
+  if (target.researchId && n.mutedResearch?.includes(target.researchId)) return true;
+  return false;
+}
+
+/**
+ * Whether a completed/failed turn for `taskId` should automatically pop a desktop finish banner.
+ * Matches Overview / Floating scope: notifies standalone agents, team leads, and Overview-pinned
+ * team members, while keeping unpinned background team members quiet and honoring per-task/team mutes.
+ */
+export function shouldNotifyFinishForTask(
+  snapshot: Pick<WorkspaceSnapshot, 'tasks' | 'projects' | 'research' | 'settings'>,
+  taskId: string,
+): boolean {
+  if (snapshot.settings.notifications?.notifyOnFinish === false) return false;
+  const task = snapshot.tasks.find((t) => t.taskId === taskId);
+  if (!task || task.setAside) return false;
+  const archived = archivedProjectIds(snapshot.projects);
+  if (archived.has(task.projectId)) return false;
+  const team = snapshot.research.find((r) => r.taskIds.includes(taskId) || r.leadTaskId === taskId);
+  if (isNotificationMutedFor(snapshot.settings, { taskId, researchId: team?.id })) return false;
+  const pinnedIds = new Set(snapshot.settings.overviewPinned ?? []);
+  const hiddenMembers = researchMemberIds(snapshot.research, snapshot.tasks);
+  if (hiddenMembers.has(taskId) && !pinnedIds.has(taskId)) return false;
   return true;
 }
