@@ -79,6 +79,11 @@
   --modal-backdrop: rgba(0, 0, 0, 0.62);
   --modal-radius: 16px;
 
+  --floating-bg: color-mix(in srgb, #24221e 95%, transparent);
+  --floating-mac-bg: color-mix(in srgb, #1f1e1b 66%, transparent);
+  --floating-row-radius: 8px;
+  --floating-title-weight: 500;
+
   --slot-sidebar-avatar: none;
   --slot-kbd-hints: none;
   --slot-sidebar-tips: none;

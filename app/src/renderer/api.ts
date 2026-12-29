@@ -174,6 +174,16 @@ export interface Outputs {
   'memory:import': number;
   'memory:syncNow': MemorySyncStatus | undefined;
   'settings:update': void;
+  'floating:toggle': { open: boolean };
+  'floating:state': { open: boolean };
+  'floating:resize': void;
+  'floating:widthDrag': { width: number } | null;
+  'floating:moveDrag': void;
+  'floating:hover': void;
+  'floating:focusMain': void;
+  'notifications:test': { ok: boolean; blocked?: boolean; error?: string };
+  'notifications:openSystemSettings': { ok: boolean };
+  'notifications:status': { supported: boolean; blocked: boolean; error?: string };
   'theme:get': ThemePayload;
   'theme:set': ThemePayload;
   'theme:setShell': ThemePayload;

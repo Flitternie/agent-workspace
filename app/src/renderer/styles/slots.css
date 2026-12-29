@@ -41,3 +41,9 @@
   [data-skin-slot="workmap"] { display: none; }
   .focus-thread.with-map { padding-right: 0; }
 }
+@container style(--slot-floating-subtitle: none) {
+  [data-skin-slot="floating-subtitle"] { display: none; }
+}
+@container style(--slot-floating-time: none) {
+  [data-skin-slot="floating-time"] { display: none; }
+}

@@ -4,6 +4,28 @@ import { CODING_PROVIDERS, type AgentProvider, type CodingProvider } from './typ
 import { ACP_IDS, type AcpProvider } from './acp-agents';
 import { BUILTIN_THEMES, MAX_THEME_BYTES, THEME_SHELLS } from './themes';
 
+const floatingWindowSchema = z.object({
+  autoShow: z.boolean().optional(),
+  hideWhenMainFocused: z.boolean().optional(),
+  compact: z.boolean().optional(),
+  activeOnly: z.boolean().optional(),
+  opacity: z.number().min(0.4).max(1).optional(),
+  x: z.number().int().min(-20000).max(20000).optional(),
+  y: z.number().int().min(-20000).max(20000).optional(),
+  width: z.number().int().min(140).max(520).optional(),
+  height: z.number().int().min(32).max(600).optional(),
+});
+
+const notificationsSchema = z.object({
+  enabled: z.boolean().optional(),
+  muteWhenMainFocused: z.boolean().optional(),
+  notifyOnAttention: z.boolean().optional(),
+  notifyOnFinish: z.boolean().optional(),
+  mutedTasks: z.array(z.string().min(1).max(200)).max(500).optional(),
+  mutedResearch: z.array(z.string().min(1).max(200)).max(200).optional(),
+  permissionPrompted: z.boolean().optional(),
+});
+
 const appearanceSchema = z.object({
   theme: z.enum(BUILTIN_THEMES),
   shell: z.enum(THEME_SHELLS).optional(),
@@ -324,7 +346,17 @@ export const ipcSchemas = {
   'memory:scanImports': z.object({}),
   'memory:import': z.object({ items: z.array(z.object({ key: z.string().min(1).max(5000), scope: z.enum(['global', 'project']), projectId: id.optional() })).min(1).max(1000) }),
   'memory:syncNow': z.object({}),
-  'settings:update': z.object({ appearance: appearanceSchema.optional(), onboarding: z.object({ started: z.boolean().optional(), dismissed: z.boolean().optional(), voiceSkipped: z.boolean().optional(), remoteSkipped: z.boolean().optional(), languageChosen: z.boolean().optional() }).optional(), overviewSlots: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(4), z.literal(6), z.literal(9)]).optional(), overviewPinned: z.array(id).max(200).optional(), overviewHidden: z.array(id).max(200).optional(), overviewOrder: z.array(id).max(200).optional(), hiddenProviders: z.record(z.string().min(1).max(120), z.array(z.enum(CODING_PROVIDERS as [CodingProvider, ...CodingProvider[]])).max(32)).optional(), alwaysConfirmVoice: z.boolean().optional(), autoListen: z.boolean().optional(), language: z.enum(['en', 'zh']).optional(), permissionMode: z.enum(['auto', 'edits', 'ask']).optional(), mainAgent: z.enum(['off', ...CODING_PROVIDERS] as ['off', ...CodingProvider[]]).optional(), defaultProvider: z.enum(['auto', ...CODING_PROVIDERS] as ['auto', ...CodingProvider[]]).optional(), sttModel: z.string().regex(/^[\w.:-]{1,80}$/).optional(), routerModel: z.string().regex(/^[\w.:-]{1,80}$/).optional(), voicePauseMs: z.number().int().min(800).max(8000).optional(), micMode: z.enum(['open', 'toggle', 'hold', 'both']).optional(), micShortcut: z.string().regex(/^((Meta|Control|Alt|Shift)\+){0,4}(Space|[A-Z0-9]|F([1-9]|1[0-9])|Up|Down|Left|Right)$/).optional(), mainChapters: z.enum(['auto', 'off']).optional(), memorySync: z.boolean().optional(), openTurns: z.number().int().min(0).max(5).optional(), toolsOpen: z.enum(['folded', 'failed', 'all']).optional(), idleAfterDays: z.number().int().min(0).max(30).optional(), mainCallsPerTurn: z.number().int().min(5).max(100).optional(), mainForksPerTurn: z.number().int().min(1).max(5).optional(), commandTimeoutMin: z.number().int().min(1).max(120).optional(), keepAwake: z.boolean().optional() }),
+  'settings:update': z.object({ appearance: appearanceSchema.optional(), floatingWindow: floatingWindowSchema.optional(), notifications: notificationsSchema.optional(), onboarding: z.object({ started: z.boolean().optional(), dismissed: z.boolean().optional(), voiceSkipped: z.boolean().optional(), remoteSkipped: z.boolean().optional(), languageChosen: z.boolean().optional(), notificationsReady: z.boolean().optional(), notificationsSkipped: z.boolean().optional() }).optional(), overviewSlots: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(4), z.literal(6), z.literal(9)]).optional(), overviewPinned: z.array(id).max(200).optional(), overviewHidden: z.array(id).max(200).optional(), overviewOrder: z.array(id).max(200).optional(), hiddenProviders: z.record(z.string().min(1).max(120), z.array(z.enum(CODING_PROVIDERS as [CodingProvider, ...CodingProvider[]])).max(32)).optional(), alwaysConfirmVoice: z.boolean().optional(), autoListen: z.boolean().optional(), language: z.enum(['en', 'zh']).optional(), permissionMode: z.enum(['auto', 'edits', 'ask']).optional(), mainAgent: z.enum(['off', ...CODING_PROVIDERS] as ['off', ...CodingProvider[]]).optional(), defaultProvider: z.enum(['auto', ...CODING_PROVIDERS] as ['auto', ...CodingProvider[]]).optional(), sttModel: z.string().regex(/^[\w.:-]{1,80}$/).optional(), routerModel: z.string().regex(/^[\w.:-]{1,80}$/).optional(), voicePauseMs: z.number().int().min(800).max(8000).optional(), micMode: z.enum(['open', 'toggle', 'hold', 'both']).optional(), micShortcut: z.string().regex(/^((Meta|Control|Alt|Shift)\+){0,4}(Space|[A-Z0-9]|F([1-9]|1[0-9])|Up|Down|Left|Right)$/).optional(), mainChapters: z.enum(['auto', 'off']).optional(), memorySync: z.boolean().optional(), openTurns: z.number().int().min(0).max(5).optional(), toolsOpen: z.enum(['folded', 'failed', 'all']).optional(), idleAfterDays: z.number().int().min(0).max(30).optional(), mainCallsPerTurn: z.number().int().min(5).max(100).optional(), mainForksPerTurn: z.number().int().min(1).max(5).optional(), commandTimeoutMin: z.number().int().min(1).max(120).optional(), keepAwake: z.boolean().optional() }),
+  'floating:toggle': z.object({ open: z.boolean().optional() }),
+  'floating:state': z.object({}),
+  'floating:resize': z.object({ width: z.number().int().min(120).max(520), height: z.number().int().min(28).max(600) }),
+  'floating:widthDrag': z.object({ phase: z.enum(['start', 'move', 'end']), edge: z.enum(['left', 'right']), dx: z.number().min(-2000).max(2000).optional() }),
+  'floating:moveDrag': z.object({ phase: z.enum(['start', 'move', 'end']), dx: z.number().min(-10000).max(10000).optional(), dy: z.number().min(-10000).max(10000).optional() }),
+  'floating:hover': z.object({ hovered: z.boolean() }),
+  'floating:focusMain': z.object({ taskId: id.optional(), researchId: id.optional(), approvals: z.boolean().optional() }),
+  'notifications:test': z.object({ silent: z.boolean().optional() }),
+  'notifications:openSystemSettings': z.object({}),
+  'notifications:status': z.object({}),
   'theme:get': z.object({}),
   'theme:set': z.object({ theme: z.enum(BUILTIN_THEMES) }),
   'theme:setShell': z.object({ shell: z.enum(THEME_SHELLS) }),
@@ -373,4 +405,10 @@ export const EVENT_TRANSCRIPT = 'event:transcript';
 export const EVENT_THEME = 'event:theme';
 export const EVENT_APP_ACTION = 'event:app-action';
 
-export type AppActionEvent = { action: 'open-settings'; section?: string } | { action: 'reset-theme' };
+export type AppActionEvent =
+  | { action: 'open-settings'; section?: string }
+  | { action: 'reset-theme' }
+  | { action: 'focus-task'; taskId: string }
+  | { action: 'focus-research'; researchId: string; approvals?: boolean }
+  | { action: 'focus-overview' }
+  | { action: 'floating-state'; open: boolean };

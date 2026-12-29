@@ -70,6 +70,11 @@
   --settings-card-radius: 12px;
   --modal-radius: 16px;
 
+  --floating-bg: color-mix(in srgb, #faf9f5 95%, transparent);
+  --floating-mac-bg: color-mix(in srgb, #faf9f5 62%, transparent);
+  --floating-row-radius: 8px;
+  --floating-title-weight: 500;
+
   --slot-sidebar-avatar: none;
   --slot-kbd-hints: none;
   --slot-sidebar-tips: none;

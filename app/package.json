@@ -103,7 +103,8 @@
         "NSDownloadsFolderUsageDescription": "A coding agent you started in Agent Workspace is working with files in your Downloads folder.",
         "NSRemovableVolumesUsageDescription": "A coding agent you started in Agent Workspace is working with files on an external drive.",
         "NSNetworkVolumesUsageDescription": "A coding agent you started in Agent Workspace is working with files on a network drive.",
-        "LSApplicationCategoryType": "public.app-category.developer-tools"
+        "LSApplicationCategoryType": "public.app-category.developer-tools",
+        "NSUserNotificationAlertStyle": "banner"
       }
     },
     "dmg": {

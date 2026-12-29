@@ -1,6 +1,7 @@
 // Public Skin Module & Blocks SDK shared identically by built-in skins (Standard, Studio, Editorial)
 // and external hot-reloaded programmable Skin Packs (`<dataDir>/themes/<pack>/index.tsx`).
-import { createContext, useContext, type ComponentType, type ReactNode } from 'react';
+import { createContext, useContext, type ComponentType, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import type { FloatingModel, FloatingRow } from '../../shared/floating';
 import type { Project, Task, TranscriptItem, WorkspaceSnapshot } from '../../shared/types';
 import { researchColor } from '../../shared/research';
 import { call } from '../api';
@@ -69,6 +70,26 @@ export interface SkinFocusSlotProps {
   limitsUsage: ReactNode;
 }
 
+export interface SkinFloatingSlotProps {
+  snapshot: WorkspaceSnapshot;
+  model: FloatingModel;
+  now: number;
+  compact: boolean;
+  activeOnly: boolean;
+  opacityPct: number;
+  showPrefs: boolean;
+  onTogglePrefs: () => void;
+  onSetCompact: (compact: boolean) => void;
+  onSetActiveOnly: (activeOnly: boolean) => void;
+  onSetOpacity: (opacity: number) => void;
+  onFocusRow: (row: FloatingRow) => void;
+  onOpenMain: () => void;
+  onHide: () => void;
+  onApprove: (attentionId: string, decision: string) => void;
+  onDragStart: (e: ReactPointerEvent<HTMLElement>) => void;
+  onHeaderDoubleClick: (e: ReactMouseEvent<HTMLElement>) => void;
+}
+
 export interface SkinModuleOptions {
   /** Hide default Model & Permission controls from FocusHeader (e.g. when mounted in Composer or StatusBar). */
   hideHeaderControls?: boolean;
@@ -97,6 +118,8 @@ export interface SkinModuleSlots {
   ComposerFooter?: ComponentType<SkinFocusSlotProps>;
   /** Optional centered welcome hero shown when a conversation has no messages yet. */
   EmptyStage?: ComponentType<SkinFocusSlotProps>;
+  /** Optional custom Floating Status Window renderer (replaces default card/capsule body while keeping host resize/hover-clarity). */
+  Floating?: ComponentType<SkinFloatingSlotProps>;
 }
 
 /**

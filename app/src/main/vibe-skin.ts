@@ -52,6 +52,7 @@ const CSS_TOKENS_CHEATSHEET = `
 - Composer: --composer-bg, --composer-border, --composer-focus-border, --composer-focus-ring, --composer-radius, --composer-shadow, --composer-padding
 - Settings & modals: --settings-bg, --settings-card-bg, --settings-card-border, --settings-card-radius, --modal-bg, --modal-radius
 - Switches & checkboxes: --switch-track, --switch-track-on, --switch-thumb, --switch-thumb-on, --switch-radius, --checkbox-bg, --checkbox-border, --checkbox-bg-on, --checkbox-check
+- Floating status window ([data-skin="floating" | "floating-head" | "floating-row" | "floating-prefs"]): --floating-bg, --floating-mac-bg, --floating-border, --floating-radius, --floating-pill-radius, --floating-head-bg, --floating-head-border, --floating-prefs-bg, --floating-row-radius, --floating-row-hover, --floating-row-padding, --floating-title-size, --floating-title-weight, --floating-title-color, --floating-sub-size, --floating-sub-color, --floating-dot-size, --floating-slider-track, --floating-slider-fill, --floating-slider-thumb; optional slots: --slot-floating-subtitle: none, --slot-floating-time: none
 `.trim();
 
 const PACK_SDK_CHEATSHEET = `
@@ -65,7 +66,7 @@ const PACK_SDK_CHEATSHEET = `
     vibrancy?: 'none' | 'sidebar',
     options?: { hideHeaderControls?, centeredEmpty?, floatingSidePanel?, collapsibleSidebar?, bottomStatusBar?, shellClass? },
     Shell?: ComponentType<SkinShellProps>, // props: { state, actions, blocks: { Sidebar, SidebarResizer, MainStage, StatusBarPortalLeft, StatusBarPortalRight } }
-    slots?: { Nav?, TopBar?, StatusBar?, ComposerControls?, ComposerFooter?, EmptyStage? }
+    slots?: { Nav?, TopBar?, StatusBar?, ComposerControls?, ComposerFooter?, EmptyStage?, Floating? }
   }
 - Always keep sidebars resizable via blocks.SidebarResizer and never hide [data-amw-protected] controls.
 `.trim();

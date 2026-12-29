@@ -630,7 +630,7 @@ export interface Settings {
   /** Built-in theme skin and lightweight metadata for an optional custom CSS file (CSS itself lives on disk). */
   appearance?: import('./themes').AppearanceSettings;
   /** First-run guide: shown on a fresh workspace until finished or skipped; reopened from Settings. */
-  onboarding?: { started?: boolean; dismissed?: boolean; voiceSkipped?: boolean; remoteSkipped?: boolean; languageChosen?: boolean };
+  onboarding?: { started?: boolean; dismissed?: boolean; voiceSkipped?: boolean; remoteSkipped?: boolean; languageChosen?: boolean; notificationsReady?: boolean; notificationsSkipped?: boolean };
   /** Overview tiles: 1, 2, 4, 6 or 9; unset or 0 = automatic (every agent that is busy or recently was). */
   overviewSlots?: number;
   /** Task IDs explicitly pinned to the Overview by the user (always shown, including team members). */
@@ -639,6 +639,40 @@ export interface Settings {
   overviewHidden?: string[];
   /** Custom tile order in the Overview (task IDs), updated when the user drags tiles to rearrange them. */
   overviewOrder?: string[];
+  /** Always-on-top compact mini-overview floating window preferences & saved bounds. */
+  floatingWindow?: {
+    /** Enable the always-on-top mini-overview floating window. */
+    autoShow?: boolean;
+    /** Automatically hide the floating window while the main window is focused (default: true). */
+    hideWhenMainFocused?: boolean;
+    /** Collapsed status pill vs expanded mini overview list. */
+    compact?: boolean;
+    /** Show only running, failed, waiting, or unread-done agents. */
+    activeOnly?: boolean;
+    /** Window opacity from 0.4 (40%) to 1.0 (100%). */
+    opacity?: number;
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+  };
+  /** Native OS notification banner preferences (macOS Notification Center / Windows Toast). */
+  notifications?: {
+    /** Master switch for system notification banners (default: true). */
+    enabled?: boolean;
+    /** Suppress system notification banners while the main window is focused (default: true). */
+    muteWhenMainFocused?: boolean;
+    /** Automatically show a system notification banner when an agent needs approval, asks a question, or fails (default: true). */
+    notifyOnAttention?: boolean;
+    /** Automatically show a system notification banner when a standalone agent, team lead, or pinned member finishes a turn (default: true). */
+    notifyOnFinish?: boolean;
+    /** Per-conversation Do Not Disturb: task IDs muted from desktop system notification banners. */
+    mutedTasks?: string[];
+    /** Per-team Do Not Disturb: research team IDs muted from desktop system notification banners (mutes lead & members). */
+    mutedResearch?: string[];
+    /** Whether the app has already triggered the initial OS notification permission request. */
+    permissionPrompted?: boolean;
+  };
   /**
    * CLIs manually hidden by the user per machine (`'local'` for this computer, or an SSH host alias).
    * Hidden CLIs are omitted from pickers, default selection, and status banners until added back.

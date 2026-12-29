@@ -99,7 +99,8 @@ import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEnt
 import { settleStops } from './util/detached';
 import { monitorTools } from './monitor-tools';
 import { monitorRequest, pendingMonitor, planTeamMonitor, teamMonitorEligible } from './team-monitors';
-import { PHONE_NOTICE_NOTE, phoneNoticeTool, type PhoneNotice } from './phone-notice';
+import { PHONE_NOTICE_NOTE, phoneNoticeTool, plainText, type PhoneNotice } from './phone-notice';
+import { isNotificationMutedFor, shouldNotifyFinishForTask } from '../shared/floating';
 import { MIN_INTERVAL_SEC, MonitorRunner, newMonitorId, runMonitorBatch, runMonitorCommand } from './monitors';
 import { awaitingTeamLead, mainRow, parseMonitorOutput, type Monitor, type MonitorAlert, type MonitorReading, type MonitorView } from '../shared/monitors';
 
@@ -182,6 +183,10 @@ export interface WorkspaceOptions {
   dataDir: string;
   /** A monitor's alert showed (the app tells the user: a system notification). */
   onMonitorAlert?: (m: Monitor, alert: MonitorAlert, reading: MonitorReading) => void;
+  /** An agent or team finished a turn (automatic desktop notification, aligned with phone push). */
+  onFinishNotify?: (info: { kind: 'task' | 'research'; id: string; title: string; subtitle?: string; body: string; failed: boolean }) => void;
+  /** An agent opened a user-facing attention item (approval, question, sign-in, or error). */
+  onAttentionNotify?: (info: { taskId: string; title: string; subtitle?: string; kind: 'approval' | 'question' | 'signin' | 'error'; headline: string; body: string; highRisk?: boolean }) => void;
   /** Monitors are not run (tests that do not need them). */
   noMonitors?: boolean;
   adapters: Partial<Record<AgentProvider, ProviderAdapter>>;
@@ -279,6 +284,10 @@ export class Workspace {
     this.retryPolicy = { ...DEFAULT_RETRY, ...opts.retry };
     this.applyModels();
     this.recoverAfterRestart();
+    // Seed currently running tasks so auto-finish notifications only fire for turns that end after launch.
+    for (const t of this.store.data.tasks) {
+      if (t.status === 'running' || t.status === 'starting' || !!t.retry) this.autoNotifyWorking.set(t.taskId, Date.now());
+    }
     // Questions an agent of a research was dealing with when the app quit: its time starts again.
     for (const a of this.store.data.attention) if (a.state === 'open' && a.kind === 'question' && a.delegatedTo) this.armDelegation(a.id);
     // Agents left working on their hosts when the app last quit: their runs are read again.
@@ -1197,8 +1206,73 @@ export class Workspace {
     }
   }
 
+  /** Tracks tasks observed working (startedAt ms) so turn completions fire automatic desktop banners. */
+  private autoNotifyWorking = new Map<string, number>();
+
+  private checkAutoFinishNotifications(): void {
+    const d = this.store.data;
+    const tasks = d.tasks;
+    const liveIds = new Set(tasks.map((t) => t.taskId));
+    for (const id of [...this.autoNotifyWorking.keys()]) {
+      if (!liveIds.has(id)) this.autoNotifyWorking.delete(id);
+    }
+    const ended: Array<{ task: Task; since: number }> = [];
+    for (const t of tasks) {
+      if (t.status === 'running' || t.status === 'starting' || !!t.retry) {
+        if (!this.autoNotifyWorking.has(t.taskId)) this.autoNotifyWorking.set(t.taskId, Date.now());
+        continue;
+      }
+      const since = this.autoNotifyWorking.get(t.taskId);
+      if (since === undefined) continue;
+      // Still mid-turn waiting for an approval/answer: keep tracking until the full turn settles.
+      if (t.status === 'waiting_for_user') continue;
+      this.autoNotifyWorking.delete(t.taskId);
+      if (t.status === 'done' || t.status === 'failed') ended.push({ task: t, since });
+    }
+    if (!ended.length || !this.opts.onFinishNotify) return;
+    if (d.settings.notifications?.notifyOnFinish === false) return;
+    const research = this.researchSummaries();
+    const view = { tasks, projects: d.projects, research, settings: d.settings };
+    const leadToTeam = new Map<string, ResearchSummary>();
+    for (const r of research) if (r.leadTaskId) leadToTeam.set(r.leadTaskId, r);
+    const attentionNotifiesErrors = d.settings.notifications?.notifyOnAttention !== false;
+    for (const { task: t, since } of ended) {
+      // Errors already fire an attention banner when notifyOnAttention is enabled; avoid duplicate banners.
+      if (t.status === 'failed' && attentionNotifiesErrors) continue;
+      if (!shouldNotifyFinishForTask(view, t.taskId)) continue;
+      const failed = t.status === 'failed';
+      const team = leadToTeam.get(t.taskId);
+      const projObj = d.projects.find((p) => p.projectId === t.projectId);
+      const subtitle = projObj ? (projObj.host ? `${projObj.host}:${projObj.name}` : projObj.name) : t.host || undefined;
+      const label = team ? team.title : t.name || t.title || t.alias;
+      const drafted = !failed ? this.phoneNotices.get(t.taskId) : undefined;
+      const useDraft = drafted && drafted.at >= since;
+      const latestReply = (() => {
+        const items = this.store.transcript(t.taskId);
+        for (let i = items.length - 1; i >= 0; i--) {
+          if (items[i].role === 'assistant' && items[i].text.trim()) return items[i].text;
+        }
+        return undefined;
+      })();
+      const rawBody = useDraft
+        ? drafted.body
+        : failed
+          ? (t.lastError ?? '')
+          : (latestReply || d.sessionMaps?.[t.taskId]?.tasks.at(-1)?.title || t.summary || t.title || '');
+      this.opts.onFinishNotify({
+        kind: team ? 'research' : 'task',
+        id: team ? team.id : t.taskId,
+        title: useDraft ? drafted.title : label,
+        subtitle,
+        body: plainText(rawBody).slice(0, 200),
+        failed,
+      });
+    }
+  }
+
   private changed(): void {
     this.stampStatus();
+    this.checkAutoFinishNotifications();
     this.store.save();
     for (const cb of this.changeListeners) cb();
   }
@@ -3939,6 +4013,7 @@ export class Workspace {
         throw error;
       }
       task.status = 'failed';
+      task.unread = true;
       task.summary = `Could not ${resumeId ? 'resume' : 'start'} the ${providerName(task.provider)} session: ${clip(message, 140)}`;
       if (!this.trouble(task, 'failed', message)) this.addAttention({ taskId, kind: 'error', headline: task.summary, details: message });
       this.changed();
@@ -5829,6 +5904,7 @@ export class Workspace {
             // Reachable, but the agent itself cannot start: that is for the user.
             r.tasks.delete(taskId);
             task.status = 'failed';
+            task.unread = true;
             task.lastError = message;
             task.summary = `Could not reconnect: ${clip(message, 140)}`;
             this.addAttention({ taskId, kind: 'error', headline: task.summary, details: message });
@@ -5976,6 +6052,7 @@ export class Workspace {
 
   private recordTurnFailed(task: Task, error: string | undefined, transient: TransientKind | undefined, attempts: number): void {
     task.status = 'failed';
+    task.unread = true;
     task.lastError = error;
     const why = clip(error ?? 'unknown error', 160);
     task.summary = attempts > 1 ? `Turn failed after ${attempts} attempts: ${why}` : `Turn failed: ${why}`;
@@ -6550,6 +6627,28 @@ export class Workspace {
     const worker = this.store.data.tasks.find((t) => t.taskId === a.taskId);
     if (main && worker && (a.kind === 'question' || a.kind === 'approval' || a.kind === 'signin'))
       this.appendSystem(main.taskId, `${worker.alias} is waiting on you (${a.kind === 'approval' ? 'permission' : a.kind === 'signin' ? 'browser sign-in' : 'question'}): ${clip(a.headline, 200)}`);
+    if (
+      target &&
+      !a.transient &&
+      (a.kind === 'approval' || a.kind === 'question' || a.kind === 'signin' || a.kind === 'error') &&
+      this.store.data.settings.notifications?.notifyOnAttention !== false
+    ) {
+      const researchId = this.researchPlace(target)?.id;
+      if (!isNotificationMutedFor(this.store.data.settings, { taskId: target.taskId, researchId })) {
+        const projObj = this.store.data.projects.find((p) => p.projectId === target.projectId);
+        const subtitle = projObj ? (projObj.host ? `${projObj.host}:${projObj.name}` : projObj.name) : target.host || undefined;
+        const label = target.name || target.title || target.alias;
+        this.opts.onAttentionNotify?.({
+          taskId: target.taskId,
+          title: label,
+          subtitle,
+          kind: a.kind,
+          headline: a.headline,
+          body: a.details || a.headline,
+          highRisk: a.highRisk,
+        });
+      }
+    }
     return item;
   }
 
@@ -7605,7 +7704,12 @@ export class Workspace {
 
   updateSettings(patch: Partial<Settings>): void {
     if (patch.memorySync && this.store.data.settings.memorySync === false) queueMicrotask(() => void this.syncMemory(true));
-    Object.assign(this.store.data.settings, patch);
+    const merged: Partial<Settings> = {
+      ...patch,
+      ...(patch.floatingWindow ? { floatingWindow: { ...this.store.data.settings.floatingWindow, ...patch.floatingWindow } } : {}),
+      ...(patch.notifications ? { notifications: { ...this.store.data.settings.notifications, ...patch.notifications } } : {}),
+    };
+    Object.assign(this.store.data.settings, merged);
     if ('hiddenProviders' in patch) {
       const s = this.store.data.settings;
       if (s.defaultProvider && s.defaultProvider !== 'auto' && isProviderHidden(s, s.defaultProvider)) {

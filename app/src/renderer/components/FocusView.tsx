@@ -19,7 +19,7 @@ import { AgentMemoryPanel, MemoryChip, RememberButton, RememberDialog } from './
 import { estimateTokens, PinChip, PinDialog, PinnedContextPanel } from './PinnedContext';
 import { extractTranscriptSelection, formatTranscriptItemsForPin } from '../pin-selection';
 import { menuAt, useContextMenu } from './ContextMenu';
-import { agentMenuItems, canFork, EditableAgentName, isOverviewHidden, isOverviewPinned, RemoveAgentDialog, toggleOverviewPin, type AgentField } from './AgentMenu';
+import { agentMenuItems, canFork, EditableAgentName, isOverviewHidden, isOverviewPinned, isTaskNotificationMuted, RemoveAgentDialog, toggleOverviewPin, toggleTaskNotificationMute, type AgentField } from './AgentMenu';
 import { RetryNotice } from './Retry';
 import { UsageChips } from './SessionUsage';
 import { FindBar } from './FindBar';
@@ -1136,6 +1136,8 @@ function TaskName({ task, tasks, snapshot }: { task: Task; tasks: Task[]; snapsh
               pinned: isOverviewPinned(snapshot.settings, task.taskId),
               hiddenFromOverview: isOverviewHidden(snapshot.settings, task.taskId),
               onTogglePin: () => void toggleOverviewPin(snapshot, task.taskId).catch(() => {}),
+              notificationsMuted: isTaskNotificationMuted(snapshot.settings, task.taskId),
+              onToggleMute: () => void toggleTaskNotificationMute(snapshot, task.taskId).catch(() => {}),
             }),
           ),
         )
