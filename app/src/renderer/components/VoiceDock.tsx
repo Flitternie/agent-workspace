@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { Select } from './Select';
 import { createPortal } from 'react-dom';
 import { visibleCodingProviders, type AgentProvider, type RouteDecision, type Task, type TranscriptItem, type WorkspaceSnapshot } from '../../shared/types';
@@ -7,7 +7,7 @@ import { Markdown } from './Markdown';
 import { groupTranscript, mainActions } from './Content';
 import { WaitingOnYou } from './FocusView';
 import { call, errorText } from '../api';
-import { timeAgo, useTick } from '../state';
+import { timeAgo, useComposerVoiceSlot, useTaskTranscript, useTick } from '../state';
 import { holdMs, joinSpeech, stopIntent } from '../voice/compose';
 import { ContinuousListener, isLikelyNoise } from '../voice/listener';
 import { defaultShortcut, matches, PressGesture, recording, released, shortcutLabel, type PressAction } from '../voice/shortcut';
@@ -74,7 +74,7 @@ export function VoiceDock({
   composeTo,
   onDispatched,
   onView,
-  mainTranscript,
+  mainTranscript: mainTranscriptProp,
   onSettings,
 }: {
   snapshot: WorkspaceSnapshot;
@@ -83,13 +83,12 @@ export function VoiceDock({
   composeTo?: string | null;
   onDispatched: (taskId: string | undefined) => void;
   onView: (taskId: string) => void;
-  /** The main agent's conversation, for the reply panel above the bar. */
-  mainTranscript: TranscriptItem[];
+  /** The main agent's conversation, for the reply panel above the bar (subscribes lazily when open). */
+  mainTranscript?: TranscriptItem[];
   /** Opens Settings (where a speech model is chosen). */
   onSettings?: () => void;
 }) {
   const [mic, setMic] = useState<MicState>('off');
-  const now = useTick(2000);
   const [level, setLevel] = useState(0);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [activeId, setActiveId] = useState<number | null>(null);
@@ -100,6 +99,22 @@ export function VoiceDock({
   };
   const [showLog, setShowLog] = useState(false);
   const [showMain, setShowMain] = useState(false);
+  // Subscribe to the main agent's transcript only while its reply popover is actually open.
+  const mainPopoverOpen = !composeTo && !!snapshot.main && showMain && focusedTaskId !== snapshot.main.taskId;
+  const liveMainTranscript = useTaskTranscript(mainTranscriptProp ? null : mainPopoverOpen ? snapshot.main?.taskId : null);
+  const mainTranscript = mainTranscriptProp ?? liveMainTranscript;
+  // Tick every 2s only while captions/notes are still active or fading out; every 30s if the
+  // Coordinator reply popover is open; completely stopped when idle so background CPU stays zero.
+  const hasFreshEntries = entries.some(
+    (e) =>
+      e.phase === 'review' ||
+      e.phase === 'listening' ||
+      e.phase === 'transcribing' ||
+      e.phase === 'routing' ||
+      e.phase === 'sending' ||
+      Date.now() - Date.parse(e.at) < 15_000,
+  );
+  const now = useTick(hasFreshEntries ? 2000 : 30_000, hasFreshEntries || mainPopoverOpen);
   const [newProvider, setNewProvider] = useState<AgentProvider>('claude');
   const [newProject, setNewProject] = useState('');
   const listener = useRef<ContinuousListener | null>(null);
@@ -110,21 +125,8 @@ export function VoiceDock({
   composeRef.current = composeTo ?? null;
   /** Voice drafts already settled in the agent's box (kept there, sent, or taken over by the user). */
   const kept = useRef(new Set<number>());
-  const [voiceSlot, setVoiceSlot] = useState<HTMLElement | null>(null);
-  useLayoutEffect(() => {
-    const el = composeTo ? document.getElementById('composer-voice') : null;
-    if (el !== voiceSlot) setVoiceSlot(el);
-  });
-  // A box that comes, or is made again, after this renders (the research page's, once its tree is read, and as the
-  // selection changes): kept track of while there is one to speak into.
-  useEffect(() => {
-    if (!composeTo) return;
-    const timer = setInterval(() => {
-      const el = document.getElementById('composer-voice');
-      setVoiceSlot((cur) => (cur === el ? cur : el));
-    }, 150);
-    return () => clearInterval(timer);
-  }, [composeTo]);
+  // Event-driven portal target registered by Composer's #composer-voice ref (no polling or layout effect).
+  const voiceSlot = useComposerVoiceSlot(!!composeTo);
   const snapRef = useRef(snapshot);
   snapRef.current = snapshot;
   const tasks = snapshot.tasks;

@@ -49,22 +49,25 @@ import { CommandMenu, CommandOutputView, splitUserCommand, useCommandMenu } from
 import { activeSlashCommand, composerMenu } from '../../shared/commandMenu';
 import { fileKey, readActive, readTabs, saveActive, savedPreview, savePreview, saveTabs, tabFile, tabTool, toolKey, withTab, type PreviewState, type TabKey, type ToolTab } from '../preview-store';
 import { draftText, setDraftText, useDraft } from '../drafts';
+import { useRegisterComposerVoiceSlot, useTaskTranscript } from '../state';
 
 export function FocusView({
   snapshot,
   task,
-  transcript,
+  transcript: transcriptProp,
   now,
   onOpen,
   onOpenResearchApprovals,
 }: {
   snapshot: WorkspaceSnapshot;
   task: Task;
-  transcript: TranscriptItem[];
+  transcript?: TranscriptItem[];
   now: number;
   onOpen?: (taskId: string) => void;
   onOpenResearchApprovals?: (researchId: string) => void;
 }) {
+  const liveTranscript = useTaskTranscript(transcriptProp ? null : task.taskId);
+  const transcript = transcriptProp ?? liveTranscript;
   /** An @name that is another agent (dropped from the sidebar), and that agent's name as shown. */
   const isAgentRef = (ref: string) => !!findAgentIn(snapshot.tasks, ref);
   const agentNamed = (ref: string) => {
@@ -213,15 +216,29 @@ export function FocusView({
     const parent = snapshot.tasks.find((x) => x.taskId === from.taskId);
     return { taskId: from.taskId, alias: parent?.alias ?? from.alias, name: parent?.name ?? from.alias };
   }, [task.forkedFrom, snapshot.tasks]);
-  /** The conversation pane's width (px), and the task whose turns are in view. */
-  const [threadW, setThreadW] = useState(0);
+  /** Which session-map layout fits beside the conversation (discrete enum so window resize never re-renders per pixel). */
+  const MAP_ROOM = 250;
+  const MINI_ROOM = 48;
+  const [mapFit, setMapFit] = useState<'beside' | 'mini' | 'none'>('none');
   const [currentTask, setCurrentTask] = useState<string | null>(null);
   useEffect(() => {
     const thread = threadRef.current;
     const scroller = thread?.querySelector<HTMLElement>('.transcript');
     const inner = thread?.querySelector<HTMLElement>('.transcript-inner');
     if (!thread || !scroller || !inner) return;
-    const measure = () => setThreadW(scroller.clientWidth);
+    let raf = 0;
+    const measure = () => {
+      const w = scroller.clientWidth;
+      const next: 'beside' | 'mini' | 'none' = w - MAP_ROOM - 32 >= 720 ? 'beside' : w - MINI_ROOM - 32 >= 520 ? 'mini' : 'none';
+      setMapFit((cur) => (cur === next ? cur : next));
+    };
+    const scheduleMeasure = () => {
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        measure();
+      });
+    };
     const track = () => {
       // Right after a jump from the map, its choice stands (the jump's own scrolling does not overrule it).
       if (Date.now() - jumpedAt.current < 900) return;
@@ -239,10 +256,11 @@ export function FocusView({
     };
     measure();
     track();
-    const ro = new ResizeObserver(measure);
+    const ro = new ResizeObserver(scheduleMeasure);
     ro.observe(scroller);
     scroller.addEventListener('scroll', track, { passive: true });
     return () => {
+      if (raf) window.cancelAnimationFrame(raf);
       ro.disconnect();
       scroller.removeEventListener('scroll', track);
     };
@@ -261,14 +279,12 @@ export function FocusView({
    * Beside the conversation when the pane can give the map its room and still keep a readable column
    * (centred in what is left); else its outline at the edge, opening the full map in the side column.
    */
-  const MAP_ROOM = 250;
   // Opened in the side column by the user, it stays there (dragging the column narrower does not move it
   // beside the conversation under the pointer); closed, it comes back beside when there is room.
-  const mapBeside = hasMap && sideTab !== 'map' && threadW - MAP_ROOM - 32 >= 720;
+  const mapBeside = hasMap && sideTab !== 'map' && mapFit === 'beside';
   // No room for it: its outline (no words) in a strip the column gives up on its right, unless even that
   // would leave too narrow a column; then nothing (nothing floats over the messages).
-  const MINI_ROOM = 48;
-  const miniFits = !mapBeside && hasMap && threadW - MINI_ROOM - 32 >= 520;
+  const miniFits = !mapBeside && hasMap && (mapFit === 'mini' || mapFit === 'beside');
   // A file preview takes the Memory column while open; closing it brings Memory back if it was on.
   // Kept per agent: back on this agent, its file is shown again. `nonce` marks each request, so
   // asking for the file already shown jumps to the line and flashes instead of reloading it.
@@ -304,22 +320,43 @@ export function FocusView({
   // conversation and the preview share, and decides the preview's width and whether it covers.
   const side = useContext(SideSlot);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const [bodyW, setBodyW] = useState(0);
-  useEffect(() => {
-    const el = side?.parentElement ?? bodyRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(([e]) => setBodyW(e.contentRect.width));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [side]);
+  const TOOLS_AVAILABLE = (id: ToolTab) => (id === 'map' ? hasMap : id === 'btw' ? btw.length > 0 : id === 'changes' || id === 'files' ? !main : true);
+  // Which panel the side column shows: the shown tab's.
+  const sideKind: 'preview' | ToolTab | null =
+    sideTab === 'file' ? (preview ? 'preview' : null) : sideTab && TOOLS_AVAILABLE(sideTab) ? sideTab : null;
   // The side column's width as its share of the room, so it grows and shrinks with the window like the
   // conversation does; dragged by the user, kept for next time. A width kept by an earlier version becomes
   // its share of the first room measured.
   const [previewShare, setPreviewShare] = useState<number | null>(() => Number(localStorage.getItem('amw.previewShare')) || (localStorage.getItem('amw.previewWidth') ? null : PREVIEW_SHARE));
+  const [bodyW, setBodyW] = useState(0);
+  const needBodyW = sideKind !== null || previewShare === null;
+  useEffect(() => {
+    if (!needBodyW) return;
+    const el = side?.parentElement ?? bodyRef.current;
+    if (!el) return;
+    let raf = 0;
+    const commit = (raw: number) => {
+      const next = Math.round(raw);
+      setBodyW((cur) => (cur === next ? cur : next));
+    };
+    commit(el.clientWidth);
+    const ro = new ResizeObserver(([e]) => {
+      const raw = e?.contentRect.width ?? el.clientWidth;
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        commit(raw);
+      });
+    });
+    ro.observe(el);
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [side, needBodyW]);
   useEffect(() => {
     if (previewShare === null && bodyW > 0) setPreviewShare(Number(localStorage.getItem('amw.previewWidth')) / bodyW || PREVIEW_SHARE);
   }, [bodyW, previewShare]);
-  // Maximized: the preview takes the whole conversation area until restored (Esc) or closed.
   // Maximized: the side panel (any kind) takes the whole conversation area until restored (Esc) or closed.
   const [previewMax, setPreviewMax] = useState(false);
   useEffect(() => {
@@ -332,18 +369,15 @@ export function FocusView({
     window.addEventListener('keydown', esc, true);
     return () => window.removeEventListener('keydown', esc, true);
   }, [previewMax]);
-  const setPreviewWidth = (w: number) => {
+  const setPreviewWidth = (w: number, persist = false) => {
     if (!bodyW) return;
-    setPreviewShare(w / bodyW);
-    localStorage.setItem('amw.previewShare', (w / bodyW).toFixed(4));
+    const share = w / bodyW;
+    setPreviewShare(share);
+    if (persist) localStorage.setItem('amw.previewShare', share.toFixed(4));
   };
   useEffect(() => setPreviewState(restored(task.taskId)), [task.taskId]);
   // Too narrow for both (the conversation keeps 400px, a side panel 300px): the panel covers it.
   const narrow = bodyW > 0 && bodyW < PREVIEW_MIN + CONVERSATION_MIN;
-  const TOOLS_AVAILABLE = (id: ToolTab) => (id === 'map' ? hasMap : id === 'btw' ? btw.length > 0 : id === 'changes' || id === 'files' ? !main : true);
-  // Which panel the side column shows: the shown tab's.
-  const sideKind: 'preview' | ToolTab | null =
-    sideTab === 'file' ? (preview ? 'preview' : null) : sideTab && TOOLS_AVAILABLE(sideTab) ? sideTab : null;
   useEffect(() => {
     setPreviewMax(false);
   }, [sideKind]);
@@ -822,7 +856,7 @@ export function FocusView({
         if (!sidePanel || covering) return null;
         const panel = (
           <>
-            <PanelResizer width={shownWidth} room={bodyW} onChange={setPreviewWidth} />
+            <PanelResizer width={shownWidth} room={bodyW} onChange={(w) => setPreviewWidth(w, false)} onCommit={(w) => setPreviewWidth(w, true)} />
             {sidePanel}
           </>
         );
@@ -853,7 +887,21 @@ function restored(taskId: string): ShownPreview | null {
 }
 
 /** The bar between the conversation and the preview: drag to resize, double-click for the default width. Other pages' side columns use it too. */
-export function PanelResizer({ width, room, onChange, reset, min = PREVIEW_MIN }: { width: number; room: number; onChange: (w: number) => void; reset?: number; min?: number }) {
+export function PanelResizer({
+  width,
+  room,
+  onChange,
+  onCommit,
+  reset,
+  min = PREVIEW_MIN,
+}: {
+  width: number;
+  room: number;
+  onChange: (w: number) => void;
+  onCommit?: (w: number) => void;
+  reset?: number;
+  min?: number;
+}) {
   // A drag in progress ends with the bar too: if the panel goes while dragging, the pointer is not left as a resize cursor.
   const stop = useRef<(() => void) | null>(null);
   useEffect(() => () => stop.current?.(), []);
@@ -865,23 +913,37 @@ export function PanelResizer({ width, room, onChange, reset, min = PREVIEW_MIN }
       aria-label={t('Resize the side column')}
       title={t('Drag to resize; double-click to reset')}
       data-testid="panel-resizer"
-      onDoubleClick={() => onChange(reset ?? (room ? room * PREVIEW_SHARE : PREVIEW_WIDTH))}
+      onDoubleClick={() => {
+        const w = reset ?? (room ? room * PREVIEW_SHARE : PREVIEW_WIDTH);
+        onChange(w);
+        onCommit?.(w);
+      }}
       onPointerDown={(e) => {
         e.preventDefault();
         const startX = e.clientX;
         const startW = width;
+        let lastW = startW;
+        let raf = 0;
         document.body.classList.add('resizing');
+        const flush = () => {
+          raf = 0;
+          onChange(lastW);
+        };
         // On the window, so a fast drag that outruns the thin bar (or outlives it) still ends.
         const move = (ev: PointerEvent) => {
           // Room for the conversation stays; the preview never gets too narrow to read.
-          onChange(Math.min(previewMaxWidth(room), Math.max(min, startW + (startX - ev.clientX))));
+          lastW = Math.min(previewMaxWidth(room), Math.max(min, startW + (startX - ev.clientX)));
+          if (!raf) raf = window.requestAnimationFrame(flush);
         };
         const up = () => {
+          if (raf) window.cancelAnimationFrame(raf);
           window.removeEventListener('pointermove', move);
           window.removeEventListener('pointerup', up);
           window.removeEventListener('pointercancel', up);
           document.body.classList.remove('resizing');
           stop.current = null;
+          onChange(lastW);
+          onCommit?.(lastW);
         };
         stop.current = up;
         window.addEventListener('pointermove', move);
@@ -1370,13 +1432,24 @@ const Transcript = memo(function Transcript({
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    let raf = 0;
     // Only if the view was at its end: messages coming into view higher up take their real height then (they are
     // not laid out off screen), which must not pull a conversation read further up back to its end.
-    const keep = () => stick.current && atEnd.current && (el.scrollTop = el.scrollHeight);
+    // Coalesce into rAF to avoid synchronous scrollHeight reflows inside ResizeObserver on every drag frame.
+    const keep = () => {
+      if (!stick.current || !atEnd.current || raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        if (stick.current && atEnd.current) el.scrollTop = el.scrollHeight;
+      });
+    };
     const ro = new ResizeObserver(keep);
     ro.observe(el);
     if (el.firstElementChild) ro.observe(el.firstElementChild);
-    return () => ro.disconnect();
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   }, []);
   const shown = items.filter((i) => i.tool?.name !== 'ToolSearch');
   const order = new Map(shown.map((x, n) => [x.id, n]));
@@ -1831,6 +1904,7 @@ export function Composer({
   /** The "/" commands the agent's CLI accepts (`commandsFor`). */
   commands?: SlashCommand[];
 }) {
+  const composerVoiceRef = useRegisterComposerVoiceSlot();
   // The unsent message is the agent's, not the box's: it is still there after the Overview or another
   // agent, and the agent's Overview tile shows the same text.
   // (On the research page the box may have no agent yet: its draft is the page's.)
@@ -2062,7 +2136,7 @@ export function Composer({
         </div>
         <div className="composer-foot">
           {/* The mic, on an agent's page: here, like the buttons on the right (VoiceDock renders into it). */}
-          <span id="composer-voice" className="composer-voice" />
+          <span id="composer-voice" className="composer-voice" ref={composerVoiceRef} />
           {!shell ? <AttachButton imagesOnly={!task} onFiles={(files) => void attach.add(files)} /> : null}
           {footerControls ? <span className="composer-controls" data-testid="composer-controls">{footerControls}</span> : null}
           {!shell && activeCommand ? (

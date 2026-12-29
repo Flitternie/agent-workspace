@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { visibleCodingProviders } from '../shared/types';
+import { visibleCodingProviders, type AttentionItem, type Project } from '../shared/types';
 import { isAcpProvider } from '../shared/acp-agents';
 import { archivedProjectIds, fillSlots, IDLE_AFTER_MS, OVERVIEW_SLOTS, overviewCandidates, projectAgents, reorderIds, researchMemberIds, slotsFor, teams, visibleOrder } from '../shared/agent-order';
 import { call, errorText } from './api';
@@ -20,7 +20,7 @@ import { Onboarding } from './components/Onboarding';
 import { Sidebar } from './components/Sidebar';
 import { VoiceDock } from './components/VoiceDock';
 import { setLanguage, t } from './i18n';
-import { useTick, useTranscripts, useWorkspace } from './state';
+import { useTick, useWorkspace } from './state';
 import { useTeamExpansion } from './teams';
 import { pruneDrafts } from './drafts';
 import { ToolsOpenContext } from './components/Content';
@@ -108,17 +108,26 @@ function SidebarResizer({ width, min, onChange, side = 'left' }: { width: number
       onPointerDown={(e) => {
         e.preventDefault();
         stop.current?.();
+        const appEl = e.currentTarget.closest<HTMLElement>('.app');
         const startX = e.clientX;
         const startW = width;
         let w = width;
+        let raf = 0;
         document.body.classList.add('resizing');
+        const applyWidth = () => {
+          raf = 0;
+          // Mutate the CSS custom property directly during drag to avoid full-App React re-renders per mousemove.
+          if (appEl) appEl.style.setProperty('--sidebar-w', `${w}px`);
+          else onChange(w);
+        };
         // On the window, so a fast drag that outruns the thin bar keeps going.
         const move = (ev: PointerEvent) => {
           const delta = side === 'right' ? startX - ev.clientX : ev.clientX - startX;
           w = clampSidebar(startW + delta, min);
-          onChange(w);
+          if (!raf) raf = window.requestAnimationFrame(applyWidth);
         };
         const up = () => {
+          if (raf) window.cancelAnimationFrame(raf);
           document.body.classList.remove('resizing');
           window.removeEventListener('pointermove', move);
           window.removeEventListener('pointerup', up);
@@ -168,16 +177,33 @@ function fitColumns(width: number): number {
   return Math.max(1, Math.floor((width + GALLERY_GAP) / (MIN_TILE + GALLERY_GAP)));
 }
 
-/** An element's content width, kept current as it resizes. */
-function useElementWidth(el: HTMLElement | null): number {
-  const [width, setWidth] = useState(0);
+/** Maximum tile columns fitting the gallery width (only triggers re-render when the integer column count changes). */
+function useGalleryColumns(el: HTMLElement | null): number {
+  const [cols, setCols] = useState(0);
   useEffect(() => {
     if (!el) return;
-    const ro = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    let raf = 0;
+    const update = (w: number) => {
+      if (w <= 0) return;
+      const next = fitColumns(w);
+      setCols((cur) => (cur === next ? cur : next));
+    };
+    update(el.clientWidth);
+    const ro = new ResizeObserver(([entry]) => {
+      const w = entry?.contentRect.width ?? el.clientWidth;
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        update(w);
+      });
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   }, [el]);
-  return width;
+  return cols;
 }
 
 /** Gallery columns like a video call: fill the window, keep tiles roughly square-ish. */
@@ -188,12 +214,13 @@ function columnsFor(n: number): number {
   return 4;
 }
 
+const EMPTY_ATTENTION: AttentionItem[] = [];
+
 export function App() {
   const [sideEl, setSideEl] = useState<HTMLDivElement | null>(null);
   const [statusLeftEl, setStatusLeftEl] = useState<HTMLSpanElement | null>(null);
   const [statusRightEl, setStatusRightEl] = useState<HTMLSpanElement | null>(null);
   const snapshot = useWorkspace();
-  const { transcripts, load } = useTranscripts();
   // Merging tasks in a session map is gone (it could not be undone): earlier merges stop applying.
   useEffect(() => {
     for (const k of Object.keys(localStorage)) if (k.startsWith('amw.mapEdits.')) localStorage.removeItem(k);
@@ -298,7 +325,9 @@ export function App() {
     const need = Math.ceil(px(top, 'paddingLeft') + name + toggleW + px(bar, 'paddingLeft') + px(bar, 'paddingRight') + 16);
     if (need !== sidebarMin) setSidebarMin(need);
     if (sidebarW < need) setSidebarW(need);
-  });
+    // Re-measure only when skin/locale/demo/collapse-toggle chrome changes, not on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [skinKey, snapshot?.demo, snapshot?.settings.language, canCollapseSidebar, sidebarCollapsed]);
   // The Overview holds still while the pointer is over it; tiles settle when it leaves.
   const [hovering, setHovering] = useState(false);
   const [dragTileId, setDragTileId] = useState<string | null>(null);
@@ -317,13 +346,43 @@ export function App() {
     setPinDropTargetId(null);
     setGalleryPinDrop(false);
   }, [focusId, settingsOpen, researchOf]);
-  // The Overview's own width: columns follow it (window size, sidebar width).
+  // The Overview's own width: columns follow it (window size, sidebar width), re-rendering only when column count changes.
   const [galleryEl, setGalleryEl] = useState<HTMLDivElement | null>(null);
-  const galleryW = useElementWidth(galleryEl);
-  const openAll = snapshot?.attention.filter((a) => a.state === 'open') ?? [];
+  const fitCols = useGalleryColumns(galleryEl);
+  const openAll = useMemo(() => snapshot?.attention.filter((a) => a.state === 'open') ?? EMPTY_ATTENTION, [snapshot?.attention]);
+  const openByTask = useMemo(() => {
+    const map = new Map<string, AttentionItem[]>();
+    for (const item of openAll) {
+      let bucket = map.get(item.taskId);
+      if (!bucket) {
+        bucket = [];
+        map.set(item.taskId, bucket);
+      }
+      bucket.push(item);
+    }
+    return map;
+  }, [openAll]);
+  const projectById = useMemo(() => {
+    const map = new Map<string, Project>();
+    for (const p of snapshot?.projects ?? []) map.set(p.projectId, p);
+    return map;
+  }, [snapshot?.projects]);
+  const connectedSet = useMemo(() => new Set(snapshot?.connectedTaskIds ?? []), [snapshot?.connectedTaskIds]);
   // A research's agents live on its page (its one row in the sidebar), not one by one in their project's team.
   const idleDays = snapshot?.settings.idleAfterDays;
-  const teamList = snapshot ? teams(projectAgents(snapshot.tasks, snapshot.research), snapshot.projects, openAll, now, idleDays === undefined ? IDLE_AFTER_MS : idleDays === 0 ? Infinity : idleDays * 86_400_000) : [];
+  const teamList = useMemo(
+    () =>
+      snapshot
+        ? teams(
+            projectAgents(snapshot.tasks, snapshot.research),
+            snapshot.projects,
+            openAll,
+            now,
+            idleDays === undefined ? IDLE_AFTER_MS : idleDays === 0 ? Infinity : idleDays * 86_400_000,
+          )
+        : [],
+    [snapshot, openAll, now, idleDays],
+  );
   const order = visibleOrder(teamList, expanded);
   // Overview: pinned agents plus busy/recently busy standalone agents & research leads (unpinned team members stay in their team page).
   const layout = snapshot?.settings.overviewSlots ?? 0;
@@ -355,11 +414,6 @@ export function App() {
 
   // The main agent opens in the same Focus view as any agent.
   const focusTask = snapshot?.tasks.find((t) => t.taskId === focusId) ?? (snapshot?.main?.taskId === focusId ? snapshot.main : undefined);
-  // Tiles show recent activity: transcripts are kept current for what is on screen (not every agent ever).
-  const taskIds = [...shownIds, ...(focusId ? [focusId] : []), ...(snapshot?.main ? [snapshot.main.taskId] : [])].join(',');
-  useEffect(() => {
-    for (const id of taskIds.split(',').filter(Boolean)) load(id);
-  }, [taskIds, load]);
   useEffect(() => {
     if (focusId && snapshot && !focusTask) setFocusId(null);
   }, [focusId, focusTask, snapshot]);
@@ -451,6 +505,105 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [dialog, snapshot, settingsOpen, focusId, subView, researchOf, canCollapseSidebar]);
 
+  const onSelectTask = useCallback((id: string) => {
+    setSettingsOpen(false);
+    setSubView(null);
+    setResearchOf(null);
+    setFocusId(id);
+  }, []);
+  const onOverviewNav = useCallback(() => {
+    setSettingsOpen(false);
+    setSubView(null);
+    setResearchOf(null);
+    setFocusId(null);
+  }, []);
+  const onOpenResearchNav = useCallback((id: string, opts?: { approvals?: boolean }) => {
+    setSettingsOpen(false);
+    setSubView(null);
+    setFocusId(null);
+    setResearchOf(id);
+    if (opts?.approvals) setResearchTabReq((cur) => ({ tab: 'approvals', nonce: (cur?.nonce ?? 0) + 1 }));
+  }, []);
+  const onOpenSettingsNav = useCallback((section?: string) => {
+    openSettingsAt(section);
+  }, [openSettingsAt]);
+  const onOpenSubtaskNav = useCallback((taskId: string, subtaskId: string) => {
+    setSettingsOpen(false);
+    setSubView({ taskId, subtaskId });
+  }, []);
+  const onNewTaskNav = useCallback(() => setDialog('new'), []);
+  const onResumeNav = useCallback(() => setDialog('import'), []);
+  const onSidebarSettings = useCallback(() => openSettingsAt(), [openSettingsAt]);
+  const onVoiceSettings = useCallback(() => openSettingsAt('voice'), [openSettingsAt]);
+
+  // Stable refs + callbacks so React.memo(AgentCard) skips re-renders for unaffected Overview tiles.
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+  const computedIdsRef = useRef(computedIds);
+  computedIdsRef.current = computedIds;
+  const dragTileIdRef = useRef(dragTileId);
+  dragTileIdRef.current = dragTileId;
+  const commitOverviewOrderRef = useRef<(nextVisible: string[]) => void>(() => {});
+  const pinAgentAtRef = useRef<(agentId: string, targetId?: string) => void>(() => {});
+
+  const onToggleTilePin = useCallback((taskId: string) => {
+    const s = snapshotRef.current;
+    if (s) void toggleOverviewPin(s, taskId).catch((e) => setError(errorText(e)));
+  }, []);
+  const onRemoveTileFromOverview = useCallback((taskId: string) => {
+    const s = snapshotRef.current;
+    if (s) void removeFromOverview(s, taskId).catch((e) => setError(errorText(e)));
+  }, []);
+  const onDragStartTile = useCallback((taskId: string) => {
+    const initial = [...computedIdsRef.current];
+    dragOrderRef.current = initial;
+    setDragTileId(taskId);
+    setDragOrder(initial);
+  }, []);
+  const onDragOverTile = useCallback((taskId: string) => {
+    const activeDrag = dragTileIdRef.current;
+    if (!activeDrag || activeDrag === taskId) return;
+    const base = dragOrderRef.current ?? computedIdsRef.current;
+    const next = reorderIds(base, activeDrag, taskId);
+    if (next.some((id, i) => id !== base[i])) {
+      dragOrderRef.current = next;
+      setDragOrder(next);
+    }
+  }, []);
+  const onDropTile = useCallback(() => {
+    const next = dragOrderRef.current;
+    if (next) commitOverviewOrderRef.current(next);
+    else {
+      dragOrderRef.current = null;
+      setDragTileId(null);
+      setDragOrder(null);
+    }
+  }, []);
+  const onDragEndTile = useCallback(() => {
+    dragOrderRef.current = null;
+    setDragTileId(null);
+    setDragOrder(null);
+    setPinDropTargetId(null);
+    setGalleryPinDrop(false);
+  }, []);
+  const onDragOverPinTarget = useCallback((taskId: string) => {
+    setGalleryPinDrop(false);
+    setPinDropTargetId((cur) => (cur === taskId ? cur : taskId));
+  }, []);
+  const onDropSidebarAgent = useCallback((agentId: string, targetId: string) => {
+    pinAgentAtRef.current(agentId, targetId);
+  }, []);
+  const onSelectTile = useCallback((taskId: string) => {
+    setSelectedId((cur) => (cur === taskId ? null : taskId));
+  }, []);
+  const onOpenTile = useCallback((taskId: string) => {
+    setFocusId(taskId);
+  }, []);
+  const onPreviewTile = useCallback((taskId: string, path: string, line?: number) => {
+    savePreview(taskId, { path, line });
+    setFocusId(taskId);
+  }, []);
+
   if (!snapshot) return <div className="loading">{t('Loading workspace…')}</div>;
   // First run: the guide takes the Overview's place on a fresh workspace until finished or skipped
   // (it stays while the user brings work in). Not in the demo, which seeds its own agents.
@@ -463,7 +616,7 @@ export function App() {
   // A layout keeps its number of tiles; when the Overview is too narrow for its columns, the same
   // tiles go into fewer columns (3×2 becomes 2×3) rather than squeezing below a readable width.
   const baseCols = layout ? LAYOUT_COLUMNS[layout] : columnsFor(shown.length);
-  const cols = galleryW ? Math.min(baseCols, fitColumns(galleryW)) : baseCols;
+  const cols = fitCols ? Math.min(baseCols, fitCols) : baseCols;
 
   const loadDemo = () =>
     call('demo:seed', {})
@@ -506,30 +659,10 @@ export function App() {
       });
     })().catch((e) => setError(errorText(e)));
   };
+  commitOverviewOrderRef.current = commitOverviewOrder;
+  pinAgentAtRef.current = pinAgentAt;
 
   const collapsed = sidebarCollapsed && canCollapseSidebar;
-  const onSelectTask = (id: string) => {
-    setSettingsOpen(false);
-    setSubView(null);
-    setResearchOf(null);
-    setFocusId(id);
-  };
-  const onOverviewNav = () => {
-    setSettingsOpen(false);
-    setSubView(null);
-    setResearchOf(null);
-    setFocusId(null);
-  };
-  const onOpenResearchNav = (id: string, opts?: { approvals?: boolean }) => {
-    setSettingsOpen(false);
-    setSubView(null);
-    setFocusId(null);
-    setResearchOf(id);
-    if (opts?.approvals) setResearchTabReq((cur) => ({ tab: 'approvals', nonce: (cur?.nonce ?? 0) + 1 }));
-  };
-  const onOpenSettingsNav = (section?: string) => {
-    openSettingsAt(section);
-  };
 
   const renderSidebar = (opts?: { hideHeader?: boolean; hideSettings?: boolean; onCollapse?: () => void }) => (
     <Sidebar
@@ -540,13 +673,10 @@ export function App() {
       researchOpen={!focusTask && !settingsOpen ? researchOf : null}
       onOpenResearch={onOpenResearchNav}
       onNewResearch={setNewResearchIn}
-      onOpenSubtask={(taskId, subtaskId) => {
-        setSettingsOpen(false);
-        setSubView({ taskId, subtaskId });
-      }}
-      onNewTask={() => setDialog('new')}
-      onResume={() => setDialog('import')}
-      onSettings={() => onOpenSettingsNav()}
+      onOpenSubtask={onOpenSubtaskNav}
+      onNewTask={onNewTaskNav}
+      onResume={onResumeNav}
+      onSettings={onSidebarSettings}
       settingsOpen={settingsOpen}
       teamList={teamList}
       expanded={expanded}
@@ -610,7 +740,6 @@ export function App() {
           <FocusView
             snapshot={snapshot}
             task={focusTask}
-            transcript={transcripts[focusTask.taskId] ?? []}
             now={now}
             // An agent just made (a fork) may not be in the snapshot yet: opened once it is, not dropped.
             onOpen={(id) => (snapshot.tasks.some((x) => x.taskId === id) || snapshot.main?.taskId === id ? setFocusId(id) : setPendingFocus(id))}
@@ -807,61 +936,27 @@ export function App() {
                   <AgentCard
                     key={t.taskId}
                     task={t}
-                    project={snapshot.projects.find((p) => p.projectId === t.projectId)}
-                    items={openItems.filter((a) => a.taskId === t.taskId)}
-                    activity={(transcripts[t.taskId] ?? []).filter((x) => x.role !== 'system' && x.tool?.name !== 'ToolSearch').slice(-5)}
-                    connected={snapshot.connectedTaskIds.includes(t.taskId)}
+                    project={projectById.get(t.projectId)}
+                    items={openByTask.get(t.taskId) ?? EMPTY_ATTENTION}
+                    connected={connectedSet.has(t.taskId)}
                     tasks={snapshot.tasks}
                     flash={flash === t.taskId}
                     selected={selectedId === t.taskId}
                     pinned={pinnedIds.has(t.taskId)}
-                    onTogglePin={() => void toggleOverviewPin(snapshot, t.taskId).catch((e) => setError(errorText(e)))}
-                    onRemoveFromOverview={() => void removeFromOverview(snapshot, t.taskId).catch((e) => setError(errorText(e)))}
+                    onTogglePin={onToggleTilePin}
+                    onRemoveFromOverview={onRemoveTileFromOverview}
                     dragging={dragTileId === t.taskId}
                     pinDropTarget={pinDropTargetId === t.taskId}
-                    onDragStartTile={() => {
-                      const initial = [...computedIds];
-                      dragOrderRef.current = initial;
-                      setDragTileId(t.taskId);
-                      setDragOrder(initial);
-                    }}
-                    onDragOverTile={() => {
-                      if (!dragTileId || dragTileId === t.taskId) return;
-                      const base = dragOrderRef.current ?? computedIds;
-                      const next = reorderIds(base, dragTileId, t.taskId);
-                      if (next.some((id, i) => id !== base[i])) {
-                        dragOrderRef.current = next;
-                        setDragOrder(next);
-                      }
-                    }}
-                    onDropTile={() => {
-                      const next = dragOrderRef.current ?? dragOrder;
-                      if (next) commitOverviewOrder(next);
-                      else {
-                        dragOrderRef.current = null;
-                        setDragTileId(null);
-                        setDragOrder(null);
-                      }
-                    }}
-                    onDragEndTile={() => {
-                      dragOrderRef.current = null;
-                      setDragTileId(null);
-                      setDragOrder(null);
-                      setPinDropTargetId(null);
-                      setGalleryPinDrop(false);
-                    }}
-                    onDragOverPinTarget={() => {
-                      setGalleryPinDrop(false);
-                      if (pinDropTargetId !== t.taskId) setPinDropTargetId(t.taskId);
-                    }}
-                    onDropSidebarAgent={(agentId) => pinAgentAt(agentId, t.taskId)}
-                    onSelect={() => setSelectedId((cur) => (cur === t.taskId ? null : t.taskId))}
-                    onOpen={() => setFocusId(t.taskId)}
-                    onPreview={(path, line) => {
-                      savePreview(t.taskId, { path, line });
-                      setFocusId(t.taskId);
-                    }}
-                    onOpenSubtask={(taskId, subtaskId) => setSubView({ taskId, subtaskId })}
+                    onDragStartTile={onDragStartTile}
+                    onDragOverTile={onDragOverTile}
+                    onDropTile={onDropTile}
+                    onDragEndTile={onDragEndTile}
+                    onDragOverPinTarget={onDragOverPinTarget}
+                    onDropSidebarAgent={onDropSidebarAgent}
+                    onSelect={onSelectTile}
+                    onOpen={onOpenTile}
+                    onPreview={onPreviewTile}
+                    onOpenSubtask={onOpenSubtaskNav}
                     now={now}
                     snapshot={snapshot}
                   />
@@ -878,7 +973,7 @@ export function App() {
           </>
         )}
 
-        <VoiceDock snapshot={snapshot} focusedTaskId={settingsOpen ? null : focusTask ? focusId : selectedId} composeTo={!settingsOpen && !subView && focusTask ? focusTask.taskId : !settingsOpen && !subView && researchOf ? researchVoiceKey(researchOf) : null} onDispatched={flashTile} onView={setFocusId} mainTranscript={snapshot.main ? (transcripts[snapshot.main.taskId] ?? []) : []} onSettings={() => openSettingsAt('voice')} />
+        <VoiceDock snapshot={snapshot} focusedTaskId={settingsOpen ? null : focusTask ? focusId : selectedId} composeTo={!settingsOpen && !subView && focusTask ? focusTask.taskId : !settingsOpen && !subView && researchOf ? researchVoiceKey(researchOf) : null} onDispatched={flashTile} onView={setFocusId} onSettings={onVoiceSettings} />
         </div>
         </SideSlot.Provider>
         {/* The agent view's preview and memory panels, full height on the right. */}

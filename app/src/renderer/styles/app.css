@@ -455,6 +455,7 @@ body.resizing .sidebar-resizer {
   padding: 0 var(--sidebar-px) 12px;
   font-size: var(--sidebar-font-size);
   user-select: none;
+  contain: style;
 }
 .sidebar-top {
   height: 52px;
@@ -557,6 +558,7 @@ body.resizing .sidebar-resizer {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  contain: layout style;
   /* Hidden until it scrolls (see showScrollbarAWhile): thin, and transparent at rest. */
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
@@ -733,6 +735,7 @@ body.resizing .sidebar-resizer {
   display: flex;
   min-height: 0;
   max-width: 70%;
+  contain: style;
 }
 .stage-side:empty {
   display: none;
@@ -805,6 +808,7 @@ body.resizing .sidebar-resizer {
   min-height: 0;
   min-width: 0;
   overflow: hidden;
+  contain: style;
   transition:
     box-shadow 160ms var(--ease),
     border-color 160ms var(--ease);
@@ -870,6 +874,7 @@ body.resizing .sidebar-resizer {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  contain: layout style;
   padding: 12px;
   display: flex;
   flex-direction: column;
@@ -1894,11 +1899,12 @@ body.resizing .panel-resizer::after {
   width: 3px;
   background: var(--accent);
 }
-/* While dragging, the preview's iframe must not swallow the pointer. */
+/* While dragging, the preview's iframe must not swallow the pointer, and CSS transitions stay out of the way. */
 body.resizing,
 body.resizing * {
   cursor: col-resize !important;
   user-select: none;
+  transition: none !important;
 }
 body.resizing iframe {
   pointer-events: none;
