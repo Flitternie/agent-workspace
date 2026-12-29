@@ -145,6 +145,7 @@ describe.runIf(process.platform !== 'win32')('the research tools on the research
       { taskId: 't-lead', alias: 'Lead', protocol: 'claude', runId: idle, sessionId: 's-lead', lead: true, task: task('t-lead', 'Lead') },
       { taskId: 't-bo', alias: 'Bo', protocol: 'claude', runId: busy, sessionId: 's-bo', task: task('t-bo', 'Bo') },
     ]);
+    await expect(host.researchTell('t-lead', 't-bo', 'Stale answer', 'desktop-id')).rejects.toThrow(/connected workspace/);
     expect(await host.researchTell('t-bo', 't-lead', 'The sweep is done.')).toBe('Lead');
     await until(() => out(idle).includes('[From Bo] The sweep is done.'), 'delivered at once');
     expect(await host.researchTell('t-lead', 't-bo', 'Then summarise.')).toMatch(/busy now/);

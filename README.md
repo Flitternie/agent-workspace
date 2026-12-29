@@ -53,6 +53,7 @@ If you run several coding agents at once, you know how it goes: a dozen terminal
 - **Mix CLIs in one team:** a lead, an agent for each part of the work and one for each experiment, each on the CLI and model that suits it: Claude Code for one part, Codex for another, Gemini through Antigravity, OpenCode's free models for the rest. When a CLI ships a better model, move an agent onto it; its conversation and its place in the team go with it.
 - **Across machines:** agents on your Mac and on your servers work in the same team.
 - **Led for you:** the lead lays out the goal with you and hands out the work. Agents' questions and permission requests go to the lead first, and reach you only when it can't decide.
+- **Working language** Ask the lead to save a preference in team memory, such as “Use English internally and Chinese for questions and reports to me.”
 - **Keeps going without you:** a team on a server carries on when you close your laptop. An agent that stops on an error, goes quiet or waits too long is caught and handed to the lead; when you're back, the app tells you what happened meanwhile.
 - **One chart of the work:** the goal, its parts, the methods tried and their experiments, as a tree with a one-line takeaway on each node. Select a node and say what you want; the message goes to the agent in charge. Results show as live tables the agents keep up to date.
 - **Kept in your repository:** the tree, notes and views are plain files next to your code. Start a team from **+**, or right-click conversations to bring them into one.

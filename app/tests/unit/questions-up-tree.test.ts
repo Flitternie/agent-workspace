@@ -64,6 +64,34 @@ async function setup(ask: string, opts: { aspectAgent?: boolean; delegateMs?: nu
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe('questions go up a research’s tree', () => {
+  it('separates the internal working language from user-facing replies for all roles', async () => {
+    const { ws, p, lead, aspect, exp } = await setup('unused');
+    const { roleInstructions } = await import('../../src/main/research-tools');
+    const notes = { aspects: {}, memory: { text: 'Internal messages in English.', updatedAt: new Date().toISOString() } };
+    for (const [role, task] of [['lead', lead], ['aspect', aspect!], ['experiment', exp]] as const) {
+      const brief = roleInstructions(ws.researchGet(p.projectId)!, role, task.taskId, 'zh', notes);
+      expect(brief).toContain(notes.memory.text);
+      expect(brief).toContain('面向用户的回复、提问、审批说明和总结默认用中文');
+      expect(brief).toContain('团队内部沟通遵循团队记忆');
+    }
+  });
+
+  it('only the holder can answer a specific question, leaving the other one open', async () => {
+    const { ws, lead, aspect, exp, question, as, askNow } = await setup('Should I lower the threshold to 0.8?');
+    await askNow();
+    const first = question()!;
+    const second = { ...first, id: first.id + '-other', headline: 'Can we publish?' };
+    (ws as unknown as { store: { data: { attention: Att[] } } }).store.data.attention.push(second);
+    const reply = { to: 'e1', message: 'Use 0.8.', reply_to: first.id };
+    await expect(as(lead.taskId).research_tell.run(reply)).rejects.toThrow(/No open question/);
+    await expect(as(aspect!.taskId).research_tell.run({ ...reply, to: 'lead' })).rejects.toThrow(/No open question/);
+    expect(first.state).toBe('open');
+    await as(aspect!.taskId).research_tell.run(reply);
+    expect(first.state).toBe('resolved');
+    expect(second.state).toBe('open');
+    expect(ws.transcript(exp.taskId).filter(i => i.text.includes('Use 0.8.'))).toHaveLength(1);
+  });
+
   it('an experiment’s agent asks its aspect’s agent, which answers it', async () => {
     const { ws, lead, aspect, exp, question, shown, heard, askNow } = await setup('Should I lower the threshold to 0.8?');
     await askNow();
@@ -71,7 +99,7 @@ describe('questions go up a research’s tree', () => {
     expect(heard(aspect!.taskId)).toHaveLength(1);
     expect(heard(lead.taskId)).toEqual([]);
     expect(shown()).toEqual([]);
-    await ws.researchTell(aspect!.taskId, exp.taskId, 'Yes, try 0.8.');
+    await ws.researchTell(aspect!.taskId, exp.taskId, 'Yes, try 0.8.', question()!.id);
     expect(question()).toMatchObject({ state: 'resolved', resolution: expect.stringMatching(new RegExp(`^Answered by ${aspect!.alias}`)) });
   });
 
@@ -116,7 +144,7 @@ describe('questions go up a research’s tree', () => {
     expect(question()).toMatchObject({ state: 'open', delegatedTo: lead.taskId });
     expect(heard(aspect!.taskId)).toEqual([]);
     expect(shown()).toEqual([]);
-    await ws.researchTell(lead.taskId, exp.taskId, 'Yes, try 0.8.');
+    await ws.researchTell(lead.taskId, exp.taskId, 'Yes, try 0.8.', question()!.id);
     expect(question()!.state).toBe('resolved');
     // One agent set back to going up the research asks its aspect's agent again.
     const d = ws.researchGet(p.projectId)!;

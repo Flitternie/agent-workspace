@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { claudeSaid, codexSaid, sessionChat } from '../../src/runtime/session-history';
+import { TEAM_LANGUAGE } from '../../src/shared/research';
+import { agySaid, claudeSaid, codexSaid, sessionChat } from '../../src/runtime/session-history';
 
 const claudeLines = [
   { type: 'user', message: { role: 'user', content: '<command-name>/clear</command-name>' } },
@@ -47,6 +48,13 @@ describe('session files as what was said', () => {
 });
 
 describe("Antigravity's transcript log", () => {
+  it.each(['zh', 'en'] as const)('keeps the message after the %s team instructions', (lang) => {
+    const heading = lang === 'zh' ? '你在研究里的角色' : 'Your place in a research';
+    const content = `## ${heading}\n\n${TEAM_LANGUAGE[lang]}\n\nCheck the latest result`;
+    expect(agySaid([JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', content })]))
+      .toMatchObject([{ role: 'user', text: 'Check the latest result' }]);
+  });
+
   it('reads what the user and the agent said, without tool steps, metadata or the app\'s instructions', () => {
     const home = mkdtempSync(join(tmpdir(), 'amw-agy-'));
     const id = 'b3aef768-58c4-4ce7-a637-23adfcd66499';

@@ -41,7 +41,9 @@ describe.runIf(process.platform !== 'win32')('the research runtime on a host', (
   it('is put there and started; it tells a run left there to carry on after a passing error, and the app reads what it found', async () => {
     const out = mkdtempSync(join(tmpdir(), 'amw-rth-build-'));
     await build({ bundle: true, platform: 'node', format: 'cjs', target: 'node18', entryPoints: ['src/runtime/research-runtime.ts'], outfile: join(out, 'research-runtime.cjs'), logLevel: 'silent' });
-    const code = readFileSync(join(out, 'research-runtime.cjs'), 'utf8');
+    // Track each launch in this test's isolated HOME, including replacements after a restart.
+    const code = readFileSync(join(out, 'research-runtime.cjs'), 'utf8') +
+      '\nrequire("node:fs").appendFileSync(process.env.HOME + "/runtime-starts", process.pid + "\\n");';
 
     // A run left on the host as the app quit.
     const proc = detachedSpawn(runner, CLI);
@@ -81,8 +83,23 @@ describe.runIf(process.platform !== 'win32')('the research runtime on a host', (
     const [again] = await readHealth(runner, [{ dir: research, offset: got.offset }]);
     expect(again.findings).toEqual([]);
     // One runtime process.
-    const pids = (await runner.run('pgrep -f "[r]untime-test0001.cjs" | wc -l')).stdout.trim();
-    expect(pids).toBe('1');
+    const processes = await runner.run('pgrep -f "[r]untime-test0001.cjs"');
+    if (processes.code === 0) {
+      expect(processes.stdout.trim().split(/\s+/)).toHaveLength(1);
+    } else {
+      // Some sandboxed systems deny process enumeration. Probe all launches individually.
+      const launches = readFileSync(join(home, 'runtime-starts'), 'utf8').trim().split(/\s+/).map(Number);
+      const alive = launches.filter((pid) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+          return false;
+        }
+      });
+      expect(alive).toEqual([Number(readFileSync(join(home, '.agent-workspace/runtime/runtime.pid'), 'utf8'))]);
+    }
     await stopRun(runner, run.runId);
   }, 60_000);
 });

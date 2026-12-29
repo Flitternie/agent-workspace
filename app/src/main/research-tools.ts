@@ -5,6 +5,7 @@
 import { z } from 'zod';
 import { CODING_PROVIDERS, type CodingProvider, type Task } from '../shared/types';
 import {
+  TEAM_LANGUAGE,
   taskIdsOf,
   addFinding,
   addNode,
@@ -51,7 +52,7 @@ export interface ResearchHost {
   /** `by`: the agent whose tool call it is (it is not told about its own change). */
   researchSave(id: string, doc: ResearchDoc, by?: string): ResearchDoc;
   /** One agent of the research tells another something; resolves to the receiver's name. */
-  researchTell(fromTaskId: string | undefined, toTaskId: string, text: string): Promise<string>;
+  researchTell(fromTaskId: string | undefined, toTaskId: string, text: string, replyTo?: string): Promise<string>;
   researchCreate(projectId: string, title: string, goal: string, sample: boolean, dir?: string): Promise<ResearchDoc>;
   /** Starts an agent for a node (an aspect's, or an experiment's in its own worktree), briefed, and links it. */
   researchStartAgent(projectId: string, nodeId: string, opts: { isolate: boolean; message?: string; provider?: CodingProvider }): Promise<Task>;
@@ -175,9 +176,6 @@ function rules(role: 'lead' | 'aspect', lang: 'en' | 'zh'): string {
 const memoryIn = (notes: ResearchNotes | undefined, lang: 'en' | 'zh') =>
   notes?.memory?.text.trim() ? (lang === 'zh' ? `这个研究的约定（照此执行）：\n${notes.memory.text.trim()}` : `This research's own memory (follow it):\n${notes.memory.text.trim()}`) : '';
 
-/** The user reads the agents' replies: in the workspace's language. */
-const replyIn = (lang: 'en' | 'zh') => (lang === 'zh' ? '回复用户和其他 agent 时都用中文。' : '');
-
 /**
  * What an agent of a research is, and how it works here: given with every connect (in its instructions), so an
  * earlier conversation attached to the tree knows its place too, and keeps knowing it after a compaction.
@@ -208,19 +206,19 @@ export function roleInstructions(doc: ResearchDoc, role: 'lead' | 'aspect' | 'ex
       : '',
     role === 'lead' && asksTo(doc) === 'lead'
       ? zh
-        ? '这个研究里各 agent 的提问会交给你（以「【提问 …】」发给你）：能答就用 research_tell 回复那个 agent；需要用户来定的，用 research_approve（decision ask_user）交给用户，同一件事几个 agent 都问时合起来问一次；其实不是提问的用 not_a_question 关掉。用户只和你沟通。要用户定的事别让别人干等：先给一个默认做法，能撤回的工作照常推进。'
-        : 'Questions from this research’s agents come to you (as "[Question …]"): answer with research_tell to that agent; pass what is the user’s to decide to the user with research_approve (decision ask_user), once for an ask several agents share; close a report that only looked like a question with not_a_question. The user talks to you. Do not leave others blocked on the user: give a default and let reversible work go on meanwhile.'
+        ? '这个研究里各 agent 的提问会交给你（以「【提问 …】」发给你）：能答就用 research_tell 带上提问编号 reply_to 回复那个 agent；需要用户来定的，用 research_approve（decision ask_user）交给用户，同一件事几个 agent 都问时合起来问一次；其实不是提问的用 not_a_question 关掉。用户只和你沟通。要用户定的事别让别人干等：先给一个默认做法，能撤回的工作照常推进。'
+        : 'Questions from this research’s agents come to you (as "[Question …]"): answer that agent with research_tell (reply_to: question id); pass what is the user’s to decide to the user with research_approve (decision ask_user), once for an ask several agents share; close a report that only looked like a question with not_a_question. The user talks to you. Do not leave others blocked on the user: give a default and let reversible work go on meanwhile.'
       : role === 'lead' && asksTo(doc) === 'tree'
       ? zh
-        ? '这个研究里各方面 agent 的提问会交给你（以「【提问 …】」发给你；实验 agent 的先交给它所在方面的 agent，答不了才到你这里）：能答就用 research_tell 回复那个 agent；需要用户来定的，用 research_approve（decision ask_user）交给用户，同一件事几个 agent 都问时合起来问一次；其实不是提问的用 not_a_question 关掉。用户只和你沟通。要用户定的事别让别人干等：先给一个默认做法，能撤回的工作照常推进。'
-        : 'Questions from this research’s aspect agents come to you (as "[Question …]"; an experiment’s agent asks its aspect’s agent first, which passes on what it cannot settle): answer with research_tell to that agent; pass what is the user’s to decide to the user with research_approve (decision ask_user), once for an ask several agents share; close a report that only looked like a question with not_a_question. The user talks to you. Do not leave others blocked on the user: give a default and let reversible work go on meanwhile.'
+        ? '这个研究里各方面 agent 的提问会交给你（以「【提问 …】」发给你；实验 agent 的先交给它所在方面的 agent，答不了才到你这里）：能答就用 research_tell 带上提问编号 reply_to 回复那个 agent；需要用户来定的，用 research_approve（decision ask_user）交给用户，同一件事几个 agent 都问时合起来问一次；其实不是提问的用 not_a_question 关掉。用户只和你沟通。要用户定的事别让别人干等：先给一个默认做法，能撤回的工作照常推进。'
+        : 'Questions from this research’s aspect agents come to you (as "[Question …]"; an experiment’s agent asks its aspect’s agent first, which passes on what it cannot settle): answer that agent with research_tell (reply_to: question id); pass what is the user’s to decide to the user with research_approve (decision ask_user), once for an ask several agents share; close a report that only looked like a question with not_a_question. The user talks to you. Do not leave others blocked on the user: give a default and let reversible work go on meanwhile.'
       : role === 'aspect' && asksTo(doc) === 'tree'
         ? zh
-          ? '这个方面里实验 agent 的提问和权限请求会先交给你（以「【提问 …】」「【权限请求 …】」发给你）：本方面内的事你直接定，用 research_tell 回复或 research_approve 批准、拒绝；超出这个方面、或者要用户来定的，用 research_approve（decision ask_user）交给负责人；其实不是提问的用 not_a_question 关掉。'
-          : 'Questions and permission requests from this aspect’s experiment agents come to you first (as "[Question …]", "[Permission request …]"): settle what is within this aspect yourself, with research_tell or research_approve; pass what goes beyond it, or is the user’s to decide, to the lead with research_approve (decision ask_user); close a report that only looked like a question with not_a_question.'
+          ? '这个方面里实验 agent 的提问和权限请求会先交给你（以「【提问 …】」「【权限请求 …】」发给你）：本方面内的事你直接定，用 research_tell 带上提问编号 reply_to 回复或 research_approve 批准、拒绝；超出这个方面、或者要用户来定的，用 research_approve（decision ask_user）交给负责人；其实不是提问的用 not_a_question 关掉。'
+          : 'Questions and permission requests from this aspect’s experiment agents come to you first (as "[Question …]", "[Permission request …]"): settle what is within this aspect yourself, with research_tell (reply_to: question id) or research_approve; pass what goes beyond it, or is the user’s to decide, to the lead with research_approve (decision ask_user); close a report that only looked like a question with not_a_question.'
         : '',
     memoryIn(notes, lang),
-    replyIn(lang),
+    TEAM_LANGUAGE[lang],
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -622,7 +620,7 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
     },
     {
       name: 'research_approve',
-      description: 'Decides a team request: allow, deny (say why), or ask_user for matters outside your user-authorized scope or limits. An explicit user delegation for a class of approvals remains effective until changed or revoked; do not ask again for every matching action. The team lead may also decide an open team approval previously escalated to the user: use research_approvals (pending true) for its request id and include the authorization basis in note. A high-risk marker requires checking that the explicit delegation covers the action; it does not revoke that delegation. Explicit user-only routing must be changed with research_settings when the user delegates it to the lead. For questions: answer with research_tell, pass up with ask_user, or close a non-question with not_a_question.',
+      description: 'Decides a team request: allow, deny (say why), or ask_user for matters outside your user-authorized scope or limits. An explicit user delegation for a class of approvals remains effective until changed or revoked; do not ask again for every matching action. The team lead may also decide an open team approval previously escalated to the user: use research_approvals (pending true) for its request id and include the authorization basis in note. A high-risk marker requires checking that the explicit delegation covers the action; it does not revoke that delegation. Explicit user-only routing must be changed with research_settings when the user delegates it to the lead. For questions: answer with research_tell (reply_to: question id), pass up with ask_user, or close a non-question with not_a_question.',
       schema: z.object({ request: z.string().describe('The id in the request.'), decision: z.enum(['allow', 'deny', 'ask_user', 'not_a_question']), note: z.string().max(1000).optional() }),
       run: async (a) => {
         if (caller.kind !== 'agent') throw new Error('Requests are dealt with by the research’s agents they were passed to.');
@@ -886,14 +884,18 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
     },
     {
       name: 'research_tell',
-      description: 'Tells another agent of this research something, as a message it reads at its next step: the lead ("lead"), or the agent of a node (an aspect’s agent by the aspect’s or one of its methods’ id; an experiment’s by the experiment’s id). An aspect with no agent yet gets one, started with this message: that is how the lead hands an aspect’s work to its own agent. Use it to pass on what another part of the research should know (a finding that changes its plan, a result it waits for), to ask it something, or to redirect it. Results recorded with research_record reach the aspect’s agent by themselves.',
-      schema: z.object({ ...projectArg, to: z.string().describe('"lead", or a node id.'), message: z.string().min(1).max(8000) }),
+      description: 'Tells another agent of this research something, as a message it reads at its next step: the lead ("lead"), or the agent of a node (an aspect’s agent by the aspect’s or one of its methods’ id; an experiment’s by the experiment’s id). An aspect with no agent yet gets one, started with this message: that is how the lead hands an aspect’s work to its own agent. Use it to pass on what another part of the research should know (a finding that changes its plan, a result it waits for), to ask it something, or to redirect it. For a delegated question, set reply_to to its request id. Ordinary messages leave all questions open. Permissions require research_approve.',
+      schema: z.object({ ...projectArg, to: z.string().describe('"lead", or a node id.'), reply_to: z.string().trim().min(1).optional().describe('Delegated question id, only for an answer.'), message: z.string().min(1).max(8000) }),
       run: async (a) => {
         const { projectId, doc } = await load(a.project);
+        const replyTo = a.reply_to as string | undefined;
+        if (replyTo !== undefined && (caller.kind !== 'agent' || !replyTo.trim() || !String(a.message).trim()))
+          throw new Error('A delegated answer requires an agent, question id and message.');
         const to = String(a.to);
         const node = to === 'lead' ? undefined : nodeIn(doc, to);
         const taskId = !node ? doc.leadTaskId : node.type === 'method' ? aspectOf(doc, node)?.taskId : node.taskId;
         if (!taskId || !host.findTaskById(taskId)) {
+          if (replyTo) throw new Error('The agent that asked this question is no longer available.');
           // An aspect (or a method's aspect) without its agent: started now, briefed, with this message.
           const aspect = node && (node.type === 'aspect' ? node : node.type === 'method' ? aspectOf(doc, node) : undefined);
           if (!aspect || aspect.combos) throw new Error(node ? `"${node.title}" has no agent (an experiment’s agent starts with research_try).` : 'This research has no lead yet.');
@@ -910,7 +912,7 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
           return `Started ${t.alias} as the agent of "${aspect.title}", with your message.`;
         }
         if (caller.kind === 'agent' && taskId === caller.taskId) throw new Error('That is you.');
-        const alias = await host.researchTell(caller.kind === 'agent' ? caller.taskId : undefined, taskId, String(a.message));
+        const alias = await host.researchTell(caller.kind === 'agent' ? caller.taskId : undefined, taskId, String(a.message), replyTo);
         return `Told ${alias}.`;
       },
     },

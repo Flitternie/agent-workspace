@@ -1170,7 +1170,7 @@ export class Workspace {
         await live.session.send(AWAY_PROMPT).catch((error) => this.turnFailed(task, (error as Error).message, undefined, 1));
       }
     }
-    for (const q of away.queued ?? []) await this.send(taskId, q.text, q.via);
+    for (const q of away.queued ?? []) await this.send(taskId, q.text, q.via, { keepAsks: q.keepAsks ?? q.via === 'agent' });
   }
 
   onChange(cb: () => void): () => void {
@@ -1952,16 +1952,36 @@ export class Workspace {
     return undefined;
   }
 
-  /** One agent of a research tells another something (research_tell): delivered as a message, marked with who sent it. */
-  async researchTell(fromTaskId: string | undefined, toTaskId: string, text: string): Promise<string> {
+  private readonly answeringQuestions = new Set<string>();
+
+  private delegatedQuestion(taskId: string, id: string, holder: string): AttentionItem | undefined {
+    return this.store.data.attention.find((a) =>
+      a.id === id && a.taskId === taskId && a.state === 'open' && a.kind === 'question' &&
+      a.delegatedTo === holder && !a.providerRequestId && !a.members);
+  }
+
+  async researchTell(fromTaskId: string | undefined, toTaskId: string, text: string, replyTo?: string): Promise<string> {
     const to = this.findTask(toTaskId);
     if (!to) throw new Error('That agent is gone.');
-    const from = fromTaskId ? this.findTask(fromTaskId)?.alias : undefined;
+    const from = fromTaskId ? this.findTask(fromTaskId) : undefined;
     const zh = this.language() === 'zh';
-    // Its lead replying to a question passed to it: that answers it, in the user's place. Anything else leaves what it
-    // asked open (another agent's note, the app's own notices).
-    const answers = !!fromTaskId && this.store.data.attention.some((a) => a.taskId === to.taskId && a.state === 'open' && a.kind === 'question' && a.delegatedTo === fromTaskId);
-    const r = await this.send(to.taskId, `${from ? (zh ? `【来自 ${from}】` : `[From ${from}] `) : ''}${text}`, from ? 'agent' : 'text', answers ? { answeredBy: from } : { keepAsks: true });
+    const prefix = from ? (zh ? `【来自 ${from.alias}】` : `[From ${from.alias}] `) : '';
+    if (replyTo !== undefined) {
+      if (!from || !text.trim() || !this.delegatedQuestion(toTaskId, replyTo, from.taskId))
+        throw new Error('No open question from that agent is delegated to you under this id.');
+      if (to.awayRun) throw new Error('The agent is away. Retry the answer when it reconnects.');
+      if (this.answeringQuestions.has(replyTo)) throw new Error('An answer is already in flight.');
+      this.answeringQuestions.add(replyTo);
+      try {
+        const label = zh ? `【答复 ${replyTo}】` : `[Answer ${replyTo}] `;
+        const r = await this.send(toTaskId, prefix + label + text, 'agent', { answer: { id: replyTo, holder: from.taskId, alias: from.alias } });
+        if (!r.ok) throw new Error(r.error ?? 'Not delivered.');
+        return to.alias;
+      } finally {
+        this.answeringQuestions.delete(replyTo);
+      }
+    }
+    const r = await this.send(toTaskId, prefix + text, from ? 'agent' : 'text', { keepAsks: true });
     if (!r.ok) throw new Error(r.error ?? 'Not delivered.');
     return r.queued ? `${to.alias} (its machine cannot be reached right now; the message goes out when it can)` : to.alias;
   }
@@ -4979,16 +4999,16 @@ export class Workspace {
   /** Delivers text to exactly this task's native session. Never re-routed. */
   /**
    * `keepAsks`: not a reply (a notice the app sends on its own): what the agent asked the user stays open.
-   * `answeredBy`: another agent's message (a research's lead or peer), which answers what it asked in the user's place.
+   * `answer`: one delegated question, rechecked before and after provider delivery.
    */
-  async send(taskId: string, text: string, via: TranscriptItem['via'], opts: { interrupt?: boolean; images?: ImageRef[]; openRequest?: string; keepAsks?: boolean; answeredBy?: string } = {}): Promise<DispatchResult> {
+  async send(taskId: string, text: string, via: TranscriptItem['via'], opts: { interrupt?: boolean; images?: ImageRef[]; openRequest?: string; keepAsks?: boolean; answer?: { id: string; holder: string; alias: string } } = {}): Promise<DispatchResult> {
     const task = this.task(taskId);
     // Still working on its host from before the app was closed: ⌘↵ stops that and sends now; otherwise the
     // message waits and goes as soon as that turn is over.
     if (task.awayRun) {
       if (opts.interrupt) await this.finishAway(taskId, 'interrupted');
       else {
-        (task.awayRun.queued ??= []).push({ text, via });
+        (task.awayRun.queued ??= []).push({ text, via, keepAsks: opts.keepAsks });
         this.appendSystem(taskId, `Will be sent when ${task.alias} finishes on ${task.awayRun.host}: ${clip(text, 200)}`);
         this.store.save();
         this.changed();
@@ -5128,6 +5148,8 @@ export class Workspace {
       const steerId = busy && !opts.interrupt ? randomUUID() : undefined;
       let delivery: Delivery;
       try {
+        if (opts.answer && !this.delegatedQuestion(taskId, opts.answer.id, opts.answer.holder))
+          throw new Error('The question is no longer delegated to you.');
         delivery = await live.session.send(carried ? conversationCopy(carried, `${CARRY_NOTE}\n\n${message}`) : message, {
           interrupt: opts.interrupt,
           ...(steerId ? { steerId } : {}),
@@ -5162,9 +5184,14 @@ export class Workspace {
       }
       // A delivered reply answers this task's heuristic asks (not native approvals, which need their own decision),
       // and takes the place of retrying a failed turn.
-      for (const a of this.store.data.attention)
-        if (!opts.keepAsks && a.taskId === taskId && a.state === 'open' && !a.providerRequestId && !a.members && (a.kind !== 'error' || a.retryable) && !a.signIn?.running)
-          this.closeAttention(a, 'resolved', opts.answeredBy ? `Answered by ${opts.answeredBy}: ${clip(about, 80)}` : `Replied: ${clip(about, 80)}`);
+      if (opts.answer) {
+        const a = this.delegatedQuestion(taskId, opts.answer.id, opts.answer.holder);
+        if (a) this.closeAttention(a, 'resolved', `Answered by ${opts.answer.alias}: ${clip(about, 80)}`);
+      } else if (!opts.keepAsks) {
+        for (const a of this.store.data.attention)
+          if (a.taskId === taskId && a.state === 'open' && !a.providerRequestId && !a.members && (a.kind !== 'error' || a.retryable) && !a.signIn?.running)
+            this.closeAttention(a, 'resolved', `Replied: ${clip(about, 80)}`);
+      }
       // Going again: no longer among its group's troubles.
       this.untrouble(taskId);
       live.turnActive = true;
@@ -6474,7 +6501,9 @@ export class Workspace {
     a.delegatedTo = to.taskId;
     const zh = this.language() === 'zh';
     const place = this.researchPlace(asker);
-    const title = (place && this.researchGet(place.id)?.nodes.find((n) => n.taskId === asker.taskId)?.title) ?? '';
+    const node = place && this.researchGet(place.id)?.nodes.find((n) => n.taskId === asker.taskId);
+    const title = node?.title ?? '';
+    const target = node?.id ?? 'lead';
     const lead = this.researchPlace(to)?.role === 'lead';
     const up = lead ? (zh ? '交给用户' : 'pass it to the user') : zh ? '交给负责人' : 'pass it to the lead';
     const flag = forUser ? (zh ? '（看起来要用户来定：除非在用户已经允许的范围内，否则往上交）' : ' (this looks like the user’s to decide: pass it up unless it is within what the user already allowed)') : '';
@@ -6485,8 +6514,8 @@ export class Workspace {
           ? `【权限请求 ${a.id}】${asker.alias}${title ? `（${title}）` : ''}想要：\n${clip(what, 1500)}${flag}\n\n用 research_approve（request "${a.id}"）决定：allow 批准、deny 拒绝（说明理由，它会收到），不是你能定的就 ask_user ${up}。`
           : `[Permission request ${a.id}] ${asker.alias}${title ? ` (${title})` : ''} wants to:\n${clip(what, 1500)}${flag}\n\nDecide with research_approve (request "${a.id}"): allow, deny (say why; it is told), or ask_user to ${up} when it is not yours to decide.`
         : zh
-          ? `【提问 ${a.id}】${asker.alias}${title ? `（${title}）` : ''}在问：\n${clip(what, 1500)}${flag}\n\n能答就用 research_tell 回复 ${asker.alias}（算替用户答复了）；不是你能定的，用 research_approve（request "${a.id}"，decision ask_user）${up}；其实不是提问的，用 decision not_a_question 关掉。`
-          : `[Question ${a.id}] ${asker.alias}${title ? ` (${title})` : ''} asks:\n${clip(what, 1500)}${flag}\n\nAnswer it with research_tell to ${asker.alias} (that answers it in the user's place); if it is not yours to decide, research_approve (request "${a.id}", decision ask_user) to ${up}; if it is not really a question, decision not_a_question closes it.`;
+          ? `【提问 ${a.id}】${asker.alias}${title ? `（${title}）` : ''}在问：\n${clip(what, 1500)}${flag}\n\n能答就用 research_tell（to "${target}"，reply_to "${a.id}"）回复 ${asker.alias}（算替用户答复了）；不是你能定的，用 research_approve（request "${a.id}"，decision ask_user）${up}；其实不是提问的，用 decision not_a_question 关掉。`
+          : `[Question ${a.id}] ${asker.alias}${title ? ` (${title})` : ''} asks:\n${clip(what, 1500)}${flag}\n\nAnswer it with research_tell (to "${target}", reply_to "${a.id}") to ${asker.alias} (that answers it in the user's place); if it is not yours to decide, research_approve (request "${a.id}", decision ask_user) to ${up}; if it is not really a question, decision not_a_question closes it.`;
     const useSideChannel = a.kind === 'approval' && (to.provider !== 'mock' || !!this.opts.sideApproval);
     if (useSideChannel) {
       this.trySideApprove(a, asker, to, forUser, what);
@@ -6610,7 +6639,7 @@ export class Workspace {
       this.changed();
       return 'Closed: not a question.';
     }
-    if (a.kind === 'question') throw new Error(`Request ${attentionId} is a question: answer it with research_tell to ${this.findTask(a.taskId)?.alias ?? 'the agent'}, pass it on with ask_user, or close it with not_a_question.`);
+    if (a.kind === 'question') throw new Error(`Request ${attentionId} is a question: answer it with research_tell (reply_to "${attentionId}") to ${this.findTask(a.taskId)?.alias ?? 'the agent'}, pass it on with ask_user, or close it with not_a_question.`);
     const opt = decision === 'allow' ? (a.options?.find((o) => o.kind === 'allow_once') ?? a.options?.find((o) => !declinedOption(o))) : (a.options?.find((o) => o.kind === 'reject_once') ?? a.options?.find((o) => declinedOption(o)));
     if (!opt) throw new Error(`Request ${attentionId} has no ${decision} option; use ask_user.`);
     if (reclaim) a.delegatedTo = holderTaskId;

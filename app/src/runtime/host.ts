@@ -816,7 +816,9 @@ export class HostResearch implements ResearchHost, MonitorHost {
     return next;
   }
 
-  async researchTell(fromTaskId: string | undefined, toTaskId: string, text: string): Promise<string> {
+  async researchTell(fromTaskId: string | undefined, toTaskId: string, text: string, replyTo?: string): Promise<string> {
+    // The standalone host has no desktop attention records to validate or resolve.
+    if (replyTo !== undefined) throw new Error('Delegated questions must be answered in the connected workspace.');
     const to = this.agent(toTaskId);
     if (!to) throw new Error('That agent is not in a research on this machine.');
     if (fromTaskId) {
