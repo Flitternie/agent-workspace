@@ -295,12 +295,11 @@ function showSystemNotification(opts: {
       clearTimeout(timer);
       resolve(res);
     };
-    const isMac = process.platform === 'darwin';
-    const title = !isMac && opts.subtitle && !opts.title.includes(opts.subtitle) ? `${opts.title} (${opts.subtitle})` : opts.title;
+    const cleanBody = opts.body.replace(/\s+/g, ' ').trim();
+    const formattedBody = opts.subtitle ? (cleanBody ? `${opts.subtitle} — ${cleanBody}` : opts.subtitle) : cleanBody;
     const n = new Notification({
-      title,
-      ...(isMac && opts.subtitle ? { subtitle: opts.subtitle } : {}),
-      body: opts.body,
+      title: opts.title,
+      body: formattedBody,
       silent: !!opts.silent,
     });
     // Keep strong references until dismissed/clicked so V8 GC never drops click handlers on Windows/macOS.
