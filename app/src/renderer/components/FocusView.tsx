@@ -10,7 +10,7 @@ import { AttentionView } from './AttentionView';
 import { foldsTurn, OPEN_TURNS, groupTranscript, PlanChecklist, PreviewContext, splitTurns, ToolCallRow, ToolGroup, turnSummary } from './Content';
 import { FilePreviewPanel } from './FilePreview';
 import { ErrorBoundary } from './ErrorBoundary';
-import { AgentName, Alias, attentionHeadline, displayName, Icon, isMainAgent, Kbd, PROVIDER_LABEL, ProviderTag, StatusDot, systemText, warningText } from './bits';
+import { AgentName, Alias, attentionHeadline, displayName, Icon, isHostOffline, isMainAgent, Kbd, PROVIDER_LABEL, ProviderTag, StatusDot, systemText, warningText } from './bits';
 import { Markdown } from './Markdown';
 import { ModelPicker } from './ModelPicker';
 import { useStatusBarSlot } from '../theme-host';
@@ -595,7 +595,7 @@ export function FocusView({
           )}
           <div className="focus-ident">
             <div className="focus-name">
-              <TaskName task={task} tasks={snapshot.tasks} snapshot={snapshot} /> <SessionTag provider={task.provider} id={session?.nativeSessionId} mode={connected ? session?.integrationMode : undefined} /> {!hideHeaderControls ? modelControl : null} {connecting ? <span role="status" className="muted small">{t('Connecting…')}</span> : <StatusDot status={task.status} connected={connected} />}
+              <TaskName task={task} tasks={snapshot.tasks} snapshot={snapshot} /> <SessionTag provider={task.provider} id={session?.nativeSessionId} mode={connected ? session?.integrationMode : undefined} /> {!hideHeaderControls ? modelControl : null} {connecting ? <span role="status" className="muted small">{t('Connecting…')}</span> : <StatusDot status={task.status} connected={connected} hostOffline={isHostOffline(task.host, snapshot.remoteHosts)} />}
             </div>
             <div className="focus-meta mono" data-skin-slot="header-meta">
               <MemoryChip

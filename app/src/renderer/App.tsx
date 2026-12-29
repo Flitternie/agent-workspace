@@ -287,12 +287,17 @@ export function App() {
         setFocusId(null);
       }
     });
+    const onOnline = () => {
+      void call('net:online', {}).catch(() => {});
+    };
     window.addEventListener('amw:open-settings', open);
     window.addEventListener('amw:open-guide', guide);
+    window.addEventListener('online', onOnline);
     return () => {
       offAppAction?.();
       window.removeEventListener('amw:open-settings', open);
       window.removeEventListener('amw:open-guide', guide);
+      window.removeEventListener('online', onOnline);
     };
   }, [openSettingsAt]);
   // Overview: a clicked card is who you are talking to (voice/typed default target) without opening it.

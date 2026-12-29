@@ -151,4 +151,86 @@ describe('reconnecting agents on a host', () => {
     await wait(300);
     expect(task().summary).not.toMatch(/Reconnected/);
   });
+
+  it('re-probes unreachable hosts automatically and warms opened remote agents once reachable', async () => {
+    probe = { state: 'unreachable', error: 'Network is unreachable' };
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-test-data-'));
+    const ws = new Workspace({
+      dataDir,
+      adapters: { mock: new MockAdapter(join(dataDir, 'mock-sessions'), 5) },
+      hostRetryMs: [60],
+      maxIdleRemotePerHost: 2,
+    });
+    opened.push(ws);
+    ws.updateSettings({ remoteHosts: ['devbox'] });
+    const project = await ws.addProject(repo(), 'shop');
+    const createRemote = async (title: string) => {
+      const t = await ws.createTask({ projectId: project.projectId, provider: 'mock', title, isolate: false, mockScript: 'work', instruction: 'Start.' });
+      await until(() => ws.snapshot().tasks.find((x) => x.taskId === t.taskId)!.status === 'done');
+      await ws.stop(t.taskId);
+      (ws as unknown as { store: { data: { tasks: Array<{ taskId: string; host?: string }> } } }).store.data.tasks.find((x) => x.taskId === t.taskId)!.host = 'devbox';
+      return t;
+    };
+    const A = await createRemote('A');
+    const B = await createRemote('B');
+    const C = await createRemote('C');
+
+    // Initial probe marks devbox unreachable.
+    await ws.checkHost('devbox');
+    expect(ws.snapshot().remoteHosts.find((h) => h.host === 'devbox')?.ssh).toBe('unreachable');
+
+    // Opening A while devbox is unreachable does not connect yet, but queues A for warm once devbox recovers.
+    ws.warm(A.taskId);
+    await wait(80);
+    expect(ws.snapshot().connectedTaskIds).toEqual([]);
+
+    // Host comes back online: automatic hostRetryMs probe transitions devbox to ok and warms A automatically.
+    probe = { state: 'ok' };
+    await until(() => ws.snapshot().remoteHosts.find((h) => h.host === 'devbox')?.ssh === 'ok', 4000);
+    await until(() => ws.snapshot().connectedTaskIds.includes(A.taskId), 4000);
+
+    // Warming B and C stays within maxIdleRemotePerHost (2): opening C evicts LRU idle session A.
+    await wait(15);
+    ws.warm(B.taskId);
+    await until(() => ws.snapshot().connectedTaskIds.includes(B.taskId), 4000);
+    expect(ws.snapshot().connectedTaskIds.filter((id) => [A.taskId, B.taskId].includes(id))).toHaveLength(2);
+
+    await wait(15);
+    ws.warm(C.taskId);
+    await until(() => ws.snapshot().connectedTaskIds.includes(C.taskId), 4000);
+    const liveRemote = ws.snapshot().connectedTaskIds.filter((id) => [A.taskId, B.taskId, C.taskId].includes(id));
+    expect(liveRemote).toHaveLength(2);
+    expect(liveRemote).toContain(C.taskId);
+    expect(liveRemote).toContain(B.taskId);
+    expect(liveRemote).not.toContain(A.taskId);
+  }, 15_000);
+
+  it('reconnects idle remote agents on Broken pipe and Claude process ended disconnects', async () => {
+    probe = { state: 'ok' };
+    const { ws, t, task } = await setup();
+    ws.handleEvent(t.taskId, task().sessionLocalId!, { type: 'sessionDisconnected', reason: 'Claude process ended.' });
+    await until(() => task().summary === 'Reconnected.' && ws.snapshot().connectedTaskIds.includes(t.taskId), 4000);
+
+    ws.handleEvent(t.taskId, task().sessionLocalId!, { type: 'sessionFailed', error: 'client_loop: send disconnect: Broken pipe' });
+    await until(() => ws.snapshot().connectedTaskIds.includes(t.taskId) && task().summary === 'Reconnected.', 4000);
+  });
+
+  it('reconnectNow re-probes unreachable enabled hosts even when no tasks are queued in reconnects', async () => {
+    probe = { state: 'unreachable', error: 'Network is unreachable' };
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-test-data-'));
+    const ws = new Workspace({
+      dataDir,
+      adapters: { mock: new MockAdapter(join(dataDir, 'mock-sessions'), 5) },
+      hostRetryMs: [60_000],
+    });
+    opened.push(ws);
+    ws.updateSettings({ remoteHosts: ['devbox'] });
+    await ws.checkHost('devbox');
+    expect(ws.snapshot().remoteHosts.find((h) => h.host === 'devbox')?.ssh).toBe('unreachable');
+
+    // Network returns and wake/online triggers reconnectNow.
+    probe = { state: 'ok' };
+    ws.reconnectNow();
+    await until(() => ws.snapshot().remoteHosts.find((h) => h.host === 'devbox')?.ssh === 'ok', 6000);
+  }, 10_000);
 });

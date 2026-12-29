@@ -560,6 +560,7 @@ export const zh: Record<string, string> = {
   'Not connected': '未连接',
   'Provider session connected': '已连接',
   'No live provider process; resumes on demand': '未在运行，发消息时自动恢复',
+  'Remote machine is currently unreachable': '远程机器当前无法连接',
   offline: '离线',
   'Question for you': '待你回答',
   'Permission request': '待授权',

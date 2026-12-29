@@ -6,7 +6,7 @@ import { diffStat } from '../../shared/content';
 import { AttentionView } from './AttentionView';
 import { DiffStat, KIND_ICON, PlanChecklist, touchedPaths } from './Content';
 import { CardMonitors } from './Monitors';
-import { Alias, Icon, labelOf, liveSubtasks, ProviderTag, StatusDot, SubtaskDots, SubtaskThread } from './bits';
+import { Alias, Icon, isHostOffline, labelOf, liveSubtasks, ProviderTag, StatusDot, SubtaskDots, SubtaskThread } from './bits';
 import { RetryNotice } from './Retry';
 import { t } from '../i18n';
 import { AGENT_DRAG, AttachmentStrip, mentionPath, removeFileCard, useAttachments, withFiles } from './Attachments';
@@ -74,7 +74,7 @@ export const AgentCard = memo(function AgentCard({
   onOpenSubtask: (taskId: string, subtaskId: string) => void;
   now: number;
   /** For the remove confirmation and mute menu (whether its CLI's conversations can be continued here). */
-  snapshot: Pick<WorkspaceSnapshot, 'capabilities' | 'monitors' | 'monitorReadings' | 'settings' | 'tasks'>;
+  snapshot: Pick<WorkspaceSnapshot, 'capabilities' | 'monitors' | 'monitorReadings' | 'remoteHosts' | 'settings' | 'tasks'>;
 }) {
   const liveActivity = useTaskActivity(activityProp ? null : task.taskId, 5);
   const activity = activityProp ?? liveActivity;
@@ -211,7 +211,7 @@ export const AgentCard = memo(function AgentCard({
           )}
         </div>
         <SubtaskDots subtasks={liveSubtasks(task)} open={subOpen} onToggle={() => setSubOpen((o) => !o)} />
-        <StatusDot status={task.status} connected={connected} />
+        <StatusDot status={task.status} connected={connected} hostOffline={isHostOffline(task.host, snapshot.remoteHosts)} />
         {onTogglePin ? (
           <button
             type="button"
