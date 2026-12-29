@@ -13707,6 +13707,7 @@ body.floating-mode #root {
   width: 5px;
   z-index: 20;
   cursor: ew-resize;
+  touch-action: none;
   -webkit-app-region: no-drag;
 }
 .floating-resize-edge.left {
@@ -13773,6 +13774,8 @@ html.floating-mac .floating-shell {
   padding: 0 5px 0 9px;
   border-radius: var(--floating-pill-radius);
   cursor: grab;
+  touch-action: none;
+  -webkit-app-region: drag;
   gap: 4px;
 }
 html.floating-mac .floating-pill {
@@ -13798,6 +13801,8 @@ html.floating-mac .floating-pill {
   background: var(--floating-head-bg);
   border-bottom: 1px solid var(--floating-head-border);
   cursor: grab;
+  touch-action: none;
+  -webkit-app-region: drag;
 }
 .floating-shell.dragging,
 .floating-shell.dragging .floating-head,

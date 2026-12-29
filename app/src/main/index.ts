@@ -241,14 +241,34 @@ let floatingWin: BrowserWindow | null = null;
 let floatingDismissedWhileAway = false;
 let floatingHovered = false;
 let floatingProgrammaticResize = false;
-let floatingWidthDragStart: FloatingRect | null = null;
-let floatingMoveDragStart: FloatingRect | null = null;
+let floatingProgrammaticTimer: NodeJS.Timeout | undefined;
+let floatingWidthDragStart: { bounds: FloatingRect; cursor: { x: number; y: number } } | null = null;
+let floatingMoveDragStart: { bounds: FloatingRect; cursor: { x: number; y: number } } | null = null;
 let floatingBoundsTimer: NodeJS.Timeout | undefined;
 let floatingSnapTimer: NodeJS.Timeout | undefined;
 let floatingOpacityTimer: NodeJS.Timeout | undefined;
 let floatingBlurTimer: NodeJS.Timeout | undefined;
 
-const isMainFocused = (): boolean => !!win && !win.isDestroyed() && win.isVisible() && win.isFocused();
+function markFloatingProgrammatic(ms = 140): void {
+  if (floatingProgrammaticTimer) clearTimeout(floatingProgrammaticTimer);
+  floatingProgrammaticResize = true;
+  floatingProgrammaticTimer = setTimeout(() => {
+    floatingProgrammaticTimer = undefined;
+    floatingProgrammaticResize = false;
+  }, ms);
+  floatingProgrammaticTimer.unref?.();
+}
+
+function clearFloatingProgrammatic(): void {
+  if (floatingProgrammaticTimer) {
+    clearTimeout(floatingProgrammaticTimer);
+    floatingProgrammaticTimer = undefined;
+  }
+  floatingProgrammaticResize = false;
+}
+
+const isMainFocused = (): boolean =>
+  !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() && (win.isFocused() || BrowserWindow.getFocusedWindow() === win);
 const isFloatingVisible = (): boolean => !!floatingWin && !floatingWin.isDestroyed() && floatingWin.isVisible();
 const isFloatingEnabled = (): boolean => !!workspace.snapshot().settings.floatingWindow?.autoShow;
 const hidesFloatingWhenMainFocused = (): boolean => shouldHideFloatingWhenMainFocused(workspace.snapshot().settings);
@@ -374,8 +394,12 @@ async function openSystemNotificationSettings(): Promise<{ ok: boolean }> {
 }
 const sendToWin = (channel: string, payload: unknown) => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
-  if ((channel === EVENT_WORKSPACE || channel === EVENT_THEME) && floatingWin && !floatingWin.isDestroyed()) {
-    floatingWin.webContents.send(channel, payload);
+  if (floatingWin && !floatingWin.isDestroyed()) {
+    // Skip pushing heavy workspace snapshots while the floating panel is hidden (main window in foreground);
+    // showFloatingWindow pushes a fresh snapshot immediately when it becomes visible again.
+    if (channel === EVENT_THEME || (channel === EVENT_WORKSPACE && floatingWin.isVisible())) {
+      floatingWin.webContents.send(channel, payload);
+    }
   }
 };
 const sendAppAction = (action: AppActionEvent) => sendToWin(EVENT_APP_ACTION, action);
@@ -402,16 +426,16 @@ function clampFloatingBounds(x: number | undefined, y: number | undefined, width
 
 function snapFloatingWindowToEdge(): void {
   if (!floatingWin || floatingWin.isDestroyed() || floatingProgrammaticResize) return;
+  if (floatingBoundsTimer) {
+    clearTimeout(floatingBoundsTimer);
+    floatingBoundsTimer = undefined;
+  }
   const cur = floatingWin.getBounds();
-  const display = screen.getDisplayMatching(cur).workArea;
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
   const snapped = snapFloatingBounds(cur, display);
   if (snapped.x !== cur.x || snapped.y !== cur.y) {
-    floatingProgrammaticResize = true;
-    try {
-      floatingWin.setPosition(snapped.x, snapped.y, process.platform === 'darwin');
-    } finally {
-      setTimeout(() => (floatingProgrammaticResize = false), 100);
-    }
+    markFloatingProgrammatic(160);
+    floatingWin.setBounds({ x: snapped.x, y: snapped.y, width: cur.width, height: cur.height }, false);
   }
   const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
   workspace.updateSettings({
@@ -445,38 +469,17 @@ function floatingBaseOpacity(opacity?: number): number {
   return Math.min(1, Math.max(0.4, opacity ?? workspace.snapshot().settings.floatingWindow?.opacity ?? 0.95));
 }
 
-function animateFloatingOpacity(target: number, immediate = false): void {
+function animateFloatingOpacity(target: number, _immediate = false): void {
   if (floatingOpacityTimer) {
     clearInterval(floatingOpacityTimer);
     floatingOpacityTimer = undefined;
   }
   if (!floatingWin || floatingWin.isDestroyed()) return;
   try {
-    const start = floatingWin.getOpacity();
-    if (immediate || Math.abs(target - start) < 0.015) {
+    // Apply opacity in one shot instead of a 22ms interval loop, avoiding macOS vibrancy compositor stutter.
+    if (Math.abs(target - floatingWin.getOpacity()) >= 0.005) {
       floatingWin.setOpacity(target);
-      return;
     }
-    const steps = 5;
-    let step = 0;
-    floatingOpacityTimer = setInterval(() => {
-      step++;
-      if (!floatingWin || floatingWin.isDestroyed()) {
-        if (floatingOpacityTimer) clearInterval(floatingOpacityTimer);
-        floatingOpacityTimer = undefined;
-        return;
-      }
-      const next = step >= steps ? target : start + ((target - start) * step) / steps;
-      try {
-        floatingWin.setOpacity(next);
-      } catch {
-        /* ignore on unsupported platforms */
-      }
-      if (step >= steps && floatingOpacityTimer) {
-        clearInterval(floatingOpacityTimer);
-        floatingOpacityTimer = undefined;
-      }
-    }, 22);
   } catch {
     /* ignore on unsupported platforms */
   }
@@ -490,11 +493,15 @@ function syncFloatingOpacity(opacity?: number, opts?: { immediate?: boolean }): 
 
 function hideFloatingWindow(): void {
   floatingHovered = false;
+  floatingMoveDragStart = null;
+  floatingWidthDragStart = null;
+  clearFloatingProgrammatic();
   if (floatingOpacityTimer) {
     clearInterval(floatingOpacityTimer);
     floatingOpacityTimer = undefined;
   }
-  if (floatingWin && !floatingWin.isDestroyed() && floatingWin.isVisible()) {
+  if (floatingWin && !floatingWin.isDestroyed()) {
+    // Hide unconditionally (do not gate on isVisible(), which can desync on macOS non-activating panels).
     floatingWin.hide();
   }
 }
@@ -505,8 +512,18 @@ function hasFloatingItems(snap = workspace.snapshot()): boolean {
 }
 
 function syncFloatingForSnapshot(snap = workspace.snapshot()): void {
+  // Fast-path before running buildFloatingModel on every 30ms workspace update.
+  if (!snap.settings.floatingWindow?.autoShow) {
+    hideFloatingWindow();
+    return;
+  }
+  const mainFocused = isMainFocused();
+  if (shouldHideFloatingWhenMainFocused(snap.settings) && (mainFocused || floatingDismissedWhileAway)) {
+    hideFloatingWindow();
+    return;
+  }
   const wantVisible = shouldFloatingBeVisible(snap.settings, {
-    mainFocused: isMainFocused(),
+    mainFocused,
     dismissedWhileAway: floatingDismissedWhileAway,
     hasItems: hasFloatingItems(snap),
   });
@@ -523,6 +540,7 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
   if (!shouldFloatingBeVisible(snap.settings, { mainFocused: isMainFocused(), dismissedWhileAway: false, hasItems: hasFloatingItems(snap) })) return;
   if (floatingWin && !floatingWin.isDestroyed()) {
     syncFloatingOpacity();
+    floatingWin.webContents.send(EVENT_WORKSPACE, snap);
     if (!floatingWin.isVisible()) {
       if (opts?.inactive) floatingWin.showInactive();
       else floatingWin.show();
@@ -542,7 +560,7 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
     y: pos.y,
     minWidth: 120,
     minHeight: 28,
-    maxWidth: 420,
+    maxWidth: FLOATING_MAX_WIDTH,
     maxHeight: 480,
     frame: false,
     // Non-activating floating panel: clicking × / collapse / quick approvals never steals focus
@@ -563,6 +581,7 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
     backgroundColor: '#00000000',
     hasShadow: true,
     alwaysOnTop: true,
+    movable: true,
     resizable: false,
     maximizable: false,
     minimizable: false,
@@ -638,39 +657,44 @@ function toggleFloatingWindow(open?: boolean): boolean {
 }
 
 function resizeFloatingWindow(width: number, height: number): void {
-  if (!floatingWin || floatingWin.isDestroyed()) return;
+  if (!floatingWin || floatingWin.isDestroyed() || !floatingWin.isVisible() || floatingMoveDragStart || floatingWidthDragStart) return;
+  if (hidesFloatingWhenMainFocused() && isMainFocused()) {
+    hideFloatingWindow();
+    return;
+  }
   const cur = floatingWin.getBounds();
   const display = screen.getDisplayMatching(cur).workArea;
   const w = Math.min(FLOATING_MAX_WIDTH, Math.max(120, Math.round(width)));
   const h = Math.min(520, Math.max(28, Math.round(height)));
   const next = anchorFloatingResize(cur, w, h, display);
-  floatingProgrammaticResize = true;
-  try {
-    floatingWin.setResizable(true);
-    floatingWin.setBounds(next);
-    floatingWin.setResizable(false);
-  } finally {
-    setTimeout(() => (floatingProgrammaticResize = false), 80);
-  }
+  if (next.x === cur.x && next.y === cur.y && next.width === cur.width && next.height === cur.height) return;
+  markFloatingProgrammatic(120);
+  floatingWin.setResizable(true);
+  floatingWin.setBounds(next, false);
+  floatingWin.setResizable(false);
 }
 
-function dragFloatingWidth(phase: 'start' | 'move' | 'end', edge: 'left' | 'right', dx = 0): { width: number } | null {
+function dragFloatingWidth(phase: 'start' | 'move' | 'end' | 'cancel', edge: 'left' | 'right', dx?: number): { width: number } | null {
   if (!floatingWin || floatingWin.isDestroyed()) return null;
+  if (phase === 'cancel') {
+    floatingWidthDragStart = null;
+    clearFloatingProgrammatic();
+    return null;
+  }
   if (phase === 'start') {
-    floatingWidthDragStart = floatingWin.getBounds();
-    return { width: floatingWidthDragStart.width };
+    floatingWidthDragStart = { bounds: floatingWin.getBounds(), cursor: screen.getCursorScreenPoint() };
+    markFloatingProgrammatic(30_000);
+    return { width: floatingWidthDragStart.bounds.width };
   }
-  const start = floatingWidthDragStart ?? floatingWin.getBounds();
-  const display = screen.getDisplayMatching(start).workArea;
-  const next = resizeFloatingWidthFromEdge(start, edge, dx, display);
-  floatingProgrammaticResize = true;
-  try {
-    floatingWin.setResizable(true);
-    floatingWin.setBounds(next);
-    floatingWin.setResizable(false);
-  } finally {
-    setTimeout(() => (floatingProgrammaticResize = false), 80);
-  }
+  const drag = floatingWidthDragStart ?? { bounds: floatingWin.getBounds(), cursor: screen.getCursorScreenPoint() };
+  const curCursor = screen.getCursorScreenPoint();
+  const deltaX = typeof dx === 'number' ? dx : curCursor.x - drag.cursor.x;
+  const display = screen.getDisplayMatching(drag.bounds).workArea;
+  const next = resizeFloatingWidthFromEdge(drag.bounds, edge, deltaX, display);
+  markFloatingProgrammatic(phase === 'end' ? 160 : 30_000);
+  floatingWin.setResizable(true);
+  floatingWin.setBounds(next, false);
+  floatingWin.setResizable(false);
   if (phase === 'end') {
     floatingWidthDragStart = null;
     workspace.updateSettings({ floatingWindow: { x: next.x, y: next.y, width: next.width } });
@@ -678,33 +702,40 @@ function dragFloatingWidth(phase: 'start' | 'move' | 'end', edge: 'left' | 'righ
   return { width: next.width };
 }
 
-function dragFloatingMove(phase: 'start' | 'move' | 'end', dx = 0, dy = 0): void {
+function dragFloatingMove(phase: 'start' | 'move' | 'end' | 'cancel', dx?: number, dy?: number): void {
   if (!floatingWin || floatingWin.isDestroyed()) return;
-  if (phase === 'start') {
-    floatingMoveDragStart = floatingWin.getBounds();
+  if (phase === 'cancel') {
+    floatingMoveDragStart = null;
+    clearFloatingProgrammatic();
     return;
   }
-  const start = floatingMoveDragStart ?? floatingWin.getBounds();
-  const rawX = Math.round(start.x + dx);
-  const rawY = Math.round(start.y + dy);
+  if (phase === 'start') {
+    floatingMoveDragStart = { bounds: floatingWin.getBounds(), cursor: screen.getCursorScreenPoint() };
+    markFloatingProgrammatic(30_000);
+    return;
+  }
+  const drag = floatingMoveDragStart ?? { bounds: floatingWin.getBounds(), cursor: screen.getCursorScreenPoint() };
+  const curCursor = screen.getCursorScreenPoint();
+  const useCursor = typeof dx !== 'number' || typeof dy !== 'number';
+  const deltaX = useCursor ? curCursor.x - drag.cursor.x : dx;
+  const deltaY = useCursor ? curCursor.y - drag.cursor.y : dy;
+  const rawX = Math.round(drag.bounds.x + deltaX);
+  const rawY = Math.round(drag.bounds.y + deltaY);
   if (phase === 'move') {
-    floatingProgrammaticResize = true;
+    markFloatingProgrammatic(2_000);
+    // Pure origin translation avoids reallocating macOS vibrancy backing stores on every drag frame.
     floatingWin.setPosition(rawX, rawY, false);
     return;
   }
   floatingMoveDragStart = null;
-  const candidate: FloatingRect = { x: rawX, y: rawY, width: start.width, height: start.height };
-  const display = screen.getDisplayMatching(candidate).workArea;
+  const candidate: FloatingRect = { x: rawX, y: rawY, width: drag.bounds.width, height: drag.bounds.height };
+  const display = (useCursor ? screen.getDisplayNearestPoint(curCursor) : screen.getDisplayMatching(candidate)).workArea;
   const snapped = snapFloatingBounds(candidate, display);
-  floatingProgrammaticResize = true;
-  try {
-    floatingWin.setPosition(snapped.x, snapped.y, process.platform === 'darwin');
-  } finally {
-    setTimeout(() => (floatingProgrammaticResize = false), 100);
-  }
+  markFloatingProgrammatic(160);
+  floatingWin.setBounds({ x: snapped.x, y: snapped.y, width: drag.bounds.width, height: drag.bounds.height }, false);
   const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
   workspace.updateSettings({
-    floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: start.width, height: start.height },
+    floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: drag.bounds.width, height: drag.bounds.height },
   });
 }
 
@@ -1112,8 +1143,8 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'floating:toggle': (i: { open?: boolean }) => ({ open: toggleFloatingWindow(i.open) }),
   'floating:state': () => ({ open: isFloatingEnabled() }),
   'floating:resize': (i: { width: number; height: number }) => resizeFloatingWindow(i.width, i.height),
-  'floating:widthDrag': (i: { phase: 'start' | 'move' | 'end'; edge: 'left' | 'right'; dx?: number }) => dragFloatingWidth(i.phase, i.edge, i.dx),
-  'floating:moveDrag': (i: { phase: 'start' | 'move' | 'end'; dx?: number; dy?: number }) => dragFloatingMove(i.phase, i.dx, i.dy),
+  'floating:widthDrag': (i: { phase: 'start' | 'move' | 'end' | 'cancel'; edge: 'left' | 'right'; dx?: number }) => dragFloatingWidth(i.phase, i.edge, i.dx),
+  'floating:moveDrag': (i: { phase: 'start' | 'move' | 'end' | 'cancel'; dx?: number; dy?: number }) => dragFloatingMove(i.phase, i.dx, i.dy),
   'floating:hover': (i: { hovered: boolean }) => {
     floatingHovered = i.hovered;
     syncFloatingOpacity();
@@ -1397,10 +1428,21 @@ function createWindow(): void {
   };
   win.on('focus', onMainReturned);
   win.on('restore', onMainReturned);
+  win.on('enter-full-screen', () => {
+    if (isMainFocused()) onMainReturned();
+  });
+  win.on('leave-full-screen', () => {
+    if (isMainFocused()) onMainReturned();
+  });
   win.on('show', () => {
     if (isMainFocused()) onMainReturned();
   });
+  const onBrowserWindowFocus = (_e: Electron.Event, focused: BrowserWindow) => {
+    if (focused === win) onMainReturned();
+  };
+  app.on('browser-window-focus', onBrowserWindowFocus);
   win.on('closed', () => {
+    app.removeListener('browser-window-focus', onBrowserWindowFocus);
     win = null;
     if (floatingWin && !floatingWin.isDestroyed()) {
       floatingWin.destroy();
