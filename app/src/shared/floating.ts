@@ -292,3 +292,30 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
     rows: rows.slice(0, limit),
   };
 }
+
+/** Whether the floating window should auto-hide whenever the main window is focused (default: true). */
+export function shouldHideFloatingWhenMainFocused(settings: Pick<WorkspaceSnapshot['settings'], 'floatingWindow'>): boolean {
+  return settings.floatingWindow?.hideWhenMainFocused !== false;
+}
+
+/** Pure visibility predicate for the floating status window across foreground/background transitions. */
+export function shouldFloatingBeVisible(
+  settings: Pick<WorkspaceSnapshot['settings'], 'floatingWindow'>,
+  state: { mainFocused: boolean; dismissedWhileAway: boolean; hasItems: boolean },
+): boolean {
+  if (!settings.floatingWindow?.autoShow || !state.hasItems) return false;
+  if (shouldHideFloatingWhenMainFocused(settings)) {
+    if (state.mainFocused || state.dismissedWhileAway) return false;
+  }
+  return true;
+}
+
+/** Whether a native OS notification banner should be displayed given current settings and focus state. */
+export function shouldSendSystemNotification(
+  settings: Pick<WorkspaceSnapshot['settings'], 'notifications'>,
+  mainFocused: boolean,
+): boolean {
+  if (settings.notifications?.enabled === false) return false;
+  if (settings.notifications?.muteWhenMainFocused !== false && mainFocused) return false;
+  return true;
+}

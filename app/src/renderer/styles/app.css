@@ -10352,6 +10352,19 @@ button.subtask-row:hover {
 .setting-switch + .setting-switch {
   border-top: 1px solid var(--border);
 }
+.setting-switch-sub {
+  margin-left: 6px;
+  padding-left: 14px;
+  border-left: 2px solid var(--border);
+}
+.setting-switch-sub .setting-switch {
+  padding: 8px 0;
+  font-size: 12.5px;
+}
+.setting-switch-sub + .setting-switch {
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+}
 .setting-switch-text {
   display: flex;
   flex-direction: column;

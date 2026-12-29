@@ -183,6 +183,8 @@ export interface WorkspaceOptions {
   onMonitorAlert?: (m: Monitor, alert: MonitorAlert, reading: MonitorReading) => void;
   /** User armed a one-shot turn-completion notification on an agent or team. */
   onFinishNotify?: (info: { kind: 'task' | 'research'; id: string; title: string; body: string; failed: boolean }) => void;
+  /** An agent opened a user-facing attention item (approval, question, sign-in, or error). */
+  onAttentionNotify?: (info: { taskId: string; title: string; kind: 'approval' | 'question' | 'signin' | 'error'; headline: string; body: string; highRisk?: boolean }) => void;
   /** Monitors are not run (tests that do not need them). */
   noMonitors?: boolean;
   adapters: Partial<Record<AgentProvider, ProviderAdapter>>;
@@ -6611,6 +6613,25 @@ export class Workspace {
     const worker = this.store.data.tasks.find((t) => t.taskId === a.taskId);
     if (main && worker && (a.kind === 'question' || a.kind === 'approval' || a.kind === 'signin'))
       this.appendSystem(main.taskId, `${worker.alias} is waiting on you (${a.kind === 'approval' ? 'permission' : a.kind === 'signin' ? 'browser sign-in' : 'question'}): ${clip(a.headline, 200)}`);
+    if (
+      target &&
+      !a.transient &&
+      (a.kind === 'approval' || a.kind === 'question' || a.kind === 'signin' || a.kind === 'error') &&
+      this.store.data.settings.notifications?.notifyOnAttention !== false &&
+      !(a.kind === 'error' && this.notifyFinishTasks.has(a.taskId))
+    ) {
+      const project = this.store.data.projects.find((p) => p.projectId === target.projectId)?.name;
+      const label = target.name || target.title || target.alias;
+      const title = project ? `${label} · ${project}` : label;
+      this.opts.onAttentionNotify?.({
+        taskId: target.taskId,
+        title,
+        kind: a.kind,
+        headline: a.headline,
+        body: a.details || a.headline,
+        highRisk: a.highRisk,
+      });
+    }
     return item;
   }
 
@@ -7666,9 +7687,11 @@ export class Workspace {
 
   updateSettings(patch: Partial<Settings>): void {
     if (patch.memorySync && this.store.data.settings.memorySync === false) queueMicrotask(() => void this.syncMemory(true));
-    const merged = patch.floatingWindow
-      ? { ...patch, floatingWindow: { ...this.store.data.settings.floatingWindow, ...patch.floatingWindow } }
-      : patch;
+    const merged: Partial<Settings> = {
+      ...patch,
+      ...(patch.floatingWindow ? { floatingWindow: { ...this.store.data.settings.floatingWindow, ...patch.floatingWindow } } : {}),
+      ...(patch.notifications ? { notifications: { ...this.store.data.settings.notifications, ...patch.notifications } } : {}),
+    };
     Object.assign(this.store.data.settings, merged);
     if ('hiddenProviders' in patch) {
       const s = this.store.data.settings;

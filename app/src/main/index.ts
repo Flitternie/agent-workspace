@@ -18,7 +18,7 @@ import { AcpLogins } from './providers/acp-login';
 import { ACP_AGENTS } from '../shared/acp-agents';
 import { MockAdapter } from './providers/mock';
 import { LocalStt } from './stt/local';
-import { anchorFloatingResize, buildFloatingModel, FLOATING_DEFAULT_WIDTH, FLOATING_MAX_WIDTH, FLOATING_MIN_WIDTH, resizeFloatingWidthFromEdge, snapFloatingBounds, type FloatingRect } from '../shared/floating';
+import { anchorFloatingResize, buildFloatingModel, FLOATING_DEFAULT_WIDTH, FLOATING_MAX_WIDTH, FLOATING_MIN_WIDTH, resizeFloatingWidthFromEdge, shouldFloatingBeVisible, shouldHideFloatingWhenMainFocused, shouldSendSystemNotification, snapFloatingBounds, type FloatingRect } from '../shared/floating';
 import { Workspace } from './workspace';
 import { ThemeService } from './themes';
 import { buildVibeSkinPrompt } from './vibe-skin';
@@ -50,6 +50,8 @@ const dataDir = process.env.AMW_DATA_DIR ?? builtDataDir ?? join(userBase, app.i
 mkdirSync(dataDir, { recursive: true });
 app.setPath('userData', join(dataDir, 'electron'));
 app.setName('Agent Workspace');
+// Windows 10/11 requires the process AppUserModelID to match the NSIS installer's appId so native Toast banners display reliably.
+if (process.platform === 'win32') app.setAppUserModelId('com.flitternie.agentworkspace');
 // One process per dataDir so two windows never overwrite workspace.json concurrently.
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -113,7 +115,6 @@ const workspace = new Workspace({
   demo: demoMode,
   // A monitor's alert, as a system notification (clicking it brings the app forward).
   onMonitorAlert: (m, alert, reading) => {
-    if (!Notification.isSupported()) return;
     const zh = workspace.snapshot().settings.language === 'zh';
     const said: Record<string, [string, string]> = {
       done: ['finished', '已完成'],
@@ -122,13 +123,15 @@ const workspace = new Workspace({
       warn: ['warning', '警告'],
       error: ['error', '出错'],
     };
-    const n = new Notification({ title: `${m.title} · ${said[alert][zh ? 1 : 0]}`, body: reading.error ?? reading.view?.text?.split('\n').pop() ?? '', silent: alert === 'warn' });
-    n.on('click', () => win?.show());
-    n.show();
+    showSystemNotification({
+      title: `${m.title} · ${said[alert][zh ? 1 : 0]}`,
+      body: reading.error ?? reading.view?.text?.split('\n').pop() ?? '',
+      silent: alert === 'warn',
+      onClick: () => bringMainToFront(),
+    });
   },
   // User right-clicked an agent or team to request a one-shot system notification when the current turn finishes.
   onFinishNotify: (info) => {
-    if (!Notification.isSupported()) return;
     const zh = workspace.snapshot().settings.language === 'zh';
     const suffix =
       info.kind === 'research'
@@ -146,23 +149,47 @@ const workspace = new Workspace({
           : zh
             ? '已完成当前轮次'
             : 'finished its turn';
-    const n = new Notification({
+    showSystemNotification({
       title: `${info.title} · ${suffix}`,
       body: info.body.replace(/\s+/g, ' ').trim().slice(0, 200),
       silent: false,
+      onClick: () =>
+        bringMainToFront(
+          info.kind === 'research'
+            ? { action: 'focus-research', researchId: info.id }
+            : { action: 'focus-task', taskId: info.id },
+        ),
     });
-    n.on('click', () => {
-      if (win && !win.isDestroyed()) {
-        hideFloatingWindow();
-        if (win.isMinimized()) win.restore();
-        win.show();
-        if (process.platform === 'darwin') app.focus({ steal: true });
-        win.focus();
-        if (info.kind === 'research') sendAppAction({ action: 'focus-research', researchId: info.id });
-        else sendAppAction({ action: 'focus-task', taskId: info.id });
-      }
+  },
+  // An agent needs approval, asks a question, needs browser sign-in, or failed.
+  onAttentionNotify: (info) => {
+    const zh = workspace.snapshot().settings.language === 'zh';
+    const suffix =
+      info.kind === 'approval'
+        ? info.highRisk
+          ? zh
+            ? '高风险操作待审批'
+            : 'high-risk approval needed'
+          : zh
+            ? '等待你审批'
+            : 'waiting for approval'
+        : info.kind === 'signin'
+          ? zh
+            ? '需要浏览器登录'
+            : 'browser sign-in needed'
+          : info.kind === 'error'
+            ? zh
+              ? '运行出错'
+              : 'stopped with an error'
+            : zh
+              ? '等待你回复'
+              : 'waiting for your reply';
+    showSystemNotification({
+      title: `${info.title} · ${suffix}`,
+      body: (info.headline || info.body).replace(/\s+/g, ' ').trim().slice(0, 200),
+      silent: false,
+      onClick: () => bringMainToFront({ action: 'focus-task', taskId: info.taskId }),
     });
-    n.show();
   },
   hiddenSessionDirs: [join(appRoot, '.cache')],
   // Tests: the background model answers from a file (never a real CLI), e.g. a session map grouping.
@@ -219,9 +246,48 @@ let floatingSnapTimer: NodeJS.Timeout | undefined;
 let floatingOpacityTimer: NodeJS.Timeout | undefined;
 let floatingBlurTimer: NodeJS.Timeout | undefined;
 
-const isMainFocused = (): boolean => !!win && !win.isDestroyed() && win.isFocused();
+const isMainFocused = (): boolean => !!win && !win.isDestroyed() && win.isVisible() && win.isFocused();
 const isFloatingVisible = (): boolean => !!floatingWin && !floatingWin.isDestroyed() && floatingWin.isVisible();
 const isFloatingEnabled = (): boolean => !!workspace.snapshot().settings.floatingWindow?.autoShow;
+const hidesFloatingWhenMainFocused = (): boolean => shouldHideFloatingWhenMainFocused(workspace.snapshot().settings);
+const activeNotifications = new Set<Notification>();
+
+function bringMainToFront(action?: AppActionEvent): void {
+  if (floatingBlurTimer) {
+    clearTimeout(floatingBlurTimer);
+    floatingBlurTimer = undefined;
+  }
+  floatingDismissedWhileAway = false;
+  if (hidesFloatingWhenMainFocused()) hideFloatingWindow();
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    if (process.platform === 'darwin') app.focus({ steal: true });
+    win.focus();
+    if (action) sendAppAction(action);
+  }
+}
+
+function showSystemNotification(opts: { title: string; body: string; silent?: boolean; onClick?: () => void }): void {
+  if (background || !Notification.isSupported()) return;
+  const settings = workspace.snapshot().settings;
+  if (!shouldSendSystemNotification(settings, isMainFocused())) return;
+  const n = new Notification({
+    title: opts.title,
+    body: opts.body,
+    silent: !!opts.silent,
+  });
+  // Keep strong references until dismissed/clicked so V8 GC never drops click handlers on Windows/macOS.
+  activeNotifications.add(n);
+  const release = () => activeNotifications.delete(n);
+  n.once('close', release);
+  n.once('failed', release);
+  n.once('click', () => {
+    release();
+    opts.onClick?.();
+  });
+  n.show();
+}
 const sendToWin = (channel: string, payload: unknown) => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
   if ((channel === EVENT_WORKSPACE || channel === EVENT_THEME) && floatingWin && !floatingWin.isDestroyed()) {
@@ -355,18 +421,22 @@ function hasFloatingItems(snap = workspace.snapshot()): boolean {
 }
 
 function syncFloatingForSnapshot(snap = workspace.snapshot()): void {
-  if (!isFloatingEnabled() || isMainFocused()) return;
-  if (!hasFloatingItems(snap)) {
+  const wantVisible = shouldFloatingBeVisible(snap.settings, {
+    mainFocused: isMainFocused(),
+    dismissedWhileAway: floatingDismissedWhileAway,
+    hasItems: hasFloatingItems(snap),
+  });
+  if (!wantVisible) {
     hideFloatingWindow();
-  } else if (!isFloatingVisible() && !floatingDismissedWhileAway) {
+  } else if (!isFloatingVisible()) {
     showFloatingWindow({ inactive: true });
   }
 }
 
 function showFloatingWindow(opts?: { inactive?: boolean }): void {
   if (background) return;
-  // Never cover the main window while it is in the foreground, and stay hidden when nothing needs attention.
-  if (isMainFocused() || !hasFloatingItems()) return;
+  const snap = workspace.snapshot();
+  if (!shouldFloatingBeVisible(snap.settings, { mainFocused: isMainFocused(), dismissedWhileAway: false, hasItems: hasFloatingItems(snap) })) return;
   if (floatingWin && !floatingWin.isDestroyed()) {
     syncFloatingOpacity();
     if (!floatingWin.isVisible()) {
@@ -375,7 +445,7 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
     }
     return;
   }
-  const pref = workspace.snapshot().settings.floatingWindow ?? {};
+  const pref = snap.settings.floatingWindow ?? {};
   const compact = !!pref.compact;
   const isMac = process.platform === 'darwin';
   const width = compact ? 168 : Math.min(FLOATING_MAX_WIDTH, Math.max(FLOATING_MIN_WIDTH, pref.width ?? FLOATING_DEFAULT_WIDTH));
@@ -431,12 +501,13 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
   floatingWin.webContents.on('will-attach-webview', (e) => e.preventDefault());
   floatingWin.once('ready-to-show', () => {
     if (!floatingWin || floatingWin.isDestroyed()) return;
-    if (isMainFocused() || !isFloatingEnabled() || floatingDismissedWhileAway || !hasFloatingItems()) return;
+    const snap = workspace.snapshot();
+    if (!shouldFloatingBeVisible(snap.settings, { mainFocused: isMainFocused(), dismissedWhileAway: floatingDismissedWhileAway, hasItems: hasFloatingItems(snap) })) return;
     if (opts?.inactive) floatingWin.showInactive();
     else floatingWin.show();
   });
   floatingWin.on('show', () => {
-    if (isMainFocused()) hideFloatingWindow();
+    if (hidesFloatingWhenMainFocused() && isMainFocused()) hideFloatingWindow();
   });
   floatingWin.on('move', saveFloatingBounds);
   floatingWin.on('moved', snapFloatingWindowToEdge);
@@ -455,21 +526,25 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
 }
 
 function toggleFloatingWindow(open?: boolean): boolean {
-  // Explicit hide from inside the floating card (× button): dismiss for this away-session
-  // without erasing the user's background auto-float preference.
+  // Explicit hide from inside the floating card (× button):
+  // - When auto-hide-on-focus is on, dismiss for this away-session without erasing the user's preference.
+  // - When always-visible (hideWhenMainFocused === false), turn the floating switch off so × closes cleanly.
   if (open === false && isFloatingVisible()) {
-    floatingDismissedWhileAway = !isMainFocused();
+    if (hidesFloatingWhenMainFocused()) {
+      floatingDismissedWhileAway = !isMainFocused();
+      hideFloatingWindow();
+      return isFloatingEnabled();
+    }
+    floatingDismissedWhileAway = false;
+    workspace.updateSettings({ floatingWindow: { autoShow: false } });
     hideFloatingWindow();
-    return isFloatingEnabled();
+    notifyFloatingState();
+    return false;
   }
   const next = open ?? !isFloatingEnabled();
   floatingDismissedWhileAway = false;
   workspace.updateSettings({ floatingWindow: { autoShow: next } });
-  if (!next) {
-    hideFloatingWindow();
-  } else if (!isMainFocused()) {
-    showFloatingWindow({ inactive: true });
-  }
+  syncFloatingForSnapshot();
   notifyFloatingState();
   return next;
 }
@@ -932,15 +1007,12 @@ const handlers: { [C in IpcChannel]: Handler } = {
       // Immediate preview while the user drags the opacity slider.
       animateFloatingOpacity(floatingBaseOpacity(i.floatingWindow.opacity), true);
     }
-    if (i.floatingWindow?.autoShow === false) {
-      hideFloatingWindow();
-      notifyFloatingState();
-    } else if (i.floatingWindow?.autoShow === true) {
+    if (i.floatingWindow?.autoShow === true || i.floatingWindow?.hideWhenMainFocused === false) {
       floatingDismissedWhileAway = false;
+    }
+    if (i.floatingWindow && ('autoShow' in i.floatingWindow || 'hideWhenMainFocused' in i.floatingWindow || 'activeOnly' in i.floatingWindow)) {
       syncFloatingForSnapshot();
-      notifyFloatingState();
-    } else if (i.floatingWindow && 'activeOnly' in i.floatingWindow) {
-      syncFloatingForSnapshot();
+      if ('autoShow' in i.floatingWindow) notifyFloatingState();
     }
   },
   'floating:toggle': (i: { open?: boolean }) => ({ open: toggleFloatingWindow(i.open) }),
@@ -953,21 +1025,12 @@ const handlers: { [C in IpcChannel]: Handler } = {
     syncFloatingOpacity();
   },
   'floating:focusMain': (i: { taskId?: string; researchId?: string; approvals?: boolean }) => {
-    if (floatingBlurTimer) {
-      clearTimeout(floatingBlurTimer);
-      floatingBlurTimer = undefined;
-    }
-    floatingDismissedWhileAway = false;
-    hideFloatingWindow();
-    if (win && !win.isDestroyed()) {
-      if (win.isMinimized()) win.restore();
-      win.show();
-      if (process.platform === 'darwin') app.focus({ steal: true });
-      win.focus();
-      if (i.taskId) sendAppAction({ action: 'focus-task', taskId: i.taskId });
-      else if (i.researchId) sendAppAction({ action: 'focus-research', researchId: i.researchId, ...(i.approvals ? { approvals: true } : {}) });
-      else sendAppAction({ action: 'focus-overview' });
-    }
+    const action: AppActionEvent = i.taskId
+      ? { action: 'focus-task', taskId: i.taskId }
+      : i.researchId
+        ? { action: 'focus-research', researchId: i.researchId, ...(i.approvals ? { approvals: true } : {}) }
+        : { action: 'focus-overview' };
+    bringMainToFront(action);
   },
   'task:notifyOnFinish': (i: { taskId: string; on: boolean }) => workspace.setTaskNotifyOnFinish(i.taskId, i.on),
   'research:notifyOnFinish': (i: { researchId: string; on: boolean }) => workspace.setResearchNotifyOnFinish(i.researchId, i.on),
@@ -1235,7 +1298,7 @@ function createWindow(): void {
       floatingBlurTimer = undefined;
     }
     floatingDismissedWhileAway = false;
-    hideFloatingWindow();
+    if (hidesFloatingWhenMainFocused()) hideFloatingWindow();
   };
   win.on('focus', onMainReturned);
   win.on('restore', onMainReturned);
@@ -1252,16 +1315,8 @@ function createWindow(): void {
 }
 
 app.on('activate', () => {
-  if (floatingBlurTimer) {
-    clearTimeout(floatingBlurTimer);
-    floatingBlurTimer = undefined;
-  }
-  floatingDismissedWhileAway = false;
-  hideFloatingWindow();
   if (win && !win.isDestroyed()) {
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
+    bringMainToFront();
   }
 });
 

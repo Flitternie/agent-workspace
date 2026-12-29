@@ -1498,7 +1498,7 @@ export const SETTINGS_TABS: Array<{ id: SettingsTabId; title: string; icon: impo
 const SECTIONS: Array<{ id: string; tab: SettingsTabId; title: string; keywords: string[] }> = [
   { id: 'language', tab: 'general', title: 'Language', keywords: ['English', '中文', 'locale'] },
   { id: 'sleep', tab: 'general', title: 'Sleep', keywords: ['Keep the computer awake while agents work', 'sleep', 'awake', 'caffeinate', 'lid'] },
-  { id: 'floating', tab: 'general', title: 'Floating window', keywords: ['floating', 'mini', 'overview', 'always on top', 'HUD', '悬浮窗', '后台'] },
+  { id: 'notifications', tab: 'general', title: 'Notifications & floating window', keywords: ['notifications', 'banner', 'popup', 'alert', 'toast', 'floating', 'mini', 'overview', 'always on top', 'HUD', '通知', '横幅', '提醒', '悬浮窗', '后台'] },
   { id: 'update', tab: 'general', title: 'Updates', keywords: ['update', 'version', 'Check for updates', 'Restart to update', 'release', 'upgrade'] },
   { id: 'guide', tab: 'general', title: 'Setup guide', keywords: ['guide', 'onboarding', 'first run', 'setup', 'Open the guide'] },
   { id: 'data', tab: 'general', title: 'Data', keywords: ['Workspace data is stored in', 'demo', 'folder'] },
@@ -1853,14 +1853,50 @@ export function SettingsPage({
             <Section id="sleep" {...secProps}>
               <SettingSwitch checked={s.keepAwake !== false} onChange={(on) => update({ keepAwake: on })} label={t('Keep the computer awake while agents work')} hint={t('closing the lid still sleeps')} testId="keep-awake" />
             </Section>
-            <Section id="floating" {...secProps}>
+            <Section id="notifications" {...secProps}>
               <SettingSwitch
                 checked={!!s.floatingWindow?.autoShow}
                 onChange={(on) => update({ floatingWindow: { autoShow: on } })}
-                label={t('Show floating status window when away')}
-                hint={t('opens automatically when the main window is in the background, hides when you return')}
+                label={t('Enable floating status window')}
+                hint={t('compact always-on-top status card showing active and waiting agents')}
                 testId="floating-autoshow"
               />
+              {s.floatingWindow?.autoShow ? (
+                <div className="setting-switch-sub">
+                  <SettingSwitch
+                    checked={s.floatingWindow?.hideWhenMainFocused !== false}
+                    onChange={(on) => update({ floatingWindow: { hideWhenMainFocused: on } })}
+                    label={t('Hide floating window when main window is in front')}
+                    hint={t('turn off to keep the floating card visible even while using the main window')}
+                    testId="floating-hide-when-focused"
+                  />
+                </div>
+              ) : null}
+              <SettingSwitch
+                checked={s.notifications?.enabled !== false}
+                onChange={(on) => update({ notifications: { enabled: on } })}
+                label={t('Enable system notification banners')}
+                hint={t('native macOS & Windows banners for turn-finish reminders, monitors, and agent alerts')}
+                testId="notifications-enabled"
+              />
+              {s.notifications?.enabled !== false ? (
+                <div className="setting-switch-sub">
+                  <SettingSwitch
+                    checked={s.notifications?.muteWhenMainFocused !== false}
+                    onChange={(on) => update({ notifications: { muteWhenMainFocused: on } })}
+                    label={t('Mute notification banners when main window is in front')}
+                    hint={t('turn off to still pop system banners while the main window is focused')}
+                    testId="notifications-mute-when-focused"
+                  />
+                  <SettingSwitch
+                    checked={s.notifications?.notifyOnAttention !== false}
+                    onChange={(on) => update({ notifications: { notifyOnAttention: on } })}
+                    label={t('Notify when an agent needs approval, asks a question, or fails')}
+                    hint={t('right-click any agent or team to also request a one-shot turn-finish banner')}
+                    testId="notifications-on-attention"
+                  />
+                </div>
+              ) : null}
             </Section>
             {snapshot.update ? (
               <Section id="update" {...secProps}>

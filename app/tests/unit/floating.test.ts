@@ -4,7 +4,17 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MockAdapter } from '../../src/main/providers/mock';
 import { Workspace } from '../../src/main/workspace';
-import { anchorFloatingResize, buildFloatingModel, FLOATING_MAX_WIDTH, FLOATING_MIN_WIDTH, resizeFloatingWidthFromEdge, snapFloatingBounds } from '../../src/shared/floating';
+import {
+  anchorFloatingResize,
+  buildFloatingModel,
+  FLOATING_MAX_WIDTH,
+  FLOATING_MIN_WIDTH,
+  resizeFloatingWidthFromEdge,
+  shouldFloatingBeVisible,
+  shouldHideFloatingWhenMainFocused,
+  shouldSendSystemNotification,
+  snapFloatingBounds,
+} from '../../src/shared/floating';
 import type { AttentionItem, Task, WorkspaceSnapshot } from '../../src/shared/types';
 
 const temps: string[] = [];
@@ -206,6 +216,62 @@ describe('buildFloatingModel', () => {
       expect(fired[0]).toMatchObject({ kind: 'task', id: task.taskId, failed: false });
       // One-shot: automatically cleared after firing.
       expect(ws.snapshot().notifyOnFinish?.tasks).not.toContain(task.taskId);
+    } finally {
+      await ws.shutdown();
+    }
+  });
+
+  it('controls floating window visibility and system notification muting when the main window is focused', () => {
+    // Floating window defaults to auto-hiding while the main window is focused.
+    const defaultAuto = { floatingWindow: { autoShow: true } };
+    expect(shouldHideFloatingWhenMainFocused(defaultAuto)).toBe(true);
+    expect(shouldFloatingBeVisible(defaultAuto, { mainFocused: true, dismissedWhileAway: false, hasItems: true })).toBe(false);
+    expect(shouldFloatingBeVisible(defaultAuto, { mainFocused: false, dismissedWhileAway: false, hasItems: true })).toBe(true);
+    expect(shouldFloatingBeVisible(defaultAuto, { mainFocused: false, dismissedWhileAway: true, hasItems: true })).toBe(false);
+    expect(shouldFloatingBeVisible(defaultAuto, { mainFocused: false, dismissedWhileAway: false, hasItems: false })).toBe(false);
+
+    // Turning off hideWhenMainFocused keeps the floating card visible even while the main window is focused.
+    const keepVisible = { floatingWindow: { autoShow: true, hideWhenMainFocused: false } };
+    expect(shouldHideFloatingWhenMainFocused(keepVisible)).toBe(false);
+    expect(shouldFloatingBeVisible(keepVisible, { mainFocused: true, dismissedWhileAway: false, hasItems: true })).toBe(true);
+    expect(shouldFloatingBeVisible(keepVisible, { mainFocused: true, dismissedWhileAway: false, hasItems: false })).toBe(false);
+
+    // System notifications default to enabled + muted when main window is focused.
+    expect(shouldSendSystemNotification({}, true)).toBe(false);
+    expect(shouldSendSystemNotification({}, false)).toBe(true);
+    expect(shouldSendSystemNotification({ notifications: { enabled: false, muteWhenMainFocused: false } }, false)).toBe(false);
+    expect(shouldSendSystemNotification({ notifications: { enabled: true, muteWhenMainFocused: false } }, true)).toBe(true);
+  });
+
+  it('triggers onAttentionNotify on approval requests and respects notifications.notifyOnAttention', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-notif-data-'));
+    const repoDir = mkdtempSync(join(tmpdir(), 'amw-notif-repo-'));
+    temps.push(dataDir, repoDir);
+    const notices: Array<{ taskId: string; kind: string; headline: string }> = [];
+    const ws = new Workspace({
+      dataDir,
+      adapters: { mock: new MockAdapter(join(dataDir, 'mock-sessions'), 15) },
+      onAttentionNotify: (info) => notices.push({ taskId: info.taskId, kind: info.kind, headline: info.headline }),
+    });
+    try {
+      const proj = await ws.addProject(repoDir, 'shop');
+      const task = await ws.createTask({ projectId: proj.projectId, provider: 'mock', isolate: false, mockScript: 'approval:rm -rf dist' });
+
+      // Enabled by default: approval request fires an attention notification.
+      await ws.send(task.taskId, 'Run risky step', 'text');
+      const deadline = Date.now() + 4000;
+      while (notices.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+      expect(notices).toHaveLength(1);
+      expect(notices[0].taskId).toBe(task.taskId);
+      expect(notices[0].kind).toBe('approval');
+
+      // Disabling notifyOnAttention silences automatic attention banners while preserving settings merge.
+      ws.updateSettings({ notifications: { notifyOnAttention: false } });
+      expect(ws.snapshot().settings.notifications?.notifyOnAttention).toBe(false);
+      const task2 = await ws.createTask({ projectId: proj.projectId, provider: 'mock', isolate: false, mockScript: 'approval:rm -rf dist' });
+      await ws.send(task2.taskId, 'Run second risky step', 'text');
+      await new Promise((r) => setTimeout(r, 150));
+      expect(notices).toHaveLength(1);
     } finally {
       await ws.shutdown();
     }

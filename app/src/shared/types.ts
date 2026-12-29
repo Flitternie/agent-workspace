@@ -641,8 +641,10 @@ export interface Settings {
   overviewOrder?: string[];
   /** Always-on-top compact mini-overview floating window preferences & saved bounds. */
   floatingWindow?: {
-    /** Automatically show when the main window loses focus or minimizes; hide when returning to main. */
+    /** Enable the always-on-top mini-overview floating window. */
     autoShow?: boolean;
+    /** Automatically hide the floating window while the main window is focused (default: true). */
+    hideWhenMainFocused?: boolean;
     /** Collapsed status pill vs expanded mini overview list. */
     compact?: boolean;
     /** Show only running, failed, waiting, or unread-done agents. */
@@ -653,6 +655,15 @@ export interface Settings {
     y?: number;
     width?: number;
     height?: number;
+  };
+  /** Native OS notification banner preferences (macOS Notification Center / Windows Toast). */
+  notifications?: {
+    /** Master switch for system notification banners (default: true). */
+    enabled?: boolean;
+    /** Suppress system notification banners while the main window is focused (default: true). */
+    muteWhenMainFocused?: boolean;
+    /** Automatically show a system notification banner when an agent needs approval, asks a question, or fails (default: true). */
+    notifyOnAttention?: boolean;
   };
   /**
    * CLIs manually hidden by the user per machine (`'local'` for this computer, or an SSH host alias).
