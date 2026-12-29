@@ -1,3 +1,4 @@
+import { canReview, goalReminder, monitoring } from '../shared/research-goal';
 import { randomUUID } from 'node:crypto';
 import { ALLOW_FOLDER, allowedProgram, autoAllow, isDestructiveCommand, programOf } from './providers/acp-approvals';
 import { AUTO_CLASSIFIER_SCHEMA, AUTO_CLASSIFIER_SYSTEM, buildAutoClassifyPrompt, parseAutoClassifyJson, type AutoClassifyInput } from './providers/acp-classifier';
@@ -348,7 +349,11 @@ export class Workspace {
       if (Date.parse(t.updatedAt) > cutoff || (live.lastUsed ?? 0) > cutoff) continue;
       this.live.delete(taskId);
       await live.session.close().catch(() => {});
-      if (t.status === 'idle') t.status = 'disconnected';
+      // Releasing an idle process must not make a planned team look manually stopped.
+      if (t.status === 'idle') {
+        const place = this.researchPlace(t);
+        if (!place || this.researchGet(place.id)?.plan?.state !== 'active') t.status = 'disconnected';
+      }
       this.log('closed idle research agent', taskId);
       this.changed();
     }
@@ -1564,6 +1569,7 @@ export class Workspace {
    */
   private reportUp(teamId: string, before: ResearchDoc, after: ResearchDoc, by?: string, round?: string): void {
     const zh = this.language() === 'zh';
+    if (!canReview(after)) return;
     const done = (s: string) => s === 'pass' || s === 'fail' || s === 'unclear' || s === 'error';
     const lead = after.leadTaskId && this.findTask(after.leadTaskId);
     const leadMessages: string[] = [];
@@ -1608,7 +1614,7 @@ export class Workspace {
     if (round && lead && lead.taskId !== by && !['failed', 'disconnected'].includes(lead.status)
         && !this.project(lead.projectId).archived) {
       const text = [...leadMessages, round].join('\n\n');
-      (this.store.data.teamQueue ??= []).push({ id: randomUUID(), taskId: lead.taskId, text, via: 'text', roundTeam: teamId });
+      (this.store.data.teamQueue ??= []).push({ id: randomUUID(), taskId: lead.taskId, text, via: 'text', roundTeam: teamId, goalRevision: after.plan?.revision });
       this.store.save();
       this.retryTeamQueue(lead.taskId, 0);
     }
@@ -1875,7 +1881,7 @@ export class Workspace {
     const every = (doc.policy?.summaryEvery ?? 30) * 60_000;
     const lead = doc.leadTaskId ? this.findTask(doc.leadTaskId) : undefined;
     const last = this.summaryAsked.get(projectId) ?? 0;
-    if (!every || !lead || Date.now() - last < every) return;
+    if (!canReview(doc) || !every || !lead || Date.now() - last < every) return;
     this.summaryAsked.set(projectId, Date.now());
     const zh = this.language() === 'zh';
     const aspect = doc.nodes.find((n) => n.id === scope)?.title ?? scope;
@@ -2732,6 +2738,31 @@ export class Workspace {
     });
   }
 
+  private async checkGoal(id: string, now: number): Promise<void> {
+    const initial = this.researchGet(id);
+    if (!initial?.plan || !canReview(initial)) return;
+    const project = this.project(parseResearchId(id).projectId);
+    if (project.archived || (project.host && !this.runtimeLinks.has(project.host))) return;
+    await this.researchReady(id);
+    if (this.shuttingDown || this.researchFiles.failure(project.projectId) || (project.host && !this.runtimeLinks.has(project.host))) return;
+    const doc = this.researchGet(id);
+    if (!doc?.plan || !doc.leadTaskId) return;
+    const ids = activeResearchTaskIds(doc);
+    const d = this.store.data;
+    if (d.teamQueue?.some(q => ids.includes(q.taskId)) ||
+        d.monitors?.some(m => m.taskId && ids.includes(m.taskId) && awaitingTeamLead(m)) ||
+        d.attention.some(a => a.state === 'open' && a.kind !== 'completion' && ids.includes(a.taskId)) ||
+        monitoring(doc.plan, ids, d.monitors ?? [], this.monitors.readings)) return;
+    let last = 0;
+    for (const taskId of ids) {
+      const t = this.findTask(taskId);
+      if (!t || !['idle', 'done'].includes(t.status) || t.retry || t.awayRun || this.live.get(taskId)?.turnActive) return;
+      last = Math.max(last, Date.parse(t.updatedAt));
+    }
+    const reminder = goalReminder(doc, now, last, this.language() === 'zh');
+    if (reminder) this.researchSave(id, { ...doc, plan: reminder.plan }, undefined, { round: reminder.round });
+  }
+
   /**
    * One round of health checks. A research on this computer is checked here; one on an SSH host by the research
    * runtime there (started if need be, told which runs to look after), whose findings are read back. Problems are
@@ -2746,6 +2777,7 @@ export class Workspace {
       // which the app follows while it is connected; the runtime there follows them when the app is away).
       for (const r of all) {
         const found = this.localFindings(r, !!r.host);
+        if (!found.length && r.lead) await this.checkGoal(r.id, Date.now()).catch(error => this.log('goal check failed', error));
         if (found.length || !r.host) this.handleFindings(r, found, false);
       }
       await this.syncRuntimes(true);
@@ -4190,6 +4222,14 @@ export class Workspace {
   }
 
   async interrupt(taskId: string): Promise<void> {
+    const target = this.findTask(taskId);
+    const place = target && this.researchPlace(target);
+    if (place?.role === 'lead') {
+      const doc = this.researchGet(place.id);
+      if (doc?.plan?.state === 'active') {
+        this.researchSave(place.id, { ...doc, plan: { ...doc.plan, state: 'paused', changed: Date.now(), revision: randomUUID() } });
+      }
+    }
     if (this.findTask(taskId)?.awayRun) return this.finishAway(taskId, 'interrupted');
     const l = this.live.get(taskId);
     if (!l) throw new Error('This task is not connected.');
@@ -6250,7 +6290,7 @@ export class Workspace {
     const question = z.object({ id: z.string(), taskId: z.string(), holder: z.string(), expiresAt: z.number() });
     const parsed = z.object({
       id: z.string().uuid(), taskId: z.string(), text: z.string().max(64_000), settled: z.boolean().optional(),
-      roundTeam: z.string().min(1).optional(), reply: question.optional(), question: question.optional(), notice: z.string().max(66_000).optional(),
+      roundTeam: z.string().min(1).optional(), goalRevision: z.string().optional(), reply: question.optional(), question: question.optional(), notice: z.string().max(66_000).optional(),
     }).safeParse(params);
     if (!parsed.success) return false;
     const q = parsed.data;
@@ -6329,7 +6369,7 @@ export class Workspace {
           if (!queue.includes(q)) continue;
           if (this.researchFiles.failure(t.projectId)) break;
           const team = this.researchGet(q.roundTeam);
-          if (team?.leadTaskId !== taskId || this.project(t.projectId).archived ||
+          if (team?.leadTaskId !== taskId || !canReview(team) || (q.goalRevision && q.goalRevision !== team.plan?.revision) || this.project(t.projectId).archived ||
               ['failed', 'disconnected'].includes(t.status)) {
             queue.splice(queue.indexOf(q), 1);
             this.store.save();

@@ -275,6 +275,39 @@ describe.runIf(process.platform !== 'win32')('the research tools on the research
     expect(offered).toMatchObject([{ id: pending[0].id }, { id: pending[0].id }]);
   });
 
+  it('checks a long goal only while away and persists the reminder allowance across restarts', async () => {
+    const base = mkdtempSync(join(home, 'goal-'));
+    setWatch([
+      { taskId: 't-lead', alias: 'Lead', protocol: 'claude', lead: true, task: task('t-lead', 'Lead') },
+      { taskId: 't-ada', alias: 'Ada', protocol: 'claude', task: task('t-ada', 'Ada') },
+    ]);
+    const make = () => new HostResearch({ ...paths(), base }, () => watch);
+    const h = make();
+    const before = h.researchGet('p1')!;
+    try {
+      const plan = { state: 'active', acceptance: '90%', stage: 'audit', milestones: [], next: 'run audit', limits: 'one hour' };
+      expect((await h.call('t-lead', 'research_goal', plan)).isError).toBeFalsy();
+      const now = Date.now() + 11 * 60_000;
+      const idle = { phase: 'idle' as const, running: true, appNear: false, lastOutputAt: Date.now() };
+      const looks = new Map(['t-lead', 't-ada'].map(id => [id, idle] as const));
+      h.link = { linked: true };
+      h.checkGoal('p1', now, looks);
+      h.link.linked = false;
+      h.checkGoal('p1', now, new Map([['t-lead', idle]]));
+      expect(h.researchGet('p1')!.plan?.reminders).toBe(0);
+      h.checkGoal('p1', now, looks);
+      const resumed = make();
+      resumed.checkGoal('p1', now + 60 * 60_000, looks);
+      expect(resumed.researchGet('p1')!.plan?.reminders).toBe(1);
+      expect(JSON.parse(readFileSync(join(base, 'outbox.json'), 'utf8'))).toHaveLength(1);
+      await resumed.call('t-lead', 'research_goal', { ...plan, state: 'paused' });
+      resumed.tick();
+      expect(JSON.parse(readFileSync(join(base, 'outbox.json'), 'utf8'))).toHaveLength(0);
+    } finally {
+      h.researchSave('p1', before);
+    }
+  });
+
   it('queues the legacy batch review for a busy lead and keeps it across a runtime restart', async () => {
     const base = mkdtempSync(join(home, 'round-'));
     const lead = await leftRun(echoCli(['{"type":"assistant","message":{"content":[{"type":"text","text":"busy"}]}}']));

@@ -1,3 +1,4 @@
+import { canReview, goalFields, goalText, type GoalPlan } from '../shared/research-goal';
 // The research tree managed through conversation: tools for the agents of a project's research (and
 // the main agent), so what the user says becomes aspects, methods, experiments and results. Each call
 // checks who is calling: the main agent may do anything; an aspect's agent works within its aspect;
@@ -133,7 +134,7 @@ function goalInstructions(zh: boolean): string {
 
 /** A result edge, not a timer. Edits to completed results and loading old history never start a round. */
 function roundReview(before: ResearchDoc, after: ResearchDoc, experiment: ResearchNode, lang: 'en' | 'zh'): string | undefined {
-  if (!after.leadTaskId || !after.goal.trim() || isArchived(after, experiment)) return;
+  if (!canReview(after) || !after.leadTaskId || !after.goal.trim() || isArchived(after, experiment)) return;
   const pending = (n: ResearchNode) => n.status === 'idea' || n.status === 'running';
   const previous = before.nodes.find(n => n.id === experiment.id);
   if (!previous || !pending(previous) || pending(experiment)) return;
@@ -164,6 +165,9 @@ function rules(role: 'lead' | 'aspect', lang: 'en' | 'zh'): string {
     zh
       ? '· 边做边更新，不要攒到最后：要试一个新做法，先 research_add 把它加到树上；有了结果马上 research_record（带一句话结论）；结论变了就 research_update 改 takeaway。'
       : '· Keep it current as you go, not at the end: before trying something new, put it on the tree (research_add); record a result as soon as there is one (research_record, with a one-line takeaway); when a conclusion changes, update its takeaway (research_update).',
+    role === 'lead' ? (zh
+      ? '仅当用户明确要求长期推进时，用 research_goal 保存目标计划。先看 research_overview，按实际进展更新。等待外部作业时登记唤醒监控，无法监控时设为 waiting。暂停、受阻或完成时立即更新状态。只有用户明确恢复才解除暂停。分派计划下一步时标记 assignment。'
+      : 'Only for explicit long-running user goals, use research_goal to persist the plan. Read research_overview and update progress. Name a wake monitor for external work or set waiting. Record pauses, blockers and completion immediately. Only resume a pause on explicit user request. Mark next-step assignments with assignment.') : '',
     role === 'lead' ? goalInstructions(zh) + (zh ? ' 可用 monitor_watch 监控长作业。' : ' Use monitor_watch for long jobs.') : '',
     role === 'lead'
       ? zh
@@ -222,6 +226,7 @@ export function roleInstructions(doc: ResearchDoc, role: 'lead' | 'aspect' | 'ex
   return [
     zh ? '## 你在研究里的角色（由 Agent Workspace 提供）' : '## Your place in a research (provided by Agent Workspace)',
     who,
+    role === 'lead' && doc.plan ? goalText(doc.plan) : '',
     role === 'experiment' ? '' : rules(role, lang),
     role === 'lead' && asksTo(doc) !== 'user'
       ? zh
@@ -265,6 +270,7 @@ export function leadBrief(doc: ResearchDoc, lang: 'en' | 'zh', message?: string,
       : 'How the page itself looks is this research’s own too (research_ui: what the levels and states are called, what a node shows in the graph, totals at the top such as what was spent); change it when the user asks. The page’s side panel shows each node’s view (research_view): what the user wants to see there (a tracker of the core metrics, a comparison, a chart) goes into that node’s view; record numbers by metric and dataset (research_record results) and the live tables in views keep up with new methods and datasets.',
     zh ? '具体怎么做研究由用户决定，按用户的要求来；回复保持简短，研究页面上能看到整棵树。' : 'How the research is done is the user’s call: follow what they ask. Keep replies short; the research page shows the tree.',
     modeText(doc.policy?.mode, lang),
+    doc.plan ? goalText(doc.plan) : '',
     empty ? (zh ? '现在树还是空的。' : 'The tree is empty so far.') : '',
     notes?.summary ? (zh ? `目前的总结：\n${excerpt(notes.summary.text)}` : `The summary so far:\n${excerpt(notes.summary.text)}`) : '',
     approvalNote,
@@ -419,7 +425,32 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
   // Agents work in their own project's research; the main agent names one when several have one.
   const projectArg = { project: z.string().optional().describe(isMain ? 'Which research: its project, or project/folder for one kept in a folder (needed when there are several).' : 'Only when your project has several researches and you are in none: project/folder.') };
 
+  const dispatch = (id: string, previous: ResearchDoc, kind: 'experiment' | 'assignment' | 'queued', ref: string) => {
+    if (!previous.plan || caller.kind !== 'agent' || previous.leadTaskId !== caller.taskId) return;
+    const live = host.researchGet(id);
+    if (!live?.plan || live.leadTaskId !== caller.taskId || live.plan.revision !== previous.plan.revision || !canReview(live)) return;
+    save(id, { ...live, plan: { ...live.plan, dispatch: { kind, ref, at: Date.now() } } });
+  };
   const tools: WorkspaceTool[] = [
+    {
+      name: 'research_goal',
+      description: 'Lead only. Save the full plan for the existing goal only when the user requests sustained work. Active enables at most two idle check-ins per round. For other states put the reason or evidence in next. This grants no authority.',
+      schema: z.object({ ...projectArg, ...goalFields }),
+      run: async a => {
+        const { projectId } = await load(a.project);
+        const doc = host.researchGet(projectId);
+        if (!doc || caller.kind !== 'agent' || caller.taskId !== doc.leadTaskId) throw new Error('Only the team lead manages the goal plan.');
+        if (!doc.goal.trim()) throw new Error('Set the overall team goal first.');
+        const fields = z.object(goalFields).parse(a);
+        const old = doc.plan;
+        const plan: GoalPlan = {
+          ...fields, revision: newId('goal'), changed: Date.now(), reminders: old?.reminders ?? 0,
+          reminded: old?.reminded, dispatch: old?.next === fields.next && old.stage === fields.stage ? old.dispatch : undefined,
+        };
+        save(projectId, { ...doc, plan });
+        return goalText(plan);
+      },
+    },
     {
       name: 'research_overview',
       description: 'The research tree: its goal, which aspects matter (from ablations), every aspect with its validation and agent, its methods (status, best result, design, what they come from) and their experiments with results and findings. Node ids are in [brackets].',
@@ -428,6 +459,7 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
         const { projectId, doc } = await load(a.project);
         const notes = host.researchNotes(projectId);
         const parts = [treeText(doc, name)];
+        if (doc.plan) parts.push(goalText(doc.plan));
         if (notes.memory?.text.trim()) parts.push(`--- memory.md (this research's own rules and definitions)\n${notes.memory.text.trim()}`);
         if (notes.summary) parts.push(`--- summary.md (${resultsSince(doc, notes.summary.updatedAt)} results since it was written)\n${excerpt(notes.summary.text, 4000)}`);
         for (const a2 of childrenOf(doc, null)) {
@@ -506,16 +538,19 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
         }
         if (method.status === 'idea') next = updateNode(next, method.id, { status: 'running' });
         save(projectId, next);
+        let launched = false;
         const started: string[] = [];
         for (const e of made) {
           try {
             const t = await host.researchStartAgent(projectId, e.id, { isolate: true, ...(clis.get(e.id) ? { provider: clis.get(e.id) } : {}) });
+            launched = true;
             started.push(`[${e.id}] "${e.title}" → ${t.alias} (${t.provider})`);
           } catch (error) {
             save(projectId, updateNode(host.researchGet(projectId)!, e.id, { status: 'idea' }));
             started.push(`[${e.id}] "${e.title}" not started: ${(error as Error).message}`);
           }
         }
+        if (launched) dispatch(projectId, doc, 'experiment', batchId);
         return `Started ${made.length} variant${made.length === 1 ? '' : 's'} of "${method.title}":\n${started.join('\n')}`;
       },
     },
@@ -580,6 +615,7 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
         const now = next.nodes.find((n) => n.id === e.id)!;
         const by = caller.kind === 'agent' ? caller.taskId : undefined;
         const round = roundReview(doc, next, now, host.language());
+        if (round && next.plan) next = { ...next, plan: { ...next.plan, revision: newId('goal'), changed: Date.now(), reminders: 0, reminded: undefined } };
         host.researchSave(projectId, next, by, { round });
         const spread = now.runs && now.runs.length > 1 ? ` ± ${formatValue(metric, runStats(now.runs).sd)} over ${now.runs.length} runs` : '';
         return `Recorded on "${e.title}": ${now.status}${now.value != null ? ` (${formatValue(metric, now.value)}${spread})` : ''}${a.finding ? ', with a finding' : ''}.${round && by === next.leadTaskId ? '\n' + round + '\n' + modeText(next.policy?.mode, host.language()) : ''}`;
@@ -916,7 +952,7 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
     {
       name: 'research_tell',
       description: 'Tells another agent of this research something, as a message it reads at its next step: the lead ("lead"), or the agent of a node (an aspect’s agent by the aspect’s or one of its methods’ id; an experiment’s by the experiment’s id). An aspect with no agent yet gets one, started with this message: that is how the lead hands an aspect’s work to its own agent. Use it to pass on what another part of the research should know (a finding that changes its plan, a result it waits for), to ask it something, or to redirect it. For a delegated question, set reply_to to its request id. Ordinary messages leave all questions open. Permissions require research_approve.',
-      schema: z.object({ ...projectArg, to: z.string().describe('"lead", or a node id.'), reply_to: z.string().trim().min(1).optional().describe('Delegated question id, only for an answer.'), message: z.string().min(1).max(8000) }),
+      schema: z.object({ ...projectArg, assignment: z.boolean().optional().describe('True only when delegating the recorded next step.'), to: z.string().describe('"lead", or a node id.'), reply_to: z.string().trim().min(1).optional().describe('Delegated question id, only for an answer.'), message: z.string().min(1).max(8000) }),
       run: async (a) => {
         const { projectId, doc } = await load(a.project);
         const replyTo = a.reply_to as string | undefined;
@@ -940,10 +976,12 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
           const from = caller.kind === 'agent' ? host.findTaskById(caller.taskId)?.alias : undefined;
           const zh = host.language() === 'zh';
           const t = await host.researchStartAgent(projectId, aspect.id, { isolate: false, message: `${from ? (zh ? `【来自 ${from}】` : `[From ${from}] `) : ''}${String(a.message)}` });
+          if (a.assignment) dispatch(projectId, doc, 'assignment', t.taskId);
           return `Started ${t.alias} as the agent of "${aspect.title}", with your message.`;
         }
         if (caller.kind === 'agent' && taskId === caller.taskId) throw new Error('That is you.');
         const alias = await host.researchTell(caller.kind === 'agent' ? caller.taskId : undefined, taskId, String(a.message), replyTo);
+        if (a.assignment && !replyTo) dispatch(projectId, doc, alias === host.findTaskById(taskId)?.alias ? 'assignment' : 'queued', taskId);
         return `Told ${alias}.`;
       },
     },

@@ -1,3 +1,6 @@
+import { canReview, goalReminder, monitoring } from '../shared/research-goal';
+import { activeResearchTaskIds } from '../shared/research';
+import type { RunLook } from './look';
 // The research tools on the research's own machine: the research runtime serves them (src/main/research-tools.ts,
 // the same tools the app serves) to the agents there while the app is away, through ResearchHost implemented
 // here over the research's files and the agents' runs.
@@ -899,7 +902,7 @@ export class HostResearch implements ResearchHost, MonitorHost {
         if (m.roundTeam) {
           const team = this.researchGet(m.roundTeam);
           if (!team) continue;
-          if (team.leadTaskId !== m.taskId || !a.lead || a.research.id !== m.roundTeam ||
+          if (!canReview(team) || (m.goalRevision && m.goalRevision !== team.plan?.revision) || team.leadTaskId !== m.taskId || !a.lead || a.research.id !== m.roundTeam ||
               ['failed', 'disconnected'].includes(a.task.status)) {
             this.finishDelivery(m, true);
             continue;
@@ -1019,15 +1022,36 @@ export class HostResearch implements ResearchHost, MonitorHost {
     return r ? readResearch(this.project(r)) : null;
   }
 
+  checkGoal(id: string, now: number, looks: Map<string, RunLook>): void {
+    if (this.link?.linked) return;
+    const doc = this.researchGet(id);
+    if (!doc?.plan || !doc.leadTaskId || !canReview(doc)) return;
+    const lead = this.agent(doc.leadTaskId);
+    if (!lead?.lead || lead.research.id !== id || lead.research.questions?.length) return;
+    const ids = activeResearchTaskIds(doc);
+    const monitors = this.effectiveMonitors();
+    if (this.outbox.some(m => ids.includes(m.taskId)) ||
+        monitors.some(m => m.taskId && ids.includes(m.taskId) && awaitingTeamLead(m)) ||
+        monitoring(doc.plan, ids, monitors, this.monitorRunner.readings)) return;
+    let last = 0;
+    for (const taskId of ids) {
+      const look = looks.get(taskId);
+      if (!look || look.appNear || look.phase !== 'idle' || look.gone || look.exit || (taskId === doc.leadTaskId && !look.running)) return;
+      last = Math.max(last, look.lastOutputAt);
+    }
+    const reminder = goalReminder(doc, now, last, this.lang() === 'zh');
+    if (reminder) this.researchSave(id, { ...doc, plan: reminder.plan }, undefined, { round: reminder.round });
+  }
+
   researchSave(id: string, doc: ResearchDoc, by?: string, opts?: { round?: string }): ResearchDoc {
     const r = this.research(id);
     if (!r) throw new Error('That research is not on this machine.');
     const next = { ...doc, updatedAt: new Date().toISOString() };
     writeResearch(this.project(r), next);
-    if (opts?.round && next.leadTaskId && next.leadTaskId !== by) {
+    if (opts?.round && canReview(next) && next.leadTaskId && next.leadTaskId !== by) {
       const lead = this.agent(next.leadTaskId);
       if (lead?.lead && lead.research.id === id && !['failed', 'disconnected'].includes(lead.task.status)) {
-        this.enqueue({ id: randomUUID(), taskId: next.leadTaskId, text: opts.round, roundTeam: id });
+        this.enqueue({ id: randomUUID(), taskId: next.leadTaskId, text: opts.round, roundTeam: id, goalRevision: next.plan?.revision });
         if (by && this.approverOf(next, id, by)?.task.taskId === next.leadTaskId) this.markReported(by);
       }
     }
