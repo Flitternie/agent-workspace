@@ -10,6 +10,8 @@ export interface AcpAgentSpec {
   /** Executable and the arguments that start its ACP server. */
   command: string;
   args: readonly string[];
+  /** Can resume a known conversation but not replay messages for import. */
+  resumeOnly?: boolean;
   /** Where its installer puts the executable besides PATH (relative to the home folder). */
   dirs: readonly string[];
   /** Official install command (copied by the user; never run by the app). */
@@ -61,7 +63,7 @@ export interface AcpAgentSpec {
    * `authenticate` method that opens the browser on this computer; `codeLogin`: arguments that
    * print a sign-in link and read the code its page shows on stdin (Antigravity, and on SSH hosts).
    */
-  signIn?: { status: 'opencode' | 'antigravity'; terminal?: boolean; acpMethod?: string; codeLogin?: readonly string[] };
+  signIn?: { status: 'opencode' | 'antigravity' | 'pi'; terminal?: boolean; acpMethod?: string; codeLogin?: readonly string[] };
 }
 
 /**
@@ -174,6 +176,33 @@ export const ACP_AGENTS = [
     limits: ['-p', '/usage', '--output-format', 'json'],
     // `agy models` fails at once when signed out ("Please sign in…"); `-p /usage` would wait a minute for a login.
     signIn: { status: 'antigravity', acpMethod: 'oauth-personal', codeLogin: ['acp', '--login'] },
+  },
+  {
+    id: 'dsh',
+    label: 'DeepSeek Harness',
+    command: 'dsh',
+    args: ['acp'],
+    dirs: ['.local/bin'],
+    install: 'npm install -g @deepseek-ai/dsh',
+    login: 'dsh tui',
+    docs: 'https://github.com/deepseek-ai/deepseek-harness',
+    mark: 'DS',
+    // Default workspace-write bypasses ACP approval on in-project edits.
+    env: { DSH_PERMISSION_MODE: 'read-only' },
+    resumeOnly: true,
+  },
+  {
+    id: 'pi',
+    label: 'Pi',
+    command: 'pi',
+    args: [],
+    dirs: ['.local/bin'],
+    install: 'npm install -g @earendil-works/pi-coding-agent@^1.12.0',
+    login: 'pi',
+    docs: 'https://github.com/earendil-works/pi',
+    mark: 'π',
+    signIn: { status: 'pi', terminal: true },
+    env: { PI_SKIP_VERSION_CHECK: '1' },
   },
 ] as const satisfies readonly AcpAgentSpec[];
 

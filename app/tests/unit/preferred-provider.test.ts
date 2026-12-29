@@ -15,12 +15,12 @@ afterEach(async () => {
   for (const ws of spaces.splice(0)) await ws.shutdown();
 });
 
-const cap = (provider: 'claude' | 'codex', loggedIn = true): ProviderCapabilities => ({ provider, available: true, auth: { loggedIn } }) as ProviderCapabilities;
+const cap = (provider: 'claude' | 'codex' | 'pi' | 'dsh', loggedIn = true): ProviderCapabilities => ({ provider, available: true, auth: { loggedIn } }) as ProviderCapabilities;
 
 function workspace(caps: ProviderCapabilities[]) {
   const dataDir = mkdtempSync(join(tmpdir(), 'amw-pref-'));
-  const stub = { provider: 'claude' } as unknown as ProviderAdapter;
-  const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(dataDir), claude: stub, codex: { ...stub, provider: 'codex' } as ProviderAdapter }, noMonitors: true });
+  const stub = (provider: string) => ({ provider }) as ProviderAdapter;
+  const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(dataDir), claude: stub('claude'), codex: stub('codex'), pi: stub('pi'), dsh: stub('dsh') }, noMonitors: true });
   spaces.push(ws);
   const internals = ws as unknown as { capabilities: ProviderCapabilities[]; store: { data: { tasks: Task[]; settings: { mainAgent?: string; defaultProvider?: string } } }; researchProvider(): Promise<string> };
   internals.capabilities = caps;
@@ -28,6 +28,11 @@ function workspace(caps: ProviderCapabilities[]) {
 }
 
 describe('the preferred CLI', () => {
+  it.each(['pi', 'dsh'] as const)('starts a team when %s is the only ready CLI', async (provider) => {
+    const { ws, internals } = workspace([cap('claude', false), cap(provider)]);
+    expect(ws.preferredProvider()).toBe(provider);
+    expect(await internals.researchProvider()).toBe(provider);
+  });
   it('is the one set for new agents, else the last one used, else Claude Code; not the coordinator’s', async () => {
     const { ws, internals } = workspace([cap('claude'), cap('codex')]);
     expect(ws.preferredProvider()).toBe('claude');

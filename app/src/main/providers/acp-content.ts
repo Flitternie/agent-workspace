@@ -59,8 +59,8 @@ function inputDiff(t: AcpTool): Rec | undefined {
   const input = rec(t.rawInput);
   const path = pick(input, ['filePath', 'file_path', 'path', 'Path', 'TargetFile', 'AbsolutePath']);
   if (typeof path !== 'string' || !path) return undefined;
-  const oldText = pick(input, ['oldString', 'old_string', 'TargetContent']);
-  const newText = pick(input, ['newString', 'new_string', 'ReplacementContent']);
+  const oldText = pick(input, ['oldString', 'old_string', 'oldText', 'TargetContent']);
+  const newText = pick(input, ['newString', 'new_string', 'newText', 'ReplacementContent']);
   if (typeof oldText === 'string' && typeof newText === 'string') return { type: 'diff', path, oldText, newText };
   const content = pick(input, ['content', 'Content', 'CodeContent']);
   if (typeof content === 'string') return { type: 'diff', path, oldText: null, newText: content };

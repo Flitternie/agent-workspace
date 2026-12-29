@@ -1296,7 +1296,7 @@ export function RemoteHosts({ snapshot, autoRecheck = false }: { snapshot: Works
                   const c = status.capabilities.find((x) => x.provider === p);
                   const r = readiness(c);
                   const detail = r === 'ready' ? (isAcpProvider(p) && !c?.auth ? t('Installed') : c?.auth?.method ? t('Signed in · {method}', { method: c.auth.method }) : t('Ready')) : r === 'signed_out' ? t('Not signed in') : t('Not installed');
-                  const acpSpec = isAcpProvider(p) ? ACP_AGENTS.find((a) => a.id === p) : undefined;
+                  const acpSpec: AcpAgentSpec | undefined = isAcpProvider(p) ? ACP_AGENTS.find((a) => a.id === p) : undefined;
                   const canSwitch = r === 'ready' && (!acpSpec || !!acpSpec.signIn);
                   const isSwitching = switching?.host === host && switching.provider === p;
                   return (

@@ -582,7 +582,8 @@ export class Workspace {
       if (!a) continue;
       try {
         // Fork support comes from the adapter itself, so the renderer offers it for every provider that has it.
-        caps.push({ ...(await a.capabilities()), fork: !!(a.forkSession && a.forkPoints), forkElsewhere: !!(a.readHistory && a.forkPoints) });
+        const canReplay = !acpAgent(a.provider)?.resumeOnly;
+        caps.push({ ...(await a.capabilities()), fork: canReplay && !!(a.forkSession && a.forkPoints), forkElsewhere: canReplay && !!(a.readHistory && a.forkPoints) });
       } catch (error) {
         this.log('capabilities failed', a.provider, error);
       }
@@ -1802,9 +1803,9 @@ export class Workspace {
       const preferred = this.preferredProvider();
       if (preferred && this.opts.adapters[preferred]) return preferred;
     }
-    const order: AgentProvider[] = this.opts.demo || onlyMock ? ['mock', 'claude', 'codex'] : ['claude', 'codex'];
-    const p = order.find((x) => this.opts.adapters[x] && (x === 'mock' || this.capabilities.find((c) => c.provider === x)?.available));
-    if (!p) throw new Error('No signed-in Claude Code or Codex to start an agent.');
+    const order: AgentProvider[] = this.opts.demo || onlyMock ? ['mock', ...CODING_PROVIDERS] : CODING_PROVIDERS;
+    const p = order.find((x) => this.opts.adapters[x] && (x === 'mock' || this.providerReady(x)));
+    if (!p) throw new Error('No available coding agent to start the team. Check the connections in Settings.');
     return p;
   }
 
@@ -3208,7 +3209,7 @@ export class Workspace {
   /** Shows a saved conversation before it is resumed, and returns it (undefined when it could not be read). */
   private async previewHistory(task: Task, provider: AgentProvider, nativeSessionId: string): Promise<TranscriptItem[] | undefined> {
     const adapter = this.opts.adapters[provider];
-    if (!adapter?.readHistory) return undefined;
+    if (!adapter?.readHistory || acpAgent(provider)?.resumeOnly) return undefined;
     try {
       const events = await adapter.readHistory(nativeSessionId, task.cwd, task.host);
       if (this.live.has(task.taskId) || !this.store.data.tasks.includes(task)) return undefined; // resumed meanwhile, or removed
@@ -4589,7 +4590,8 @@ export class Workspace {
     const elsewhere = !!onto && onto !== task.provider;
     // Onto another CLI, or on a host where the CLI cannot copy a session there, the conversation is read and
     // passed on as text (to the same CLI, or the other one).
-    const asText = elsewhere || (!!task.host && !adapter?.forkOnHost);
+    if (acpAgent(task.provider)?.resumeOnly) throw new Error(`${providerName(task.provider)} cannot replay conversations for a fork.`);
+    const asText = elsewhere || task.provider === 'pi' || (!!task.host && !adapter?.forkOnHost);
     if (!adapter?.forkPoints || !(asText ? adapter.readHistory : adapter.forkSession))
       throw new Error(`${providerName(task.provider)} conversations cannot be forked${elsewhere ? ' onto another CLI' : ''} yet.`);
     if (elsewhere && !this.opts.adapters[onto]) throw new Error(`${providerName(onto)} is not available here.`);
@@ -7905,7 +7907,7 @@ export class Workspace {
   /**
    * The CLI a new agent starts on when none is chosen for it (a team's agents, the coordinator's, the New agent
    * dialog's first pick): the one set for new agents in Settings, else (Last used) the one the user last started
-   * an agent on, else Claude Code or Codex. Only a ready one (installed, not signed out). Apart from the
+   * an agent on, else the first ready CLI. Only a ready one (installed, not signed out). Apart from the
    * coordinator's own CLI, which is a setting of its own.
    */
   preferredProvider(): CodingProvider | undefined {
@@ -7916,7 +7918,7 @@ export class Workspace {
       .filter((t) => !t.researchAgent && !t.researchManager && (CODING_PROVIDERS as AgentProvider[]).includes(t.provider))
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0]?.provider as CodingProvider | undefined;
     if (last && ready(last)) return last;
-    return (['claude', 'codex'] as const).find(ready);
+    return CODING_PROVIDERS.find(ready);
   }
 
   // ---------------------------------------------------------------- file preview

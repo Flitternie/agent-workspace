@@ -35,6 +35,7 @@ export function acpNative(spec: AcpAgentSpec, skills: SkillsLoad | undefined, ve
     if (major === undefined || major >= 2) out.env[OPENCODE_CONFIG] = JSON.stringify({ skills: { paths: [skills.root] } });
     else out.instructions = skillsNote(skills.root);
   } else if (spec.skills === 'workspace') out.additionalDirectories.push(skills.pluginDir);
+  else if (spec.id === 'dsh') out.instructions = skillsNote(skills.root);
   return out;
 }
 

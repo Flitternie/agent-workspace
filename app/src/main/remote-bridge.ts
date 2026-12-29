@@ -1,6 +1,7 @@
 // What a paired phone may see and do (remote access): the workspace boiled down to progress and what waits
 // on the user, conversations as what was said (no tool calls), and a short list of actions. Nothing else of
 // the app is reachable from a phone: no settings, files, commands, SSH or removal.
+import { acpAgent } from '../shared/acp-agents';
 import type { AgentProvider, AgentStatus, AttentionItem, Task, TranscriptItem, WorkspaceSnapshot } from '../shared/types';
 import type { RemoteAttention, RemoteChatItem, RemoteRequest, RemoteState, RemoteTask, RemoteTaskStatus } from '../shared/remote-protocol';
 import type { ResearchDoc } from '../shared/research';
@@ -129,8 +130,8 @@ export function remoteState(ws: RemoteWorkspace, host: string, version: string, 
   };
 }
 
-const LABELS: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', antigravity: 'Antigravity' };
-const providerLabel = (p: string) => LABELS[p] ?? p;
+const LABELS: Record<string, string> = { claude: 'Claude Code', codex: 'Codex' };
+const providerLabel = (p: string) => LABELS[p] ?? acpAgent(p)?.label ?? p;
 
 /** Does what a phone asked, if it is one of the few things a phone may do. */
 export async function runRemote(ws: RemoteWorkspace, req: RemoteRequest, known: (taskId: string) => boolean): Promise<unknown> {

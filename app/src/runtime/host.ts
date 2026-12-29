@@ -740,6 +740,7 @@ export class HostResearch implements ResearchHost, MonitorHost {
       {
         provider: a.task.provider,
         taskId: a.task.taskId,
+        readOnly: a.lead && !a.task.handsOn,
         cwd: a.task.cwd || a.research.dir,
         instructions: roleInstructions(doc, role, a.task.taskId, this.lang(), this.researchNotes(a.research.id)),
         message,

@@ -28,6 +28,7 @@ export const AUTH_COMMANDS: Record<Kind, string[][][]> = {
     [['models', '--standalone'], ['models']],
   ],
   antigravity: [[['models']]],
+  pi: [[['--no-extensions', '--no-mcp', '--no-approve', '--list-models']]],
 };
 
 const rec = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -68,6 +69,12 @@ export function opencodeModels(out: string): string[] {
 
 /** The sign-in state from the commands' results (AUTH_COMMANDS order); undefined when it cannot be told. */
 export function parseAuth(kind: Kind, ran: Array<Ran | undefined>): Auth {
+  if (kind === 'pi') {
+    const text = plain(ran[0]?.out ?? '');
+    if (/No models available/i.test(text)) return { loggedIn: false };
+    if (ran[0]?.code === 0 && /^provider\s+model\s+context.*\r?\n\S+\s+\S+/im.test(text)) return { loggedIn: true };
+    return undefined;
+  }
   if (kind === 'antigravity') {
     const r = ran[0];
     if (!r) return undefined;
