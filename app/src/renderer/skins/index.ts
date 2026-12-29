@@ -47,6 +47,6 @@ export function resolveActiveSkin(payload: ThemePayload, loadedPackModule?: Skin
 }
 
 export { SkinErrorBoundary } from './SkinErrorBoundary';
-export { ActiveSkinContext, useActiveSkin, type SkinModule, type SkinShellProps, type SkinFocusSlotProps } from './sdk';
+export { ActiveSkinContext, useActiveSkin, type SkinModule, type SkinShellProps, type SkinFocusSlotProps, type SkinFloatingSlotProps } from './sdk';
 export { StandardShell } from './standard';
 export { clearSkinPackScript, loadSkinPackViaProtocol } from './loader';

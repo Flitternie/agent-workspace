@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { hostname } from 'node:os';
 import { RemoteAccess } from './remote-access';
 import { createHash, randomUUID } from 'node:crypto';
-import { app, BrowserWindow, dialog, safeStorage, ipcMain, Menu, net, Notification, powerMonitor, powerSaveBlocker, protocol, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, dialog, safeStorage, ipcMain, Menu, net, Notification, powerMonitor, powerSaveBlocker, protocol, screen, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
 import { EVENT_APP_ACTION, EVENT_THEME, EVENT_TRANSCRIPT, EVENT_WORKSPACE, ipcSchemas, type AppActionEvent, type IpcChannel } from '../shared/ipc';
 import { parseThemeSwatch, type BuiltinThemeId, type ThemePayload, type ThemeShellId } from '../shared/themes';
 import { openableKind } from '../shared/preview';
@@ -18,6 +18,7 @@ import { AcpLogins } from './providers/acp-login';
 import { ACP_AGENTS } from '../shared/acp-agents';
 import { MockAdapter } from './providers/mock';
 import { LocalStt } from './stt/local';
+import { anchorFloatingResize, buildFloatingModel, FLOATING_DEFAULT_WIDTH, FLOATING_MAX_WIDTH, FLOATING_MIN_WIDTH, resizeFloatingWidthFromEdge, shouldFloatingBeVisible, shouldHideFloatingWhenMainFocused, shouldSendSystemNotification, snapFloatingBounds, type FloatingRect } from '../shared/floating';
 import { Workspace } from './workspace';
 import { ThemeService } from './themes';
 import { buildVibeSkinPrompt } from './vibe-skin';
@@ -49,6 +50,8 @@ const dataDir = process.env.AMW_DATA_DIR ?? builtDataDir ?? join(userBase, app.i
 mkdirSync(dataDir, { recursive: true });
 app.setPath('userData', join(dataDir, 'electron'));
 app.setName('Agent Workspace');
+// Windows 10/11 requires the process AppUserModelID to match the NSIS installer's appId so native Toast banners display reliably.
+if (process.platform === 'win32') app.setAppUserModelId('com.flitternie.agentworkspace');
 // One process per dataDir so two windows never overwrite workspace.json concurrently.
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -112,7 +115,6 @@ const workspace = new Workspace({
   demo: demoMode,
   // A monitor's alert, as a system notification (clicking it brings the app forward).
   onMonitorAlert: (m, alert, reading) => {
-    if (!Notification.isSupported()) return;
     const zh = workspace.snapshot().settings.language === 'zh';
     const said: Record<string, [string, string]> = {
       done: ['finished', '已完成'],
@@ -121,9 +123,75 @@ const workspace = new Workspace({
       warn: ['warning', '警告'],
       error: ['error', '出错'],
     };
-    const n = new Notification({ title: `${m.title} · ${said[alert][zh ? 1 : 0]}`, body: reading.error ?? reading.view?.text?.split('\n').pop() ?? '', silent: alert === 'warn' });
-    n.on('click', () => win?.show());
-    n.show();
+    showSystemNotification({
+      title: `${m.title} · ${said[alert][zh ? 1 : 0]}`,
+      body: reading.error ?? reading.view?.text?.split('\n').pop() ?? '',
+      silent: alert === 'warn',
+      onClick: () => bringMainToFront(),
+    });
+  },
+  // Automatic turn-finish notification banner (aligned with phone push; respects per-conversation & team mutes).
+  onFinishNotify: (info) => {
+    const zh = workspace.snapshot().settings.language === 'zh';
+    const suffix =
+      info.kind === 'research'
+        ? info.failed
+          ? zh
+            ? '出错停止'
+            : 'stopped with an error'
+          : zh
+            ? '本轮已完成'
+            : 'finished its turn'
+        : info.failed
+          ? zh
+            ? '出错停止'
+            : 'stopped with an error'
+          : zh
+            ? '已完成'
+            : 'finished';
+    showSystemNotification({
+      title: `${info.title} · ${suffix}`,
+      subtitle: info.subtitle,
+      body: info.body.replace(/\s+/g, ' ').trim().slice(0, 200),
+      silent: false,
+      onClick: () =>
+        bringMainToFront(
+          info.kind === 'research'
+            ? { action: 'focus-research', researchId: info.id }
+            : { action: 'focus-task', taskId: info.id },
+        ),
+    });
+  },
+  // An agent needs approval, asks a question, needs browser sign-in, or failed.
+  onAttentionNotify: (info) => {
+    const zh = workspace.snapshot().settings.language === 'zh';
+    const suffix =
+      info.kind === 'approval'
+        ? info.highRisk
+          ? zh
+            ? '高风险待审批'
+            : 'high-risk approval'
+          : zh
+            ? '等待审批'
+            : 'needs approval'
+        : info.kind === 'signin'
+          ? zh
+            ? '需要登录'
+            : 'sign-in needed'
+          : info.kind === 'error'
+            ? zh
+              ? '运行出错'
+              : 'error'
+            : zh
+              ? '等待回复'
+              : 'needs reply';
+    showSystemNotification({
+      title: `${info.title} · ${suffix}`,
+      subtitle: info.subtitle,
+      body: (info.headline || info.body).replace(/\s+/g, ' ').trim().slice(0, 200),
+      silent: false,
+      onClick: () => bringMainToFront({ action: 'focus-task', taskId: info.taskId }),
+    });
   },
   hiddenSessionDirs: [join(appRoot, '.cache')],
   // Tests: the background model answers from a file (never a real CLI), e.g. a session map grouping.
@@ -169,10 +237,476 @@ async function useBestKey(): Promise<void> {
 }
 
 let win: BrowserWindow | null = null;
+let floatingWin: BrowserWindow | null = null;
+let floatingDismissedWhileAway = false;
+let floatingHovered = false;
+let floatingProgrammaticResize = false;
+let floatingWidthDragStart: FloatingRect | null = null;
+let floatingMoveDragStart: FloatingRect | null = null;
+let floatingBoundsTimer: NodeJS.Timeout | undefined;
+let floatingSnapTimer: NodeJS.Timeout | undefined;
+let floatingOpacityTimer: NodeJS.Timeout | undefined;
+let floatingBlurTimer: NodeJS.Timeout | undefined;
+
+const isMainFocused = (): boolean => !!win && !win.isDestroyed() && win.isVisible() && win.isFocused();
+const isFloatingVisible = (): boolean => !!floatingWin && !floatingWin.isDestroyed() && floatingWin.isVisible();
+const isFloatingEnabled = (): boolean => !!workspace.snapshot().settings.floatingWindow?.autoShow;
+const hidesFloatingWhenMainFocused = (): boolean => shouldHideFloatingWhenMainFocused(workspace.snapshot().settings);
+const activeNotifications = new Set<Notification>();
+let notificationBlocked = false;
+let notificationLastError: string | undefined;
+
+function bringMainToFront(action?: AppActionEvent): void {
+  if (floatingBlurTimer) {
+    clearTimeout(floatingBlurTimer);
+    floatingBlurTimer = undefined;
+  }
+  floatingDismissedWhileAway = false;
+  if (hidesFloatingWhenMainFocused()) hideFloatingWindow();
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    if (process.platform === 'darwin') app.focus({ steal: true });
+    win.focus();
+    if (action) sendAppAction(action);
+  }
+}
+
+function showSystemNotification(opts: {
+  title: string;
+  subtitle?: string;
+  body: string;
+  silent?: boolean;
+  force?: boolean;
+  onClick?: () => void;
+}): Promise<{ ok: boolean; blocked?: boolean; error?: string }> {
+  if (background || !Notification.isSupported()) {
+    return Promise.resolve({ ok: false, error: 'Notifications are not supported on this system.' });
+  }
+  const settings = workspace.snapshot().settings;
+  if (!opts.force && !shouldSendSystemNotification(settings, isMainFocused())) {
+    return Promise.resolve({ ok: false });
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (res: { ok: boolean; blocked?: boolean; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(res);
+    };
+    const cleanBody = opts.body.replace(/\s+/g, ' ').trim();
+    const formattedBody = opts.subtitle ? (cleanBody ? `${opts.subtitle} — ${cleanBody}` : opts.subtitle) : cleanBody;
+    const n = new Notification({
+      title: opts.title,
+      body: formattedBody,
+      silent: !!opts.silent,
+    });
+    // Keep strong references until dismissed/clicked so V8 GC never drops click handlers on Windows/macOS.
+    activeNotifications.add(n);
+    const release = () => activeNotifications.delete(n);
+    n.once('show', () => {
+      notificationBlocked = false;
+      notificationLastError = undefined;
+      if (!app.isPackaged) console.log('[notify] show:', opts.title);
+      done({ ok: true });
+    });
+    n.once('close', release);
+    n.once('failed', (_e, error) => {
+      release();
+      notificationBlocked = true;
+      notificationLastError = error || 'Notification blocked by system settings.';
+      console.warn('[notify] failed:', opts.title, notificationLastError);
+      done({ ok: false, blocked: true, error: notificationLastError });
+    });
+    n.once('click', () => {
+      release();
+      opts.onClick?.();
+    });
+    const timer = setTimeout(() => done({ ok: !notificationBlocked, blocked: notificationBlocked, error: notificationLastError }), 1200);
+    timer.unref?.();
+    n.show();
+  });
+}
+
+async function sendTestNotification(opts?: { silent?: boolean; initialPrompt?: boolean }): Promise<{ ok: boolean; blocked?: boolean; error?: string }> {
+  const settings = workspace.snapshot().settings;
+  const zh = settings.language === 'zh';
+  if (!settings.notifications?.permissionPrompted) {
+    workspace.updateSettings({ notifications: { permissionPrompted: true } });
+  }
+  return showSystemNotification({
+    title: opts?.initialPrompt
+      ? zh
+        ? 'Agent Workspace · 通知已就绪'
+        : 'Agent Workspace · Notifications ready'
+      : zh
+        ? 'Agent Workspace · 测试通知'
+        : 'Agent Workspace · Test notification',
+    body: opts?.initialPrompt
+      ? zh
+        ? '后台有 Agent 完成任务或需要你审批时，会在这里弹出横幅提醒。'
+        : 'You will see system banners here when an agent finishes a turn or needs your approval.'
+      : zh
+        ? '系统通知横幅工作正常，点击横幅可立即切回主窗口。'
+        : 'System notification banners are working. Click a banner to jump back to the workspace.',
+    silent: !!opts?.silent,
+    force: true,
+    onClick: () => bringMainToFront(),
+  });
+}
+
+async function openSystemNotificationSettings(): Promise<{ ok: boolean }> {
+  if (background) return { ok: false };
+  try {
+    if (process.platform === 'darwin') {
+      await shell.openExternal('x-apple.systempreferences:com.apple.Notifications-Settings.extension');
+      return { ok: true };
+    }
+    if (process.platform === 'win32') {
+      await shell.openExternal('ms-settings:notifications');
+      return { ok: true };
+    }
+  } catch {
+    /* ignore */
+  }
+  return { ok: false };
+}
 const sendToWin = (channel: string, payload: unknown) => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+  if ((channel === EVENT_WORKSPACE || channel === EVENT_THEME) && floatingWin && !floatingWin.isDestroyed()) {
+    floatingWin.webContents.send(channel, payload);
+  }
 };
 const sendAppAction = (action: AppActionEvent) => sendToWin(EVENT_APP_ACTION, action);
+const notifyFloatingState = () => sendAppAction({ action: 'floating-state', open: isFloatingEnabled() });
+
+function clampFloatingBounds(x: number | undefined, y: number | undefined, width: number, height: number): { x: number; y: number } {
+  const displays = screen.getAllDisplays();
+  if (typeof x === 'number' && typeof y === 'number') {
+    const match = displays.find((d) => {
+      const a = d.workArea;
+      return x + width > a.x + 32 && x < a.x + a.width - 32 && y + height > a.y + 24 && y < a.y + a.height - 24;
+    });
+    if (match) {
+      const a = match.workArea;
+      return {
+        x: Math.max(a.x, Math.min(a.x + a.width - width, Math.round(x))),
+        y: Math.max(a.y, Math.min(a.y + a.height - height, Math.round(y))),
+      };
+    }
+  }
+  const a = screen.getPrimaryDisplay().workArea;
+  return { x: Math.round(a.x + a.width - width - 12), y: Math.round(a.y + 10) };
+}
+
+function snapFloatingWindowToEdge(): void {
+  if (!floatingWin || floatingWin.isDestroyed() || floatingProgrammaticResize) return;
+  const cur = floatingWin.getBounds();
+  const display = screen.getDisplayMatching(cur).workArea;
+  const snapped = snapFloatingBounds(cur, display);
+  if (snapped.x !== cur.x || snapped.y !== cur.y) {
+    floatingProgrammaticResize = true;
+    try {
+      floatingWin.setPosition(snapped.x, snapped.y, process.platform === 'darwin');
+    } finally {
+      setTimeout(() => (floatingProgrammaticResize = false), 100);
+    }
+  }
+  const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
+  workspace.updateSettings({
+    floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: cur.width, height: cur.height },
+  });
+}
+
+function saveFloatingBounds(): void {
+  if (!floatingWin || floatingWin.isDestroyed() || floatingProgrammaticResize) return;
+  if (floatingBoundsTimer) clearTimeout(floatingBoundsTimer);
+  if (floatingSnapTimer) clearTimeout(floatingSnapTimer);
+  // On non-macOS (where 'moved' does not fire on mouseup), snap cleanly after drag settles.
+  if (process.platform !== 'darwin') {
+    floatingSnapTimer = setTimeout(() => {
+      floatingSnapTimer = undefined;
+      snapFloatingWindowToEdge();
+    }, 240);
+    return;
+  }
+  const b = floatingWin.getBounds();
+  const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
+  floatingBoundsTimer = setTimeout(() => {
+    floatingBoundsTimer = undefined;
+    workspace.updateSettings({
+      floatingWindow: compact ? { x: b.x, y: b.y } : { x: b.x, y: b.y, width: b.width, height: b.height },
+    });
+  }, 350);
+}
+
+function floatingBaseOpacity(opacity?: number): number {
+  return Math.min(1, Math.max(0.4, opacity ?? workspace.snapshot().settings.floatingWindow?.opacity ?? 0.95));
+}
+
+function animateFloatingOpacity(target: number, immediate = false): void {
+  if (floatingOpacityTimer) {
+    clearInterval(floatingOpacityTimer);
+    floatingOpacityTimer = undefined;
+  }
+  if (!floatingWin || floatingWin.isDestroyed()) return;
+  try {
+    const start = floatingWin.getOpacity();
+    if (immediate || Math.abs(target - start) < 0.015) {
+      floatingWin.setOpacity(target);
+      return;
+    }
+    const steps = 5;
+    let step = 0;
+    floatingOpacityTimer = setInterval(() => {
+      step++;
+      if (!floatingWin || floatingWin.isDestroyed()) {
+        if (floatingOpacityTimer) clearInterval(floatingOpacityTimer);
+        floatingOpacityTimer = undefined;
+        return;
+      }
+      const next = step >= steps ? target : start + ((target - start) * step) / steps;
+      try {
+        floatingWin.setOpacity(next);
+      } catch {
+        /* ignore on unsupported platforms */
+      }
+      if (step >= steps && floatingOpacityTimer) {
+        clearInterval(floatingOpacityTimer);
+        floatingOpacityTimer = undefined;
+      }
+    }, 22);
+  } catch {
+    /* ignore on unsupported platforms */
+  }
+}
+
+function syncFloatingOpacity(opacity?: number, opts?: { immediate?: boolean }): void {
+  const base = floatingBaseOpacity(opacity);
+  const target = floatingHovered ? Math.max(base, 0.98) : base;
+  animateFloatingOpacity(target, !!opts?.immediate);
+}
+
+function hideFloatingWindow(): void {
+  floatingHovered = false;
+  if (floatingOpacityTimer) {
+    clearInterval(floatingOpacityTimer);
+    floatingOpacityTimer = undefined;
+  }
+  if (floatingWin && !floatingWin.isDestroyed() && floatingWin.isVisible()) {
+    floatingWin.hide();
+  }
+}
+
+function hasFloatingItems(snap = workspace.snapshot()): boolean {
+  const activeOnly = snap.settings.floatingWindow?.activeOnly !== false;
+  return buildFloatingModel(snap, Date.now(), { activeOnly, limit: 12 }).rows.length > 0;
+}
+
+function syncFloatingForSnapshot(snap = workspace.snapshot()): void {
+  const wantVisible = shouldFloatingBeVisible(snap.settings, {
+    mainFocused: isMainFocused(),
+    dismissedWhileAway: floatingDismissedWhileAway,
+    hasItems: hasFloatingItems(snap),
+  });
+  if (!wantVisible) {
+    hideFloatingWindow();
+  } else if (!isFloatingVisible()) {
+    showFloatingWindow({ inactive: true });
+  }
+}
+
+function showFloatingWindow(opts?: { inactive?: boolean }): void {
+  if (background) return;
+  const snap = workspace.snapshot();
+  if (!shouldFloatingBeVisible(snap.settings, { mainFocused: isMainFocused(), dismissedWhileAway: false, hasItems: hasFloatingItems(snap) })) return;
+  if (floatingWin && !floatingWin.isDestroyed()) {
+    syncFloatingOpacity();
+    if (!floatingWin.isVisible()) {
+      if (opts?.inactive) floatingWin.showInactive();
+      else floatingWin.show();
+    }
+    return;
+  }
+  const pref = snap.settings.floatingWindow ?? {};
+  const compact = !!pref.compact;
+  const isMac = process.platform === 'darwin';
+  const width = compact ? 168 : Math.min(FLOATING_MAX_WIDTH, Math.max(FLOATING_MIN_WIDTH, pref.width ?? FLOATING_DEFAULT_WIDTH));
+  const height = compact ? 28 : Math.min(320, Math.max(80, pref.height ?? 176));
+  const pos = clampFloatingBounds(pref.x, pref.y, width, height);
+  floatingWin = new BrowserWindow({
+    width,
+    height,
+    x: pos.x,
+    y: pos.y,
+    minWidth: 120,
+    minHeight: 28,
+    maxWidth: 420,
+    maxHeight: 480,
+    frame: false,
+    // Non-activating floating panel: clicking × / collapse / quick approvals never steals focus
+    // or pulls the main workspace window to the front (only explicit floating:focusMain does).
+    focusable: false,
+    ...(isMac
+      ? {
+          type: 'panel',
+          acceptFirstMouse: true,
+          transparent: false,
+          vibrancy: 'popover' as const,
+          visualEffectState: 'active' as const,
+          roundedCorners: true,
+        }
+      : {
+          transparent: true,
+        }),
+    backgroundColor: '#00000000',
+    hasShadow: true,
+    alwaysOnTop: true,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    show: false,
+    title: 'Agent Workspace — Mini Overview',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      webSecurity: true,
+    },
+  });
+  floatingWin.setAlwaysOnTop(true, 'floating');
+  if (process.platform === 'darwin') floatingWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  syncFloatingOpacity(pref.opacity);
+  floatingWin.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) void openLink(url);
+    return { action: 'deny' };
+  });
+  floatingWin.webContents.on('will-navigate', (e) => e.preventDefault());
+  floatingWin.webContents.on('will-attach-webview', (e) => e.preventDefault());
+  floatingWin.once('ready-to-show', () => {
+    if (!floatingWin || floatingWin.isDestroyed()) return;
+    const snap = workspace.snapshot();
+    if (!shouldFloatingBeVisible(snap.settings, { mainFocused: isMainFocused(), dismissedWhileAway: floatingDismissedWhileAway, hasItems: hasFloatingItems(snap) })) return;
+    if (opts?.inactive) floatingWin.showInactive();
+    else floatingWin.show();
+  });
+  floatingWin.on('show', () => {
+    if (hidesFloatingWhenMainFocused() && isMainFocused()) hideFloatingWindow();
+  });
+  floatingWin.on('move', saveFloatingBounds);
+  floatingWin.on('moved', snapFloatingWindowToEdge);
+  floatingWin.on('resize', saveFloatingBounds);
+  floatingWin.on('closed', () => {
+    floatingWin = null;
+  });
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  const macParam = isMac ? '&mac=1' : '';
+  if (!app.isPackaged && devUrl && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(devUrl)) {
+    const sep = devUrl.includes('?') ? '&' : '?';
+    void floatingWin.loadURL(`${devUrl}${sep}window=floating${macParam}`);
+  } else {
+    void floatingWin.loadFile(join(appRoot, 'out/renderer/index.html'), { query: isMac ? { window: 'floating', mac: '1' } : { window: 'floating' } });
+  }
+}
+
+function toggleFloatingWindow(open?: boolean): boolean {
+  // Explicit hide from inside the floating card (× button):
+  // - When auto-hide-on-focus is on, dismiss for this away-session without erasing the user's preference.
+  // - When always-visible (hideWhenMainFocused === false), turn the floating switch off so × closes cleanly.
+  if (open === false && isFloatingVisible()) {
+    if (hidesFloatingWhenMainFocused()) {
+      floatingDismissedWhileAway = !isMainFocused();
+      hideFloatingWindow();
+      return isFloatingEnabled();
+    }
+    floatingDismissedWhileAway = false;
+    workspace.updateSettings({ floatingWindow: { autoShow: false } });
+    hideFloatingWindow();
+    notifyFloatingState();
+    return false;
+  }
+  const next = open ?? !isFloatingEnabled();
+  floatingDismissedWhileAway = false;
+  workspace.updateSettings({ floatingWindow: { autoShow: next } });
+  syncFloatingForSnapshot();
+  notifyFloatingState();
+  return next;
+}
+
+function resizeFloatingWindow(width: number, height: number): void {
+  if (!floatingWin || floatingWin.isDestroyed()) return;
+  const cur = floatingWin.getBounds();
+  const display = screen.getDisplayMatching(cur).workArea;
+  const w = Math.min(FLOATING_MAX_WIDTH, Math.max(120, Math.round(width)));
+  const h = Math.min(520, Math.max(28, Math.round(height)));
+  const next = anchorFloatingResize(cur, w, h, display);
+  floatingProgrammaticResize = true;
+  try {
+    floatingWin.setResizable(true);
+    floatingWin.setBounds(next);
+    floatingWin.setResizable(false);
+  } finally {
+    setTimeout(() => (floatingProgrammaticResize = false), 80);
+  }
+}
+
+function dragFloatingWidth(phase: 'start' | 'move' | 'end', edge: 'left' | 'right', dx = 0): { width: number } | null {
+  if (!floatingWin || floatingWin.isDestroyed()) return null;
+  if (phase === 'start') {
+    floatingWidthDragStart = floatingWin.getBounds();
+    return { width: floatingWidthDragStart.width };
+  }
+  const start = floatingWidthDragStart ?? floatingWin.getBounds();
+  const display = screen.getDisplayMatching(start).workArea;
+  const next = resizeFloatingWidthFromEdge(start, edge, dx, display);
+  floatingProgrammaticResize = true;
+  try {
+    floatingWin.setResizable(true);
+    floatingWin.setBounds(next);
+    floatingWin.setResizable(false);
+  } finally {
+    setTimeout(() => (floatingProgrammaticResize = false), 80);
+  }
+  if (phase === 'end') {
+    floatingWidthDragStart = null;
+    workspace.updateSettings({ floatingWindow: { x: next.x, y: next.y, width: next.width } });
+  }
+  return { width: next.width };
+}
+
+function dragFloatingMove(phase: 'start' | 'move' | 'end', dx = 0, dy = 0): void {
+  if (!floatingWin || floatingWin.isDestroyed()) return;
+  if (phase === 'start') {
+    floatingMoveDragStart = floatingWin.getBounds();
+    return;
+  }
+  const start = floatingMoveDragStart ?? floatingWin.getBounds();
+  const rawX = Math.round(start.x + dx);
+  const rawY = Math.round(start.y + dy);
+  if (phase === 'move') {
+    floatingProgrammaticResize = true;
+    floatingWin.setPosition(rawX, rawY, false);
+    return;
+  }
+  floatingMoveDragStart = null;
+  const candidate: FloatingRect = { x: rawX, y: rawY, width: start.width, height: start.height };
+  const display = screen.getDisplayMatching(candidate).workArea;
+  const snapped = snapFloatingBounds(candidate, display);
+  floatingProgrammaticResize = true;
+  try {
+    floatingWin.setPosition(snapped.x, snapped.y, process.platform === 'darwin');
+  } finally {
+    setTimeout(() => (floatingProgrammaticResize = false), 100);
+  }
+  const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
+  workspace.updateSettings({
+    floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: start.width, height: start.height },
+  });
+}
 
 const BUILTIN_WINDOW_BG: Record<BuiltinThemeId, string> = {
   standard: '#f4f5f7',
@@ -555,7 +1089,45 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'memory:scanImports': () => workspace.scanMemoryImports(),
   'memory:import': (i: { items: Parameters<Workspace['importMemory']>[0] }) => workspace.importMemory(i.items),
   'memory:syncNow': () => workspace.syncMemory(true),
-  'settings:update': (i: Partial<Settings>) => workspace.updateSettings(i),
+  'settings:update': (i: Partial<Settings>) => {
+    const prevNotifEnabled = workspace.snapshot().settings.notifications?.enabled !== false;
+    workspace.updateSettings(i);
+    if (i.floatingWindow && typeof i.floatingWindow.opacity === 'number') {
+      // Immediate preview while the user drags the opacity slider.
+      animateFloatingOpacity(floatingBaseOpacity(i.floatingWindow.opacity), true);
+    }
+    if (i.floatingWindow?.autoShow === true || i.floatingWindow?.hideWhenMainFocused === false) {
+      floatingDismissedWhileAway = false;
+    }
+    if (i.floatingWindow && ('autoShow' in i.floatingWindow || 'hideWhenMainFocused' in i.floatingWindow || 'activeOnly' in i.floatingWindow)) {
+      syncFloatingForSnapshot();
+      if ('autoShow' in i.floatingWindow) notifyFloatingState();
+    }
+    // When the user turns system notifications on in Settings, proactively trigger OS permission / registration.
+    if (!prevNotifEnabled && i.notifications?.enabled === true) {
+      void sendTestNotification({ silent: true, initialPrompt: true });
+    }
+  },
+  'floating:toggle': (i: { open?: boolean }) => ({ open: toggleFloatingWindow(i.open) }),
+  'floating:state': () => ({ open: isFloatingEnabled() }),
+  'floating:resize': (i: { width: number; height: number }) => resizeFloatingWindow(i.width, i.height),
+  'floating:widthDrag': (i: { phase: 'start' | 'move' | 'end'; edge: 'left' | 'right'; dx?: number }) => dragFloatingWidth(i.phase, i.edge, i.dx),
+  'floating:moveDrag': (i: { phase: 'start' | 'move' | 'end'; dx?: number; dy?: number }) => dragFloatingMove(i.phase, i.dx, i.dy),
+  'floating:hover': (i: { hovered: boolean }) => {
+    floatingHovered = i.hovered;
+    syncFloatingOpacity();
+  },
+  'floating:focusMain': (i: { taskId?: string; researchId?: string; approvals?: boolean }) => {
+    const action: AppActionEvent = i.taskId
+      ? { action: 'focus-task', taskId: i.taskId }
+      : i.researchId
+        ? { action: 'focus-research', researchId: i.researchId, ...(i.approvals ? { approvals: true } : {}) }
+        : { action: 'focus-overview' };
+    bringMainToFront(action);
+  },
+  'notifications:test': (i: { silent?: boolean }) => sendTestNotification({ silent: i.silent }),
+  'notifications:openSystemSettings': () => openSystemNotificationSettings(),
+  'notifications:status': () => ({ supported: Notification.isSupported(), blocked: notificationBlocked, error: notificationLastError }),
   'theme:get': () => themeService.current(),
   'theme:set': (i: { theme: BuiltinThemeId }) => themeService.setTheme(i.theme),
   'theme:setShell': (i: { shell: ThemeShellId }) => themeService.setShell(i.shell),
@@ -667,9 +1239,12 @@ const handlers: { [C in IpcChannel]: Handler } = {
 };
 
 function registerIpc(): void {
+  const isTrusted = (sender: Electron.WebContents, frame: Electron.WebFrameMain | null): boolean =>
+    (!!win && !win.isDestroyed() && sender === win.webContents && frame === win.webContents.mainFrame) ||
+    (!!floatingWin && !floatingWin.isDestroyed() && sender === floatingWin.webContents && frame === floatingWin.webContents.mainFrame);
   for (const channel of Object.keys(ipcSchemas) as IpcChannel[]) {
     ipcMain.handle(channel, async (event, raw: unknown) => {
-      if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame)
+      if (!isTrusted(event.sender, event.senderFrame))
         throw new Error('Unknown sender.');
       const parsed = ipcSchemas[channel].safeParse(raw ?? {});
       if (!parsed.success) throw new Error(`Invalid input for ${channel}: ${parsed.error.issues[0]?.message ?? ''}`);
@@ -710,6 +1285,7 @@ function wireEvents(): void {
       snapshotTimer = undefined;
       const snap = workspace.snapshot();
       sendToWin(EVENT_WORKSPACE, snap);
+      syncFloatingForSnapshot(snap);
       keepAwake(snap.settings.keepAwake !== false && snap.tasks.some((t) => t.status === 'running' || t.status === 'starting'));
     }, 30);
   });
@@ -796,11 +1372,62 @@ function createWindow(): void {
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (!app.isPackaged && devUrl && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(devUrl)) void win.loadURL(devUrl);
   else void win.loadFile(join(appRoot, 'out/renderer/index.html'));
-  win.on('closed', () => (win = null));
+  win.on('blur', () => {
+    if (floatingBlurTimer) clearTimeout(floatingBlurTimer);
+    floatingBlurTimer = setTimeout(() => {
+      floatingBlurTimer = undefined;
+      if (!isFloatingEnabled() || floatingDismissedWhileAway) return;
+      if (!win || win.isDestroyed() || win.isFocused()) return;
+      if (floatingWin && !floatingWin.isDestroyed() && floatingWin.isFocused()) return;
+      showFloatingWindow({ inactive: true });
+    }, 100);
+  });
+  win.on('minimize', () => {
+    if (!isFloatingEnabled() || floatingDismissedWhileAway) return;
+    showFloatingWindow({ inactive: true });
+  });
+  const onMainReturned = () => {
+    if (floatingBlurTimer) {
+      clearTimeout(floatingBlurTimer);
+      floatingBlurTimer = undefined;
+    }
+    floatingDismissedWhileAway = false;
+    if (hidesFloatingWhenMainFocused()) hideFloatingWindow();
+  };
+  win.on('focus', onMainReturned);
+  win.on('restore', onMainReturned);
+  win.on('show', () => {
+    if (isMainFocused()) onMainReturned();
+  });
+  win.on('closed', () => {
+    win = null;
+    if (floatingWin && !floatingWin.isDestroyed()) {
+      floatingWin.destroy();
+      floatingWin = null;
+    }
+  });
 }
+
+app.on('activate', () => {
+  if (win && !win.isDestroyed()) {
+    bringMainToFront();
+  }
+});
+
+app.on('browser-window-focus', (_e, focusedWin) => {
+  if (win && !win.isDestroyed() && focusedWin === win) {
+    if (floatingBlurTimer) {
+      clearTimeout(floatingBlurTimer);
+      floatingBlurTimer = undefined;
+    }
+    floatingDismissedWhileAway = false;
+    hideFloatingWindow();
+  }
+});
 
 app.on('second-instance', () => {
   if (!win || win.isDestroyed()) return;
+  hideFloatingWindow();
   if (win.isMinimized()) win.restore();
   win.focus();
 });
@@ -854,6 +1481,13 @@ function installMenu(): void {
         { role: 'forceReload' },
         { role: 'toggleDevTools' },
         { type: 'separator' },
+        {
+          label: 'Floating Mini Overview',
+          accelerator: 'CmdOrCtrl+Shift+M',
+          click: () => {
+            toggleFloatingWindow();
+          },
+        },
         resetAppearanceItem,
         { type: 'separator' },
         { role: 'resetZoom' },
@@ -890,7 +1524,7 @@ function startRemoteAccess(): void {
         }
       : {}),
     onStatus: () => {
-      if (win && !win.isDestroyed()) win.webContents.send('event:workspace', workspace.snapshot());
+      sendToWin(EVENT_WORKSPACE, workspace.snapshot());
     },
     log: (...a: unknown[]) => console.warn(...a),
   });
@@ -929,6 +1563,23 @@ app.whenReady().then(() => {
   // A test app on a copy of real records (AMW_MEMORY_SYNC=0) leaves the machines' memory to the app in daily use.
   if ((!demoMode && !(allowTestEnv && process.env.AMW_MEMORY_SYNC === '0')) || process.env.AMW_MEMORY_SYNC === '1') workspace.startMemorySync();
   if (demoMode && workspace.snapshot().tasks.length === 0) void workspace.seedDemo(ensureDemoRepo());
+  // For existing users upgrading to a version with desktop banners (who already dismissed onboarding),
+  // proactively trigger OS notification registration once; brand-new installs authorize inside Onboarding Step 6.
+  if (app.isPackaged && !background && !demoMode) {
+    const snap = workspace.snapshot();
+    const nPref = snap.settings.notifications;
+    const ob = snap.settings.onboarding;
+    const onboardingShowing = !ob?.dismissed && (!!ob?.started || snap.tasks.length === 0);
+    if (!onboardingShowing && nPref?.enabled !== false && !nPref?.permissionPrompted) {
+      const promptTimer = setTimeout(() => {
+        const latest = workspace.snapshot().settings.notifications;
+        if (latest?.enabled !== false && !latest?.permissionPrompted) {
+          void sendTestNotification({ silent: true, initialPrompt: true });
+        }
+      }, 2200);
+      promptTimer.unref?.();
+    }
+  }
 });
 
 let quitting = false;

@@ -12,7 +12,7 @@ import { call, errorText } from '../api';
 import { RESEARCH_COLORS, researchColor, type ResearchDoc, type ResearchSummary } from '../../shared/research';
 import { Modal } from './Dialogs';
 import { InlineEdit, menuAt, menuKey, useContextMenu, type MenuItem } from './ContextMenu';
-import { agentMenuItems, canFork, EditableAgentName, isOverviewHidden, isOverviewPinned, type AgentField, RemoveAgentDialog, toggleOverviewPin } from './AgentMenu';
+import { agentMenuItems, canFork, EditableAgentName, isOverviewHidden, isOverviewPinned, isResearchNotificationMuted, isTaskNotificationMuted, type AgentField, RemoveAgentDialog, toggleOverviewPin, toggleResearchNotificationMute, toggleTaskNotificationMute } from './AgentMenu';
 import { ForkDialog } from './Dialogs';
 import { UpdateNotice } from './Update';
 import { ResearchFolderField } from './ResearchFolderField';
@@ -184,9 +184,17 @@ export const Sidebar = memo(function Sidebar({
         })),
       });
     }
+    const researchMuted = isResearchNotificationMuted(snapshot.settings, r.id);
     return [
+      {
+        id: 'mute-research-notifications',
+        label: researchMuted ? tr('Unmute team notifications') : tr('Mute team notifications'),
+        icon: researchMuted ? 'bell' : 'bellOff',
+        checked: researchMuted,
+        onSelect: () => void toggleResearchNotificationMute(snapshot, r.id).catch(() => {}),
+      },
       ...pinItems,
-      ...(pinItems.length ? (['-'] as const) : []),
+      '-',
       { id: 'rename', label: tr('Rename…'), icon: 'pencil', onSelect: () => setDlg({ kind: 'rename', research: r }) },
       { id: 'colour', label: tr('Colour…'), onSelect: () => setDlg({ kind: 'colour', research: r }) },
       ...(r.atRoot
@@ -260,6 +268,11 @@ export const Sidebar = memo(function Sidebar({
           <span className="agent-row-text">
             <span className="agent-row-name">
               <span className="truncate">{r.title}</span>
+              {isResearchNotificationMuted(snapshot.settings, r.id) ? (
+                <span className="row-mute-mark" title={tr('Notifications muted')} aria-label={tr('Notifications muted')} data-testid="row-mute-mark">
+                  <Icon name="bellOff" size={10} />
+                </span>
+              ) : null}
               {running ? <span className="team-count running">{tr('{n} working', { n: running })}</span> : null}
               {waiting ? <span className="team-count needs">⚑ {waiting}</span> : null}
             </span>
@@ -388,6 +401,7 @@ export const Sidebar = memo(function Sidebar({
     const field = editingField(t, !!opts.needs);
     const pinned = isOverviewPinned(snapshot.settings, t.taskId);
     const hiddenFromOverview = isOverviewHidden(snapshot.settings, t.taskId);
+    const notificationsMuted = isTaskNotificationMuted(snapshot.settings, t.taskId);
     const items = () => [
       ...agentMenuItems(t, {
         onRename: (f) => setEditing({ taskId: t.taskId, field: f, needs: !!opts.needs }),
@@ -397,6 +411,8 @@ export const Sidebar = memo(function Sidebar({
         pinned,
         hiddenFromOverview,
         onTogglePin: () => void toggleOverviewPin(snapshot, t.taskId).catch(() => {}),
+        notificationsMuted,
+        onToggleMute: () => void toggleTaskNotificationMute(snapshot, t.taskId).catch(() => {}),
       }),
       ...researchItems(t),
     ];
@@ -408,6 +424,11 @@ export const Sidebar = memo(function Sidebar({
           <span className="agent-row-name">
             <EditableAgentName task={t} tasks={snapshot.tasks} editing={field} onDone={() => setEditing(null)} />
             {n && !field ? <span className="kbd-hint" data-skin-slot="kbd-hints">⌘{n}</span> : null}
+            {notificationsMuted && !field ? (
+              <span className="row-mute-mark" title={tr('Notifications muted')} aria-label={tr('Notifications muted')} data-testid="row-mute-mark">
+                <Icon name="bellOff" size={10} />
+              </span>
+            ) : null}
             {pinned && !field ? (
               <span className="row-pin-mark" title={tr('Pinned to Overview')} aria-label={tr('Pinned to Overview')} data-testid="row-pin-mark">
                 <Icon name="pin" size={10} />

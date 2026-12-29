@@ -1296,7 +1296,7 @@ export function RemoteHosts({ snapshot, autoRecheck = false }: { snapshot: Works
                   const c = status.capabilities.find((x) => x.provider === p);
                   const r = readiness(c);
                   const detail = r === 'ready' ? (isAcpProvider(p) && !c?.auth ? t('Installed') : c?.auth?.method ? t('Signed in · {method}', { method: c.auth.method }) : t('Ready')) : r === 'signed_out' ? t('Not signed in') : t('Not installed');
-                  const acpSpec = isAcpProvider(p) ? ACP_AGENTS.find((a) => a.id === p) : undefined;
+                  const acpSpec: AcpAgentSpec | undefined = isAcpProvider(p) ? ACP_AGENTS.find((a) => a.id === p) : undefined;
                   const canSwitch = r === 'ready' && (!acpSpec || !!acpSpec.signIn);
                   const isSwitching = switching?.host === host && switching.provider === p;
                   return (
@@ -1498,6 +1498,7 @@ export const SETTINGS_TABS: Array<{ id: SettingsTabId; title: string; icon: impo
 const SECTIONS: Array<{ id: string; tab: SettingsTabId; title: string; keywords: string[] }> = [
   { id: 'language', tab: 'general', title: 'Language', keywords: ['English', '中文', 'locale'] },
   { id: 'sleep', tab: 'general', title: 'Sleep', keywords: ['Keep the computer awake while agents work', 'sleep', 'awake', 'caffeinate', 'lid'] },
+  { id: 'notifications', tab: 'general', title: 'Notifications & floating window', keywords: ['notifications', 'banner', 'popup', 'alert', 'toast', 'floating', 'mini', 'overview', 'always on top', 'HUD', '通知', '横幅', '提醒', '悬浮窗', '后台'] },
   { id: 'update', tab: 'general', title: 'Updates', keywords: ['update', 'version', 'Check for updates', 'Restart to update', 'release', 'upgrade'] },
   { id: 'guide', tab: 'general', title: 'Setup guide', keywords: ['guide', 'onboarding', 'first run', 'setup', 'Open the guide'] },
   { id: 'data', tab: 'general', title: 'Data', keywords: ['Workspace data is stored in', 'demo', 'folder'] },
@@ -1668,6 +1669,7 @@ export function SettingsPage({
 
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState('');
+  const [notifCheckNonce, setNotifCheckNonce] = useState(0);
   const s = snapshot.settings;
   const micMode = s.micMode ?? 'open';
   const update = (patch: Parameters<typeof call<'settings:update'>>[1]) => void call('settings:update', patch).catch((e) => setError(errorText(e)));
@@ -1851,6 +1853,61 @@ export function SettingsPage({
             </Section>
             <Section id="sleep" {...secProps}>
               <SettingSwitch checked={s.keepAwake !== false} onChange={(on) => update({ keepAwake: on })} label={t('Keep the computer awake while agents work')} hint={t('closing the lid still sleeps')} testId="keep-awake" />
+            </Section>
+            <Section id="notifications" {...secProps}>
+              <SettingSwitch
+                checked={!!s.floatingWindow?.autoShow}
+                onChange={(on) => update({ floatingWindow: { autoShow: on } })}
+                label={t('Enable floating status window')}
+                hint={t('compact always-on-top status card showing active and waiting agents')}
+                testId="floating-autoshow"
+              />
+              {s.floatingWindow?.autoShow ? (
+                <div className="setting-switch-sub">
+                  <SettingSwitch
+                    checked={s.floatingWindow?.hideWhenMainFocused !== false}
+                    onChange={(on) => update({ floatingWindow: { hideWhenMainFocused: on } })}
+                    label={t('Hide floating window when main window is in front')}
+                    hint={t('turn off to keep the floating card visible even while using the main window')}
+                    testId="floating-hide-when-focused"
+                  />
+                </div>
+              ) : null}
+              <SettingSwitch
+                checked={s.notifications?.enabled !== false}
+                onChange={(on) => {
+                  update({ notifications: { enabled: on } });
+                  if (on) setNotifCheckNonce((n) => n + 1);
+                }}
+                label={t('Enable system notification banners')}
+                hint={t('native macOS & Windows banners; right-click any conversation or team to mute it')}
+                testId="notifications-enabled"
+              />
+              {s.notifications?.enabled !== false ? (
+                <div className="setting-switch-sub">
+                  <SettingSwitch
+                    checked={s.notifications?.muteWhenMainFocused !== false}
+                    onChange={(on) => update({ notifications: { muteWhenMainFocused: on } })}
+                    label={t('Mute notification banners when main window is in front')}
+                    hint={t('turn off to still pop system banners while the main window is focused')}
+                    testId="notifications-mute-when-focused"
+                  />
+                  <SettingSwitch
+                    checked={s.notifications?.notifyOnAttention !== false}
+                    onChange={(on) => update({ notifications: { notifyOnAttention: on } })}
+                    label={t('Notify when an agent needs approval, asks a question, or fails')}
+                    testId="notifications-on-attention"
+                  />
+                  <SettingSwitch
+                    checked={s.notifications?.notifyOnFinish !== false}
+                    onChange={(on) => update({ notifications: { notifyOnFinish: on } })}
+                    label={t('Notify when an agent finishes its turn')}
+                    hint={t('notifies standalone agents, team leads, and pinned members automatically')}
+                    testId="notifications-on-finish"
+                  />
+                  <NotificationTestBar checkNonce={notifCheckNonce} />
+                </div>
+              ) : null}
             </Section>
             {snapshot.update ? (
               <Section id="update" {...secProps}>
@@ -2113,5 +2170,81 @@ function SettingSwitch({ checked, onChange, label, hint, testId }: { checked: bo
       </span>
       <input type="checkbox" role="switch" className="switch" checked={checked} onChange={(e) => onChange(e.target.checked)} data-testid={testId} />
     </label>
+  );
+}
+
+/** Test-notification button and OS permission guidance when macOS/Windows blocks banners. */
+function NotificationTestBar({ checkNonce }: { checkNonce: number }) {
+  const [status, setStatus] = useState<{ supported: boolean; blocked: boolean; error?: string }>({ supported: true, blocked: false });
+  const [feedback, setFeedback] = useState<'idle' | 'sending' | 'sent' | 'blocked'>('idle');
+
+  useEffect(() => {
+    let live = true;
+    const check = () => {
+      void call('notifications:status', {})
+        .then((res) => {
+          if (!live) return;
+          setStatus(res);
+          if (res.blocked) setFeedback('blocked');
+        })
+        .catch(() => {});
+    };
+    check();
+    if (checkNonce > 0) {
+      const timer = setTimeout(check, 900);
+      return () => {
+        live = false;
+        clearTimeout(timer);
+      };
+    }
+    return () => {
+      live = false;
+    };
+  }, [checkNonce]);
+
+  const sendTest = () => {
+    setFeedback('sending');
+    void call('notifications:test', {})
+      .then((res) => {
+        if (res.ok) {
+          setStatus({ supported: true, blocked: false });
+          setFeedback('sent');
+        } else {
+          setStatus({ supported: true, blocked: !!res.blocked, error: res.error });
+          setFeedback('blocked');
+        }
+      })
+      .catch(() => setFeedback('blocked'));
+  };
+
+  return (
+    <div className="notification-test-bar" data-testid="notification-test-bar">
+      <div className="notification-test-actions">
+        <button type="button" className="btn btn-sm" onClick={sendTest} disabled={feedback === 'sending' || !status.supported} data-testid="notifications-send-test">
+          {feedback === 'sending' ? t('Sending…') : t('Send test notification')}
+        </button>
+        <button
+          type="button"
+          className="link small"
+          onClick={() => void call('notifications:openSystemSettings', {}).catch(() => {})}
+          data-testid="notifications-open-system"
+        >
+          {t('Open system notification settings')}
+        </button>
+        {feedback === 'sent' ? <span className="notification-test-ok small">{t('Test notification sent')}</span> : null}
+      </div>
+      {status.blocked || feedback === 'blocked' ? (
+        <div className="notification-permission-warn" role="alert" data-testid="notifications-blocked-warn">
+          <span>{t('Notifications are currently blocked by your OS. Enable them in System Settings › Notifications.')}</span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void call('notifications:openSystemSettings', {}).catch(() => {})}
+          >
+            {t('Open System Settings')}
+          </button>
+        </div>
+      ) : null}
+    </div>
   );
 }

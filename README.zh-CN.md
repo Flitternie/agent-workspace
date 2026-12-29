@@ -122,9 +122,16 @@
 
 Antigravity 和 OpenCode 通过 [Agent Client Protocol](https://agentclientprotocol.com) 接入，登录、额度、分叉这些由各 CLI 自己的命令补上。
 
+另有两个 CLI 通过 ACP 接入。
+
+- **DeepSeek Harness（DSH）**　运行 `npm install -g @deepseek-ai/dsh`，再用 `dsh tui` 完成配置。应用以只读模式启动 `dsh acp`，DSH 请求写入权限时按你的审批设置处理。可以恢复工作区已有会话，暂不支持导入或分叉 DSH 历史对话。
+- **Pi**　运行 `npm install -g @earendil-works/pi-coding-agent@^1.12.0`，启动 `pi` 后使用 `/login` 或配置本地模型。应用直接通过 Pi RPC 连接，加载专用扩展来处理审批和工作区工具。应用启动的 Pi 进程不自动加载其他扩展及 MCP 服务，不影响你独立使用 Pi。
+
+详见[各 CLI 的验证结果与限制](docs/cli-acceptance.md)。
+
 ## 开始使用
 
-1. **安装并登录一个 Agent：** Claude Code、Codex、Antigravity 或 OpenCode，装一个或几个都行。Agent Workspace 直接用你现有的订阅，不需要另外注册账号或申请 API key；OpenCode 的免费模型连登录都不用。
+1. **安装并登录一个 Agent：** Claude Code、Codex、Antigravity、OpenCode、DeepSeek Harness 或 Pi，装一个或几个都行。Agent Workspace 直接用你现有的订阅，不需要另外注册账号或申请 API key；OpenCode 的免费模型连登录都不用。
 2. **下载**[最新版本](https://github.com/Flitternie/agent-workspace/releases/latest)：macOS（Apple Silicon）用 `.dmg`，Windows（x64，实验性）用 `.exe`。
 3. **打开应用**，添加一个项目文件夹，新建一个 Agent；目标大的话，新建一个团队。
 

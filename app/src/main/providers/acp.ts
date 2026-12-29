@@ -7,6 +7,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
+import { PI_RPC } from '../../shared/pi-rpc';
 import { acpCommandEnv, type AcpAgentSpec } from '../../shared/acp-agents';
 import type { AgentProvider, AttentionQuestion, ForkPoint, ModelOption, PermissionKind, NativeSessionInfo, PermissionMode, ProviderCapabilities, SlashCommand } from '../../shared/types';
 import { isSlashCommand, slashCommands } from '../../shared/types';
@@ -454,7 +455,8 @@ export class AcpAdapter implements ProviderAdapter {
   spawn(cwd: string, host?: string, extraEnv?: Record<string, string>, extraArgs: string[] = []): AcpConnection {
     const override = this.override();
     if (host) {
-      const argv = (override ?? [this.spec.command, ...this.spec.args, ...extraArgs]).map(shq).join(' ');
+      const args = this.spec.id === 'pi' ? ['node', '-e', PI_RPC, 'pi'] : [this.spec.command, ...this.spec.args, ...extraArgs];
+      const argv = (override ?? args).map(shq).join(' ');
       // (The host's own value of a merged variable is not known here: ours, as given.)
       const env = Object.entries(this.agentEnv({}, extraEnv)).map(([k, v]) => `export ${k}=${shq(v)}; `).join('');
       // `cd -P`: a logical $PWD through a symlinked folder would make the agent's workspace root the link.
@@ -467,8 +469,10 @@ export class AcpAdapter implements ProviderAdapter {
       if (!exe) throw new Error(`${this.spec.label} CLI not found on PATH.`);
       return [exe, ...this.spec.args, ...extraArgs];
     })();
-    const [exe, ...args] = argv;
+    const pi = !override && this.spec.id === 'pi';
+    const [exe, ...args] = pi ? [process.execPath, '-e', PI_RPC, argv[0]] : argv;
     const base = childEnv();
+    if (pi) base.ELECTRON_RUN_AS_NODE = '1';
     // $PWD set to the real folder too: some agents read it instead of the process's cwd.
     const real = (() => { try { return realpathSync(cwd); } catch { return cwd; } })();
     const proc = spawn(needsShell(exe) ? `"${exe}"` : exe, args, { cwd, env: { ...base, ...this.agentEnv(base, extraEnv), PWD: real }, stdio: 'pipe', detached: process.platform !== 'win32', shell: needsShell(exe) });
@@ -486,12 +490,12 @@ export class AcpAdapter implements ProviderAdapter {
       createSession: available,
       resumeHistorical: available,
       // session/list + session/load ("Continue a session"); a CLI without session/list lists nothing.
-      importHistory: available,
+      importHistory: available && !this.spec.resumeOnly,
       attachExternalRunning: false,
       readOnlyMonitor: false,
       structuredApprovals: true,
       // Forms the agent asks to fill in (ACP elicitation: OpenCode's question tool) become question cards.
-      structuredQuestions: available,
+      structuredQuestions: available && !this.spec.resumeOnly && this.spec.id !== 'pi',
       // (Set by the workspace from forkSession/forkPoints.)
       fork: false,
       // A copy of the session (session/fork), else a new one given the conversation: both always possible.
@@ -573,6 +577,7 @@ export class AcpAdapter implements ProviderAdapter {
 
   /** Saved sessions (ACP session/list): of one folder, or every folder. Sessions nothing was said in yet are left out. */
   async discoverSessions(filter: { cwd?: string; limit?: number; host?: string }): Promise<NativeSessionInfo[]> {
+    if (this.spec.resumeOnly) return [];
     const limit = filter.limit ?? 100;
     // Sessions started in the real folder (symlinks resolved) and older ones under the folder as given.
     const real = filter.cwd ? await this.physicalCwd(filter.cwd, filter.host) : undefined;
@@ -609,6 +614,7 @@ export class AcpAdapter implements ProviderAdapter {
   }
 
   private async readSaved(nativeSessionId: string, cwd: string, host?: string): Promise<{ events: ProviderEvent[]; said: SaidLine[]; prompts: Array<{ messageId?: string; text: string; index: number }> }> {
+    if (this.spec.resumeOnly) throw new Error(`${this.spec.label} cannot replay earlier messages.`);
     const events: ProviderEvent[] = [];
     const session = new AcpSession(this, { cwd, host, title: '', resumeNativeSessionId: nativeSessionId }, (e) => events.push(e), true);
     try {
@@ -673,6 +679,7 @@ export class AcpAdapter implements ProviderAdapter {
    * conversation, not that prompt). Such a copy carries what was said and the tools' titles, not their output.
    */
   async forkSession(nativeSessionId: string, opts: ForkSessionOpts): Promise<string> {
+    if (this.spec.resumeOnly || this.spec.id === 'pi') throw new Error(`${this.spec.label} does not support a native fork.`);
     const target = opts.targetCwd ?? opts.cwd;
     const up = opts.upToMessageId;
     // OpenCode keeps a session to its folder (loading or forking it elsewhere is refused): a fork into
@@ -1044,11 +1051,23 @@ class AcpSession implements ProviderSession {
         const essential = own.some((t) => t.name.startsWith('research_'));
         try {
           this.toolBridge = this.args.researchMcp ? hostToolServer(own, this.args.researchMcp) : await this.adapter.researchBridge(own, this.args.host, this.args.taskId);
+          if (this.adapter.spec.id === 'dsh' && this.args.host && this.toolBridge.server.command === 'python3') {
+            // DSH rejects relative stdio executable names, even when they are on PATH.
+            const python = await this.adapter.runner(this.args.host).run('command -v python3', 15_000);
+            const path = python.stdout.trim();
+            if (python.code || !path.startsWith('/') || path.includes('\n')) throw new Error('DSH needs an absolute python3 path on the host.');
+            this.toolBridge.server.command = path;
+          }
         } catch (error) {
+          this.toolBridge?.close();
+          this.toolBridge = undefined;
           if (essential) throw error;
         }
       }
-      const instructions = [this.args.developerInstructions?.trim(), this.bridge ? MCP_TOOLS_NOTE : '', this.toolBridge ? toolsNote(own.map((t) => t.name)) : '', native.instructions].filter(Boolean).join('\n\n') || undefined;
+      const dshNote = this.adapter.spec.id === 'dsh' && !this.args.noEdits && !this.bridge
+        ? 'Start read-only. When a change needs approval, request sandbox_permissions workspace-write on that operation with a justification.'
+        : '';
+      const instructions = [this.args.developerInstructions?.trim(), dshNote, this.bridge ? MCP_TOOLS_NOTE : '', this.toolBridge ? toolsNote(own.map((t) => t.name)) : '', native.instructions].filter(Boolean).join('\n\n') || undefined;
       // System prompts: ACP's own field, or Antigravity's `_meta.antigravity.systemPrompt.append`; else with the first prompt.
       const agyAppend = rec(rec(rec(this.agentCaps._meta).antigravity).systemPrompt).append === true;
       const systemPrompt = !instructions
@@ -1063,7 +1082,8 @@ class AcpSession implements ProviderSession {
       const dirs = sessionCaps.additionalDirectories && extra.length ? { additionalDirectories: [...new Set(extra)] } : {};
       const cwd = await this.adapter.physicalCwd(this.args.cwd, this.args.host);
       this.realCwd = cwd;
-      const base = { cwd, mcpServers: [this.bridge?.server, this.toolBridge?.server].filter((x): x is NonNullable<typeof x> => !!x), ...systemPrompt, ...dirs };
+      const piOptions = this.adapter.spec.id === 'pi' ? { readOnly: !!(this.args.tools?.length || this.args.noEdits), skillsRoot: this.args.skills?.root } : {};
+      const base = { cwd, ...piOptions, mcpServers: [this.bridge?.server, this.toolBridge?.server].filter((x): x is NonNullable<typeof x> => !!x), ...systemPrompt, ...dirs };
       const resumeId = this.args.resumeNativeSessionId;
       let result: Rec | undefined;
       let resumed = false;
@@ -1090,7 +1110,7 @@ class AcpSession implements ProviderSession {
           resumed = true;
         } catch (error) {
           this.replaying = false;
-          if (conn.closed) throw error;
+          if (conn.closed || this.adapter.spec.id === 'pi') throw error;
           // Gone on the agent's side: a new conversation, said so.
           this.sessionId = undefined;
           this.emit({ type: 'transcriptItem', itemId: `sys-${randomUUID()}`, role: 'system', text: `Could not reopen the earlier ${this.label} conversation (${this.errorText(error)}); started a new one.` });
@@ -1506,7 +1526,7 @@ class AcpSession implements ProviderSession {
       text = ask;
     } else {
       // Not in the agent's folder (nothing to change there, and kept out of its list of sessions there).
-      sideId = str(rec(await conn.rpc('session/new', { cwd: this.adapter.scratchDir(this.args.host), mcpServers: [] })).sessionId);
+      sideId = str(rec(await conn.rpc('session/new', { cwd: this.adapter.scratchDir(this.args.host), ...(this.adapter.spec.id === 'pi' ? { readOnly: true } : {}), mcpServers: [] })).sessionId);
       text = conversationCopy(this.said, ask);
     }
     if (!sideId) throw new Error(`${this.label} did not open a session for the side question.`);
@@ -1593,10 +1613,13 @@ class AcpSession implements ProviderSession {
     const tool = toolCallId && !ofChild ? this.toolUpdate(u) : mergeAcpTool(undefined, u);
     if (!this.working) return void this.conn?.reply(rpcId, { outcome: { outcome: 'cancelled' } });
     const allow = options.find((o) => o.kind === 'allow_once') ?? options.find((o) => o.kind === 'allow_always');
-    if (this.bridge) {
-      // Main agent: its workspace tools and looking around, nothing else; never put to the user.
+    const dsh = this.adapter.spec.id === 'dsh';
+    const escalation = dsh ? str(rec(tool.rawInput).sandbox_permissions) : '';
+    const elevated = dsh && escalation !== 'workspace-write';
+    if (this.bridge || (dsh && this.args.noEdits)) {
+      // A DSH request here would elevate its read-only sandbox. Only the app's own tools may proceed.
       const reject = options.find((o) => o.kind === 'reject_once') ?? options.find((o) => o.kind.startsWith('reject'));
-      const ok = allow && this.mainAgentAllowed(tool);
+      const ok = allow && (dsh ? !!(this.bridge ?? this.toolBridge)?.owns(tool.title) : this.mainAgentAllowed(tool));
       if (!ok && toolCallId) this.declined.add(toolCallId);
       return void this.conn?.reply(rpcId, { outcome: ok ? { outcome: 'selected', optionId: allow.optionId } : reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } });
     }
@@ -1627,11 +1650,11 @@ class AcpSession implements ProviderSession {
     // What only looks (and standard local checks in "auto"), and commands of a program the user allowed for this session (acp-approvals.ts).
     const asked = { kind: tool.kind, command: tool.kind === 'execute' ? toolCommand(tool) : undefined };
     const byRule = autoAllow(asked, mode, this.allowedPrograms);
-    if (allow && (ours || inAllowed || this.autoAllowed(tool) || byRule)) return void this.conn?.reply(rpcId, { outcome: { outcome: 'selected', optionId: allow.optionId } });
-    const program = allow ? programOption(asked, options.some((o) => o.kind === 'allow_always')) : undefined;
+    if (allow && (ours || (!elevated && (inAllowed || this.autoAllowed(tool) || byRule)))) return void this.conn?.reply(rpcId, { outcome: { outcome: 'selected', optionId: allow.optionId } });
+    const program = allow && !elevated ? programOption(asked, options.some((o) => o.kind === 'allow_always')) : undefined;
     // An edit outside its folder, and the agent offers no "always" (Antigravity): the app offers the folder for this session.
     const outside = edits.filter((path) => !inside(path, this.workdir));
-    const near = allow && outside.length && !options.some((o) => o.kind === 'allow_always') ? commonFolder(outside.map((path) => dirname(isAbsolute(path) ? path : resolve(this.workdir, path)))) : undefined;
+    const near = !elevated && allow && outside.length && !options.some((o) => o.kind === 'allow_always') ? commonFolder(outside.map((path) => dirname(isAbsolute(path) ? path : resolve(this.workdir, path)))) : undefined;
     // Never a whole disk or home folder at once.
     const folder = near && near !== '/' && near !== homedir() && !(this.args.host && /^\/(home|Users)\/[^/]+\/?$/.test(near)) ? near : undefined;
     const requestId = `acp-${String(rpcId)}-${toolCallId ?? randomUUID().slice(0, 6)}`;
@@ -1641,13 +1664,13 @@ class AcpSession implements ProviderSession {
       type: 'approvalRequested',
       requestId,
       headline: acpApprovalHeadline(tool, this.workdir),
-      details: folder ?? '',
+      details: dsh ? [escalation, str(rec(tool.rawInput).justification), folder].filter(Boolean).join(' · ') : folder ?? '',
       options: [
         ...options.map((o) => ({ id: o.optionId, label: o.name || o.optionId, kind: PERMISSION_KINDS.find((k) => k === o.kind) })),
         ...(folder ? [{ id: ALLOW_FOLDER, label: 'Allow this folder for this session', kind: 'allow_always' as const }] : []),
         ...(program ? [program] : []),
       ],
-      highRisk: tool.kind === 'delete',
+      highRisk: elevated || tool.kind === 'delete',
       toolCallId,
       preview: info.content.filter((c) => c.type === 'diff' || c.type === 'terminal'),
     });
@@ -1820,6 +1843,15 @@ class AcpSession implements ProviderSession {
     const id = str(u.toolCallId);
     const known = this.tools.get(id);
     const tool = mergeAcpTool(known, u);
+    // DSH sends the arguments in tool_call, followed by an id-only permission request.
+    if (this.adapter.spec.id === 'dsh' && tool.kind === 'other') {
+      tool.name ??= tool.title;
+      if (tool.title === 'write' || tool.title === 'edit') {
+        tool.kind = 'edit';
+        const path = str(rec(tool.rawInput).file_path);
+        if (path && !tool.locations.length) tool.locations = [{ path }];
+      } else if (tool.title === 'bash' || tool.title === 'pwsh') tool.kind = 'execute';
+    }
     if (!known && tool.title) this.said.push({ role: 'tool', text: tool.title });
     this.tools.set(id, tool);
     this.emitTool(tool);

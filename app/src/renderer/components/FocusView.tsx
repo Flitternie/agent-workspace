@@ -19,7 +19,7 @@ import { AgentMemoryPanel, MemoryChip, RememberButton, RememberDialog } from './
 import { estimateTokens, PinChip, PinDialog, PinnedContextPanel } from './PinnedContext';
 import { extractTranscriptSelection, formatTranscriptItemsForPin } from '../pin-selection';
 import { menuAt, useContextMenu } from './ContextMenu';
-import { agentMenuItems, canFork, EditableAgentName, isOverviewHidden, isOverviewPinned, RemoveAgentDialog, toggleOverviewPin, type AgentField } from './AgentMenu';
+import { agentMenuItems, canFork, EditableAgentName, isOverviewHidden, isOverviewPinned, isTaskNotificationMuted, RemoveAgentDialog, toggleOverviewPin, toggleTaskNotificationMute, type AgentField } from './AgentMenu';
 import { RetryNotice } from './Retry';
 import { UsageChips } from './SessionUsage';
 import { FindBar } from './FindBar';
@@ -98,6 +98,7 @@ export function FocusView({
   const lastAsked = open.filter(asked).at(-1);
   const items = open.filter((a) => !asked(a) || a === lastAsked);
   const connected = snapshot.connectedTaskIds.includes(task.taskId);
+  const connecting = snapshot.connectingTaskIds?.includes(task.taskId);
   const session = snapshot.sessions.find((s) => s.localId === task.sessionLocalId);
   const project = snapshot.projects.find((p) => p.projectId === task.projectId);
   const researchTeam = snapshot.research.find((r) => r.taskIds.includes(task.taskId));
@@ -594,7 +595,7 @@ export function FocusView({
           )}
           <div className="focus-ident">
             <div className="focus-name">
-              <TaskName task={task} tasks={snapshot.tasks} snapshot={snapshot} /> <SessionTag provider={task.provider} id={session?.nativeSessionId} mode={session?.integrationMode} /> {!hideHeaderControls ? modelControl : null} <StatusDot status={task.status} connected={connected} />
+              <TaskName task={task} tasks={snapshot.tasks} snapshot={snapshot} /> <SessionTag provider={task.provider} id={session?.nativeSessionId} mode={connected ? session?.integrationMode : undefined} /> {!hideHeaderControls ? modelControl : null} {connecting ? <span role="status" className="muted small">{t('Connecting…')}</span> : <StatusDot status={task.status} connected={connected} />}
             </div>
             <div className="focus-meta mono" data-skin-slot="header-meta">
               <MemoryChip
@@ -632,11 +633,6 @@ export function FocusView({
                   <Icon name="branch" size={12} /> <span className="truncate">{task.worktree.branch}</span>
                 </span>
               ) : null}
-              {task.forkedFrom ? (
-                <span>
-                  <Icon name="branch" size={12} /> <span className="truncate">{t('forked from {name}', { name: task.forkedFrom.alias })}</span>
-                </span>
-              ) : null}
             </div>
           </div>
           <div className="focus-actions">
@@ -651,6 +647,7 @@ export function FocusView({
             {!connected ? (
               <button
                 className="btn btn-icon"
+                disabled={connecting}
                 onClick={() => run(() => call('task:resume', { taskId: task.taskId }))}
                 aria-label={session?.nativeSessionId ? t('Resume session') : t('Start session')}
                 data-tip={session?.nativeSessionId ? t('Resume') : t('Start')}
@@ -1201,6 +1198,8 @@ function TaskName({ task, tasks, snapshot }: { task: Task; tasks: Task[]; snapsh
               pinned: isOverviewPinned(snapshot.settings, task.taskId),
               hiddenFromOverview: isOverviewHidden(snapshot.settings, task.taskId),
               onTogglePin: () => void toggleOverviewPin(snapshot, task.taskId).catch(() => {}),
+              notificationsMuted: isTaskNotificationMuted(snapshot.settings, task.taskId),
+              onToggleMute: () => void toggleTaskNotificationMute(snapshot, task.taskId).catch(() => {}),
             }),
           ),
         )
@@ -2207,6 +2206,7 @@ export function Composer({
         {side ? <div className="composer-side">{side}</div> : null}
       </div>
       {under ? <div className="composer-under">{under}</div> : null}
+      {sending && !shell ? <div role="status" className="muted small">{t('Sending…')}</div> : null}
       {error || attach.error ? <div className="error-text">{error || attach.error}</div> : null}
     </div>
   );

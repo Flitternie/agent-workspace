@@ -42,6 +42,10 @@ export function sessionFile(protocol: RunProtocol, sessionId: string, home = hom
   if (!SAFE_ID.test(sessionId)) return undefined;
   if (protocol === 'claude') return find(join(home, '.claude', 'projects'), sessionId, 2);
   if (protocol === 'codex') return find(join(home, '.codex', 'sessions'), sessionId, 4);
+  if (provider === 'pi') {
+    const root = process.env.PI_CODING_AGENT_SESSION_DIR || join(process.env.PI_CODING_AGENT_DIR || join(home, '.pi', 'agent'), 'sessions');
+    return find(root, '_' + sessionId, 2);
+  }
   if (provider === 'antigravity') {
     const file = join(home, '.gemini', 'antigravity-cli', 'brain', sessionId, '.system_generated', 'logs', 'transcript_full.jsonl');
     try {
@@ -154,6 +158,34 @@ export function agySaid(lines: string[]): Array<{ role: 'user' | 'assistant'; te
   return out;
 }
 
+/** Pi stores a tree in append order. Walk parents from the newest entry, excluding abandoned branches. */
+function piSaid(lines: string[]): ReturnType<typeof claudeSaid> {
+  const entries = new Map<string, Rec>();
+  let id = '';
+  for (const line of lines) {
+    try {
+      const row = rec(JSON.parse(line));
+      if (row.type === 'session' || !str(row.id)) continue;
+      id = str(row.id);
+      entries.set(id, row);
+    } catch { /* partial line */ }
+  }
+  const said: ReturnType<typeof claudeSaid> = [];
+  while (id) {
+    const entry = entries.get(id);
+    if (!entry) break;
+    entries.delete(id);
+    id = str(entry.parentId);
+    if (entry.type !== 'message') continue;
+    const { role, content } = rec(entry.message);
+    if (role !== 'user' && role !== 'assistant') continue;
+    const raw = Array.isArray(content) ? content.map(rec).filter((b) => b.type === 'text').map((b) => str(b.text)).join('') : str(content);
+    const text = role === 'user' ? raw.replace(/^<system-reminder>[\s\S]*?<\/system-reminder>\s*/, '').trim() : raw.trim();
+    if (text && !(role === 'user' && (injected(text) || agyInjected(text)))) said.push({ role, text, at: str(entry.timestamp) || undefined });
+  }
+  return said.reverse();
+}
+
 /** The latest of an agent's conversation from its session file here, or undefined when there is none to read. */
 export function sessionChat(protocol: RunProtocol, sessionId: string | undefined, limit = 60, home = homedir(), provider?: string): RemoteChatItem[] | undefined {
   if (!sessionId) return undefined;
@@ -161,7 +193,7 @@ export function sessionChat(protocol: RunProtocol, sessionId: string | undefined
   if (!file) return undefined;
   let said: ReturnType<typeof claudeSaid>;
   try {
-    said = protocol === 'claude' ? claudeSaid(tail(file)) : protocol === 'codex' ? codexSaid(tail(file)) : agySaid(tail(file));
+    said = protocol === 'claude' ? claudeSaid(tail(file)) : protocol === 'codex' ? codexSaid(tail(file)) : provider === 'pi' ? piSaid(tail(file)) : agySaid(tail(file));
   } catch {
     return undefined;
   }

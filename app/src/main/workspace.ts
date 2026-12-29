@@ -99,7 +99,8 @@ import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEnt
 import { settleStops } from './util/detached';
 import { monitorTools } from './monitor-tools';
 import { monitorRequest, pendingMonitor, planTeamMonitor, teamMonitorEligible } from './team-monitors';
-import { PHONE_NOTICE_NOTE, phoneNoticeTool, type PhoneNotice } from './phone-notice';
+import { PHONE_NOTICE_NOTE, phoneNoticeTool, plainText, type PhoneNotice } from './phone-notice';
+import { isNotificationMutedFor, shouldNotifyFinishForTask } from '../shared/floating';
 import { MIN_INTERVAL_SEC, MonitorRunner, newMonitorId, runMonitorBatch, runMonitorCommand } from './monitors';
 import { awaitingTeamLead, mainRow, parseMonitorOutput, type Monitor, type MonitorAlert, type MonitorReading, type MonitorView } from '../shared/monitors';
 
@@ -118,6 +119,7 @@ const slugify = (s: string) =>
     .slice(0, 30) || 'task';
 
 interface LiveSession {
+  retired?: boolean;
   localId: string;
   session: ProviderSession;
   turnActive: boolean;
@@ -181,6 +183,10 @@ export interface WorkspaceOptions {
   dataDir: string;
   /** A monitor's alert showed (the app tells the user: a system notification). */
   onMonitorAlert?: (m: Monitor, alert: MonitorAlert, reading: MonitorReading) => void;
+  /** An agent or team finished a turn (automatic desktop notification, aligned with phone push). */
+  onFinishNotify?: (info: { kind: 'task' | 'research'; id: string; title: string; subtitle?: string; body: string; failed: boolean }) => void;
+  /** An agent opened a user-facing attention item (approval, question, sign-in, or error). */
+  onAttentionNotify?: (info: { taskId: string; title: string; subtitle?: string; kind: 'approval' | 'question' | 'signin' | 'error'; headline: string; body: string; highRisk?: boolean }) => void;
   /** Monitors are not run (tests that do not need them). */
   noMonitors?: boolean;
   adapters: Partial<Record<AgentProvider, ProviderAdapter>>;
@@ -224,6 +230,12 @@ export interface WorkspaceOptions {
   reconnectGiveUpMs?: number;
   /** Restarts a host's Codex app-server daemon after an account switch (overridden in tests). */
   restartCodexDaemon?: (host: string) => Promise<void>;
+}
+
+class SessionRecycledError extends Error {
+  constructor() {
+    super('Session closed during startup. Please reconnect before sending.');
+  }
 }
 
 /**
@@ -272,6 +284,10 @@ export class Workspace {
     this.retryPolicy = { ...DEFAULT_RETRY, ...opts.retry };
     this.applyModels();
     this.recoverAfterRestart();
+    // Seed currently running tasks so auto-finish notifications only fire for turns that end after launch.
+    for (const t of this.store.data.tasks) {
+      if (t.status === 'running' || t.status === 'starting' || !!t.retry) this.autoNotifyWorking.set(t.taskId, Date.now());
+    }
     // Questions an agent of a research was dealing with when the app quit: its time starts again.
     for (const a of this.store.data.attention) if (a.state === 'open' && a.kind === 'question' && a.delegatedTo) this.armDelegation(a.id);
     // Agents left working on their hosts when the app last quit: their runs are read again.
@@ -582,7 +598,8 @@ export class Workspace {
       if (!a) continue;
       try {
         // Fork support comes from the adapter itself, so the renderer offers it for every provider that has it.
-        caps.push({ ...(await a.capabilities()), fork: !!(a.forkSession && a.forkPoints), forkElsewhere: !!(a.readHistory && a.forkPoints) });
+        const canReplay = !acpAgent(a.provider)?.resumeOnly;
+        caps.push({ ...(await a.capabilities()), fork: canReplay && !!(a.forkSession && a.forkPoints), forkElsewhere: canReplay && !!(a.readHistory && a.forkPoints) });
       } catch (error) {
         this.log('capabilities failed', a.provider, error);
       }
@@ -1189,8 +1206,73 @@ export class Workspace {
     }
   }
 
+  /** Tracks tasks observed working (startedAt ms) so turn completions fire automatic desktop banners. */
+  private autoNotifyWorking = new Map<string, number>();
+
+  private checkAutoFinishNotifications(): void {
+    const d = this.store.data;
+    const tasks = d.tasks;
+    const liveIds = new Set(tasks.map((t) => t.taskId));
+    for (const id of [...this.autoNotifyWorking.keys()]) {
+      if (!liveIds.has(id)) this.autoNotifyWorking.delete(id);
+    }
+    const ended: Array<{ task: Task; since: number }> = [];
+    for (const t of tasks) {
+      if (t.status === 'running' || t.status === 'starting' || !!t.retry) {
+        if (!this.autoNotifyWorking.has(t.taskId)) this.autoNotifyWorking.set(t.taskId, Date.now());
+        continue;
+      }
+      const since = this.autoNotifyWorking.get(t.taskId);
+      if (since === undefined) continue;
+      // Still mid-turn waiting for an approval/answer: keep tracking until the full turn settles.
+      if (t.status === 'waiting_for_user') continue;
+      this.autoNotifyWorking.delete(t.taskId);
+      if (t.status === 'done' || t.status === 'failed') ended.push({ task: t, since });
+    }
+    if (!ended.length || !this.opts.onFinishNotify) return;
+    if (d.settings.notifications?.notifyOnFinish === false) return;
+    const research = this.researchSummaries();
+    const view = { tasks, projects: d.projects, research, settings: d.settings };
+    const leadToTeam = new Map<string, ResearchSummary>();
+    for (const r of research) if (r.leadTaskId) leadToTeam.set(r.leadTaskId, r);
+    const attentionNotifiesErrors = d.settings.notifications?.notifyOnAttention !== false;
+    for (const { task: t, since } of ended) {
+      // Errors already fire an attention banner when notifyOnAttention is enabled; avoid duplicate banners.
+      if (t.status === 'failed' && attentionNotifiesErrors) continue;
+      if (!shouldNotifyFinishForTask(view, t.taskId)) continue;
+      const failed = t.status === 'failed';
+      const team = leadToTeam.get(t.taskId);
+      const projObj = d.projects.find((p) => p.projectId === t.projectId);
+      const subtitle = projObj ? (projObj.host ? `${projObj.host}:${projObj.name}` : projObj.name) : t.host || undefined;
+      const label = team ? team.title : t.name || t.title || t.alias;
+      const drafted = !failed ? this.phoneNotices.get(t.taskId) : undefined;
+      const useDraft = drafted && drafted.at >= since;
+      const latestReply = (() => {
+        const items = this.store.transcript(t.taskId);
+        for (let i = items.length - 1; i >= 0; i--) {
+          if (items[i].role === 'assistant' && items[i].text.trim()) return items[i].text;
+        }
+        return undefined;
+      })();
+      const rawBody = useDraft
+        ? drafted.body
+        : failed
+          ? (t.lastError ?? '')
+          : (latestReply || d.sessionMaps?.[t.taskId]?.tasks.at(-1)?.title || t.summary || t.title || '');
+      this.opts.onFinishNotify({
+        kind: team ? 'research' : 'task',
+        id: team ? team.id : t.taskId,
+        title: useDraft ? drafted.title : label,
+        subtitle,
+        body: plainText(rawBody).slice(0, 200),
+        failed,
+      });
+    }
+  }
+
   private changed(): void {
     this.stampStatus();
+    this.checkAutoFinishNotifications();
     this.store.save();
     for (const cb of this.changeListeners) cb();
   }
@@ -1802,9 +1884,9 @@ export class Workspace {
       const preferred = this.preferredProvider();
       if (preferred && this.opts.adapters[preferred]) return preferred;
     }
-    const order: AgentProvider[] = this.opts.demo || onlyMock ? ['mock', 'claude', 'codex'] : ['claude', 'codex'];
-    const p = order.find((x) => this.opts.adapters[x] && (x === 'mock' || this.capabilities.find((c) => c.provider === x)?.available));
-    if (!p) throw new Error('No signed-in Claude Code or Codex to start an agent.');
+    const order: AgentProvider[] = this.opts.demo || onlyMock ? ['mock', ...CODING_PROVIDERS] : CODING_PROVIDERS;
+    const p = order.find((x) => this.opts.adapters[x] && (x === 'mock' || this.providerReady(x)));
+    if (!p) throw new Error('No available coding agent to start the team. Check the connections in Settings.');
     return p;
   }
 
@@ -2220,7 +2302,8 @@ export class Workspace {
       dataDir: this.opts.dataDir,
       main: d.mainAgent,
       demo: !!this.opts.demo,
-      connectedTaskIds: [...this.live.keys()],
+      connectedTaskIds: [...this.live.keys()].filter((id) => !this.connecting.has(id)),
+      connectingTaskIds: [...this.connecting.keys()],
       remoteControl,
       codexRemote,
       // Read from the cached groupings only: nothing is asked of a model to fill it.
@@ -3233,7 +3316,7 @@ export class Workspace {
   /** Shows a saved conversation before it is resumed, and returns it (undefined when it could not be read). */
   private async previewHistory(task: Task, provider: AgentProvider, nativeSessionId: string): Promise<TranscriptItem[] | undefined> {
     const adapter = this.opts.adapters[provider];
-    if (!adapter?.readHistory) return undefined;
+    if (!adapter?.readHistory || acpAgent(provider)?.resumeOnly) return undefined;
     try {
       const events = await adapter.readHistory(nativeSessionId, task.cwd, task.host);
       if (this.live.has(task.taskId) || !this.store.data.tasks.includes(task)) return undefined; // resumed meanwhile, or removed
@@ -3736,7 +3819,11 @@ export class Workspace {
       const quiet = this.warming.has(taskId);
       return pending.then(
         (l) => this.claim(taskId, l),
-        (error) => (quiet ? this.connect(taskId) : Promise.reject(error)),
+        (error) => {
+          // A foreground send already waited for this timeout. Leave retry to the user.
+          if (!quiet || error instanceof SessionRecycledError || /timed out/i.test(String(error))) throw error;
+          return this.connect(taskId);
+        },
       );
     }
     const existing = this.live.get(taskId);
@@ -3750,8 +3837,10 @@ export class Workspace {
     const p = this.doConnect(taskId, background).finally(() => {
       this.connecting.delete(taskId);
       this.warming.delete(taskId);
+      this.shown();
     });
     this.connecting.set(taskId, p);
+    this.shown();
     return background ? p : p.then((l) => this.claim(taskId, l));
   }
 
@@ -3920,7 +4009,17 @@ export class Workspace {
     this.live.set(taskId, live);
     try {
       await session.start();
+      if (this.live.get(taskId) !== live) throw new SessionRecycledError();
     } catch (error) {
+      // Account changes and explicit stops can retire the session during startup.
+      // A late completion must not deliver a pending message or replace cached history.
+      if (live.retired || error instanceof SessionRecycledError) {
+        if (task.sessionLocalId === record.localId && task.status === 'starting') {
+          task.status = 'disconnected';
+          this.changed();
+        }
+        throw new SessionRecycledError();
+      }
       this.live.delete(taskId);
       if (before) {
         // Nothing the user asked for failed: no error, no attention; the agent is as it was.
@@ -3939,6 +4038,7 @@ export class Workspace {
         throw error;
       }
       task.status = 'failed';
+      task.unread = true;
       task.summary = `Could not ${resumeId ? 'resume' : 'start'} the ${providerName(task.provider)} session: ${clip(message, 140)}`;
       if (!this.trouble(task, 'failed', message)) this.addAttention({ taskId, kind: 'error', headline: task.summary, details: message });
       this.changed();
@@ -4008,6 +4108,7 @@ export class Workspace {
     this.dropReconnect(taskId);
     const l = this.live.get(taskId);
     if (!l) return;
+    l.retired = true;
     this.live.delete(taskId);
     await l.session.close().catch(() => {});
     const t = this.findTask(taskId);
@@ -4060,6 +4161,7 @@ export class Workspace {
       const live = this.live.get(t.taskId);
       if (!live) continue;
       if (live.turnActive && t.taskId !== opts?.includeTaskId) continue;
+      live.retired = true;
       this.live.delete(t.taskId);
       await live.session.close().catch(() => {});
       if (t.status === 'idle') t.status = 'disconnected';
@@ -4614,7 +4716,8 @@ export class Workspace {
     const elsewhere = !!onto && onto !== task.provider;
     // Onto another CLI, or on a host where the CLI cannot copy a session there, the conversation is read and
     // passed on as text (to the same CLI, or the other one).
-    const asText = elsewhere || (!!task.host && !adapter?.forkOnHost);
+    if (acpAgent(task.provider)?.resumeOnly) throw new Error(`${providerName(task.provider)} cannot replay conversations for a fork.`);
+    const asText = elsewhere || task.provider === 'pi' || (!!task.host && !adapter?.forkOnHost);
     if (!adapter?.forkPoints || !(asText ? adapter.readHistory : adapter.forkSession))
       throw new Error(`${providerName(task.provider)} conversations cannot be forked${elsewhere ? ' onto another CLI' : ''} yet.`);
     if (elsewhere && !this.opts.adapters[onto]) throw new Error(`${providerName(onto)} is not available here.`);
@@ -5826,6 +5929,7 @@ export class Workspace {
             // Reachable, but the agent itself cannot start: that is for the user.
             r.tasks.delete(taskId);
             task.status = 'failed';
+            task.unread = true;
             task.lastError = message;
             task.summary = `Could not reconnect: ${clip(message, 140)}`;
             this.addAttention({ taskId, kind: 'error', headline: task.summary, details: message });
@@ -5973,6 +6077,7 @@ export class Workspace {
 
   private recordTurnFailed(task: Task, error: string | undefined, transient: TransientKind | undefined, attempts: number): void {
     task.status = 'failed';
+    task.unread = true;
     task.lastError = error;
     const why = clip(error ?? 'unknown error', 160);
     task.summary = attempts > 1 ? `Turn failed after ${attempts} attempts: ${why}` : `Turn failed: ${why}`;
@@ -6547,6 +6652,28 @@ export class Workspace {
     const worker = this.store.data.tasks.find((t) => t.taskId === a.taskId);
     if (main && worker && (a.kind === 'question' || a.kind === 'approval' || a.kind === 'signin'))
       this.appendSystem(main.taskId, `${worker.alias} is waiting on you (${a.kind === 'approval' ? 'permission' : a.kind === 'signin' ? 'browser sign-in' : 'question'}): ${clip(a.headline, 200)}`);
+    if (
+      target &&
+      !a.transient &&
+      (a.kind === 'approval' || a.kind === 'question' || a.kind === 'signin' || a.kind === 'error') &&
+      this.store.data.settings.notifications?.notifyOnAttention !== false
+    ) {
+      const researchId = this.researchPlace(target)?.id;
+      if (!isNotificationMutedFor(this.store.data.settings, { taskId: target.taskId, researchId })) {
+        const projObj = this.store.data.projects.find((p) => p.projectId === target.projectId);
+        const subtitle = projObj ? (projObj.host ? `${projObj.host}:${projObj.name}` : projObj.name) : target.host || undefined;
+        const label = target.name || target.title || target.alias;
+        this.opts.onAttentionNotify?.({
+          taskId: target.taskId,
+          title: label,
+          subtitle,
+          kind: a.kind,
+          headline: a.headline,
+          body: a.details || a.headline,
+          highRisk: a.highRisk,
+        });
+      }
+    }
     return item;
   }
 
@@ -7602,7 +7729,12 @@ export class Workspace {
 
   updateSettings(patch: Partial<Settings>): void {
     if (patch.memorySync && this.store.data.settings.memorySync === false) queueMicrotask(() => void this.syncMemory(true));
-    Object.assign(this.store.data.settings, patch);
+    const merged: Partial<Settings> = {
+      ...patch,
+      ...(patch.floatingWindow ? { floatingWindow: { ...this.store.data.settings.floatingWindow, ...patch.floatingWindow } } : {}),
+      ...(patch.notifications ? { notifications: { ...this.store.data.settings.notifications, ...patch.notifications } } : {}),
+    };
+    Object.assign(this.store.data.settings, merged);
     if ('hiddenProviders' in patch) {
       const s = this.store.data.settings;
       if (s.defaultProvider && s.defaultProvider !== 'auto' && isProviderHidden(s, s.defaultProvider)) {
@@ -7767,7 +7899,7 @@ export class Workspace {
       task: t,
       projectName: d.projects.find((p) => p.projectId === t.projectId)?.name ?? '',
       pending: d.attention.filter((a) => a.taskId === t.taskId && a.state === 'open' && a.kind !== 'completion').map((a) => clip(a.headline, 160)),
-      connected: this.live.has(t.taskId),
+      connected: this.live.has(t.taskId) && !this.connecting.has(t.taskId),
     }));
   }
 
@@ -7930,7 +8062,7 @@ export class Workspace {
   /**
    * The CLI a new agent starts on when none is chosen for it (a team's agents, the coordinator's, the New agent
    * dialog's first pick): the one set for new agents in Settings, else (Last used) the one the user last started
-   * an agent on, else Claude Code or Codex. Only a ready one (installed, not signed out). Apart from the
+   * an agent on, else the first ready CLI. Only a ready one (installed, not signed out). Apart from the
    * coordinator's own CLI, which is a setting of its own.
    */
   preferredProvider(): CodingProvider | undefined {
@@ -7941,7 +8073,7 @@ export class Workspace {
       .filter((t) => !t.researchAgent && !t.researchManager && (CODING_PROVIDERS as AgentProvider[]).includes(t.provider))
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0]?.provider as CodingProvider | undefined;
     if (last && ready(last)) return last;
-    return (['claude', 'codex'] as const).find(ready);
+    return CODING_PROVIDERS.find(ready);
   }
 
   // ---------------------------------------------------------------- file preview

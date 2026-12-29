@@ -266,6 +266,25 @@ export function App() {
         openSettingsAt(evt.section);
       } else if (evt.action === 'reset-theme') {
         dismissRecovery();
+      } else if (evt.action === 'focus-task') {
+        setSettingsOpen(false);
+        setSettingsSection(undefined);
+        setSubView(null);
+        setResearchOf(null);
+        setFocusId(evt.taskId);
+      } else if (evt.action === 'focus-research') {
+        setSettingsOpen(false);
+        setSettingsSection(undefined);
+        setSubView(null);
+        setFocusId(null);
+        setResearchOf(evt.researchId);
+        if (evt.approvals) setResearchTabReq((cur) => ({ tab: 'approvals', nonce: (cur?.nonce ?? 0) + 1 }));
+      } else if (evt.action === 'focus-overview') {
+        setSettingsOpen(false);
+        setSettingsSection(undefined);
+        setSubView(null);
+        setResearchOf(null);
+        setFocusId(null);
       }
     });
     window.addEventListener('amw:open-settings', open);

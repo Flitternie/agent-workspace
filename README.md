@@ -122,9 +122,16 @@ What each CLI supports:
 
 Antigravity and OpenCode connect through the [Agent Client Protocol](https://agentclientprotocol.com), and each CLI's own commands cover the rest: sign-in, limits and forks.
 
+Two more CLIs connect over ACP.
+
+- **DeepSeek Harness (DSH)** — Run `npm install -g @deepseek-ai/dsh` and configure `dsh tui`. Agent Workspace starts `dsh acp` in read-only mode. When DSH requests write access, the app applies your approval policy. Existing workspace sessions can resume. Importing or forking DSH transcripts is unavailable.
+- **Pi** — Run `npm install -g @earendil-works/pi-coding-agent@^1.12.0`, then start `pi` and use `/login` or configure a local model. The app uses Pi RPC directly. It loads a dedicated extension for approvals and workspace tools in place of auto-discovered extensions and MCP servers. This only affects Pi processes started by the app.
+
+See [CLI verification and limitations](docs/cli-acceptance.md) for details.
+
 ## Get started
 
-1. **Install a coding agent and sign in:** Claude Code, Codex, Antigravity or OpenCode, one or several. Agent Workspace uses your existing plan, with no extra account or API key; OpenCode's free models need no sign-in at all.
+1. **Install a coding agent and sign in:** Claude Code, Codex, Antigravity, OpenCode, DeepSeek Harness or Pi, one or several. Agent Workspace uses your existing plan, with no extra account or API key; OpenCode's free models need no sign-in at all.
 2. **Download** the [latest release](https://github.com/Flitternie/agent-workspace/releases/latest): the `.dmg` for macOS (Apple Silicon), or the `.exe` for Windows (x64, experimental).
 3. **Open it**, add a project folder and start an agent, or a team for a bigger goal.
 

@@ -79,6 +79,34 @@ beforeEach(() => {
 });
 
 describe('Codex forking through app-server', () => {
+  it('keeps the previous turn across summary pages and resumes with full pages', async () => {
+    const { CodexAdapter } = await import('../../src/main/providers/codex');
+    const adapter = new CodexAdapter();
+    handlers['thread/turns/list'] = ({ cursor }) => cursor
+      ? { data: turns.slice(1), nextCursor: null }
+      : { data: turns.slice(0, 1), nextCursor: 'more' };
+    handlers['thread/resume'] = () => ({ thread: { id: 'thread-a', turns: [] } });
+    const points = await adapter.forkPoints('thread-a', '/tmp');
+    expect(points.map((p) => p.upToMessageId)).toEqual(['turn-1', 'turn-3']);
+    const ids: string[] = [];
+    const session = adapter.createSession({ cwd: '/tmp', title: 'test', resumeNativeSessionId: 'thread-a' }, (e) => {
+      if (e.type === 'transcriptItem') ids.push(e.itemId);
+    });
+    await session.start();
+    expect(ids).toContain('i8');
+    expect(calls.find((c) => c.method === 'thread/resume')?.params.excludeTurns).toBe(true);
+    expect(calls.filter((c) => c.method === 'thread/turns/list').map((c) => c.params.itemsView)).toEqual(['summary', 'summary', 'full', 'full']);
+    expect(calls.some((c) => c.method === 'thread/read')).toBe(false);
+    await session.close();
+  });
+
+  it('stops on a repeated history cursor', async () => {
+    const { CodexAdapter } = await import('../../src/main/providers/codex');
+    handlers['thread/turns/list'] = () => ({ data: turns, nextCursor: 'stuck' });
+    await expect(new CodexAdapter().forkPoints('thread-a', '/tmp')).rejects.toThrow('repeated');
+    expect(calls.filter((c) => c.method === 'thread/turns/list')).toHaveLength(2);
+  });
+
   it('fork points are the typed prompts that start a turn, each keeping the turns before it', async () => {
     const { CodexAdapter } = await import('../../src/main/providers/codex');
     const points = await new CodexAdapter().forkPoints('thread-a', '/does/not/exist');
