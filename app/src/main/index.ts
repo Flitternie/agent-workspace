@@ -130,27 +130,28 @@ const workspace = new Workspace({
       onClick: () => bringMainToFront(),
     });
   },
-  // User right-clicked an agent or team to request a one-shot system notification when the current turn finishes.
+  // Automatic turn-finish notification banner (aligned with phone push; respects per-conversation & team mutes).
   onFinishNotify: (info) => {
     const zh = workspace.snapshot().settings.language === 'zh';
     const suffix =
       info.kind === 'research'
         ? info.failed
           ? zh
-            ? '团队本轮出错停止'
-            : 'team stopped with an error'
+            ? '出错停止'
+            : 'stopped with an error'
           : zh
-            ? '团队已完成本轮'
-            : 'team finished its turn'
+            ? '本轮已完成'
+            : 'finished its turn'
         : info.failed
           ? zh
             ? '出错停止'
             : 'stopped with an error'
           : zh
-            ? '已完成当前轮次'
-            : 'finished its turn';
+            ? '已完成'
+            : 'finished';
     showSystemNotification({
       title: `${info.title} · ${suffix}`,
+      subtitle: info.subtitle,
       body: info.body.replace(/\s+/g, ' ').trim().slice(0, 200),
       silent: false,
       onClick: () =>
@@ -168,24 +169,25 @@ const workspace = new Workspace({
       info.kind === 'approval'
         ? info.highRisk
           ? zh
-            ? '高风险操作待审批'
-            : 'high-risk approval needed'
+            ? '高风险待审批'
+            : 'high-risk approval'
           : zh
-            ? '等待你审批'
-            : 'waiting for approval'
+            ? '等待审批'
+            : 'needs approval'
         : info.kind === 'signin'
           ? zh
-            ? '需要浏览器登录'
-            : 'browser sign-in needed'
+            ? '需要登录'
+            : 'sign-in needed'
           : info.kind === 'error'
             ? zh
               ? '运行出错'
-              : 'stopped with an error'
+              : 'error'
             : zh
-              ? '等待你回复'
-              : 'waiting for your reply';
+              ? '等待回复'
+              : 'needs reply';
     showSystemNotification({
       title: `${info.title} · ${suffix}`,
+      subtitle: info.subtitle,
       body: (info.headline || info.body).replace(/\s+/g, ' ').trim().slice(0, 200),
       silent: false,
       onClick: () => bringMainToFront({ action: 'focus-task', taskId: info.taskId }),
@@ -272,6 +274,7 @@ function bringMainToFront(action?: AppActionEvent): void {
 
 function showSystemNotification(opts: {
   title: string;
+  subtitle?: string;
   body: string;
   silent?: boolean;
   force?: boolean;
@@ -292,8 +295,11 @@ function showSystemNotification(opts: {
       clearTimeout(timer);
       resolve(res);
     };
+    const isMac = process.platform === 'darwin';
+    const title = !isMac && opts.subtitle && !opts.title.includes(opts.subtitle) ? `${opts.title} (${opts.subtitle})` : opts.title;
     const n = new Notification({
-      title: opts.title,
+      title,
+      ...(isMac && opts.subtitle ? { subtitle: opts.subtitle } : {}),
       body: opts.body,
       silent: !!opts.silent,
     });

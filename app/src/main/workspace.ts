@@ -183,9 +183,9 @@ export interface WorkspaceOptions {
   /** A monitor's alert showed (the app tells the user: a system notification). */
   onMonitorAlert?: (m: Monitor, alert: MonitorAlert, reading: MonitorReading) => void;
   /** An agent or team finished a turn (automatic desktop notification, aligned with phone push). */
-  onFinishNotify?: (info: { kind: 'task' | 'research'; id: string; title: string; body: string; failed: boolean }) => void;
+  onFinishNotify?: (info: { kind: 'task' | 'research'; id: string; title: string; subtitle?: string; body: string; failed: boolean }) => void;
   /** An agent opened a user-facing attention item (approval, question, sign-in, or error). */
-  onAttentionNotify?: (info: { taskId: string; title: string; kind: 'approval' | 'question' | 'signin' | 'error'; headline: string; body: string; highRisk?: boolean }) => void;
+  onAttentionNotify?: (info: { taskId: string; title: string; subtitle?: string; kind: 'approval' | 'question' | 'signin' | 'error'; headline: string; body: string; highRisk?: boolean }) => void;
   /** Monitors are not run (tests that do not need them). */
   noMonitors?: boolean;
   adapters: Partial<Record<AgentProvider, ProviderAdapter>>;
@@ -1234,9 +1234,9 @@ export class Workspace {
       if (!shouldNotifyFinishForTask(view, t.taskId)) continue;
       const failed = t.status === 'failed';
       const team = leadToTeam.get(t.taskId);
-      const project = d.projects.find((p) => p.projectId === t.projectId)?.name;
+      const projObj = d.projects.find((p) => p.projectId === t.projectId);
+      const subtitle = projObj ? (projObj.host ? `${projObj.host}:${projObj.name}` : projObj.name) : t.host || undefined;
       const label = team ? team.title : t.name || t.title || t.alias;
-      const title = project && !team ? `${label} · ${project}` : label;
       const drafted = !failed ? this.phoneNotices.get(t.taskId) : undefined;
       const useDraft = drafted && drafted.at >= since;
       const latestReply = (() => {
@@ -1254,7 +1254,8 @@ export class Workspace {
       this.opts.onFinishNotify({
         kind: team ? 'research' : 'task',
         id: team ? team.id : t.taskId,
-        title: useDraft ? drafted.title : title,
+        title: useDraft ? drafted.title : label,
+        subtitle,
         body: plainText(rawBody).slice(0, 200),
         failed,
       });
@@ -6606,12 +6607,13 @@ export class Workspace {
     ) {
       const researchId = this.researchPlace(target)?.id;
       if (!isNotificationMutedFor(this.store.data.settings, { taskId: target.taskId, researchId })) {
-        const project = this.store.data.projects.find((p) => p.projectId === target.projectId)?.name;
+        const projObj = this.store.data.projects.find((p) => p.projectId === target.projectId);
+        const subtitle = projObj ? (projObj.host ? `${projObj.host}:${projObj.name}` : projObj.name) : target.host || undefined;
         const label = target.name || target.title || target.alias;
-        const title = project ? `${label} · ${project}` : label;
         this.opts.onAttentionNotify?.({
           taskId: target.taskId,
-          title,
+          title: label,
+          subtitle,
           kind: a.kind,
           headline: a.headline,
           body: a.details || a.headline,
