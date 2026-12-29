@@ -25,7 +25,6 @@ export function FloatingWindow() {
   const [showPrefs, setShowPrefs] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [resizingEdge, setResizingEdge] = useState<'left' | 'right' | null>(null);
-  const [draggingMove, setDraggingMove] = useState(false);
   const isMac = useMemo(() => new URLSearchParams(window.location.search).get('mac') === '1', []);
 
   const { resolved, skinKey, onSkinCrash } = useThemeHost(false, !!snapshot);
@@ -41,11 +40,12 @@ export function FloatingWindow() {
     };
   }, [isMac]);
 
-  // Hover Clarity: smoothly brighten to ~98% while hovering so semi-transparent cards stay effortlessly readable;
-  // pause while the inline settings drawer is open so dragging the opacity slider previews the real level live.
+  // Hover Clarity: brighten while hovering so semi-transparent cards stay effortlessly readable;
+  // pause while the inline settings drawer is open or during an active edge resize.
   useEffect(() => {
+    if (resizingEdge) return;
     void call('floating:hover', { hovered: hovered && !showPrefs }).catch(() => {});
-  }, [hovered, showPrefs]);
+  }, [hovered, showPrefs, resizingEdge]);
   useEffect(() => {
     const clear = () => setHovered(false);
     document.addEventListener('mouseleave', clear);
@@ -79,7 +79,7 @@ export function FloatingWindow() {
   );
 
   // Auto-fit height tightly to pill, inline prefs, or exact row count (capped so it stays unobtrusive);
-  // width follows the user's saved horizontal resize and is never overridden during an active edge drag.
+  // width follows the user's saved horizontal resize and is never overridden during an active edge resize.
   const lastSize = useRef('');
   useEffect(() => {
     if (!snapshot || resizingEdge) return;
@@ -99,98 +99,79 @@ export function FloatingWindow() {
   }, [snapshot, compact, showPrefs, savedWidth, resizingEdge, model.rows.length, model.summary]);
 
   const startEdgeResize = (edge: 'left' | 'right') => (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
     const target = e.currentTarget;
-    target.setPointerCapture(e.pointerId);
-    const startX = e.screenX;
-    let lastDx = 0;
+    const pointerId = e.pointerId;
+    try {
+      target.setPointerCapture(pointerId);
+    } catch {
+      /* ignore */
+    }
+    let ended = false;
+    let inFlight = false;
+    let pendingMove = false;
     let raf = 0;
     setResizingEdge(edge);
     void call('floating:widthDrag', { phase: 'start', edge }).catch(() => {});
+    const pumpMove = () => {
+      if (ended || inFlight || !pendingMove) return;
+      pendingMove = false;
+      inFlight = true;
+      void call('floating:widthDrag', { phase: 'move', edge })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+          if (!ended && pendingMove && !raf) raf = window.requestAnimationFrame(flushMove);
+        });
+    };
     const flushMove = () => {
       raf = 0;
-      void call('floating:widthDrag', { phase: 'move', edge, dx: lastDx }).catch(() => {});
+      pumpMove();
     };
-    const onMove = (ev: PointerEvent) => {
-      lastDx = ev.screenX - startX;
-      if (!raf) raf = window.requestAnimationFrame(flushMove);
-    };
-    const finish = (ev: PointerEvent) => {
+    const finish = (cancelled = false) => {
+      if (ended) return;
+      ended = true;
+      pendingMove = false;
       if (raf) window.cancelAnimationFrame(raf);
-      lastDx = ev.screenX - startX;
-      target.removeEventListener('pointermove', onMove);
-      target.removeEventListener('pointerup', finish);
-      target.removeEventListener('pointercancel', finish);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onCancel);
+      target.removeEventListener('lostpointercapture', onCancel);
       try {
-        target.releasePointerCapture(ev.pointerId);
+        target.releasePointerCapture(pointerId);
       } catch {
         /* ignore */
       }
       setResizingEdge(null);
-      void call('floating:widthDrag', { phase: 'end', edge, dx: lastDx })
-        .then((res) => {
-          if (res?.width) lastSize.current = '';
-        })
-        .catch(() => {});
+      if (cancelled) {
+        void call('floating:widthDrag', { phase: 'cancel', edge }).catch(() => {});
+      } else {
+        void call('floating:widthDrag', { phase: 'end', edge })
+          .then((res) => {
+            if (res?.width) lastSize.current = '';
+          })
+          .catch(() => {});
+      }
     };
-    target.addEventListener('pointermove', onMove);
-    target.addEventListener('pointerup', finish);
-    target.addEventListener('pointercancel', finish);
-  };
-
-  // Pointer-based titlebar drag (instead of -webkit-app-region: drag) so double-click to open main window
-  // works 100% reliably on macOS and dragging snaps magnetically on release.
-  const startWindowDrag = (e: React.PointerEvent<HTMLElement>) => {
-    if (e.button !== 0) return;
-    if ((e.target as Element | null)?.closest('button, input, label, .floating-resize-edge')) return;
-    const target = e.currentTarget;
-    const startX = e.screenX;
-    const startY = e.screenY;
-    let moved = false;
-    let lastDx = 0;
-    let lastDy = 0;
-    let raf = 0;
-    const flushMove = () => {
-      raf = 0;
-      void call('floating:moveDrag', { phase: 'move', dx: lastDx, dy: lastDy }).catch(() => {});
-    };
+    const onUp = () => finish(false);
+    const onCancel = () => finish(true);
     const onMove = (ev: PointerEvent) => {
-      lastDx = ev.screenX - startX;
-      lastDy = ev.screenY - startY;
-      if (!moved) {
-        if (Math.hypot(lastDx, lastDy) < 4) return;
-        moved = true;
-        setDraggingMove(true);
-        try {
-          target.setPointerCapture(e.pointerId);
-        } catch {
-          /* ignore */
-        }
-        void call('floating:moveDrag', { phase: 'start' }).catch(() => {});
+      if (ended) return;
+      if ((ev.buttons & 1) === 0) {
+        finish(true);
+        return;
       }
-      if (!raf) raf = window.requestAnimationFrame(flushMove);
-    };
-    const finish = (ev: PointerEvent) => {
-      if (raf) window.cancelAnimationFrame(raf);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', finish);
-      window.removeEventListener('pointercancel', finish);
-      if (moved) {
-        lastDx = ev.screenX - startX;
-        lastDy = ev.screenY - startY;
-        try {
-          target.releasePointerCapture(ev.pointerId);
-        } catch {
-          /* ignore */
-        }
-        setDraggingMove(false);
-        void call('floating:moveDrag', { phase: 'end', dx: lastDx, dy: lastDy }).catch(() => {});
-      }
+      pendingMove = true;
+      if (!raf && !inFlight) raf = window.requestAnimationFrame(flushMove);
     };
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', finish);
-    window.addEventListener('pointercancel', finish);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onCancel);
+    target.addEventListener('lostpointercapture', onCancel);
   };
 
   const openMainFromBar = (e: React.MouseEvent<HTMLElement>) => {
@@ -263,12 +244,11 @@ export function FloatingWindow() {
 
   const defaultBody = compact ? (
       <div
-        className={`floating-shell floating-pill${draggingMove ? ' dragging' : ''}`}
+        className="floating-shell floating-pill"
         data-testid="floating-pill"
         data-skin="floating"
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
-        onPointerDown={startWindowDrag}
         onDoubleClick={openMainFromBar}
       >
         <div className="floating-pill-main">{summaryDots}</div>
@@ -304,7 +284,7 @@ export function FloatingWindow() {
       </div>
   ) : (
     <div
-      className={`floating-shell floating-card${resizingEdge ? ' resizing' : ''}${draggingMove ? ' dragging' : ''}`}
+      className={`floating-shell floating-card${resizingEdge ? ' resizing' : ''}`}
       data-testid="floating-window"
       data-skin="floating"
       onMouseEnter={() => setHovered(true)}
@@ -320,7 +300,7 @@ export function FloatingWindow() {
         onPointerDown={startEdgeResize('right')}
         aria-hidden
       />
-      <header className="floating-head" data-skin="floating-head" onPointerDown={startWindowDrag} onDoubleClick={openMainFromBar}>
+      <header className="floating-head" data-skin="floating-head" onDoubleClick={openMainFromBar}>
         <div className="floating-summary">{summaryDots}</div>
         <div className="floating-actions">
           <button
@@ -422,7 +402,7 @@ export function FloatingWindow() {
               key={row.id}
               role="listitem"
               className={`floating-row status-${row.dotStatus}`}
-              onClick={() => focusRow(row)}
+              onDoubleClick={() => focusRow(row)}
               title={`${row.name}${row.projectName ? ` · ${row.projectName}` : ''}${row.subtitle ? `\n${row.subtitle}` : ''}`}
               data-testid="floating-row"
               data-skin="floating-row"
@@ -453,6 +433,7 @@ export function FloatingWindow() {
                       title={t('Allow')}
                       aria-label={t('Allow')}
                       onClick={(e) => void respondApproval(e, row.approval!.attentionId, row.approval!.allowValue)}
+                      onDoubleClick={(e) => e.stopPropagation()}
                       data-testid="floating-approve"
                     >
                       <Icon name="check" size={9} />
@@ -464,6 +445,7 @@ export function FloatingWindow() {
                       title={t('Deny')}
                       aria-label={t('Deny')}
                       onClick={(e) => void respondApproval(e, row.approval!.attentionId, row.approval!.denyValue)}
+                      onDoubleClick={(e) => e.stopPropagation()}
                       data-testid="floating-deny"
                     >
                       <Icon name="x" size={9} />
@@ -484,7 +466,7 @@ export function FloatingWindow() {
     return (
       <SkinErrorBoundary resetKey={skinKey} fallback={defaultBody} onCrash={onSkinCrash}>
         <div
-          className={`floating-shell${compact ? ' floating-pill' : ' floating-card'}${resizingEdge ? ' resizing' : ''}${draggingMove ? ' dragging' : ''}`}
+          className={`floating-shell${compact ? ' floating-pill' : ' floating-card'}${resizingEdge ? ' resizing' : ''}`}
           data-testid={compact ? 'floating-pill' : 'floating-window'}
           data-skin="floating"
           onMouseEnter={() => setHovered(true)}
@@ -514,7 +496,7 @@ export function FloatingWindow() {
             onApprove={(attentionId, decision) => {
               void call('attention:respond', { attentionId, decision }).catch(() => {});
             }}
-            onDragStart={startWindowDrag}
+            onDragStart={() => {}}
             onHeaderDoubleClick={openMainFromBar}
           />
         </div>
