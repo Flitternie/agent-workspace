@@ -989,7 +989,11 @@ class ClaudeSession implements ProviderSession {
             this.stream = undefined;
           }
           this.lastAssistantText = text;
-          this.emit({ type: 'transcriptItem', itemId, role: 'assistant', text, history });
+          const model = str(rec(m.message).model).trim();
+          this.emit({
+            type: 'transcriptItem', itemId, role: 'assistant', text, history,
+            ...(model && model !== '<synthetic>' ? { replyModel: { source: 'message' as const, id: model } } : {}),
+          });
         } else if (block.type === 'thinking') {
           const text = str(block.thinking);
           if (text.trim()) this.emit({ type: 'transcriptItem', itemId: `${str(m.uuid)}:${i}`, role: 'thought', text, history });

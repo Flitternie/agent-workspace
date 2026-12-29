@@ -8,6 +8,17 @@ export const zh: Record<string, string> = {
   '{n}d ago': '{n} 天前',
 
   // App shell / overview
+  'Model not reported': '未报告模型',
+  'Reported model · {id}': '平台报告的模型 · {id}',
+  'Session model · {id} (unverified)': '会话模型 · {id}（未验证）',
+  'Selected · {id} (unverified)': '所选模型 · {id}（未验证）',
+  'Provider rerouted · {from} → {id}': '平台切换模型 · {from} → {id}',
+  'Draft quick check': '起草快速测试',
+  'Draft five questions. Sending uses your quota. One score cannot identify a model.': '起草五道题。发送会消耗额度。一次得分无法识别模型。',
+  'Unscored · check the prompt, answer format or tool use': '未计分 · 请检查题目、回答格式或工具使用情况',
+  'Sample {score}/5': '本次样本 {score}/5',
+  ' · Previous sample {score}/5': ' · 上次样本 {score}/5',
+  ' · Answer key {answers}': ' · 正确答案 {answers}',
   'Loading workspace…': '正在加载工作区…',
   'Demo loaded: three mock agents in a throwaway repo.': '已载入演示：3 个模拟 Agent，使用临时仓库。',
   Overview: '总览',

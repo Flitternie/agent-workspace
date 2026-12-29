@@ -653,6 +653,7 @@ class CodexSession implements ProviderSession {
   private server?: AppServer;
   private threadId?: string;
   private turnId?: string;
+  private reroute?: { turnId: string; from: string; id: string };
   private working = false;
   private interruptRequested = false;
   private modeChanged = false;
@@ -1387,6 +1388,15 @@ class CodexSession implements ProviderSession {
         // Only our own turn: a `!command` runs in a turn of its own (see shell()).
         if (this.working && !this.turnId) this.turnId = str(rec(p.turn).id) || undefined;
         return;
+      case 'model/rerouted': {
+        const turnId = str(p.turnId);
+        const from = str(p.fromModel);
+        const id = str(p.toModel);
+        if (turnId && from && id && (!this.turnId || this.turnId === turnId)) {
+          this.reroute = { turnId, from, id };
+        }
+        return;
+      }
       case 'guardianWarning': {
         // Codex auto-review decided an escalation itself; keep that visible in the transcript.
         const message = str(p.message);
@@ -1401,6 +1411,10 @@ class CodexSession implements ProviderSession {
         if (method === 'item/completed' && item.type === 'contextCompaction') this.emit({ type: 'compacted' });
         for (const e of this.subtasks.item(item)) this.emit(e);
         for (const e of itemEvents(item, false, method === 'item/completed', this.args.cwd)) {
+          const route = this.reroute;
+          if (e.type === 'transcriptItem' && e.role === 'assistant' && route && route.turnId === p.turnId) {
+            e.replyModel = { source: 'reroute', id: route.id, from: route.from };
+          }
           this.emit(e);
           if (method === 'item/started' && e.type === 'transcriptItem' && e.tool?.title) this.emit({ type: 'progress', text: e.tool.title });
         }
