@@ -83,6 +83,9 @@ describe('questions go up a research’s tree', () => {
     const second = { ...first, id: first.id + '-other', headline: 'Can we publish?' };
     (ws as unknown as { store: { data: { attention: Att[] } } }).store.data.attention.push(second);
     const reply = { to: 'e1', message: 'Use 0.8.', reply_to: first.id };
+    const stale = await ws.send(lead.taskId, 'Outdated notification', 'agent', { keepAsks: true, reviewId: first.id });
+    expect(stale.ok).toBe(false);
+    expect(ws.transcript(lead.taskId).some(i => i.text.includes('Outdated notification'))).toBe(false);
     await expect(as(lead.taskId).research_tell.run(reply)).rejects.toThrow(/No open question/);
     await expect(as(aspect!.taskId).research_tell.run({ ...reply, to: 'lead' })).rejects.toThrow(/No open question/);
     expect(first.state).toBe('open');

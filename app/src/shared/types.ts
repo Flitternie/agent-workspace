@@ -375,7 +375,7 @@ export interface AwayRun {
   /** Requests it waits on (their protocol lines), put to the user on its card. */
   pending?: Array<{ key: string; line: string }>;
   /** Messages the user sent meanwhile: sent once it is connected again. */
-  queued?: Array<{ text: string; via: TranscriptItem['via']; keepAsks?: boolean }>;
+  queued?: Array<{ text: string; via: TranscriptItem['via']; keepAsks?: boolean; reviewId?: string }>;
   /** Left between turns (a research's lead, so the research runtime there can tell it what goes wrong). */
   idle?: boolean;
 }

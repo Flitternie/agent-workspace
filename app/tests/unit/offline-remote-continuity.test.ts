@@ -236,10 +236,19 @@ describe.runIf(process.platform !== 'win32')('offline remote continuity (P0 + P1
     await until(() => outOf(aspRun).includes('run:t-exp:claude:req-42'), 'aspect receives permission request');
     expect(outOf(leadRun)).not.toContain('run:t-exp:claude:req-42');
 
+    const requestId = 'run:t-exp:claude:req-42';
+    expect(host.researchPendingApprovals('p1')[0]).toMatchObject({ delegatedTo: 't-asp', leadCanReview: false });
+    await expect(host.researchApprove('t-lead', requestId, 'allow', 'Early')).rejects.toThrow(/waiting on you/);
+    await expect(host.researchApprove('t-exp', requestId, 'allow')).rejects.toThrow(/waiting on you/);
+    await expect(host.researchApprove('t-asp', requestId, 'not_a_question')).rejects.toThrow(/permission request/);
+
     // Aspect escalates via ask_user -> forwarded up to Lead!
     const esc = await host.researchApprove('t-asp', 'run:t-exp:claude:req-42', 'ask_user', 'Need lead budget check');
     expect(esc).toContain('Lead');
     await until(() => outOf(leadRun).includes('run:t-exp:claude:req-42'), 'lead receives escalated permission request');
+
+    await expect(host.researchApprove('t-asp', requestId, 'allow')).rejects.toThrow(/waiting on you/);
+    expect(host.researchPendingApprovals('p1')[0]).toMatchObject({ delegatedTo: 't-lead', leadCanReview: true });
 
     // Lead approves -> Exp receives allow, completes its turn without research_tell, and Asp is auto-notified!
     const allowed = await host.researchApprove('t-lead', 'run:t-exp:claude:req-42', 'allow', 'Within budget');

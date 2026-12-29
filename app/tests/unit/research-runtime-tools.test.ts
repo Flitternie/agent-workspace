@@ -123,7 +123,9 @@ describe.runIf(process.platform !== 'win32')('the research tools on the research
     await until(() => out(lead).includes('Permission request'), 'the lead was told');
     expect(out(lead)).toContain('Ada wants to: Bash: rm -rf old-runs');
     expect(out(lead)).toContain('run:t-ada:claude:p1');
-    // Told once.
+    // Same request, new runtime: preserve the holder without repeating the prompt.
+    host = new HostResearch(paths(), () => watch);
+    expect(host.researchPendingApprovals('p1')[0]?.delegatedTo).toBe('t-lead');
     host.tick();
     await new Promise((r) => setTimeout(r, 300));
     expect(out(lead).split('Permission request').length - 1).toBe(1);
@@ -131,10 +133,36 @@ describe.runIf(process.platform !== 'win32')('the research tools on the research
     expect(host.researchPendingApprovals('p1')).toEqual([
       expect.objectContaining({ id: 'run:t-ada:claude:p1', alias: 'Ada', leadCanReview: true }),
     ]);
+    host = new HostResearch(paths(), () => watch);
+    await expect(host.researchApprove('t-lead', 'run:t-ada:claude:p1', 'allow')).rejects.toThrow(/authorization note/);
+    await expect(host.researchApprove('t-lead', 'run:t-ada:claude:p1', 'allow', 'Late result', { sideChannel: true })).rejects.toThrow(/waiting on you/);
     expect(await host.researchApprove('t-lead', 'run:t-ada:claude:p1', 'allow', 'The user authorized the lead to decide cleanup approvals.')).toMatch(/^Allowed \(Lead's decision\)/);
     await until(() => out(ada).includes('"behavior'), 'the decision reached the run');
     expect(out(ada)).toContain('allow');
     await expect(host.researchApprove('t-lead', 'run:t-ada:claude:p1', 'deny')).rejects.toThrow(/no longer waiting/);
+  });
+
+  it('expires a queued lead review without delivering a stale prompt after restart', async () => {
+    const lead = await leftRun(echoCli(['{"type":"assistant","message":{"content":[{"type":"text","text":"busy"}]}}']));
+    const ada = await leftRun(echoCli([JSON.stringify({ type: 'control_request', request_id: 'late', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'make build' } } })]));
+    setWatch([
+      { taskId: 't-lead', alias: 'Lead', protocol: 'claude', runId: lead, sessionId: 's-lead', lead: true, task: task('t-lead', 'Lead') },
+      { taskId: 't-ada', alias: 'Ada', protocol: 'claude', runId: ada, sessionId: 's-ada', task: task('t-ada', 'Ada') },
+    ]);
+    host = new HostResearch(paths(), () => watch);
+    host.tick();
+    const outbox = join(paths().base, 'outbox.json');
+    expect(readFileSync(outbox, 'utf8')).toContain('run:t-ada:claude:late');
+    const routes = join(paths().base, 'review-routes.json');
+    const saved = JSON.parse(readFileSync(routes, 'utf8'));
+    for (const [, route] of saved) route.expiresAt = Date.now() - 1;
+    writeFileSync(routes, JSON.stringify(saved));
+    host = new HostResearch(paths(), () => watch);
+    await expect(host.researchApprove('t-lead', 'run:t-ada:claude:late', 'allow')).rejects.toThrow(/expired/);
+    host.tick();
+    expect(readFileSync(outbox, 'utf8')).not.toContain('run:t-ada:claude:late');
+    expect(host.researchPendingApprovals('p1')[0]?.delegatedTo).toBeUndefined();
+    expect(readFileSync(join(paths().base, 'inbox.jsonl'), 'utf8')).toContain('run:t-ada:claude:late');
   });
 
   it('delivers a message to an agent between turns, and queues one for an agent at work until its turn ends', async () => {

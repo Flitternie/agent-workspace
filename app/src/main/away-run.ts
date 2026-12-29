@@ -10,9 +10,10 @@
 //           session/request_permission asks.
 
 import { isAcpProvider } from '../shared/acp-agents';
-import type { AgentProvider, ToolCallInfo } from '../shared/types';
+import { reviewOption } from '../shared/team-routing';
+import type { AgentProvider, PermissionMode, ToolCallInfo } from '../shared/types';
 import { elicitationApproval } from './providers/codex';
-import { allowedProgram, programOption, toolCommand, type ToolAsked } from './providers/acp-approvals';
+import { allowedProgram, autoAllow, isDestructiveCommand, programOption, toolCommand, type ToolAsked } from './providers/acp-approvals';
 
 export type RunProtocol = 'claude' | 'codex' | 'acp';
 
@@ -41,6 +42,11 @@ export interface AwayRequest {
   tool?: ToolAsked;
   /** The line to write into the run's input for an option. */
   answer: (optionId: string) => string;
+}
+
+export function automaticRunApproval(request: AwayRequest, mode: PermissionMode, programs: Iterable<string>): AwayOption | undefined {
+  if (request.highRisk || isDestructiveCommand(request.tool?.command ?? request.headline)) return;
+  if (autoAllow(request.tool, mode, programs)) return reviewOption(request.options, 'allow');
 }
 
 /**
