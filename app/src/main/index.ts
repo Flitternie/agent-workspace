@@ -1552,11 +1552,14 @@ app.whenReady().then(() => {
   // A test app on a copy of real records (AMW_MEMORY_SYNC=0) leaves the machines' memory to the app in daily use.
   if ((!demoMode && !(allowTestEnv && process.env.AMW_MEMORY_SYNC === '0')) || process.env.AMW_MEMORY_SYNC === '1') workspace.startMemorySync();
   if (demoMode && workspace.snapshot().tasks.length === 0) void workspace.seedDemo(ensureDemoRepo());
-  // On first launch of a packaged build, proactively trigger the OS notification permission prompt
-  // so macOS registers Agent Workspace in System Settings › Notifications right away.
+  // For existing users upgrading to a version with desktop banners (who already dismissed onboarding),
+  // proactively trigger OS notification registration once; brand-new installs authorize inside Onboarding Step 6.
   if (app.isPackaged && !background && !demoMode) {
-    const nPref = workspace.snapshot().settings.notifications;
-    if (nPref?.enabled !== false && !nPref?.permissionPrompted) {
+    const snap = workspace.snapshot();
+    const nPref = snap.settings.notifications;
+    const ob = snap.settings.onboarding;
+    const onboardingShowing = !ob?.dismissed && (!!ob?.started || snap.tasks.length === 0);
+    if (!onboardingShowing && nPref?.enabled !== false && !nPref?.permissionPrompted) {
       const promptTimer = setTimeout(() => {
         const latest = workspace.snapshot().settings.notifications;
         if (latest?.enabled !== false && !latest?.permissionPrompted) {

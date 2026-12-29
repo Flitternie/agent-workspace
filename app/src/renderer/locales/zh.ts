@@ -1993,4 +1993,8 @@ export const zh: Record<string, string> = {
   'Open system notification settings': '系统通知设置',
   'Open System Settings': '打开系统设置',
   'Notifications are currently blocked by your OS. Enable them in System Settings › Notifications.': '系统当前未允许发送通知，请在「系统设置 › 通知」中开启权限。',
+  'Notifications (optional)': '系统通知（可选）',
+  'Show a system banner when a background agent finishes its turn, needs approval, or runs into an error. You can mute individual conversations or teams anytime.': '当后台 Agent 完成本轮、需要你审批或出错时弹出系统通知横幅。随时可以右键单独静音某个对话或团队。',
+  'Allow & test notifications': '允许并测试通知',
+  'Test again': '重新测试',
 };

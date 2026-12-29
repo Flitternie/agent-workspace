@@ -37,6 +37,22 @@ export function Onboarding({ snapshot, onSettings, now }: { snapshot: WorkspaceS
   // Steps 1 and 2 are one requirement: an agent here or on another machine.
   const either = (mine: boolean) => (connected ? (mine ? undefined : t('Optional')) : t('This or the next step'));
   const voice = snapshot.voice.sttAvailable || !!ob.voiceSkipped;
+  const notificationsDone = !!ob.notificationsReady || !!ob.notificationsSkipped;
+  const [notifState, setNotifState] = useState<'idle' | 'testing' | 'blocked'>('idle');
+  const requestNotifications = () => {
+    setNotifState('testing');
+    void call('settings:update', { notifications: { enabled: true } })
+      .then(() => call('notifications:test', {}))
+      .then((res) => {
+        if (res.ok) {
+          setNotifState('idle');
+          void save({ notificationsReady: true, notificationsSkipped: false });
+        } else {
+          setNotifState('blocked');
+        }
+      })
+      .catch(() => setNotifState('blocked'));
+  };
 
   // Until an agent is ready here (or while signing in), look again every few seconds: installing or
   // signing in happens outside the app, and the step should tick itself off.
@@ -119,6 +135,28 @@ export function Onboarding({ snapshot, onSettings, now }: { snapshot: WorkspaceS
               {t('Skip')}
             </button>
           </div>
+        </Step>
+
+        <Step n={6} title={t('Notifications (optional)')} done={notificationsDone} summary={ob.notificationsReady ? t('Ready') : t('Skipped')}>
+          <p className="muted small">{t('Show a system banner when a background agent finishes its turn, needs approval, or runs into an error. You can mute individual conversations or teams anytime.')}</p>
+          <div className="row">
+            <button className="btn btn-primary" onClick={requestNotifications} disabled={notifState === 'testing'} data-testid="onboarding-notifications-enable">
+              {notifState === 'testing' ? t('Checking…') : notifState === 'blocked' ? t('Test again') : t('Allow & test notifications')}
+            </button>
+            {notifState === 'blocked' ? (
+              <button className="btn" onClick={() => void call('notifications:openSystemSettings', {}).catch(() => {})} data-testid="onboarding-notifications-system">
+                {t('Open System Settings')}
+              </button>
+            ) : null}
+            <button className="btn btn-ghost" onClick={() => save({ notificationsSkipped: true })} data-testid="onboarding-notifications-skip">
+              {t('Skip')}
+            </button>
+          </div>
+          {notifState === 'blocked' ? (
+            <p className="muted small" style={{ marginTop: 8, color: 'var(--needs)' }} data-testid="onboarding-notifications-blocked">
+              {t('Notifications are currently blocked by your OS. Enable them in System Settings › Notifications.')}
+            </p>
+          ) : null}
         </Step>
 
         <div className="onboarding-foot">
