@@ -6,7 +6,7 @@
 //   acp     ACP JSON-RPC (OpenCode, Antigravity), with the research tools likewise (mcpServers)
 // (A Codex agent starts as a thread in Codex's own daemon instead: codex-daemon.ts.)
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { PI_RPC } from '../shared/pi-rpc';
@@ -119,6 +119,23 @@ async function response(follow: RunFollower, id: string, ms = 120_000): Promise<
   }
 }
 
+// Starting a detached CLI is asynchronous. The FIFO can be absent (ENOENT) or have
+// no reader yet (ENXIO). Never replay a write that may already have reached the CLI.
+export async function initializeRun(dir: string, request: unknown): Promise<void> {
+  const line = JSON.stringify(request);
+  const deadline = Date.now() + 15_000;
+  for (;;) {
+    try {
+      return writeToRun(dir, line);
+    } catch (error) {
+      const e = error as NodeJS.ErrnoException;
+      if (e.syscall !== 'open' || (e.code !== 'ENOENT' && e.code !== 'ENXIO') ||
+          existsSync(join(dir, 'exit')) || Date.now() >= deadline) throw error;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  }
+}
+
 /**
  * Starts the run and hands it its first turn. `follow` is called with the run's folder (the caller keeps the
  * follower) and resolves to it. Resolves to the run, and the session (thread) id once the CLI has given it.
@@ -127,7 +144,6 @@ export async function launch(spec: LaunchSpec, runsDir: string, follow: (runId: 
   const protocol = protocolOf(spec.provider);
   if (!protocol) throw new Error(`${spec.provider} cannot be started from the research runtime.`);
   const proc = detachedSpawn(localRunner, commandFor(spec));
-  await new Promise((r) => setTimeout(r, 300));
   const run = leaveRun(proc);
   if (!run) throw new Error('The CLI could not be started.');
   const f = follow(run.runId, protocol);
@@ -136,7 +152,7 @@ export async function launch(spec: LaunchSpec, runsDir: string, follow: (runId: 
 
   if (protocol === 'claude') {
     // As the SDK does: its role with the initialize (the research tools are its MCP server, in its command line).
-    write({ type: 'control_request', request_id: 'amw-init', request: { subtype: 'initialize', ...(spec.instructions ? { appendSystemPrompt: spec.instructions } : {}) } });
+    await initializeRun(dir, { type: 'control_request', request_id: 'amw-init', request: { subtype: 'initialize', ...(spec.instructions ? { appendSystemPrompt: spec.instructions } : {}) } });
     await response(f, 'amw-init', 60_000).catch(() => undefined);
     write(turnLine('claude', spec.resume ?? '', spec.message, 0));
     // Its session id comes with its first output (system init).
@@ -151,7 +167,7 @@ export async function launch(spec: LaunchSpec, runsDir: string, follow: (runId: 
   if (protocol === 'codex') throw new Error('A Codex agent starts as a thread in its daemon.');
 
   // ACP: the research tools through the bridge (to our tool server, by the agent's id); its role with the brief.
-  write({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } });
+  await initializeRun(dir, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } });
   const initRes = await response(f, '1');
   const capabilities = (initRes.agentCapabilities ?? {}) as Record<string, unknown>;
   const sessionCaps = (capabilities.sessionCapabilities ?? {}) as Record<string, unknown>;
