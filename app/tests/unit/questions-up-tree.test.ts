@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -58,7 +58,7 @@ async function setup(ask: string, opts: { aspectAgent?: boolean; delegateMs?: nu
     await ws.send(exp.taskId, 'How is it going?', 'text');
     await settled(exp.taskId);
   };
-  return { ws, p, lead, aspect, exp, question, shown, heard, as, askNow };
+  return { dataDir, ws, p, lead, aspect, exp, question, shown, heard, as, askNow };
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -74,6 +74,30 @@ describe('questions go up a research’s tree', () => {
       expect(brief).toContain('面向用户的回复、提问、审批说明和总结默认用中文');
       expect(brief).toContain('团队内部沟通遵循团队记忆');
     }
+  });
+
+  it('resumes a v0.26 delegated question without a deadline or a delivery queue', async () => {
+    const { dataDir, ws, p, lead, aspect, exp, question, askNow } = await setup('Should I lower the threshold to 0.8?');
+    await askNow();
+    const id = question()!.id;
+    const before = ws.transcript(exp.taskId).map(x => x.text);
+    await ws.shutdown();
+    opened.splice(opened.indexOf(ws), 1);
+    const file = join(dataDir, 'workspace.json');
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    delete saved.teamQueue;
+    delete saved.teamReceipts;
+    for (const item of saved.attention) delete item.delegatedUntil;
+    writeFileSync(file, JSON.stringify(saved));
+    const next = new Workspace({ dataDir, adapters: { mock: new MockAdapter(join(dataDir, 'mock'), 5) }, backgroundModel: async () => '' });
+    opened.push(next);
+    expect((await next.researchLoad(p.projectId))?.leadTaskId).toBe(lead.taskId);
+    expect(next.transcript(exp.taskId).map(x => x.text)).toEqual(before);
+    const state = next as unknown as { store: { data: { attention: Att[] } } };
+    const pending = state.store.data.attention.find(a => a.id === id)!;
+    expect(pending).toMatchObject({ state: 'open', delegatedTo: aspect!.taskId, delegatedUntil: expect.any(Number) });
+    await next.researchTell(aspect!.taskId, exp.taskId, 'Use 0.8', id);
+    expect(pending.state).toBe('resolved');
   });
 
   it('takes over a pending offline question and its unsent reviewer prompt together', async () => {

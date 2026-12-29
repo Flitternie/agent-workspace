@@ -142,6 +142,49 @@ describe.runIf(process.platform !== 'win32')('the research tools on the research
     await expect(host.researchApprove('t-lead', 'run:t-ada:claude:p1', 'deny')).rejects.toThrow(/no longer waiting/);
   });
 
+  it('upgrades v0.26 queued reviews once, retaining message order and user escalations only for that run', async () => {
+    const legacy = { ...paths(), base: mkdtempSync(join(home, 'upgrade-')) };
+    const file = (name: string) => join(legacy.base, name);
+    const lead = await leftRun(echoCli(['{"type":"assistant","message":{"content":[{"type":"text","text":"busy"}]}}']));
+    const request = (id: string) => JSON.stringify({ type: 'control_request', request_id: id,
+      request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'make build' } } });
+    const ada = await leftRun(echoCli([request('first'), request('second')]));
+    const agents = (runId: string) => setWatch([
+      { taskId: 't-lead', alias: 'Lead', protocol: 'claude', runId: lead, sessionId: 's-lead', lead: true, task: task('t-lead', 'Lead') },
+      { taskId: 't-ada', alias: 'Ada', protocol: 'claude', runId, sessionId: 's-ada', task: task('t-ada', 'Ada') },
+    ]);
+    agents(ada);
+    const first = 'run:t-ada:claude:first';
+    const second = 'run:t-ada:claude:second';
+    const notice = (id: string) => ({ taskId: 't-lead', text: `【权限请求】Ada 想要：Bash: make build。用 research_approve（request: "${id}"，decision: allow / deny / ask_user）决定。` });
+    writeFileSync(file('routed.json'), JSON.stringify([first, second]));
+    writeFileSync(file('inbox.jsonl'), JSON.stringify({ kind: 'ask_user', request: second, taskId: 't-ada', researchId: 'p1' }) + '\n');
+    writeFileSync(file('outbox.json'), JSON.stringify([notice(first), notice(first), notice(second), notice('run:t-ada:claude:gone'),
+      { taskId: 't-lead', text: 'Progress update' }]));
+    const queue = () => JSON.parse(readFileSync(file('outbox.json'), 'utf8'));
+    let ready = false;
+    const upgraded = new HostResearch(legacy, () => ready ? watch : null);
+    upgraded.tick();
+    expect(queue()).toHaveLength(5);
+    ready = true;
+    upgraded.tick();
+    const saved = queue();
+    expect(saved).toEqual([expect.objectContaining({ ...notice(first), reviewKey: expect.any(String), id: expect.any(String) }),
+      expect.objectContaining({ text: 'Progress update', id: expect.any(String) })]);
+    const restarted = new HostResearch(legacy, () => watch);
+    restarted.tick();
+    expect(queue()).toEqual(saved);
+    expect(restarted.researchPendingApprovals('p1').map(x => x.delegatedTo)).toEqual(['t-lead', undefined]);
+    await expect(restarted.researchApprove('t-lead', second, 'allow')).rejects.toThrow(/authorization note/);
+    expect(out(ada)).not.toContain('behavior');
+    // CLI request ids can start over in another run.
+    agents(await leftRun(echoCli([request('second')])));
+    const next = new HostResearch(legacy, () => watch);
+    next.tick();
+    expect(next.researchPendingApprovals('p1')).toMatchObject([{ id: second, delegatedTo: 't-lead' }]);
+    expect(queue().map((m: {text: string}) => m.text)).toEqual(['Progress update', expect.stringContaining(second)]);
+  });
+
   it('expires a queued lead review without delivering a stale prompt after restart', async () => {
     const lead = await leftRun(echoCli(['{"type":"assistant","message":{"content":[{"type":"text","text":"busy"}]}}']));
     const ada = await leftRun(echoCli([JSON.stringify({ type: 'control_request', request_id: 'late', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'make build' } } })]));

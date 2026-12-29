@@ -128,6 +128,7 @@ export class HostResearch implements ResearchHost, MonitorHost {
   /** Messages waiting for their agent to be between turns. */
   private outbox: PendingDelivery[];
   private delivering = new Set<string>();
+  private upgradePending = false;
   /** No holder means the request has been left with the user. */
   private routed: Map<string, { holder?: string; expiresAt?: number }>;
   /** Last lease renewal timestamp per runId (throttled to ~60s). */
@@ -151,8 +152,9 @@ export class HostResearch implements ResearchHost, MonitorHost {
       monitorExec?: (command: string, o: { host?: string; cwd?: string; timeoutMs: number }) => Promise<{ code: number; stdout: string; stderr: string }>;
     } = {},
   ) {
-    this.outbox = readJson<PendingDelivery[]>(join(paths.base, 'outbox.json'), []).map(m => ({ ...m, id: m.id || randomUUID() }));
+    this.outbox = readJson<PendingDelivery[]>(join(paths.base, 'outbox.json'), []);
     this.routed = new Map(readJson(join(paths.base, 'review-routes.json'), []));
+    this.upgradeDeliveries();
     this.monitorRunner = new MonitorRunner({
       list: () => this.effectiveMonitors(),
       exec: (command, o) =>
@@ -239,6 +241,10 @@ export class HostResearch implements ResearchHost, MonitorHost {
 
   /** Follows every run; where the app is away, answers its tool calls, passes its requests on, delivers its messages. */
   tick(): void {
+    if (this.upgradePending) {
+      this.upgradeDeliveries();
+      if (this.upgradePending) return;
+    }
     // The app back: it follows the Codex threads and runs monitors itself.
     if (this.link?.linked) this.daemon.release();
     const now = Date.now();
@@ -253,7 +259,7 @@ export class HostResearch implements ResearchHost, MonitorHost {
               const cmd = req.command ?? req.headline;
               const destructive = isDestructiveCommand(cmd);
               const tool = req.kind === 'execute' ? { kind: 'execute', command: req.command } : { kind: 'edit' };
-              if (!destructive && autoAllow(tool, mode, this.programsOf(a.task))) {
+              if (!destructive && !this.routed.has(this.routeKey(a, `run:${a.task.taskId}:${key}`)) && autoAllow(tool, mode, this.programsOf(a.task))) {
                 req.answer(true);
                 this.appendHostApproval(a, 'auto', undefined, req.headline, 'auto', 'Safe read-only or static-check command', true);
                 continue;
@@ -285,7 +291,7 @@ export class HostResearch implements ResearchHost, MonitorHost {
       for (const [key, req] of [...f.requests]) {
         const mode = a.task.permissionMode ?? this.watch()?.defaults?.permissionMode ?? 'auto';
         const allow = automaticRunApproval(req.request, mode, this.programsOf(a.task));
-        if (allow) {
+        if (allow && !this.routed.has(this.routeKey(a, `run:${a.task.taskId}:${key}`))) {
           writeToRun(runDir, req.request.answer(allow.id));
           f.markAnswered(key);
           this.appendHostApproval(a, 'auto', undefined, req.request.headline, 'auto', 'Safe read-only or static-check command', true);
@@ -528,6 +534,77 @@ export class HostResearch implements ResearchHost, MonitorHost {
     const next = nextReviewer(doc, askerTaskId, (id) =>
       all.some((x) => x.task.taskId === id && x.task.status !== 'failed'), fromTaskId, forUser);
     return next ? all.find((x) => x.task.taskId === next) : undefined;
+  }
+
+  /** v0.26 stored bare request IDs (reusable across runs) and untyped prompts.
+   * Bind only live requests. A previous handoff alone is not proof of authority. */
+  private upgradeDeliveries(): void {
+    const base = this.paths.base;
+    const legacy = !existsSync(join(base, 'review-routes.json')) && existsSync(join(base, 'routed.json'));
+    if (!legacy && this.outbox.every(m => m.id)) return;
+    // The host can start before the desktop writes its watch file.
+    if (legacy && !this.watch()) {
+      this.upgradePending = true;
+      return;
+    }
+    this.upgradePending = false;
+    const prompts = new Map<string, PendingDelivery>();
+    const oldNotices = new Set<PendingDelivery>();
+    for (const m of this.outbox) {
+      if (m.id) continue;
+      m.id = randomUUID();
+      const id = /^(?:\[Permission request(?: \(escalated by .*?\))?\]|【权限请求(?:（来自 .*? 转交）)?】)[\s\S]*research_approve(?: \(|（)request: "(run:[^"]+)"/.exec(m.text)?.[1];
+      if (!id) continue;
+      oldNotices.add(m);
+      prompts.set(id, m);
+    }
+    if (legacy || prompts.size) {
+      const ids = new Set(readJson<string[]>(join(base, 'routed.json'), []));
+      const escalated = new Set<string>();
+      const inbox = join(base, 'inbox.jsonl');
+      if (existsSync(inbox)) for (const line of readFileSync(inbox, 'utf8').split('\n')) {
+        try {
+          const item = JSON.parse(line) as InboxItem;
+          if (item.kind === 'ask_user' && item.request) escalated.add(item.request);
+        } catch { /* skip incomplete lines */ }
+      }
+      for (const a of this.agents()) {
+        if (a.lead || a.research.plain) continue;
+        const prefix = 'run:' + a.task.taskId + ':';
+        const candidates = [...ids].filter(id => id.startsWith(prefix));
+        if (!candidates.length) continue;
+        const run = a.runId && this.follower(a.runId, a.protocol);
+        if (run) run.poll();
+        for (const id of candidates) {
+          const key = this.routeKey(a, id);
+          if (!legacy && !this.routed.has(key)) continue;
+          if (!run) {
+            if (this.onDaemon(a) && escalated.has(id)) this.routed.set(key, {});
+            continue;
+          }
+          const request = run.requests.get(id.slice(prefix.length))?.request;
+          if (!request) continue;
+          const prompt = prompts.get(id);
+          const doc = this.researchGet(a.research.id);
+          const holder = prompt?.taskId;
+          const forUser = request.highRisk || userDecides([request.headline, request.tool?.command].filter(Boolean).join('\n'));
+          // The route file may already have been written before a crash saving the outbox.
+          if (this.routed.has(key)) {
+            if (prompt && this.routed.get(key)?.holder === holder) prompt.reviewKey = key;
+            continue;
+          }
+          if (!escalated.has(id) && prompt && holder && doc && prompt.text.includes(request.headline) &&
+              reviewAuthority(doc, a.task.taskId, holder, holder, 'answer') === 'assigned' &&
+              (holder === doc.leadTaskId || !forUser)) {
+            this.routed.set(key, { holder, expiresAt: Date.now() + reviewTimeoutMs(holder === doc.leadTaskId) });
+            prompt.reviewKey = key;
+          } else this.routed.set(key, {});
+        }
+      }
+      this.saveRoutes();
+    }
+    this.outbox = this.outbox.filter(m => !oldNotices.has(m) || m.reviewKey);
+    this.saveOutbox();
   }
 
   private routeKey(a: ReturnType<HostResearch['agents']>[number], id: string): string {
@@ -775,6 +852,7 @@ export class HostResearch implements ResearchHost, MonitorHost {
   }
 
   private deliverQueued(newMessage?: PendingDelivery): 'sent' | 'queued' | 'started' {
+    if (this.upgradePending) return 'queued';
     let result: 'sent' | 'queued' | 'started' = 'queued';
     const seen = new Set(this.delivering);
     for (const m of [...this.outbox]) {
@@ -793,13 +871,15 @@ export class HostResearch implements ResearchHost, MonitorHost {
         if (m.offered && !m.settled) seen.add(m.taskId);
         continue;
       }
+      // A local review must not block handing later ordinary messages to the desktop.
+      if (this.link?.linked && m.reviewKey) continue;
       if (seen.has(m.taskId)) continue;
       seen.add(m.taskId);
       if ((m.retryAt ?? 0) > Date.now()) continue;
       try {
         if (this.link?.linked) {
           // The desktop independently follows native approval requests.
-          if (m.reviewKey || !this.link.request) continue;
+          if (!this.link.request) continue;
           if (m.questionNotice && this.outbox.some(x => x.question?.id === m.questionNotice)) continue;
           // Transfer any undelivered reviewer prompt with the question itself.
           if (m.question && this.delivering.has(m.question.holder)) continue;
