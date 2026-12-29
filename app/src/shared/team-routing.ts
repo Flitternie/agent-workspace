@@ -60,6 +60,8 @@ export interface TeamDelivery {
   id: string;
   taskId: string;
   text: string;
+  /** Recheck the lead and current policy when delivering a completed batch. */
+  roundTeam?: string;
   reply?: TeamQuestion;
   /** A question raised during a turn that finished while the app was away. */
   question?: TeamQuestion;

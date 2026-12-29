@@ -79,6 +79,8 @@ export interface ResearchNode {
   source?: string;
   /** Method: what it was combined from, mutated from, or borrows. */
   links?: ResearchLink[];
+  /** Variants started together by a single research_try call. Older experiments have no batch id. */
+  batchId?: string;
   /** Experiment: what this variant changes. */
   config?: string;
   /** Experiment: its result on the aspect's metric (the mean, when it was run several times). */

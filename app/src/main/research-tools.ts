@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { CODING_PROVIDERS, type CodingProvider, type Task } from '../shared/types';
 import {
   TEAM_LANGUAGE,
+  newId,
   taskIdsOf,
   addFinding,
   addNode,
@@ -50,7 +51,7 @@ export interface ResearchHost {
   allProjects(): Array<{ projectId: string; name: string }>;
   researchGet(id: string): ResearchDoc | null;
   /** `by`: the agent whose tool call it is (it is not told about its own change). */
-  researchSave(id: string, doc: ResearchDoc, by?: string): ResearchDoc;
+  researchSave(id: string, doc: ResearchDoc, by?: string, opts?: { round?: string }): ResearchDoc;
   /** One agent of the research tells another something; resolves to the receiver's name. */
   researchTell(fromTaskId: string | undefined, toTaskId: string, text: string, replyTo?: string): Promise<string>;
   researchCreate(projectId: string, title: string, goal: string, sample: boolean, dir?: string): Promise<ResearchDoc>;
@@ -124,11 +125,33 @@ function modeLine(mode: ResearchMode, zh: boolean): string {
 /** A note shortened for a brief: the start, where the current state is written. */
 const excerpt = (text: string | undefined, n = 1800) => (text ? (text.length > n ? `${text.slice(0, n)}\n…` : text).trim() : '');
 
-/** The research's lead: the user talks to it about the whole research, and lays the tree out with it step by step. */
-/**
- * How a research's agents work, whatever the research: the tree is the shared state (changed only through
- * the tools, as things happen), work is handed out as agents of the research, and agents tell each other.
- */
+function goalInstructions(zh: boolean): string {
+  return zh
+    ? '一轮结束时先核对总目标、最新用户指示、预算和在途任务。已达标就给出证据并收尾。遇到暂停、授权不足、预算耗尽或无法推进，说明具体阻碍并停止。否则在授权范围内落实下一步，明确负责人和验收标准，用 research_tell 或 research_try 分派。等待外部作业时确认有可唤醒负责人的完成通知或进度监控，避免重复派活、空转和原样重试。'
+    : 'At the end of a round check the overall goal, latest user instructions, budget and work in flight. Close with evidence if achieved. Stop and state the blocker if paused, missing authorization, out of budget or blocked. Otherwise assign the next authorized action with an owner and success criterion via research_tell or research_try. For external jobs ensure a completion notification or progress monitor will wake the responsible agent. Avoid duplicate work, polling loops and unchanged retries.';
+}
+
+/** A result edge, not a timer. Edits to completed results and loading old history never start a round. */
+function roundReview(before: ResearchDoc, after: ResearchDoc, experiment: ResearchNode, lang: 'en' | 'zh'): string | undefined {
+  if (!after.leadTaskId || !after.goal.trim() || isArchived(after, experiment)) return;
+  const pending = (n: ResearchNode) => n.status === 'idea' || n.status === 'running';
+  const previous = before.nodes.find(n => n.id === experiment.id);
+  if (!previous || !pending(previous) || pending(experiment)) return;
+  const method = after.nodes.find(n => n.id === experiment.parent && n.type === 'method');
+  if (!method) return;
+  const batch = childrenOf(after, method.id).filter(n => n.type === 'experiment' && n.batchId === experiment.batchId && !n.archived);
+  if (batch.some(n => n.status === 'running')) return;
+  const zh = lang === 'zh';
+  const label = experiment.batchId ?? method.id;
+  const results = batch.filter(n => !pending(n)).slice(-8).map(n => n.id + ' ' + n.status + (n.value == null ? '' : ' ' + n.value));
+  return [
+    zh ? `【本轮实验结束 ${label}】${method.title}。请用 research_overview 复核结果与总目标。` :
+      `[Round complete ${label}] ${method.title}. Check the results against the overall goal with research_overview.`,
+    results.join(', '),
+    goalInstructions(zh),
+  ].join('\n');
+}
+
 function rules(role: 'lead' | 'aspect', lang: 'en' | 'zh'): string {
   const zh = lang === 'zh';
   return [
@@ -141,6 +164,7 @@ function rules(role: 'lead' | 'aspect', lang: 'en' | 'zh'): string {
     zh
       ? '· 边做边更新，不要攒到最后：要试一个新做法，先 research_add 把它加到树上；有了结果马上 research_record（带一句话结论）；结论变了就 research_update 改 takeaway。'
       : '· Keep it current as you go, not at the end: before trying something new, put it on the tree (research_add); record a result as soon as there is one (research_record, with a one-line takeaway); when a conclusion changes, update its takeaway (research_update).',
+    role === 'lead' ? goalInstructions(zh) + (zh ? ' 可用 monitor_watch 监控长作业。' : ' Use monitor_watch for long jobs.') : '',
     role === 'lead'
       ? zh
         ? '· 你默认不能改文件（改文件的工具不可用）。用户明确要你亲自动手时，用 research_hands_on 打开（下一条消息起生效），做完关回去。你负责规划和协调，不亲自做实验、不亲自改实现：某个方面的工作用 research_tell 交给这个方面的 agent（这个方面还没有 agent 时会自动启动一个），一个方法的几个变体用 research_try 并行开出去。你可以自己读代码、数据和结果来判断下一步。只有用户明确要你亲自动手时才自己做。'
@@ -449,7 +473,7 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
     },
     {
       name: 'research_try',
-      description: 'Starts variants of a method in parallel: one experiment each, with its own agent in its own worktree, briefed with the design and how the aspect is validated. Use after the user agrees which variants to try.',
+      description: 'Starts variants of a method in parallel: one experiment each, with its own agent in its own worktree, briefed with the design and how the aspect is validated. Follow the team mode, budget and user authorization. Get approval first when required.',
       schema: z.object({
         ...projectArg,
         method_id: z.string(),
@@ -471,10 +495,11 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
         mayChange(doc, method);
         let next = doc;
         const made: ResearchNode[] = [];
+        const batchId = newId('batch');
         const clis = new Map<string, CodingProvider>();
         for (const v of a.variants as Array<{ title: string; config?: string; cli?: CodingProvider }>) {
           const config = [v.config, a.repeats ? `Run it ${a.repeats} times (different seeds) and record every value (research_record runs).` : ''].filter(Boolean).join('\n');
-          const r = addNode(next, { type: 'experiment', parent: method.id, title: v.title, status: 'running', ...(config ? { config } : {}) });
+          const r = addNode(next, { type: 'experiment', batchId, parent: method.id, title: v.title, status: 'running', ...(config ? { config } : {}) });
           next = r.doc;
           made.push(r.node);
           if (v.cli) clis.set(r.node.id, v.cli);
@@ -517,7 +542,12 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
         log: z.string().max(2000).optional().describe('Where its output or log is (a path).'),
       }),
       run: async (a) => {
-        const { projectId, doc } = await load(a.project);
+        // Finish async work before reading the tree. Parallel results must merge into the latest document.
+        const projectId = projectOf(a.project);
+        const code = caller.kind === 'agent' ? await host.codeAt(caller.taskId).catch(() => undefined) : undefined;
+        await host.researchReady(projectId);
+        const doc = host.researchGet(projectId);
+        if (!doc) throw new Error('Team no longer available.');
         const mine = me(doc);
         const e = a.experiment_id ? nodeIn(doc, a.experiment_id, 'experiment') : mine?.type === 'experiment' ? mine : undefined;
         if (!e) throw new Error('Give experiment_id.');
@@ -542,16 +572,17 @@ export function researchTools(host: ResearchHost, caller: ResearchCaller): Works
         if (a.takeaway) next = updateNode(next, e.id, { takeaway: String(a.takeaway) });
         // Where it came from: the code the recording agent's folder holds now, and how, as it says.
         if (next !== doc) {
-          const code = caller.kind === 'agent' ? await host.codeAt(caller.taskId).catch(() => undefined) : undefined;
           if (code || a.command || a.log)
             next = updateNode(next, e.id, { provenance: { ...(code ?? {}), ...(a.command ? { command: String(a.command) } : {}), ...(a.log ? { log: String(a.log) } : {}), at } });
         }
         if (a.finding) next = addFinding(next, e.id, String(a.finding), name(caller.kind === 'agent' ? caller.taskId : undefined) ?? (isMain ? 'main agent' : undefined));
         if (next === doc) throw new Error('Nothing to record: give value, runs, metrics, results, works, no_result or finding.');
-        save(projectId, next);
         const now = next.nodes.find((n) => n.id === e.id)!;
+        const by = caller.kind === 'agent' ? caller.taskId : undefined;
+        const round = roundReview(doc, next, now, host.language());
+        host.researchSave(projectId, next, by, { round });
         const spread = now.runs && now.runs.length > 1 ? ` ± ${formatValue(metric, runStats(now.runs).sd)} over ${now.runs.length} runs` : '';
-        return `Recorded on "${e.title}": ${now.status}${now.value != null ? ` (${formatValue(metric, now.value)}${spread})` : ''}${a.finding ? ', with a finding' : ''}.`;
+        return `Recorded on "${e.title}": ${now.status}${now.value != null ? ` (${formatValue(metric, now.value)}${spread})` : ''}${a.finding ? ', with a finding' : ''}.${round && by === next.leadTaskId ? '\n' + round + '\n' + modeText(next.policy?.mode, host.language()) : ''}`;
       },
     },
     {

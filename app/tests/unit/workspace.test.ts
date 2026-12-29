@@ -520,6 +520,51 @@ describe('a research’s lead edits no files unless asked', () => {
   });
 });
 
+describe('long-running team goals', () => {
+  it('merges simultaneous results and gives the lead one next-step decision per batch', async () => {
+    const ws = open();
+    const p = await ws.addProject(repo(), 'shop');
+    await ws.researchCreate(p.projectId, 'Tuning', 'Raise accuracy', false);
+    const { researchTools } = await import('../../src/main/research-tools');
+    const tools = (taskId: string) => Object.fromEntries(researchTools(ws, { kind: 'agent', taskId }).map(t => [t.name, t]));
+    const lead = await ws.researchStartLead(p.projectId, 'Plan the work.');
+    const doc = () => ws.researchGet(p.projectId)!;
+    const node = (name: string) => doc().nodes.find(n => n.title === name)!;
+    const asLead = tools(lead.taskId);
+    const reviews = () => ws.transcript(lead.taskId).filter(x => x.role === 'user' && x.text.includes('[Round complete'));
+    await asLead.research_add.run({ type: 'aspect', title: 'Data' });
+    await ws.researchStartAgent(p.projectId, node('Data').id, { isolate: false, message: 'Own Data.' });
+    await asLead.research_add.run({ type: 'method', parent_id: node('Data').id, title: 'Dedup' });
+    const start = (...titles: string[]) => asLead.research_try.run({ method_id: node('Dedup').id, variants: titles.map(title => ({ title })) });
+    await start('unrelated');
+    await start('first', 'second');
+    expect(node('first').batchId).toBeTruthy();
+    expect(node('first').batchId).toBe(node('second').batchId);
+    expect(node('first').batchId).not.toBe(node('unrelated').batchId);
+    const record = (title: string, works: boolean) => tools(node(title).taskId!).research_record.run({ works });
+    await Promise.all([record('first', true), record('second', false)]);
+    expect(node('first').status).toBe('pass');
+    expect(node('second').status).toBe('fail');
+    expect(node('unrelated').status).toBe('running');
+    await until(() => reviews().length === 1);
+    expect(reviews()[0].text).toContain('review first');
+    await until(() => ws.findTaskById(lead.taskId)?.status === 'waiting_for_user');
+    await record('second', true);
+    ws.researchSave(p.projectId, { ...doc(), policy: { mode: 'auto', autoNotes: false } });
+    await record('unrelated', true);
+    // The lead's mock second turn asks for a decision. Preserve it until the user answers.
+    expect(reviews()).toHaveLength(1);
+    await ws.send(lead.taskId, 'Proceed within the budget.', 'text');
+    await until(() => reviews().length === 2, 8000);
+    expect(reviews()[1].text).toContain('within the budget');
+    expect(reviews()[1].text).toContain('progress monitor');
+    await start('own');
+    const own = await asLead.research_record.run({ experiment_id: node('own').id, works: true });
+    expect(own).toContain('[Round complete');
+    expect(reviews()).toHaveLength(2);
+  });
+});
+
 describe('where a recorded result came from', () => {
   it('the commit its agent’s folder was at, uncommitted changes, and how it was made, as the agent says', async () => {
     const ws = open();

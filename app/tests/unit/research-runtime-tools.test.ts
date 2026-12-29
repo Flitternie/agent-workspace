@@ -275,6 +275,43 @@ describe.runIf(process.platform !== 'win32')('the research tools on the research
     expect(offered).toMatchObject([{ id: pending[0].id }, { id: pending[0].id }]);
   });
 
+  it('queues the legacy batch review for a busy lead and keeps it across a runtime restart', async () => {
+    const base = mkdtempSync(join(home, 'round-'));
+    const lead = await leftRun(echoCli(['{"type":"assistant","message":{"content":[{"type":"text","text":"busy"}]}}']));
+    setWatch([
+      { taskId: 't-lead', alias: 'Lead', protocol: 'claude', runId: lead, sessionId: 's-lead', lead: true, task: task('t-lead', 'Lead') },
+      { taskId: 't-ada', alias: 'Ada', protocol: 'claude', sessionId: 's-ada', task: task('t-ada', 'Ada') },
+    ]);
+    const make = () => {
+      const instance = new HostResearch({ ...paths(), base }, () => watch);
+      instance.codeAt = async () => undefined;
+      return instance;
+    };
+    const h = make();
+    const before = h.researchGet('p1')!;
+    try {
+      h.researchSave('p1', { ...before, nodes: [...before.nodes,
+        { id: 'm', type: 'method', parent: 'n-data', title: 'First test', status: 'running', createdAt: '' },
+        { id: 'e', type: 'experiment', parent: 'm', title: 'First run', status: 'running', createdAt: '' },
+      ] });
+      const record = (agent: HostResearch) => agent.call('t-ada', 'research_record', { experiment_id: 'e', works: true });
+      expect((await record(h)).isError).toBeFalsy();
+      const resumed = make();
+      expect((await record(resumed)).isError).toBeFalsy();
+      const queue = JSON.parse(readFileSync(join(base, 'outbox.json'), 'utf8'));
+      expect(queue).toEqual([expect.objectContaining({ taskId: 't-lead', text: expect.stringContaining('[Round complete m]') })]);
+      expect(out(lead)).not.toContain('Round complete');
+      resumed.researchSave('p1', { ...resumed.researchGet('p1')!, policy: { mode: 'direction' } });
+      writeFileSync(join(paths().runs, lead, 'out'), done + '\n', { flag: 'a' });
+      resumed.tick();
+      await until(() => out(lead).includes('Round complete'), 'lead reviews the completed batch');
+      expect(out(lead).split('Round complete')).toHaveLength(2);
+      expect(out(lead)).toContain('ask for direction');
+    } finally {
+      h.researchSave('p1', before);
+    }
+  });
+
   it('starts an agent for a node in a new run, linked in the tree with its conversation, for the app to take over', async () => {
     setWatch([{ taskId: 't-lead', alias: 'Lead', protocol: 'claude', sessionId: 's-lead', lead: true, task: task('t-lead', 'Lead') }]);
     // A Claude Code in miniature: answers the initialize, says its session, and works a turn on the brief.

@@ -92,7 +92,7 @@ import { MemoryWriteback, notesFor, ownerOf, plan as planWriteback, renderNotes,
 import { parseRemoteScan, remoteScanScript, scanLocal, SkillLibrary, type FoundSkill } from './skills';
 import { readResearch, sampleResearch, writeResearch, writeSampleNotes } from './research';
 import { ResearchFiles } from './research-files';
-import { aboutPrefix, coordinatorTools, leadBrief, researchBrief, researchTools, roleInstructions } from './research-tools';
+import { aboutPrefix, coordinatorTools, leadBrief, modeText, researchBrief, researchTools, roleInstructions } from './research-tools';
 import { moveClaudeSession } from './research-move';
 import { activeResearchTaskIds, approvalDeltaForAgent, approvalSummaryForLead, aspectOf, childrenOf, formatValue, isResearchDir, nextResearchColor, parseResearchId, parseSideApprovalJson, removeNode, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, TEAM_APPROVAL_AUTHORITY, updateNode, type PendingResearchApproval, type ResearchApprovalDecision, type ResearchApprovalRecord, type ResearchCleanupCandidate, type ResearchDoc, type ResearchNotes, type ResearchRetireResult, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
 import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, sshRunInput, sshRunner, sshSpawn, unlockKeys, type SshHostEntry } from './util/ssh';
@@ -1548,11 +1548,11 @@ export class Workspace {
     if (n && !same(n.session)) this.researchSave(place.id, updateNode(doc, n.id, { session: ref }));
   }
 
-  researchSave(projectId: string, doc: ResearchDoc, by?: string, opts?: { silent?: boolean }): ResearchDoc {
+  researchSave(projectId: string, doc: ResearchDoc, by?: string, opts?: { silent?: boolean; round?: string }): ResearchDoc {
     const before = this.researchGet(projectId);
     this.researchFiles.saveDoc(projectId, doc);
     this.indexResearch(projectId, doc);
-    if (before && !opts?.silent) this.reportUp(before, doc, by);
+    if (before && !opts?.silent) this.reportUp(projectId, before, doc, by, opts?.round);
     const p = this.store.data.projects.find((x) => x.projectId === parseResearchId(projectId).projectId);
     if (p?.host) this.scheduleWatchSync(p.host);
     return doc;
@@ -1562,11 +1562,17 @@ export class Workspace {
    * What happens in one part of a research reaches the agent over it, by itself: an experiment's result goes
    * to its aspect's agent; an aspect's changed takeaway goes to the lead. Never to the agent that made the change.
    */
-  private reportUp(before: ResearchDoc, after: ResearchDoc, by?: string): void {
+  private reportUp(teamId: string, before: ResearchDoc, after: ResearchDoc, by?: string, round?: string): void {
     const zh = this.language() === 'zh';
     const done = (s: string) => s === 'pass' || s === 'fail' || s === 'unclear' || s === 'error';
+    const lead = after.leadTaskId && this.findTask(after.leadTaskId);
+    const leadMessages: string[] = [];
     const tell = (taskId: string | undefined, text: string) => {
       if (!taskId || taskId === by || !this.findTask(taskId)) return;
+      if (round && taskId === after.leadTaskId) {
+        leadMessages.push(text);
+        return;
+      }
       void this.send(taskId, text, 'text', { keepAsks: true }).catch(() => {});
     };
     const byAspect = new Map<string, string[]>();
@@ -1589,11 +1595,22 @@ export class Workspace {
       const notes = whole.map((m) => (zh ? `「${m.title}」这一批 ${childrenOf(after, m.id).length} 个实验都有结果了。可以用 research_notes 更新「${aspect.title}」的笔记。` : `All ${childrenOf(after, m.id).length} experiments of "${m.title}" have their results. You may want to update the notes for "${aspect.title}" (research_notes).`));
       // To the aspect's agent; with none (the lead runs this aspect itself), to the lead.
       const to = aspect.taskId && this.findTask(aspect.taskId) ? aspect.taskId : after.leadTaskId;
-      tell(to, [`${zh ? `「${aspect.title}」里有实验出结果了：` : `Results came in under "${aspect.title}":`}`, ...lines, zh ? '据此决定下一步（再试什么、是否已有结论），并保持这个方面和对应方法的一句话结论是最新的（research_update）。' : 'Decide what follows (what to try next, whether there is a conclusion yet), and keep this aspect’s and the method’s takeaways current (research_update).', ...notes].join('\n'));
+      const instruction = round && to !== after.leadTaskId
+        ? zh ? '负责人将统一安排下一轮。请更新结论并向负责人提出建议，避免重复启动实验。' : 'The lead coordinates the next round. Update the takeaways and send recommendations to the lead without launching duplicate work.'
+        : zh ? '据此决定下一步，并用 research_update 更新这个方面和方法的结论。' : 'Decide what follows and keep this aspect’s and the method’s takeaways current (research_update).';
+      tell(to, [zh ? `「${aspect.title}」里有实验出结果了：` : `Results came in under "${aspect.title}":`, ...lines, instruction, ...notes].join('\n'));
     }
     for (const a of after.nodes.filter((n) => n.type === 'aspect' && n.takeaway)) {
       if (before.nodes.find((n) => n.id === a.id)?.takeaway === a.takeaway) continue;
       tell(after.leadTaskId, zh ? `「${a.title}」的结论更新了：${a.takeaway}` : `The takeaway of "${a.title}" changed: ${a.takeaway}`);
+    }
+    // One follow-up even when the lead also manages this aspect. Wait for its current turn.
+    if (round && lead && lead.taskId !== by && !['failed', 'disconnected'].includes(lead.status)
+        && !this.project(lead.projectId).archived) {
+      const text = [...leadMessages, round].join('\n\n');
+      (this.store.data.teamQueue ??= []).push({ id: randomUUID(), taskId: lead.taskId, text, via: 'text', roundTeam: teamId });
+      this.store.save();
+      this.retryTeamQueue(lead.taskId, 0);
     }
   }
 
@@ -5753,6 +5770,19 @@ export class Workspace {
         live.slashTurnSawFeedback = false;
         this.endSignIns(taskId, true, 'The command ended with the turn.');
         // Stopped or failed turns take their sub-agents with them (background ones that outlive a finished turn report their own end).
+        if (this.store.data.teamQueue?.some(m => m.taskId === taskId && m.roundTeam)) {
+          if (event.status === 'completed') {
+            clearTimeout(this.teamTimers.get(taskId));
+            this.teamTimers.delete(taskId);
+            this.retryTeamQueue(taskId, 0);
+          } else {
+            // Never restart an interrupted or failed lead just to review the previous round.
+            const queue = this.store.data.teamQueue;
+            for (let i = queue.length - 1; i >= 0; i--)
+              if (queue[i].taskId === taskId && queue[i].roundTeam) queue.splice(i, 1);
+            this.store.save();
+          }
+        }
         if (event.status !== 'completed') this.endSubtasks(task, event.status === 'interrupted' ? 'Stopped with the turn.' : 'Ended with the failed turn.');
         if (task !== this.store.data.mainAgent) this.maybeRefreshLabel(task);
         // Text that was still streaming when the turn ended (e.g. cut off by a steer) is final now; tell the UI.
@@ -6220,13 +6250,14 @@ export class Workspace {
     const question = z.object({ id: z.string(), taskId: z.string(), holder: z.string(), expiresAt: z.number() });
     const parsed = z.object({
       id: z.string().uuid(), taskId: z.string(), text: z.string().max(64_000), settled: z.boolean().optional(),
-      reply: question.optional(), question: question.optional(), notice: z.string().max(66_000).optional(),
+      roundTeam: z.string().min(1).optional(), reply: question.optional(), question: question.optional(), notice: z.string().max(66_000).optional(),
     }).safeParse(params);
     if (!parsed.success) return false;
     const q = parsed.data;
     if (q.settled ? !q.reply : !q.text.trim()) return false;
     const task = this.findTask(q.taskId);
     if (!task || task.host !== host || task === this.store.data.mainAgent) return false;
+    if (q.roundTeam && (q.reply || q.question || parseResearchId(q.roundTeam).projectId !== task.projectId)) return false;
     const d = this.store.data;
     const key = host + ':' + q.id;
     const receipts = (d.teamReceipts ??= []);
@@ -6291,16 +6322,31 @@ export class Workspace {
       for (const q of queue.filter((m) => m.taskId === taskId)) {
         const t = this.findTask(taskId);
         const reply = q.reply;
+        let message = q.text;
+        if (q.roundTeam && t) {
+          if (t.status === 'waiting_for_user' || t.retry) continue;
+          await this.researchReady(q.roundTeam);
+          if (!queue.includes(q)) continue;
+          if (this.researchFiles.failure(t.projectId)) break;
+          const team = this.researchGet(q.roundTeam);
+          if (team?.leadTaskId !== taskId || this.project(t.projectId).archived ||
+              ['failed', 'disconnected'].includes(t.status)) {
+            queue.splice(queue.indexOf(q), 1);
+            this.store.save();
+            continue;
+          }
+          message += '\n' + modeText(team.policy?.mode, this.language());
+        }
         const current = !reply || this.delegatedQuestion(taskId, reply.id, reply.holder)?.delegatedUntil === reply.expiresAt;
         if (t && current && (!q.reviewId || this.store.data.attention.some(a => a.id === q.reviewId && a.state === 'open' && a.delegatedTo === taskId))) {
           if (this.shuttingDown || t.awayRun || t.onDaemon || this.live.get(taskId)?.turnActive) break;
           const answer = reply && { id: reply.id, holder: reply.holder, alias: this.findTask(reply.holder)?.alias ?? 'team' };
-          const result = await this.send(taskId, q.text, q.via ?? 'agent', { keepAsks: !answer, draining: true, reviewId: q.reviewId, answer });
+          const result = await this.send(taskId, message, q.roundTeam ? 'text' : q.via ?? 'agent', { keepAsks: !answer, draining: true, reviewId: q.reviewId, answer });
           if (result.queued || (!result.ok && (this.connectionLost(t, result.error ?? '') ||
             transientKind(result.error ?? '') || /session is not connected/i.test(result.error ?? '')))) break;
           delivered ||= result.ok;
         }
-        queue.splice(queue.indexOf(q), 1);
+        if (queue.includes(q)) queue.splice(queue.indexOf(q), 1);
         this.store.save();
         this.store.flush(true);
       }
