@@ -181,6 +181,9 @@ export interface Outputs {
   'floating:moveDrag': void;
   'floating:hover': void;
   'floating:focusMain': void;
+  'notifications:test': { ok: boolean; blocked?: boolean; error?: string };
+  'notifications:openSystemSettings': { ok: boolean };
+  'notifications:status': { supported: boolean; blocked: boolean; error?: string };
   'theme:get': ThemePayload;
   'theme:set': ThemePayload;
   'theme:setShell': ThemePayload;

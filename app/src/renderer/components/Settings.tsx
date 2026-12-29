@@ -1669,6 +1669,7 @@ export function SettingsPage({
 
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState('');
+  const [notifCheckNonce, setNotifCheckNonce] = useState(0);
   const s = snapshot.settings;
   const micMode = s.micMode ?? 'open';
   const update = (patch: Parameters<typeof call<'settings:update'>>[1]) => void call('settings:update', patch).catch((e) => setError(errorText(e)));
@@ -1874,7 +1875,10 @@ export function SettingsPage({
               ) : null}
               <SettingSwitch
                 checked={s.notifications?.enabled !== false}
-                onChange={(on) => update({ notifications: { enabled: on } })}
+                onChange={(on) => {
+                  update({ notifications: { enabled: on } });
+                  if (on) setNotifCheckNonce((n) => n + 1);
+                }}
                 label={t('Enable system notification banners')}
                 hint={t('native macOS & Windows banners; right-click any conversation or team to mute it')}
                 testId="notifications-enabled"
@@ -1901,6 +1905,7 @@ export function SettingsPage({
                     hint={t('notifies standalone agents, team leads, and pinned members automatically')}
                     testId="notifications-on-finish"
                   />
+                  <NotificationTestBar checkNonce={notifCheckNonce} />
                 </div>
               ) : null}
             </Section>
@@ -2165,5 +2170,81 @@ function SettingSwitch({ checked, onChange, label, hint, testId }: { checked: bo
       </span>
       <input type="checkbox" role="switch" className="switch" checked={checked} onChange={(e) => onChange(e.target.checked)} data-testid={testId} />
     </label>
+  );
+}
+
+/** Test-notification button and OS permission guidance when macOS/Windows blocks banners. */
+function NotificationTestBar({ checkNonce }: { checkNonce: number }) {
+  const [status, setStatus] = useState<{ supported: boolean; blocked: boolean; error?: string }>({ supported: true, blocked: false });
+  const [feedback, setFeedback] = useState<'idle' | 'sending' | 'sent' | 'blocked'>('idle');
+
+  useEffect(() => {
+    let live = true;
+    const check = () => {
+      void call('notifications:status', {})
+        .then((res) => {
+          if (!live) return;
+          setStatus(res);
+          if (res.blocked) setFeedback('blocked');
+        })
+        .catch(() => {});
+    };
+    check();
+    if (checkNonce > 0) {
+      const timer = setTimeout(check, 900);
+      return () => {
+        live = false;
+        clearTimeout(timer);
+      };
+    }
+    return () => {
+      live = false;
+    };
+  }, [checkNonce]);
+
+  const sendTest = () => {
+    setFeedback('sending');
+    void call('notifications:test', {})
+      .then((res) => {
+        if (res.ok) {
+          setStatus({ supported: true, blocked: false });
+          setFeedback('sent');
+        } else {
+          setStatus({ supported: true, blocked: !!res.blocked, error: res.error });
+          setFeedback('blocked');
+        }
+      })
+      .catch(() => setFeedback('blocked'));
+  };
+
+  return (
+    <div className="notification-test-bar" data-testid="notification-test-bar">
+      <div className="notification-test-actions">
+        <button type="button" className="btn btn-sm" onClick={sendTest} disabled={feedback === 'sending' || !status.supported} data-testid="notifications-send-test">
+          {feedback === 'sending' ? t('Sending…') : t('Send test notification')}
+        </button>
+        <button
+          type="button"
+          className="link small"
+          onClick={() => void call('notifications:openSystemSettings', {}).catch(() => {})}
+          data-testid="notifications-open-system"
+        >
+          {t('Open system notification settings')}
+        </button>
+        {feedback === 'sent' ? <span className="notification-test-ok small">{t('Test notification sent')}</span> : null}
+      </div>
+      {status.blocked || feedback === 'blocked' ? (
+        <div className="notification-permission-warn" role="alert" data-testid="notifications-blocked-warn">
+          <span>{t('Notifications are currently blocked by your OS. Enable them in System Settings › Notifications.')}</span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void call('notifications:openSystemSettings', {}).catch(() => {})}
+          >
+            {t('Open System Settings')}
+          </button>
+        </div>
+      ) : null}
+    </div>
   );
 }

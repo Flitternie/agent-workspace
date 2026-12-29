@@ -1988,4 +1988,9 @@ export const zh: Record<string, string> = {
   'Mute team notifications': '静音团队通知',
   'Unmute team notifications': '取消静音团队通知',
   'Notifications muted': '通知已静音',
+  'Send test notification': '发送测试通知',
+  'Test notification sent': '已发送测试通知',
+  'Open system notification settings': '系统通知设置',
+  'Open System Settings': '打开系统设置',
+  'Notifications are currently blocked by your OS. Enable them in System Settings › Notifications.': '系统当前未允许发送通知，请在「系统设置 › 通知」中开启权限。',
 };

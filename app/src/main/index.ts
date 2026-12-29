@@ -251,6 +251,8 @@ const isFloatingVisible = (): boolean => !!floatingWin && !floatingWin.isDestroy
 const isFloatingEnabled = (): boolean => !!workspace.snapshot().settings.floatingWindow?.autoShow;
 const hidesFloatingWhenMainFocused = (): boolean => shouldHideFloatingWhenMainFocused(workspace.snapshot().settings);
 const activeNotifications = new Set<Notification>();
+let notificationBlocked = false;
+let notificationLastError: string | undefined;
 
 function bringMainToFront(action?: AppActionEvent): void {
   if (floatingBlurTimer) {
@@ -268,25 +270,100 @@ function bringMainToFront(action?: AppActionEvent): void {
   }
 }
 
-function showSystemNotification(opts: { title: string; body: string; silent?: boolean; onClick?: () => void }): void {
-  if (background || !Notification.isSupported()) return;
+function showSystemNotification(opts: {
+  title: string;
+  body: string;
+  silent?: boolean;
+  force?: boolean;
+  onClick?: () => void;
+}): Promise<{ ok: boolean; blocked?: boolean; error?: string }> {
+  if (background || !Notification.isSupported()) {
+    return Promise.resolve({ ok: false, error: 'Notifications are not supported on this system.' });
+  }
   const settings = workspace.snapshot().settings;
-  if (!shouldSendSystemNotification(settings, isMainFocused())) return;
-  const n = new Notification({
-    title: opts.title,
-    body: opts.body,
-    silent: !!opts.silent,
+  if (!opts.force && !shouldSendSystemNotification(settings, isMainFocused())) {
+    return Promise.resolve({ ok: false });
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (res: { ok: boolean; blocked?: boolean; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(res);
+    };
+    const n = new Notification({
+      title: opts.title,
+      body: opts.body,
+      silent: !!opts.silent,
+    });
+    // Keep strong references until dismissed/clicked so V8 GC never drops click handlers on Windows/macOS.
+    activeNotifications.add(n);
+    const release = () => activeNotifications.delete(n);
+    n.once('show', () => {
+      notificationBlocked = false;
+      notificationLastError = undefined;
+      done({ ok: true });
+    });
+    n.once('close', release);
+    n.once('failed', (_e, error) => {
+      release();
+      notificationBlocked = true;
+      notificationLastError = error || 'Notification blocked by system settings.';
+      done({ ok: false, blocked: true, error: notificationLastError });
+    });
+    n.once('click', () => {
+      release();
+      opts.onClick?.();
+    });
+    const timer = setTimeout(() => done({ ok: !notificationBlocked, blocked: notificationBlocked, error: notificationLastError }), 1200);
+    timer.unref?.();
+    n.show();
   });
-  // Keep strong references until dismissed/clicked so V8 GC never drops click handlers on Windows/macOS.
-  activeNotifications.add(n);
-  const release = () => activeNotifications.delete(n);
-  n.once('close', release);
-  n.once('failed', release);
-  n.once('click', () => {
-    release();
-    opts.onClick?.();
+}
+
+async function sendTestNotification(opts?: { silent?: boolean; initialPrompt?: boolean }): Promise<{ ok: boolean; blocked?: boolean; error?: string }> {
+  const settings = workspace.snapshot().settings;
+  const zh = settings.language === 'zh';
+  if (!settings.notifications?.permissionPrompted) {
+    workspace.updateSettings({ notifications: { permissionPrompted: true } });
+  }
+  return showSystemNotification({
+    title: opts?.initialPrompt
+      ? zh
+        ? 'Agent Workspace · 通知已就绪'
+        : 'Agent Workspace · Notifications ready'
+      : zh
+        ? 'Agent Workspace · 测试通知'
+        : 'Agent Workspace · Test notification',
+    body: opts?.initialPrompt
+      ? zh
+        ? '后台有 Agent 完成任务或需要你审批时，会在这里弹出横幅提醒。'
+        : 'You will see system banners here when an agent finishes a turn or needs your approval.'
+      : zh
+        ? '系统通知横幅工作正常，点击横幅可立即切回主窗口。'
+        : 'System notification banners are working. Click a banner to jump back to the workspace.',
+    silent: !!opts?.silent,
+    force: true,
+    onClick: () => bringMainToFront(),
   });
-  n.show();
+}
+
+async function openSystemNotificationSettings(): Promise<{ ok: boolean }> {
+  if (background) return { ok: false };
+  try {
+    if (process.platform === 'darwin') {
+      await shell.openExternal('x-apple.systempreferences:com.apple.Notifications-Settings.extension');
+      return { ok: true };
+    }
+    if (process.platform === 'win32') {
+      await shell.openExternal('ms-settings:notifications');
+      return { ok: true };
+    }
+  } catch {
+    /* ignore */
+  }
+  return { ok: false };
 }
 const sendToWin = (channel: string, payload: unknown) => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
@@ -1002,6 +1079,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'memory:import': (i: { items: Parameters<Workspace['importMemory']>[0] }) => workspace.importMemory(i.items),
   'memory:syncNow': () => workspace.syncMemory(true),
   'settings:update': (i: Partial<Settings>) => {
+    const prevNotifEnabled = workspace.snapshot().settings.notifications?.enabled !== false;
     workspace.updateSettings(i);
     if (i.floatingWindow && typeof i.floatingWindow.opacity === 'number') {
       // Immediate preview while the user drags the opacity slider.
@@ -1013,6 +1091,10 @@ const handlers: { [C in IpcChannel]: Handler } = {
     if (i.floatingWindow && ('autoShow' in i.floatingWindow || 'hideWhenMainFocused' in i.floatingWindow || 'activeOnly' in i.floatingWindow)) {
       syncFloatingForSnapshot();
       if ('autoShow' in i.floatingWindow) notifyFloatingState();
+    }
+    // When the user turns system notifications on in Settings, proactively trigger OS permission / registration.
+    if (!prevNotifEnabled && i.notifications?.enabled === true) {
+      void sendTestNotification({ silent: true, initialPrompt: true });
     }
   },
   'floating:toggle': (i: { open?: boolean }) => ({ open: toggleFloatingWindow(i.open) }),
@@ -1032,6 +1114,9 @@ const handlers: { [C in IpcChannel]: Handler } = {
         : { action: 'focus-overview' };
     bringMainToFront(action);
   },
+  'notifications:test': (i: { silent?: boolean }) => sendTestNotification({ silent: i.silent }),
+  'notifications:openSystemSettings': () => openSystemNotificationSettings(),
+  'notifications:status': () => ({ supported: Notification.isSupported(), blocked: notificationBlocked, error: notificationLastError }),
   'theme:get': () => themeService.current(),
   'theme:set': (i: { theme: BuiltinThemeId }) => themeService.setTheme(i.theme),
   'theme:setShell': (i: { shell: ThemeShellId }) => themeService.setShell(i.shell),
@@ -1467,6 +1552,20 @@ app.whenReady().then(() => {
   // A test app on a copy of real records (AMW_MEMORY_SYNC=0) leaves the machines' memory to the app in daily use.
   if ((!demoMode && !(allowTestEnv && process.env.AMW_MEMORY_SYNC === '0')) || process.env.AMW_MEMORY_SYNC === '1') workspace.startMemorySync();
   if (demoMode && workspace.snapshot().tasks.length === 0) void workspace.seedDemo(ensureDemoRepo());
+  // On first launch of a packaged build, proactively trigger the OS notification permission prompt
+  // so macOS registers Agent Workspace in System Settings › Notifications right away.
+  if (app.isPackaged && !background && !demoMode) {
+    const nPref = workspace.snapshot().settings.notifications;
+    if (nPref?.enabled !== false && !nPref?.permissionPrompted) {
+      const promptTimer = setTimeout(() => {
+        const latest = workspace.snapshot().settings.notifications;
+        if (latest?.enabled !== false && !latest?.permissionPrompted) {
+          void sendTestNotification({ silent: true, initialPrompt: true });
+        }
+      }, 2200);
+      promptTimer.unref?.();
+    }
+  }
 });
 
 let quitting = false;

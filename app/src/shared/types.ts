@@ -670,6 +670,8 @@ export interface Settings {
     mutedTasks?: string[];
     /** Per-team Do Not Disturb: research team IDs muted from desktop system notification banners (mutes lead & members). */
     mutedResearch?: string[];
+    /** Whether the app has already triggered the initial OS notification permission request. */
+    permissionPrompted?: boolean;
   };
   /**
    * CLIs manually hidden by the user per machine (`'local'` for this computer, or an SSH host alias).

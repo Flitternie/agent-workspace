@@ -23,6 +23,7 @@ const notificationsSchema = z.object({
   notifyOnFinish: z.boolean().optional(),
   mutedTasks: z.array(z.string().min(1).max(200)).max(500).optional(),
   mutedResearch: z.array(z.string().min(1).max(200)).max(200).optional(),
+  permissionPrompted: z.boolean().optional(),
 });
 
 const appearanceSchema = z.object({
@@ -353,6 +354,9 @@ export const ipcSchemas = {
   'floating:moveDrag': z.object({ phase: z.enum(['start', 'move', 'end']), dx: z.number().min(-10000).max(10000).optional(), dy: z.number().min(-10000).max(10000).optional() }),
   'floating:hover': z.object({ hovered: z.boolean() }),
   'floating:focusMain': z.object({ taskId: id.optional(), researchId: id.optional(), approvals: z.boolean().optional() }),
+  'notifications:test': z.object({ silent: z.boolean().optional() }),
+  'notifications:openSystemSettings': z.object({}),
+  'notifications:status': z.object({}),
   'theme:get': z.object({}),
   'theme:set': z.object({ theme: z.enum(BUILTIN_THEMES) }),
   'theme:setShell': z.object({ shell: z.enum(THEME_SHELLS) }),
