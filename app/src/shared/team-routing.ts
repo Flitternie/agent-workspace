@@ -47,3 +47,22 @@ export function teamMessage(from: string | undefined, text: string, zh: boolean,
   const label = replyTo ? (zh ? `【答复 ${replyTo}】` : `[Answer ${replyTo}] `) : '';
   return sender + label + text;
 }
+
+/** Only heuristic questions can move between runtimes. Native approvals stay with their CLI. */
+export interface TeamQuestion {
+  id: string;
+  taskId: string;
+  holder: string;
+  expiresAt: number;
+}
+
+export interface TeamDelivery {
+  id: string;
+  taskId: string;
+  text: string;
+  reply?: TeamQuestion;
+  /** A question raised during a turn that finished while the app was away. */
+  question?: TeamQuestion;
+  /** Already delivered offline. Only the question state needs reconciling. */
+  settled?: boolean;
+}

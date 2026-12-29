@@ -185,6 +185,53 @@ describe.runIf(process.platform !== 'win32')('the research tools on the research
     await until(() => (host.tick(), out(busy).includes('Then summarise')), 'delivered when its turn ended');
   });
 
+  it('answers only the delegated question offline and hands back the receipt without replaying the answer', async () => {
+    const runId = await leftRun(echoCli([done]));
+    setWatch([
+      { taskId: 't-lead', alias: 'Lead', protocol: 'claude', sessionId: 's-lead', lead: true, task: task('t-lead', 'Lead') },
+      { taskId: 't-ada', alias: 'Ada', protocol: 'claude', runId, sessionId: 's-ada', task: task('t-ada', 'Ada') },
+    ]);
+    const q = { id: 'a-123', taskId: 't-ada', holder: 't-lead', expiresAt: Date.now() + 60_000 };
+    watch.researches[0].questions = [q, { ...q, id: 'expired', expiresAt: 1 }];
+    const h = new HostResearch(paths(), () => watch);
+    await expect(h.researchTell('t-lead', 't-ada', 'Expired', 'expired')).rejects.toThrow();
+    await expect(h.researchTell('t-ada', 't-ada', 'Self', q.id)).rejects.toThrow();
+    await h.researchTell('t-lead', 't-ada', 'Choose batch 8', q.id);
+    await until(() => out(runId).includes('Choose batch 8'), 'answer delivered');
+    const resumed = new HostResearch(paths(), () => watch);
+    await expect(resumed.researchTell('t-lead', 't-ada', 'Again', q.id)).rejects.toThrow();
+    const receipts: unknown[] = [];
+    resumed.link = { linked: true, request: async <T>(_method: string, value: unknown) => {
+      receipts.push(value);
+      return true as T;
+    } };
+    resumed.tick();
+    await until(() => JSON.parse(readFileSync(join(paths().base, 'outbox.json'), 'utf8')).length === 0, 'receipt acknowledged');
+    expect(receipts).toMatchObject([{ settled: true, text: '', reply: q }]);
+    expect(out(runId).split('Choose batch 8')).toHaveLength(2);
+  });
+
+  it('retains the same queued id across a lost acknowledgement and never sends it locally after offering it', async () => {
+    const runId = await leftRun(echoCli([done]));
+    setWatch([{ taskId: 't-ada', alias: 'Ada', protocol: 'claude', runId, sessionId: 's-ada', task: task('t-ada', 'Ada') }]);
+    const h = new HostResearch(paths(), () => watch);
+    const offered: unknown[] = [];
+    h.link = { linked: true, request: async (_method, value) => { offered.push(value); throw new Error('lost ack'); } };
+    h.tell('t-ada', 'Only once');
+    const file = join(paths().base, 'outbox.json');
+    await until(() => !!JSON.parse(readFileSync(file, 'utf8'))[0]?.retryAt, 'backoff recorded');
+    const pending = JSON.parse(readFileSync(file, 'utf8'));
+    pending[0].retryAt = 0;
+    writeFileSync(file, JSON.stringify(pending));
+    const resumed = new HostResearch(paths(), () => watch);
+    resumed.tick();
+    expect(out(runId)).not.toContain('Only once');
+    resumed.link = { linked: true, request: async <T>(_method: string, value: unknown) => { offered.push(value); return true as T; } };
+    resumed.tick();
+    await until(() => JSON.parse(readFileSync(file, 'utf8')).length === 0, 'replay acknowledged');
+    expect(offered).toMatchObject([{ id: pending[0].id }, { id: pending[0].id }]);
+  });
+
   it('starts an agent for a node in a new run, linked in the tree with its conversation, for the app to take over', async () => {
     setWatch([{ taskId: 't-lead', alias: 'Lead', protocol: 'claude', sessionId: 's-lead', lead: true, task: task('t-lead', 'Lead') }]);
     // A Claude Code in miniature: answers the initialize, says its session, and works a turn on the brief.

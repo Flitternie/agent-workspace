@@ -76,6 +76,49 @@ describe('questions go up a research’s tree', () => {
     }
   });
 
+  it('takes over a pending offline question and its unsent reviewer prompt together', async () => {
+    const { ws, aspect, exp, question } = await setup('Proceed?');
+    const asker = ws.findTaskById(exp.taskId)!;
+    const holder = ws.findTaskById(aspect!.taskId)!;
+    const bridge = ws as unknown as {
+      answerRuntime(method: string, args: object, host: string): Promise<boolean>;
+      store: { data: { teamQueue: unknown[] } };
+    };
+    const id = crypto.randomUUID();
+    const q = { id: 'host-q:' + id, taskId: asker.taskId, holder: holder.taskId, expiresAt: Date.now() + 60_000 };
+    const message = { id, taskId: asker.taskId, text: 'Proceed?', question: q, notice: 'Please review ' + q.id };
+    asker.host = holder.host = 'testhost';
+    try {
+      expect(await bridge.answerRuntime('team.delivery', message, 'testhost')).toBe(true);
+      expect(await bridge.answerRuntime('team.delivery', message, 'testhost')).toBe(true);
+      expect(question()).toMatchObject({ id: q.id, delegatedTo: holder.taskId });
+      expect(bridge.store.data.teamQueue).toEqual([expect.objectContaining({ taskId: holder.taskId, reviewId: q.id, text: message.notice })]);
+    } finally {
+      asker.host = holder.host = undefined;
+    }
+  });
+
+  it('applies an offline receipt once, scoped to the host and the current delegation', async () => {
+    const { ws, aspect, exp, question, askNow } = await setup('Should I lower the threshold to 0.8?');
+    await askNow();
+    const asker = ws.findTaskById(exp.taskId)!;
+    const holder = ws.findTaskById(aspect!.taskId)!;
+    const a = question()! as Att & { delegatedUntil: number };
+    const bridge = ws as unknown as { answerRuntime(method: string, args: object, host: string): Promise<boolean> };
+    const reply = { taskId: asker.taskId, id: a.id, holder: holder.taskId, expiresAt: a.delegatedUntil };
+    const receipt = { id: crypto.randomUUID(), taskId: asker.taskId, text: '', reply, settled: true };
+    asker.host = holder.host = 'testhost';
+    try {
+      expect(await bridge.answerRuntime('team.delivery', receipt, 'another-host')).toBe(false);
+      expect(a.state).toBe('open');
+      expect(await bridge.answerRuntime('team.delivery', receipt, 'testhost')).toBe(true);
+      expect(a.state).toBe('resolved');
+      expect(await bridge.answerRuntime('team.delivery', receipt, 'testhost')).toBe(true);
+    } finally {
+      asker.host = holder.host = undefined;
+    }
+  });
+
   it('only the holder can answer a specific question, leaving the other one open', async () => {
     const { ws, lead, aspect, exp, question, as, askNow } = await setup('Should I lower the threshold to 0.8?');
     await askNow();

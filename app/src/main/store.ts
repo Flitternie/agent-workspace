@@ -50,6 +50,9 @@ export interface WorkspaceData {
   commandsByAccount?: Record<string, import('../shared/types').SlashCommand[]>;
   /** Conversations carried over from another CLI, by agent: they go with the agent's first message. */
   carried?: Record<string, import('../shared/conversation-copy').SaidLine[]>;
+  /** Messages waiting for a connection, and receipts for remote-to-desktop handoff retries. */
+  teamQueue?: Array<import('../shared/team-routing').TeamDelivery & { via?: import('../shared/types').TranscriptItem['via']; reviewId?: string }>;
+  teamReceipts?: string[];
   /** Research health: how far each health log was read (`host\0folder`), and the problems reported per agent. */
   healthOffsets?: Record<string, number>;
   healthReported?: Record<string, string[]>;
@@ -215,7 +218,7 @@ export class JsonStore {
   }
 
   /** Synchronous flush for shutdown and tests: supersedes any in-flight async writes. */
-  flush(): void {
+  flush(strict = false): void {
     if (this.workspaceTimer) clearTimeout(this.workspaceTimer);
     this.workspaceTimer = undefined;
     if (this.transcriptTimer) clearTimeout(this.transcriptTimer);
@@ -226,6 +229,7 @@ export class JsonStore {
         atomicWrite(join(this.dir, 'workspace.json'), JSON.stringify(this.data, null, 2), true);
         if (this.workspaceGen === gen) this.dirty = false;
       } catch (error) {
+        if (strict) throw error;
         console.error('[store] failed to save workspace.json:', (error as Error).message);
       }
     }

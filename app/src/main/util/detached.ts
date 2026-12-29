@@ -78,7 +78,8 @@ export function leaveRun(proc: unknown): RunHandle | undefined {
 /** What the research runtime on the host answered in a run while the app was away (keys, as in away-run.ts). */
 export async function runAnswered(runner: RemoteRunner, runId: string): Promise<Set<string>> {
   if (!/^[0-9a-f-]{36}$/.test(runId)) return new Set();
-  const r = await runner.run(`cat ${BASE}/${runId}/answered 2>/dev/null; true`, 20_000);
+  const r = await runner.run(`f=${BASE}/${runId}/answered; if [ -e "$f" ]; then cat "$f"; fi`, 20_000);
+  if (r.code !== 0) throw new Error(r.stderr.trim() || 'Could not read approval receipts.');
   return new Set(r.stdout.split('\n').map((l) => l.trim()).filter(Boolean));
 }
 

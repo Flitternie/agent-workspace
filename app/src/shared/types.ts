@@ -336,6 +336,7 @@ export interface AttentionItem {
   group?: string;
   /** A research agent's permission request its lead decides (the lead's taskId): not shown to the user meanwhile. */
   delegatedTo?: string;
+  delegatedUntil?: number;
   /** Who is in it, and what happened to each (lost: its host's connection, it carries on when it is back). */
   members?: Array<{ taskId: string; why: 'lost' | 'failed'; reason: string; host?: string }>;
   createdAt: string;

@@ -5,7 +5,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { MockAdapter } from '../../src/main/providers/mock';
 import { detachedSpawn, leaveRun, stopRun, type RemoteRunner } from '../../src/main/util/detached';
 import { Workspace } from '../../src/main/workspace';
@@ -32,6 +32,31 @@ afterAll(async () => {
 });
 
 describe.runIf(process.platform !== 'win32')('the app taking over what the research runtime did', () => {
+  it('persists the desktop handoff before acknowledging and deduplicates replay after restart', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-rto-data-'));
+    const make = () => new Workspace({ dataDir, adapters: { mock: new MockAdapter(join(dataDir, 'mock'), 5) },
+      backgroundModel: async () => '', remoteRunner: () => runner, health: { everyMs: 0 } });
+    const bridge = (ws: Workspace) => ws as unknown as {
+      answerRuntime(method: string, params: object, host: string): Promise<boolean>;
+      drainTeamQueue(taskId: string): Promise<boolean>;
+    };
+    const ws = make();
+    const p = await ws.addProject(mkdtempSync(join(tmpdir(), 'amw-rto-repo-')), 'notes');
+    const t = await ws.createTask({ projectId: p.projectId, provider: 'mock', isolate: false });
+    ws.findTaskById(t.taskId)!.host = 'testhost';
+    const q = { id: crypto.randomUUID(), taskId: t.taskId, text: '[From Ada] Team update' };
+    expect(await bridge(ws).answerRuntime('team.delivery', q, 'testhost')).toBe(true);
+    await ws.shutdown();
+    const resumed = make();
+    opened.push(resumed);
+    const send = vi.spyOn(resumed, 'send').mockResolvedValue({ ok: true, taskId: t.taskId });
+    expect(await bridge(resumed).answerRuntime('team.delivery', q, 'testhost')).toBe(true);
+    await bridge(resumed).drainTeamQueue(t.taskId);
+    await bridge(resumed).drainTeamQueue(t.taskId);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0].slice(0, 2)).toEqual([t.taskId, q.text]);
+  });
+
   it('makes an agent the runtime started its own, watched in its run until its turn ends, and tells the lead', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'amw-rto-data-'));
     const ws = new Workspace({ dataDir, adapters: { mock: new MockAdapter(join(dataDir, 'mock'), 5) }, backgroundModel: async () => '', remoteRunner: () => runner, awayPollMs: 200, health: { everyMs: 0 } });

@@ -170,7 +170,13 @@ export class DaemonThread {
   /** A new turn (a message for it). */
   async give(text: string): Promise<void> {
     this.phase = 'working';
-    await this.conn.rpc('turn/start', { threadId: this.threadId, input: [{ type: 'text', text, text_elements: [] }] });
+    try {
+      await this.conn.rpc('turn/start', { threadId: this.threadId, input: [{ type: 'text', text, text_elements: [] }] });
+    } catch (error) {
+      // A rejected start has no turn/completed event to release the queue.
+      if (!this.turnId && this.phase === 'working') this.phase = 'idle';
+      throw error;
+    }
   }
 }
 
