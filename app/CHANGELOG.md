@@ -2,6 +2,22 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.26.0](https://github.com/Flitternie/agent-workspace/compare/v0.25.11...v0.26.0) (2026-12-29)
+
+### Features
+
+- **DeepSeek Harness (DSH) and native Pi coding agents.** Connect DeepSeek Harness via `dsh acp` (starting in a read-only sandbox with workspace permission escalation) and Pi via native RPC with an isolated app-scoped extension for per-tool approvals, session grants, workspace skills, coordinator/team tools, and session history discovery/replay. ([#211](https://github.com/Flitternie/agent-workspace/pull/211))
+- **Skinnable always-on-top floating status window (HUD).** Monitor active, waiting, failed, and unread-done agents in a compact non-activating floating card (mirroring Overview pins and custom order, with team leads only unless a member is pinned). Supports edge/notch magnetic snapping, collapsible status pill, hover clarity, horizontal width resizing, quick approvals, CSS theme/skin pack customization, and an option to auto-hide when the main window is in front. ([#215](https://github.com/Flitternie/agent-workspace/pull/215))
+- **Native macOS & Windows system notification banners with per-conversation/team mute.** Automatic 2-line system banners (task/team status + project summary) when an agent finishes a turn, needs approval/reply, or fails—clicking a banner brings the app forward and opens the matching conversation or team. Includes General settings switches (master toggle, foreground mute, attention/finish toggles, test banner, and one-click OS notification settings), per-conversation and per-team right-click muting, Windows `AppUserModelId` support, and a new Onboarding Step 6 to authorize notifications on first launch. ([#215](https://github.com/Flitternie/agent-workspace/pull/215))
+
+### Performance
+
+- **Smoother window resizing, display switching, and multi-agent streaming.** Eliminated per-pixel resize re-renders with rAF-coalesced `ResizeObserver`s, discrete column/layout states, direct `--sidebar-w` CSS variable dragging, safe CSS containment, and `React.memo(Sidebar)` / `React.memo(AgentCard)`. Moved scheduled disk persistence in `JsonStore` to async writes with generation-guarded atomic swaps and a separate 800ms transcript debounce, isolated transcripts per `taskId` via `useSyncExternalStore` with an `O(1)` tail fast-path so streaming tokens never re-render `<App />`, eliminated idle `VoiceDock` timers and 150ms DOM polling, and deduplicated hot-path work in `Workspace.snapshot()`. ([#216](https://github.com/Flitternie/agent-workspace/pull/216))
+
+### Bug Fixes
+
+- **Session forks and Codex recovery after account changes.** Unblocked full session forks and improved Codex session reconnection and recovery after switching accounts, distinguishing connecting vs. connected tasks in snapshots. ([#214](https://github.com/Flitternie/agent-workspace/pull/214))
+
 ## [0.25.11](https://github.com/Flitternie/agent-workspace/compare/v0.25.10...v0.25.11) (2026-12-28)
 
 ### Features
