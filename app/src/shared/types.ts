@@ -852,6 +852,7 @@ export interface WorkspaceSnapshot {
   dataDir: string;
   /** Tasks with a live provider session right now (others resume on demand). */
   connectedTaskIds: string[];
+  connectingTaskIds?: string[];
   /** Live Claude sessions with Remote Control on: taskId → the session's link (claude.ai/code, the Claude app). */
   remoteControl: Record<string, string>;
   /** Live Codex agents with Remote Control on: taskId → pairing and connection state (the ChatGPT app). */

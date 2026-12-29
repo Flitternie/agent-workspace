@@ -439,7 +439,9 @@ export function ForkDialog({ snapshot, task, onClose, onForked, fromPrompt }: { 
   const project = snapshot.projects.find((p) => p.projectId === task.projectId);
   const [points, setPoints] = useState<ForkPoint[] | null>(null);
   /** '' = the whole conversation as it is now. */
-  const [upTo, setUpTo] = useState('');
+  // A message-specific fork must never silently become a full fork.
+  const [upTo, setUpTo] = useState<string | null>(fromPrompt?.trim() ? null : '');
+  const [pointsError, setPointsError] = useState('');
   // On a host: the CLIs installed there.
   const remote = !!task.host;
   // A worktree of the repository its folder is in (the project's, or one inside it, as on a host's project of several repositories).
@@ -462,15 +464,16 @@ export function ForkDialog({ snapshot, task, onClose, onForked, fromPrompt }: { 
         setPoints([...p].reverse());
         // From a message: the point just before it (the latest one with its words, if they repeat).
         const at = fromPrompt?.trim() ? [...p].reverse().find((x) => x.prompt.trim() === fromPrompt.trim()) : undefined;
-        if (at) setUpTo(at.upToMessageId);
+        if (at) setUpTo((choice) => choice ?? at.upToMessageId);
       })
       .catch((e) => {
         setPoints([]);
-        setError(errorText(e));
+        setPointsError(errorText(e));
       });
   }, [task.taskId]);
   const pick = (id: string) => setUpTo(id);
   const fork = async () => {
+    if (busy || upTo === null) return;
     setBusy(true);
     setError('');
     try {
@@ -501,7 +504,9 @@ export function ForkDialog({ snapshot, task, onClose, onForked, fromPrompt }: { 
           <label className={`radio${upTo === '' ? ' selected' : ''}`}>
             <input type="radio" name="fork-point" checked={upTo === ''} onChange={() => pick('')} /> {t('Now (the whole conversation)')}
           </label>
-          {points === null ? <div className="muted small">{t('Loading…')}</div> : null}
+          {points === null ? <div className="muted small">{t('Loading earlier fork points…')}</div> : null}
+          {pointsError ? <div className="muted small">{t('Earlier fork points unavailable.')} {pointsError}</div> : null}
+          {points && !pointsError && upTo === null ? <div className="muted small">{t('The selected message was not found. Choose a fork point.')}</div> : null}
           {points?.map((p) => (
             <label key={p.upToMessageId} className={`radio${upTo === p.upToMessageId ? ' selected' : ''}`} title={p.prompt}>
               <input type="radio" name="fork-point" checked={upTo === p.upToMessageId} onChange={() => pick(p.upToMessageId)} /> <span className="muted">{t('Before:')}</span>{' '}
@@ -520,7 +525,7 @@ export function ForkDialog({ snapshot, task, onClose, onForked, fromPrompt }: { 
         <button className="btn" onClick={onClose}>
           {t('Cancel')}
         </button>
-        <button className="btn btn-primary" disabled={busy || points === null} onClick={() => void fork()} data-testid="fork-confirm">
+        <button className="btn btn-primary" disabled={busy || upTo === null} onClick={() => void fork()} data-testid="fork-confirm">
           {busy ? t('Forking…') : t('Fork')}
         </button>
       </div>
