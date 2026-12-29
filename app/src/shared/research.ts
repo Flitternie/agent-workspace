@@ -8,6 +8,12 @@ import type { AgentProvider } from './types';
 // Methods can come from others: a combination, a mutation, or an idea borrowed across aspects.
 // Pure data and functions, shared by the main process (files) and the renderer (the page).
 
+// Last paragraph of the role brief, also recognized in inline Antigravity transcripts.
+export const TEAM_LANGUAGE = {
+  zh: '面向用户的回复、提问、审批说明和总结默认用中文，用户另有要求时遵循其要求。团队内部沟通遵循团队记忆中约定的工作语言，未指定时沿用当前语言。命令、路径和引用原文保持不变。',
+  en: 'Use the user’s language for replies, questions, approval explanations and summaries. For internal messages, use the working language specified in team memory, otherwise continue in the current language. Preserve commands, paths and verbatim quotes.',
+} as const;
+
 export type ResearchNodeType = 'aspect' | 'method' | 'experiment';
 /**
  * idea: not tried yet · running · pass/fail: by the aspect's own validation · unclear: the difference

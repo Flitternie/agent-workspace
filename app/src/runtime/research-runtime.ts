@@ -52,6 +52,7 @@ export interface WatchResearch {
   sub?: string;
   /** What each CLI account has left, as the app last read it (research_usage). */
   usage?: string;
+  questions?: import('../shared/team-routing').TeamQuestion[];
   agents: WatchAgent[];
 }
 

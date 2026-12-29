@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -58,12 +58,110 @@ async function setup(ask: string, opts: { aspectAgent?: boolean; delegateMs?: nu
     await ws.send(exp.taskId, 'How is it going?', 'text');
     await settled(exp.taskId);
   };
-  return { ws, p, lead, aspect, exp, question, shown, heard, as, askNow };
+  return { dataDir, ws, p, lead, aspect, exp, question, shown, heard, as, askNow };
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe('questions go up a research’s tree', () => {
+  it('separates the internal working language from user-facing replies for all roles', async () => {
+    const { ws, p, lead, aspect, exp } = await setup('unused');
+    const { roleInstructions } = await import('../../src/main/research-tools');
+    const notes = { aspects: {}, memory: { text: 'Internal messages in English.', updatedAt: new Date().toISOString() } };
+    for (const [role, task] of [['lead', lead], ['aspect', aspect!], ['experiment', exp]] as const) {
+      const brief = roleInstructions(ws.researchGet(p.projectId)!, role, task.taskId, 'zh', notes);
+      expect(brief).toContain(notes.memory.text);
+      expect(brief).toContain('面向用户的回复、提问、审批说明和总结默认用中文');
+      expect(brief).toContain('团队内部沟通遵循团队记忆');
+    }
+  });
+
+  it('resumes a v0.26 delegated question without a deadline or a delivery queue', async () => {
+    const { dataDir, ws, p, lead, aspect, exp, question, askNow } = await setup('Should I lower the threshold to 0.8?');
+    await askNow();
+    const id = question()!.id;
+    const before = ws.transcript(exp.taskId).map(x => x.text);
+    await ws.shutdown();
+    opened.splice(opened.indexOf(ws), 1);
+    const file = join(dataDir, 'workspace.json');
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    delete saved.teamQueue;
+    delete saved.teamReceipts;
+    for (const item of saved.attention) delete item.delegatedUntil;
+    writeFileSync(file, JSON.stringify(saved));
+    const next = new Workspace({ dataDir, adapters: { mock: new MockAdapter(join(dataDir, 'mock'), 5) }, backgroundModel: async () => '' });
+    opened.push(next);
+    expect((await next.researchLoad(p.projectId))?.leadTaskId).toBe(lead.taskId);
+    expect(next.transcript(exp.taskId).map(x => x.text)).toEqual(before);
+    const state = next as unknown as { store: { data: { attention: Att[] } } };
+    const pending = state.store.data.attention.find(a => a.id === id)!;
+    expect(pending).toMatchObject({ state: 'open', delegatedTo: aspect!.taskId, delegatedUntil: expect.any(Number) });
+    await next.researchTell(aspect!.taskId, exp.taskId, 'Use 0.8', id);
+    expect(pending.state).toBe('resolved');
+  });
+
+  it('takes over a pending offline question and its unsent reviewer prompt together', async () => {
+    const { ws, aspect, exp, question } = await setup('Proceed?');
+    const asker = ws.findTaskById(exp.taskId)!;
+    const holder = ws.findTaskById(aspect!.taskId)!;
+    const bridge = ws as unknown as {
+      answerRuntime(method: string, args: object, host: string): Promise<boolean>;
+      store: { data: { teamQueue: unknown[] } };
+    };
+    const id = crypto.randomUUID();
+    const q = { id: 'host-q:' + id, taskId: asker.taskId, holder: holder.taskId, expiresAt: Date.now() + 60_000 };
+    const message = { id, taskId: asker.taskId, text: 'Proceed?', question: q, notice: 'Please review ' + q.id };
+    asker.host = holder.host = 'testhost';
+    try {
+      expect(await bridge.answerRuntime('team.delivery', message, 'testhost')).toBe(true);
+      expect(await bridge.answerRuntime('team.delivery', message, 'testhost')).toBe(true);
+      expect(question()).toMatchObject({ id: q.id, delegatedTo: holder.taskId });
+      expect(bridge.store.data.teamQueue).toEqual([expect.objectContaining({ taskId: holder.taskId, reviewId: q.id, text: message.notice })]);
+    } finally {
+      asker.host = holder.host = undefined;
+    }
+  });
+
+  it('applies an offline receipt once, scoped to the host and the current delegation', async () => {
+    const { ws, aspect, exp, question, askNow } = await setup('Should I lower the threshold to 0.8?');
+    await askNow();
+    const asker = ws.findTaskById(exp.taskId)!;
+    const holder = ws.findTaskById(aspect!.taskId)!;
+    const a = question()! as Att & { delegatedUntil: number };
+    const bridge = ws as unknown as { answerRuntime(method: string, args: object, host: string): Promise<boolean> };
+    const reply = { taskId: asker.taskId, id: a.id, holder: holder.taskId, expiresAt: a.delegatedUntil };
+    const receipt = { id: crypto.randomUUID(), taskId: asker.taskId, text: '', reply, settled: true };
+    asker.host = holder.host = 'testhost';
+    try {
+      expect(await bridge.answerRuntime('team.delivery', receipt, 'another-host')).toBe(false);
+      expect(a.state).toBe('open');
+      expect(await bridge.answerRuntime('team.delivery', receipt, 'testhost')).toBe(true);
+      expect(a.state).toBe('resolved');
+      expect(await bridge.answerRuntime('team.delivery', receipt, 'testhost')).toBe(true);
+    } finally {
+      asker.host = holder.host = undefined;
+    }
+  });
+
+  it('only the holder can answer a specific question, leaving the other one open', async () => {
+    const { ws, lead, aspect, exp, question, as, askNow } = await setup('Should I lower the threshold to 0.8?');
+    await askNow();
+    const first = question()!;
+    const second = { ...first, id: first.id + '-other', headline: 'Can we publish?' };
+    (ws as unknown as { store: { data: { attention: Att[] } } }).store.data.attention.push(second);
+    const reply = { to: 'e1', message: 'Use 0.8.', reply_to: first.id };
+    const stale = await ws.send(lead.taskId, 'Outdated notification', 'agent', { keepAsks: true, reviewId: first.id });
+    expect(stale.ok).toBe(false);
+    expect(ws.transcript(lead.taskId).some(i => i.text.includes('Outdated notification'))).toBe(false);
+    await expect(as(lead.taskId).research_tell.run(reply)).rejects.toThrow(/No open question/);
+    await expect(as(aspect!.taskId).research_tell.run({ ...reply, to: 'lead' })).rejects.toThrow(/No open question/);
+    expect(first.state).toBe('open');
+    await as(aspect!.taskId).research_tell.run(reply);
+    expect(first.state).toBe('resolved');
+    expect(second.state).toBe('open');
+    expect(ws.transcript(exp.taskId).filter(i => i.text.includes('Use 0.8.'))).toHaveLength(1);
+  });
+
   it('an experiment’s agent asks its aspect’s agent, which answers it', async () => {
     const { ws, lead, aspect, exp, question, shown, heard, askNow } = await setup('Should I lower the threshold to 0.8?');
     await askNow();
@@ -71,7 +169,7 @@ describe('questions go up a research’s tree', () => {
     expect(heard(aspect!.taskId)).toHaveLength(1);
     expect(heard(lead.taskId)).toEqual([]);
     expect(shown()).toEqual([]);
-    await ws.researchTell(aspect!.taskId, exp.taskId, 'Yes, try 0.8.');
+    await ws.researchTell(aspect!.taskId, exp.taskId, 'Yes, try 0.8.', question()!.id);
     expect(question()).toMatchObject({ state: 'resolved', resolution: expect.stringMatching(new RegExp(`^Answered by ${aspect!.alias}`)) });
   });
 
@@ -116,7 +214,7 @@ describe('questions go up a research’s tree', () => {
     expect(question()).toMatchObject({ state: 'open', delegatedTo: lead.taskId });
     expect(heard(aspect!.taskId)).toEqual([]);
     expect(shown()).toEqual([]);
-    await ws.researchTell(lead.taskId, exp.taskId, 'Yes, try 0.8.');
+    await ws.researchTell(lead.taskId, exp.taskId, 'Yes, try 0.8.', question()!.id);
     expect(question()!.state).toBe('resolved');
     // One agent set back to going up the research asks its aspect's agent again.
     const d = ws.researchGet(p.projectId)!;

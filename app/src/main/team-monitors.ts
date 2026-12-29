@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { MONITOR_TEMPLATES, type Monitor } from '../shared/monitors';
+import { awaitingTeamLead, MONITOR_TEMPLATES, type Monitor } from '../shared/monitors';
 import { asksTo, leadMayReviewApproval, type PendingResearchApproval, type ResearchDoc } from '../shared/research';
 import type { Task } from '../shared/types';
 import { userDecides } from './attention';
@@ -43,4 +43,11 @@ export function monitorRequest(m: Monitor, alias: string, zh: boolean): string {
 
 export function pendingMonitor(m: Monitor, alias: string): PendingResearchApproval {
   return { id: m.teamReview!.request, alias, headline: 'Monitor: ' + m.title, details: m.command + ' (' + m.intervalSec + 's, ' + m.cwd + ')', delegatedTo: m.teamReview!.lead, leadCanReview: true };
+}
+
+export function canReviewMonitor(m: Monitor, owner: Task, doc: ResearchDoc, researchId: string,
+  reviewer: string | undefined, askOnly: boolean, host = owner.host): boolean {
+  return !askOnly && !!reviewer && awaitingTeamLead(m) && m.teamReview?.researchId === researchId &&
+    m.teamReview.lead === reviewer && doc.leadTaskId === reviewer && leadMayReviewApproval(doc, owner.taskId) &&
+    teamMonitorEligible(m, owner, doc, host);
 }

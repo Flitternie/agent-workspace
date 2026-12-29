@@ -336,6 +336,7 @@ export interface AttentionItem {
   group?: string;
   /** A research agent's permission request its lead decides (the lead's taskId): not shown to the user meanwhile. */
   delegatedTo?: string;
+  delegatedUntil?: number;
   /** Who is in it, and what happened to each (lost: its host's connection, it carries on when it is back). */
   members?: Array<{ taskId: string; why: 'lost' | 'failed'; reason: string; host?: string }>;
   createdAt: string;
@@ -375,7 +376,7 @@ export interface AwayRun {
   /** Requests it waits on (their protocol lines), put to the user on its card. */
   pending?: Array<{ key: string; line: string }>;
   /** Messages the user sent meanwhile: sent once it is connected again. */
-  queued?: Array<{ text: string; via: TranscriptItem['via'] }>;
+  queued?: Array<{ text: string; via: TranscriptItem['via']; keepAsks?: boolean; reviewId?: string }>;
   /** Left between turns (a research's lead, so the research runtime there can tell it what goes wrong). */
   idle?: boolean;
 }

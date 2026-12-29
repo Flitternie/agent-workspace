@@ -6,6 +6,7 @@ import { closeSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { RunProtocol } from '../main/away-run';
+import { TEAM_LANGUAGE } from '../shared/research';
 import type { RemoteChatItem } from '../shared/remote-protocol';
 
 const SAFE_ID = /^[A-Za-z0-9_-]{8,80}$/;
@@ -124,7 +125,7 @@ export function codexSaid(lines: string[]): Array<{ role: 'user' | 'assistant'; 
   return out;
 }
 
-/** The line the app's instructions in Chinese end with (research-tools.ts). */
+/** Legacy ending for inline Chinese team instructions. */
 const REPLY_IN_ZH = '回复用户和其他 agent 时都用中文。';
 
 /** What the app put before or around the user's words in an Antigravity turn (its role, a conversation carried over, metadata). */
@@ -149,8 +150,8 @@ export function agySaid(lines: string[]): Array<{ role: 'user' | 'assistant'; te
       // words and ending with the language line.
       let text = inner.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
       if (/^## (你在研究里的角色|Your place in a research)/.test(text)) {
-        const end = text.lastIndexOf(REPLY_IN_ZH);
-        text = end >= 0 ? text.slice(end + REPLY_IN_ZH.length).trim() : '';
+        const ending = [TEAM_LANGUAGE.zh, TEAM_LANGUAGE.en, REPLY_IN_ZH].find((line) => text.includes(line));
+        text = ending ? text.slice(text.indexOf(ending) + ending.length).trim() : '';
       }
       if (text && !agyInjected(text) && !injected(text)) out.push({ role: 'user', text, at });
     } else if (m.type === 'PLANNER_RESPONSE' && str(m.content).trim()) out.push({ role: 'assistant', text: str(m.content).trim(), at });

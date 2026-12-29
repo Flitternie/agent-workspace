@@ -111,7 +111,11 @@ describe('questions a research’s agents ask', () => {
     expect(question()!.state).toBe('open');
     await settled(agent.taskId);
     const q = question()!.id;
-    await ws.researchTell(lead.taskId, agent.taskId, 'Yes, use the bigger one.');
+    await ws.researchTell(lead.taskId, agent.taskId, 'The dataset is ready.');
+    await settled(agent.taskId);
+    expect(question()!.state).toBe('open');
+    await ws.researchTell(lead.taskId, agent.taskId, 'Yes, use the bigger one.', q);
+    await expect(ws.researchTell(lead.taskId, agent.taskId, 'Duplicate', q)).rejects.toThrow(/No open question/);
     const answered = (ws as unknown as { store: { data: { attention: Array<{ id: string; state: string; resolution?: string }> } } }).store.data.attention.find((a) => a.id === q)!;
     expect(answered).toMatchObject({ state: 'resolved', resolution: expect.stringMatching(new RegExp(`^Answered by ${lead.alias}`)) });
   });

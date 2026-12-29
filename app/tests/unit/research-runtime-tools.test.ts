@@ -123,7 +123,9 @@ describe.runIf(process.platform !== 'win32')('the research tools on the research
     await until(() => out(lead).includes('Permission request'), 'the lead was told');
     expect(out(lead)).toContain('Ada wants to: Bash: rm -rf old-runs');
     expect(out(lead)).toContain('run:t-ada:claude:p1');
-    // Told once.
+    // Same request, new runtime: preserve the holder without repeating the prompt.
+    host = new HostResearch(paths(), () => watch);
+    expect(host.researchPendingApprovals('p1')[0]?.delegatedTo).toBe('t-lead');
     host.tick();
     await new Promise((r) => setTimeout(r, 300));
     expect(out(lead).split('Permission request').length - 1).toBe(1);
@@ -131,10 +133,79 @@ describe.runIf(process.platform !== 'win32')('the research tools on the research
     expect(host.researchPendingApprovals('p1')).toEqual([
       expect.objectContaining({ id: 'run:t-ada:claude:p1', alias: 'Ada', leadCanReview: true }),
     ]);
+    host = new HostResearch(paths(), () => watch);
+    await expect(host.researchApprove('t-lead', 'run:t-ada:claude:p1', 'allow')).rejects.toThrow(/authorization note/);
+    await expect(host.researchApprove('t-lead', 'run:t-ada:claude:p1', 'allow', 'Late result', { sideChannel: true })).rejects.toThrow(/waiting on you/);
     expect(await host.researchApprove('t-lead', 'run:t-ada:claude:p1', 'allow', 'The user authorized the lead to decide cleanup approvals.')).toMatch(/^Allowed \(Lead's decision\)/);
     await until(() => out(ada).includes('"behavior'), 'the decision reached the run');
     expect(out(ada)).toContain('allow');
     await expect(host.researchApprove('t-lead', 'run:t-ada:claude:p1', 'deny')).rejects.toThrow(/no longer waiting/);
+  });
+
+  it('upgrades v0.26 queued reviews once, retaining message order and user escalations only for that run', async () => {
+    const legacy = { ...paths(), base: mkdtempSync(join(home, 'upgrade-')) };
+    const file = (name: string) => join(legacy.base, name);
+    const lead = await leftRun(echoCli(['{"type":"assistant","message":{"content":[{"type":"text","text":"busy"}]}}']));
+    const request = (id: string) => JSON.stringify({ type: 'control_request', request_id: id,
+      request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'make build' } } });
+    const ada = await leftRun(echoCli([request('first'), request('second')]));
+    const agents = (runId: string) => setWatch([
+      { taskId: 't-lead', alias: 'Lead', protocol: 'claude', runId: lead, sessionId: 's-lead', lead: true, task: task('t-lead', 'Lead') },
+      { taskId: 't-ada', alias: 'Ada', protocol: 'claude', runId, sessionId: 's-ada', task: task('t-ada', 'Ada') },
+    ]);
+    agents(ada);
+    const first = 'run:t-ada:claude:first';
+    const second = 'run:t-ada:claude:second';
+    const notice = (id: string) => ({ taskId: 't-lead', text: `【权限请求】Ada 想要：Bash: make build。用 research_approve（request: "${id}"，decision: allow / deny / ask_user）决定。` });
+    writeFileSync(file('routed.json'), JSON.stringify([first, second]));
+    writeFileSync(file('inbox.jsonl'), JSON.stringify({ kind: 'ask_user', request: second, taskId: 't-ada', researchId: 'p1' }) + '\n');
+    writeFileSync(file('outbox.json'), JSON.stringify([notice(first), notice(first), notice(second), notice('run:t-ada:claude:gone'),
+      { taskId: 't-lead', text: 'Progress update' }]));
+    const queue = () => JSON.parse(readFileSync(file('outbox.json'), 'utf8'));
+    let ready = false;
+    const upgraded = new HostResearch(legacy, () => ready ? watch : null);
+    upgraded.tick();
+    expect(queue()).toHaveLength(5);
+    ready = true;
+    upgraded.tick();
+    const saved = queue();
+    expect(saved).toEqual([expect.objectContaining({ ...notice(first), reviewKey: expect.any(String), id: expect.any(String) }),
+      expect.objectContaining({ text: 'Progress update', id: expect.any(String) })]);
+    const restarted = new HostResearch(legacy, () => watch);
+    restarted.tick();
+    expect(queue()).toEqual(saved);
+    expect(restarted.researchPendingApprovals('p1').map(x => x.delegatedTo)).toEqual(['t-lead', undefined]);
+    await expect(restarted.researchApprove('t-lead', second, 'allow')).rejects.toThrow(/authorization note/);
+    expect(out(ada)).not.toContain('behavior');
+    // CLI request ids can start over in another run.
+    agents(await leftRun(echoCli([request('second')])));
+    const next = new HostResearch(legacy, () => watch);
+    next.tick();
+    expect(next.researchPendingApprovals('p1')).toMatchObject([{ id: second, delegatedTo: 't-lead' }]);
+    expect(queue().map((m: {text: string}) => m.text)).toEqual(['Progress update', expect.stringContaining(second)]);
+  });
+
+  it('expires a queued lead review without delivering a stale prompt after restart', async () => {
+    const lead = await leftRun(echoCli(['{"type":"assistant","message":{"content":[{"type":"text","text":"busy"}]}}']));
+    const ada = await leftRun(echoCli([JSON.stringify({ type: 'control_request', request_id: 'late', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'make build' } } })]));
+    setWatch([
+      { taskId: 't-lead', alias: 'Lead', protocol: 'claude', runId: lead, sessionId: 's-lead', lead: true, task: task('t-lead', 'Lead') },
+      { taskId: 't-ada', alias: 'Ada', protocol: 'claude', runId: ada, sessionId: 's-ada', task: task('t-ada', 'Ada') },
+    ]);
+    host = new HostResearch(paths(), () => watch);
+    host.tick();
+    const outbox = join(paths().base, 'outbox.json');
+    expect(readFileSync(outbox, 'utf8')).toContain('run:t-ada:claude:late');
+    const routes = join(paths().base, 'review-routes.json');
+    const saved = JSON.parse(readFileSync(routes, 'utf8'));
+    for (const [, route] of saved) route.expiresAt = Date.now() - 1;
+    writeFileSync(routes, JSON.stringify(saved));
+    host = new HostResearch(paths(), () => watch);
+    await expect(host.researchApprove('t-lead', 'run:t-ada:claude:late', 'allow')).rejects.toThrow(/expired/);
+    host.tick();
+    expect(readFileSync(outbox, 'utf8')).not.toContain('run:t-ada:claude:late');
+    expect(host.researchPendingApprovals('p1')[0]?.delegatedTo).toBeUndefined();
+    expect(readFileSync(join(paths().base, 'inbox.jsonl'), 'utf8')).toContain('run:t-ada:claude:late');
   });
 
   it('delivers a message to an agent between turns, and queues one for an agent at work until its turn ends', async () => {
@@ -145,6 +216,7 @@ describe.runIf(process.platform !== 'win32')('the research tools on the research
       { taskId: 't-lead', alias: 'Lead', protocol: 'claude', runId: idle, sessionId: 's-lead', lead: true, task: task('t-lead', 'Lead') },
       { taskId: 't-bo', alias: 'Bo', protocol: 'claude', runId: busy, sessionId: 's-bo', task: task('t-bo', 'Bo') },
     ]);
+    await expect(host.researchTell('t-lead', 't-bo', 'Stale answer', 'desktop-id')).rejects.toThrow(/connected workspace/);
     expect(await host.researchTell('t-bo', 't-lead', 'The sweep is done.')).toBe('Lead');
     await until(() => out(idle).includes('[From Bo] The sweep is done.'), 'delivered at once');
     expect(await host.researchTell('t-lead', 't-bo', 'Then summarise.')).toMatch(/busy now/);
@@ -154,6 +226,53 @@ describe.runIf(process.platform !== 'win32')('the research tools on the research
     // Its turn ends: the queued message goes.
     await localRunner.run(`printf '%s\\n' 'finish' > "$HOME/.cache/agent-workspace/run/${busy}/in"`);
     await until(() => (host.tick(), out(busy).includes('Then summarise')), 'delivered when its turn ended');
+  });
+
+  it('answers only the delegated question offline and hands back the receipt without replaying the answer', async () => {
+    const runId = await leftRun(echoCli([done]));
+    setWatch([
+      { taskId: 't-lead', alias: 'Lead', protocol: 'claude', sessionId: 's-lead', lead: true, task: task('t-lead', 'Lead') },
+      { taskId: 't-ada', alias: 'Ada', protocol: 'claude', runId, sessionId: 's-ada', task: task('t-ada', 'Ada') },
+    ]);
+    const q = { id: 'a-123', taskId: 't-ada', holder: 't-lead', expiresAt: Date.now() + 60_000 };
+    watch.researches[0].questions = [q, { ...q, id: 'expired', expiresAt: 1 }];
+    const h = new HostResearch(paths(), () => watch);
+    await expect(h.researchTell('t-lead', 't-ada', 'Expired', 'expired')).rejects.toThrow();
+    await expect(h.researchTell('t-ada', 't-ada', 'Self', q.id)).rejects.toThrow();
+    await h.researchTell('t-lead', 't-ada', 'Choose batch 8', q.id);
+    await until(() => out(runId).includes('Choose batch 8'), 'answer delivered');
+    const resumed = new HostResearch(paths(), () => watch);
+    await expect(resumed.researchTell('t-lead', 't-ada', 'Again', q.id)).rejects.toThrow();
+    const receipts: unknown[] = [];
+    resumed.link = { linked: true, request: async <T>(_method: string, value: unknown) => {
+      receipts.push(value);
+      return true as T;
+    } };
+    resumed.tick();
+    await until(() => JSON.parse(readFileSync(join(paths().base, 'outbox.json'), 'utf8')).length === 0, 'receipt acknowledged');
+    expect(receipts).toMatchObject([{ settled: true, text: '', reply: q }]);
+    expect(out(runId).split('Choose batch 8')).toHaveLength(2);
+  });
+
+  it('retains the same queued id across a lost acknowledgement and never sends it locally after offering it', async () => {
+    const runId = await leftRun(echoCli([done]));
+    setWatch([{ taskId: 't-ada', alias: 'Ada', protocol: 'claude', runId, sessionId: 's-ada', task: task('t-ada', 'Ada') }]);
+    const h = new HostResearch(paths(), () => watch);
+    const offered: unknown[] = [];
+    h.link = { linked: true, request: async (_method, value) => { offered.push(value); throw new Error('lost ack'); } };
+    h.tell('t-ada', 'Only once');
+    const file = join(paths().base, 'outbox.json');
+    await until(() => !!JSON.parse(readFileSync(file, 'utf8'))[0]?.retryAt, 'backoff recorded');
+    const pending = JSON.parse(readFileSync(file, 'utf8'));
+    pending[0].retryAt = 0;
+    writeFileSync(file, JSON.stringify(pending));
+    const resumed = new HostResearch(paths(), () => watch);
+    resumed.tick();
+    expect(out(runId)).not.toContain('Only once');
+    resumed.link = { linked: true, request: async <T>(_method: string, value: unknown) => { offered.push(value); return true as T; } };
+    resumed.tick();
+    await until(() => JSON.parse(readFileSync(file, 'utf8')).length === 0, 'replay acknowledged');
+    expect(offered).toMatchObject([{ id: pending[0].id }, { id: pending[0].id }]);
   });
 
   it('starts an agent for a node in a new run, linked in the tree with its conversation, for the app to take over', async () => {

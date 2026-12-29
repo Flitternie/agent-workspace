@@ -83,7 +83,7 @@ import { chapterDue, chapterStart, IDLE_NEW } from '../shared/chapters';
 import { browsePath, matchFiles, mentionText, splitMentions, type FileMatch } from '../shared/file-match';
 import { agentRefName, findAgentIn } from '../shared/agent-ref';
 import { peekRun, runAnswered, stopRun, writeRun, type RemoteRunner } from './util/detached';
-import { protocolOf, readLine, readOutput, readTranscriptEvents } from './away-run';
+import { automaticRunApproval, protocolOf, readLine, readOutput, readTranscriptEvents } from './away-run';
 import { HEALTH_DEFAULTS, judgeAgent, leadReport, type AgentLook, type HealthConfig, type HealthFinding, type HealthKind } from '../shared/research-health';
 import type { WatchFile } from '../runtime/research-runtime';
 import type { RuntimeActivity } from '../runtime/host';
@@ -94,11 +94,12 @@ import { readResearch, sampleResearch, writeResearch, writeSampleNotes } from '.
 import { ResearchFiles } from './research-files';
 import { aboutPrefix, coordinatorTools, leadBrief, researchBrief, researchTools, roleInstructions } from './research-tools';
 import { moveClaudeSession } from './research-move';
-import { activeResearchTaskIds, approvalDeltaForAgent, approvalSummaryForLead, asksTo, aspectOf, childrenOf, formatValue, isResearchDir, leadMayReviewApproval, nextResearchColor, parseResearchId, parseSideApprovalJson, removeNode, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, TEAM_APPROVAL_AUTHORITY, updateNode, type PendingResearchApproval, type ResearchApprovalDecision, type ResearchApprovalRecord, type ResearchCleanupCandidate, type ResearchDoc, type ResearchNotes, type ResearchRetireResult, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
+import { activeResearchTaskIds, approvalDeltaForAgent, approvalSummaryForLead, aspectOf, childrenOf, formatValue, isResearchDir, nextResearchColor, parseResearchId, parseSideApprovalJson, removeNode, RESEARCH_COLORS, researchColor, researchId, routeFor, taskIdsOf, TEAM_APPROVAL_AUTHORITY, updateNode, type PendingResearchApproval, type ResearchApprovalDecision, type ResearchApprovalRecord, type ResearchCleanupCandidate, type ResearchDoc, type ResearchNotes, type ResearchRetireResult, type ResearchSessionRef, type ResearchSummary } from '../shared/research';
 import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEntries, sshHosts, sshProbe, sshRun, sshRunInput, sshRunner, sshSpawn, unlockKeys, type SshHostEntry } from './util/ssh';
 import { settleStops } from './util/detached';
 import { monitorTools } from './monitor-tools';
-import { monitorRequest, pendingMonitor, planTeamMonitor, teamMonitorEligible } from './team-monitors';
+import { currentReviewer, teamMessage, leadCanReview, nextReviewer, reviewAuthority, reviewOption, reviewTimeoutMs } from '../shared/team-routing';
+import { canReviewMonitor, monitorRequest, pendingMonitor, planTeamMonitor, teamMonitorEligible } from './team-monitors';
 import { PHONE_NOTICE_NOTE, phoneNoticeTool, plainText, type PhoneNotice } from './phone-notice';
 import { isNotificationMutedFor, shouldNotifyFinishForTask } from '../shared/floating';
 import { MIN_INTERVAL_SEC, MonitorRunner, newMonitorId, runMonitorBatch, runMonitorCommand } from './monitors';
@@ -288,8 +289,9 @@ export class Workspace {
     for (const t of this.store.data.tasks) {
       if (t.status === 'running' || t.status === 'starting' || !!t.retry) this.autoNotifyWorking.set(t.taskId, Date.now());
     }
-    // Questions an agent of a research was dealing with when the app quit: its time starts again.
-    for (const a of this.store.data.attention) if (a.state === 'open' && a.kind === 'question' && a.delegatedTo) this.armDelegation(a.id);
+    for (const q of this.store.data.teamQueue ?? []) this.retryTeamQueue(q.taskId, 2000);
+    // Preserve the original handoff deadline across restarts.
+    for (const a of this.store.data.attention) if (a.state === 'open' && a.kind === 'question' && a.delegatedTo) this.armDelegation(a.id, true);
     // Agents left working on their hosts when the app last quit: their runs are read again.
     const leftHosts = new Set<string>();
     for (const t of this.store.data.tasks) {
@@ -509,7 +511,7 @@ export class Workspace {
     // turn the user started (one another agent started, marked or saying 【来自 …】/[From …], answered that agent).
     for (const a of d.attention) {
       // (Native questions carry a request id; they are left alone here.)
-      if (a.state !== 'open' || a.kind !== 'question' || a.providerRequestId || a.questions?.length) continue;
+      if (a.state !== 'open' || a.kind !== 'question' || a.providerRequestId || a.questions?.length || a.delegatedTo || a.id.startsWith('host-q:')) continue;
       const askedBy = this.store.transcript(a.taskId).findLast((i) => i.role === 'user');
       const fromAgent = askedBy?.via === 'main' || askedBy?.via === 'agent' || /^(?:【来自 |\[From )/.test(askedBy?.text ?? '');
       if (fromAgent || !asksUser(a.details || a.headline)) {
@@ -728,6 +730,8 @@ export class Workspace {
     for (const timer of this.watchTimers.values()) clearTimeout(timer);
     this.watchTimers.clear();
     this.shuttingDown = true;
+    for (const timer of this.teamTimers.values()) clearTimeout(timer);
+    this.teamTimers.clear();
     this.store.data.lastClosedAt = now();
     const sessions = [...this.live.entries()];
     this.live.clear();
@@ -1033,21 +1037,31 @@ export class Workspace {
     if (state.gone) return void this.finishAway(taskId, 'gone');
     const text = (away.carry ?? '') + state.output;
     const read = readOutput(away.protocol, away.carry ?? '', state.output);
+    // What the runtime there answered while the app was away: research tool calls, and requests answered from a
+    // phone. Those are not asked again.
+    const needAnswered = read.events.some((e) => (e.kind === 'blocked' && e.key) || e.kind === 'request') || !!away.pending?.length;
+    let answered = new Set<string>();
+    if (needAnswered) {
+      try {
+        answered = await runAnswered(this.runnerFor(away.host), away.runId);
+      } catch (error) {
+        // Do not advance the cursor or re-ask until the host confirms which decisions it already made.
+        this.log('reading offline approvals', taskId, error);
+        return again(this.opts.awayPollMs ?? 10_000);
+      }
+      if (this.shuttingDown || task.awayRun !== away) return;
+    }
     away.offset = state.offset;
     away.carry = read.carry;
     const completeLines = text.split('\n').slice(0, -1);
     if (completeLines.length) this.ingestAwayTranscript(taskId, away.runId, away.protocol, completeLines);
-    // What the runtime there answered while the app was away: research tool calls, and requests answered from a
-    // phone. Those are not asked again.
-    const needAnswered = read.events.some((e) => (e.kind === 'blocked' && e.key) || e.kind === 'request') || !!away.pending?.length;
-    const answered = needAnswered ? await runAnswered(this.runnerFor(away.host), away.runId).catch(() => new Set<string>()) : new Set<string>();
     // Requests are kept as their lines, to be asked again after another restart.
     for (const line of completeLines) {
       const ev = line.trim() ? readLine(away.protocol, line) : undefined;
       if (ev?.kind === 'request' && !answered.has(ev.request.key) && !(away.pending ?? []).some((x) => x.key === ev.request.key)) (away.pending ??= []).push({ key: ev.request.key, line });
     }
-    if (answered.size && away.pending?.some((x) => answered.has(x.key))) {
-      away.pending = away.pending.filter((x) => !answered.has(x.key));
+    if (answered.size) {
+      away.pending = away.pending?.filter((x) => !answered.has(x.key));
       for (const a of this.store.data.attention)
         if (a.taskId === taskId && a.state === 'open' && a.providerRequestId?.startsWith('away:') && answered.has(a.providerRequestId.slice('away:'.length))) this.closeAttention(a, 'resolved', 'Answered on the host.');
     }
@@ -1088,8 +1102,8 @@ export class Workspace {
       const ev = readLine(away.protocol, p.line);
       if (ev?.kind !== 'request') continue;
       // What the app allows without asking (what only looks, in "auto"; a program allowed for this session).
-      const allow = ev.request.options.find((o) => o.kind === 'allow_once') ?? ev.request.options.find((o) => o.kind === 'allow_always' && !allowedProgram(o.id));
-      if (allow && autoAllow(ev.request.tool, task.permissionMode ?? this.store.data.settings.permissionMode ?? 'auto', this.sessionPrograms(task))) {
+      const allow = automaticRunApproval(ev.request, task.permissionMode ?? this.store.data.settings.permissionMode ?? 'auto', this.sessionPrograms(task));
+      if (allow) {
         away.pending = (away.pending ?? []).filter((x) => x !== p);
         void writeRun(this.runnerFor(away.host), away.runId, ev.request.answer(allow.id)).catch((error) => this.log('answer a left run', task.taskId, error));
         continue;
@@ -1170,7 +1184,7 @@ export class Workspace {
         await live.session.send(AWAY_PROMPT).catch((error) => this.turnFailed(task, (error as Error).message, undefined, 1));
       }
     }
-    for (const q of away.queued ?? []) await this.send(taskId, q.text, q.via);
+    for (const q of away.queued ?? []) await this.send(taskId, q.text, q.via, { keepAsks: q.keepAsks ?? q.via === 'agent', reviewId: q.reviewId });
   }
 
   onChange(cb: () => void): () => void {
@@ -1604,7 +1618,7 @@ export class Workspace {
     const monitors = (this.store.data.monitors ?? []).flatMap((m) => {
       if (!awaitingTeamLead(m) || m.teamReview?.researchId !== id || m.teamReview.lead !== doc.leadTaskId || !m.taskId) return [];
       const owner = this.findTask(m.taskId);
-      return owner && this.permissionModeOf(owner) !== 'ask' && leadMayReviewApproval(doc, owner.taskId) && teamMonitorEligible(m, owner, doc) ? [pendingMonitor(m, owner.alias)] : [];
+      return owner && canReviewMonitor(m, owner, doc, id, doc.leadTaskId, this.permissionModeOf(owner) === 'ask') ? [pendingMonitor(m, owner.alias)] : [];
     });
     return monitors.concat(this.store.data.attention.flatMap<PendingResearchApproval>((item) => {
       if (item.state !== 'open' || item.kind !== 'approval' || !item.providerRequestId) return [];
@@ -1617,7 +1631,7 @@ export class Workspace {
         details: [item.details, ...(item.preview ?? []).flatMap((content) => content.type === 'terminal' ? [content.command] : [])].filter(Boolean).join('\n'),
         delegatedTo: item.delegatedTo,
         highRisk: item.highRisk,
-        leadCanReview: leadMayReviewApproval(doc, task.taskId) && (!item.delegatedTo || item.delegatedTo === doc.leadTaskId),
+        leadCanReview: leadCanReview(doc, task.taskId, item.delegatedTo),
       }];
     }));
   }
@@ -1952,16 +1966,36 @@ export class Workspace {
     return undefined;
   }
 
-  /** One agent of a research tells another something (research_tell): delivered as a message, marked with who sent it. */
-  async researchTell(fromTaskId: string | undefined, toTaskId: string, text: string): Promise<string> {
+  private readonly answeringQuestions = new Set<string>();
+
+  private delegatedQuestion(taskId: string, id: string, holder: string): AttentionItem | undefined {
+    return this.store.data.attention.find((a) =>
+      a.id === id && a.taskId === taskId && a.state === 'open' && a.kind === 'question' &&
+      a.delegatedTo === holder && !a.providerRequestId && !a.members);
+  }
+
+  async researchTell(fromTaskId: string | undefined, toTaskId: string, text: string, replyTo?: string): Promise<string> {
     const to = this.findTask(toTaskId);
     if (!to) throw new Error('That agent is gone.');
-    const from = fromTaskId ? this.findTask(fromTaskId)?.alias : undefined;
+    const from = fromTaskId ? this.findTask(fromTaskId) : undefined;
     const zh = this.language() === 'zh';
-    // Its lead replying to a question passed to it: that answers it, in the user's place. Anything else leaves what it
-    // asked open (another agent's note, the app's own notices).
-    const answers = !!fromTaskId && this.store.data.attention.some((a) => a.taskId === to.taskId && a.state === 'open' && a.kind === 'question' && a.delegatedTo === fromTaskId);
-    const r = await this.send(to.taskId, `${from ? (zh ? `【来自 ${from}】` : `[From ${from}] `) : ''}${text}`, from ? 'agent' : 'text', answers ? { answeredBy: from } : { keepAsks: true });
+    const message = teamMessage(from?.alias, text, zh, replyTo);
+    if (replyTo !== undefined) {
+      const question = from && this.delegatedQuestion(toTaskId, replyTo, from.taskId);
+      if (!from || !text.trim() || !question || !currentReviewer(question.delegatedTo, from.taskId, question.delegatedUntil))
+        throw new Error('No open question from that agent is delegated to you under this id.');
+      if (to.awayRun) throw new Error('The agent is away. Retry the answer when it reconnects.');
+      if (this.answeringQuestions.has(replyTo)) throw new Error('An answer is already in flight.');
+      this.answeringQuestions.add(replyTo);
+      try {
+        const r = await this.send(toTaskId, message, 'agent', { answer: { id: replyTo, holder: from.taskId, alias: from.alias } });
+        if (!r.ok) throw new Error(r.error ?? 'Not delivered.');
+        return to.alias;
+      } finally {
+        this.answeringQuestions.delete(replyTo);
+      }
+    }
+    const r = await this.send(toTaskId, message, from ? 'agent' : 'text', { keepAsks: true });
     if (!r.ok) throw new Error(r.error ?? 'Not delivered.');
     return r.queued ? `${to.alias} (its machine cannot be reached right now; the message goes out when it can)` : to.alias;
   }
@@ -2611,7 +2645,7 @@ export class Workspace {
     if (prevRetry?.timer) clearTimeout(prevRetry.timer);
     this.runtimeRetries.delete(host);
     this.runtimeLinks.get(host)?.close();
-    const link = linkRuntime(runner, at, (method, params) => this.answerRuntime(method, params));
+    const link = linkRuntime(runner, at, (method, params) => this.answerRuntime(method, params, host));
     this.runtimeLinks.set(host, link);
     void link.ended.then(() => {
       if (this.runtimeLinks.get(host) !== link || this.shuttingDown) return;
@@ -2622,7 +2656,8 @@ export class Workspace {
   }
 
   /** What a host's runtime asks of the app: an agent's research tools, and its calls to them. */
-  private async answerRuntime(method: string, params: Record<string, unknown>): Promise<unknown> {
+  private async answerRuntime(method: string, params: Record<string, unknown>, host?: string): Promise<unknown> {
+    if (method === 'team.delivery' && host) return this.acceptTeamDelivery(host, params);
     const taskId = String(params.task ?? '');
     if (!this.findTask(taskId)) throw new Error('This agent is not known to the app.');
     // Its research tools, and its monitor tools (answered here: monitors run from the app).
@@ -2748,7 +2783,17 @@ export class Workspace {
    * go on here; what only the app can do (switching an agent's CLI, the lead going hands-on) is done; the lead is
    * told what happened.
    */
-  private async takeOver(host: string, runner: RemoteRunner): Promise<void> {
+  private takingOver = new Map<string, Promise<void>>();
+
+  private takeOver(host: string, runner: RemoteRunner): Promise<void> {
+    const running = this.takingOver.get(host);
+    if (running) return running;
+    const job = this.importRuntimeState(host, runner).finally(() => this.takingOver.delete(host));
+    this.takingOver.set(host, job);
+    return job;
+  }
+
+  private async importRuntimeState(host: string, runner: RemoteRunner): Promise<void> {
     const { launched, inbox, activity, monitorChanges, monitorReadings } = await takeRuntimeState(runner);
     const hasMonitorChanges = monitorChanges.upserted.length > 0 || monitorChanges.deleted.length > 0;
     const hasMonitorReadings = Object.keys(monitorReadings).length > 0;
@@ -2863,6 +2908,8 @@ export class Workspace {
     }
     // Feed structured offline activity into the catch-up briefing.
     for (const ev of activity) this.ingestRuntimeActivity(host, ev);
+    this.store.save();
+    this.store.flush(true);
     await clearRuntimeState(runner, taken, inbox.length, { activityCount: activity.length, clearMonitors: hasMonitorChanges });
     for (const [researchId, lines] of notes) {
       const lead = this.researchGet(researchId)?.leadTaskId;
@@ -2973,6 +3020,11 @@ export class Workspace {
             return undefined;
           }
         })(),
+        questions: d.attention.flatMap((a) => {
+          if (a.kind !== 'question' || a.state !== 'open' || !a.delegatedTo || !a.delegatedUntil || a.providerRequestId || a.members ||
+              !r.taskIds.includes(a.taskId) || this.findTask(a.taskId)?.host !== r.host || this.findTask(a.delegatedTo)?.host !== r.host) return [];
+          return [{ id: a.id, taskId: a.taskId, holder: a.delegatedTo, expiresAt: a.delegatedUntil }];
+        }),
         agents: [...new Set([...(r.lead ? [r.lead] : []), ...r.taskIds])].flatMap((taskId) => {
           const t = this.findTask(taskId);
           const protocol = t ? protocolOf(t.provider) : undefined;
@@ -4979,16 +5031,19 @@ export class Workspace {
   /** Delivers text to exactly this task's native session. Never re-routed. */
   /**
    * `keepAsks`: not a reply (a notice the app sends on its own): what the agent asked the user stays open.
-   * `answeredBy`: another agent's message (a research's lead or peer), which answers what it asked in the user's place.
+   * `answer`: one delegated question, rechecked before and after provider delivery.
    */
-  async send(taskId: string, text: string, via: TranscriptItem['via'], opts: { interrupt?: boolean; images?: ImageRef[]; openRequest?: string; keepAsks?: boolean; answeredBy?: string } = {}): Promise<DispatchResult> {
+  async send(taskId: string, text: string, via: TranscriptItem['via'], opts: { interrupt?: boolean; images?: ImageRef[]; openRequest?: string; keepAsks?: boolean; reviewId?: string; draining?: boolean; answer?: { id: string; holder: string; alias: string } } = {}): Promise<DispatchResult> {
     const task = this.task(taskId);
+    const reviewCurrent = () => !opts.reviewId || this.store.data.attention.some((a) =>
+      a.id === opts.reviewId && a.state === 'open' && currentReviewer(a.delegatedTo, taskId, a.delegatedUntil));
+    if (!reviewCurrent()) return { ok: false, taskId, error: 'Review no longer assigned.' };
     // Still working on its host from before the app was closed: ⌘↵ stops that and sends now; otherwise the
     // message waits and goes as soon as that turn is over.
     if (task.awayRun) {
       if (opts.interrupt) await this.finishAway(taskId, 'interrupted');
       else {
-        (task.awayRun.queued ??= []).push({ text, via });
+        (task.awayRun.queued ??= []).push({ text, via, keepAsks: opts.keepAsks, reviewId: opts.reviewId });
         this.appendSystem(taskId, `Will be sent when ${task.alias} finishes on ${task.awayRun.host}: ${clip(text, 200)}`);
         this.store.save();
         this.changed();
@@ -5034,7 +5089,7 @@ export class Workspace {
       // or the CLI reads it as ordinary text: memory updates, `!` output, open-request notes and carried history
       // wait for the next ordinary message. Paths like "/tmp is full" match nothing and stay ordinary messages.
       const matchedCommand =
-        !images && task !== this.store.data.mainAgent
+        !images && via !== 'agent' && task !== this.store.data.mainAgent
           ? findSlashCommand(text, commandsFor(this.store.data.commandsByAccount, task))
           : undefined;
       const slash = !!matchedCommand;
@@ -5128,6 +5183,9 @@ export class Workspace {
       const steerId = busy && !opts.interrupt ? randomUUID() : undefined;
       let delivery: Delivery;
       try {
+        if (!reviewCurrent()) throw new Error('Review no longer assigned.');
+        if (opts.answer && !this.delegatedQuestion(taskId, opts.answer.id, opts.answer.holder))
+          throw new Error('The question is no longer delegated to you.');
         delivery = await live.session.send(carried ? conversationCopy(carried, `${CARRY_NOTE}\n\n${message}`) : message, {
           interrupt: opts.interrupt,
           ...(steerId ? { steerId } : {}),
@@ -5162,9 +5220,14 @@ export class Workspace {
       }
       // A delivered reply answers this task's heuristic asks (not native approvals, which need their own decision),
       // and takes the place of retrying a failed turn.
-      for (const a of this.store.data.attention)
-        if (!opts.keepAsks && a.taskId === taskId && a.state === 'open' && !a.providerRequestId && !a.members && (a.kind !== 'error' || a.retryable) && !a.signIn?.running)
-          this.closeAttention(a, 'resolved', opts.answeredBy ? `Answered by ${opts.answeredBy}: ${clip(about, 80)}` : `Replied: ${clip(about, 80)}`);
+      if (opts.answer) {
+        const a = this.delegatedQuestion(taskId, opts.answer.id, opts.answer.holder);
+        if (a) this.closeAttention(a, 'resolved', `Answered by ${opts.answer.alias}: ${clip(about, 80)}`);
+      } else if (!opts.keepAsks) {
+        for (const a of this.store.data.attention)
+          if (a.taskId === taskId && a.state === 'open' && !a.providerRequestId && !a.members && (a.kind !== 'error' || a.retryable) && !a.signIn?.running)
+            this.closeAttention(a, 'resolved', `Replied: ${clip(about, 80)}`);
+      }
       // Going again: no longer among its group's troubles.
       this.untrouble(taskId);
       live.turnActive = true;
@@ -5188,7 +5251,11 @@ export class Workspace {
       // A research's own message (a result reported up, research_tell) to an agent whose host cannot be reached:
       // it waits, and goes out when the host answers.
       if (opts.keepAsks && this.connectionLost(task, message)) {
-        this.queued.set(taskId, [...(this.queued.get(taskId) ?? []), text]);
+        if (!opts.draining) {
+          (this.store.data.teamQueue ??= []).push({ id: randomUUID(), taskId, text, via, reviewId: opts.reviewId });
+          this.store.save();
+          this.retryTeamQueue(taskId, 5000);
+        }
         if (!this.live.has(taskId)) this.scheduleReconnect(task, false);
         this.changed();
         return { ok: true, taskId, queued: true };
@@ -5905,6 +5972,7 @@ export class Workspace {
       for (const [taskId, working] of [...r.tasks]) {
         const task = this.findTask(taskId);
         if (!task || this.live.has(taskId)) {
+          if (task) await this.drainTeamQueue(taskId);
           r.tasks.delete(taskId);
           continue;
         }
@@ -5914,9 +5982,8 @@ export class Workspace {
           this.resolveConnectionErrors(taskId);
           this.appendSystem(taskId, `Reconnected to ${host}.`);
           // Research messages that waited for it go out now.
-          const waiting = this.queued.get(taskId);
-          this.queued.delete(taskId);
-          for (const text of waiting ?? []) await this.send(taskId, text, 'text', { keepAsks: true }).catch(() => {});
+          const delivered = await this.drainTeamQueue(taskId);
+          if (delivered) continue;
           if (working) {
             // Carries on with the turn the connection cut short.
             this.claim(taskId, live);
@@ -6144,8 +6211,106 @@ export class Workspace {
 
   // ---------------------------------------------------------------- attention
 
-  /** Research messages (results reported up, research_tell) to agents whose host could not be reached: sent once reconnected. */
-  private queued = new Map<string, string[]>();
+  private teamTimers = new Map<string, NodeJS.Timeout>();
+  private drainingTeam = new Set<string>();
+
+  /** Acknowledge ownership only after persisting. A lost acknowledgement is safe to replay. */
+  private acceptTeamDelivery(host: string, params: Record<string, unknown>): boolean {
+    if (this.shuttingDown) return false;
+    const question = z.object({ id: z.string(), taskId: z.string(), holder: z.string(), expiresAt: z.number() });
+    const parsed = z.object({
+      id: z.string().uuid(), taskId: z.string(), text: z.string().max(64_000), settled: z.boolean().optional(),
+      reply: question.optional(), question: question.optional(), notice: z.string().max(66_000).optional(),
+    }).safeParse(params);
+    if (!parsed.success) return false;
+    const q = parsed.data;
+    if (q.settled ? !q.reply : !q.text.trim()) return false;
+    const task = this.findTask(q.taskId);
+    if (!task || task.host !== host || task === this.store.data.mainAgent) return false;
+    const d = this.store.data;
+    const key = host + ':' + q.id;
+    const receipts = (d.teamReceipts ??= []);
+    if (receipts.includes(key)) {
+      this.store.flush(true);
+      return true;
+    }
+    if (!d.teamQueue?.some((m) => m.id === q.id)) {
+      if (q.question) {
+        const { id, holder, expiresAt } = q.question;
+        if (id !== 'host-q:' + q.id || q.question.taskId !== task.taskId || q.settled || q.reply || !q.text.trim()) return false;
+        if (!d.attention.some(a => a.id === id)) {
+          const place = this.researchPlace(task);
+          const doc = place && this.researchGet(place.id);
+          const assigned = holder && doc && this.findTask(holder)?.host === host &&
+            reviewAuthority(doc, task.taskId, holder, holder, 'answer') === 'assigned';
+          d.attention.push({ id, kind: 'question', taskId: task.taskId, state: 'open', createdAt: now(),
+            headline: headlineFor(q.text), details: q.text, ...(assigned ? { delegatedTo: holder, delegatedUntil: expiresAt } : {}) });
+          if (assigned) {
+            this.armDelegation(id);
+            if (q.notice && expiresAt > Date.now()) {
+              (d.teamQueue ??= []).push({ id: randomUUID(), taskId: holder, text: q.notice, reviewId: id });
+              this.retryTeamQueue(holder, 0);
+            }
+          } else if (task.status === 'idle' || task.status === 'done') task.status = 'waiting_for_user';
+          this.scheduleWatchSync(host);
+        }
+      } else if (q.reply) {
+        const { id, holder, taskId, expiresAt } = q.reply;
+        const a = this.delegatedQuestion(taskId, id, holder);
+        if (taskId !== task.taskId || this.findTask(holder)?.host !== host) return false;
+        if (!a || a.delegatedUntil !== expiresAt) return true; // superseded
+        if (q.settled) this.closeAttention(a, 'resolved', `Answered by ${this.findTask(holder)?.alias} while offline`);
+      }
+      if (!q.settled && !q.question) (d.teamQueue ??= []).push(q);
+      receipts.push(key);
+      if (receipts.length > 2048) receipts.splice(0, receipts.length - 2048);
+    }
+    this.store.save();
+    this.store.flush(true);
+    if (!q.settled && !q.question) this.retryTeamQueue(task.taskId, 0);
+    this.changed();
+    return true;
+  }
+
+  private retryTeamQueue(taskId: string, delay: number): void {
+    if (this.shuttingDown || this.teamTimers.has(taskId)) return;
+    const timer = setTimeout(() => {
+      this.teamTimers.delete(taskId);
+      void this.drainTeamQueue(taskId).catch((e) => this.log('team message delivery', taskId, e));
+    }, delay);
+    timer.unref?.();
+    this.teamTimers.set(taskId, timer);
+  }
+
+  private async drainTeamQueue(taskId: string): Promise<boolean> {
+    const queue = this.store.data.teamQueue;
+    if (!queue || this.shuttingDown || this.drainingTeam.has(taskId)) return false;
+    this.drainingTeam.add(taskId);
+    let delivered = false;
+    try {
+      for (const q of queue.filter((m) => m.taskId === taskId)) {
+        const t = this.findTask(taskId);
+        const reply = q.reply;
+        const current = !reply || this.delegatedQuestion(taskId, reply.id, reply.holder)?.delegatedUntil === reply.expiresAt;
+        if (t && current && (!q.reviewId || this.store.data.attention.some(a => a.id === q.reviewId && a.state === 'open' && a.delegatedTo === taskId))) {
+          if (this.shuttingDown || t.awayRun || t.onDaemon || this.live.get(taskId)?.turnActive) break;
+          const answer = reply && { id: reply.id, holder: reply.holder, alias: this.findTask(reply.holder)?.alias ?? 'team' };
+          const result = await this.send(taskId, q.text, q.via ?? 'agent', { keepAsks: !answer, draining: true, reviewId: q.reviewId, answer });
+          if (result.queued || (!result.ok && (this.connectionLost(t, result.error ?? '') ||
+            transientKind(result.error ?? '') || /session is not connected/i.test(result.error ?? '')))) break;
+          delivered ||= result.ok;
+        }
+        queue.splice(queue.indexOf(q), 1);
+        this.store.save();
+        this.store.flush(true);
+      }
+    } finally {
+      this.drainingTeam.delete(taskId);
+      if (queue.some((m) => m.taskId === taskId) && !this.reconnects.get(this.findTask(taskId)?.host ?? '')?.tasks.has(taskId))
+        this.retryTeamQueue(taskId, 5000);
+    }
+    return delivered;
+  }
 
   /** Where an agent's session troubles are reported: its research's one item, its host's (connection lost), or its own. */
   private troubleGroup(task: Task, lost: boolean): string | undefined {
@@ -6205,27 +6370,21 @@ export class Workspace {
    * its aspect's agent, an aspect's agent asks the lead, the lead asks the user. A hop with no agent, or whose
    * agent failed, is skipped. Undefined: the user (the lead's own, or the research or this agent set to the user).
    */
-  private aboveIn(task: Task, from?: Task): Task | undefined {
+  private aboveIn(task: Task, from?: Task, forUser = false): Task | undefined {
     const place = this.researchPlace(task);
-    if (!place) return undefined;
-    const doc = this.researchGet(place.id);
-    const way = doc ? asksTo(doc, doc.nodes.find((n) => n.taskId === task.taskId)) : 'user';
-    if (!doc || way === 'user') return undefined;
-    const usable = (t?: Task) => (t && t !== task && t.status !== 'failed' ? t : undefined);
-    const lead = usable(doc.leadTaskId ? this.findTask(doc.leadTaskId) : undefined);
-    const holder = from ?? task;
-    const holderPlace = holder === task ? place : this.researchPlace(holder);
-    if (!holderPlace || holderPlace.role === 'lead') return undefined;
-    if (holderPlace.role === 'aspect' || way === 'lead') return lead;
-    const node = doc.nodes.find((n) => n.taskId === task.taskId);
-    const aspect = node ? aspectOf(doc, node) : undefined;
-    return usable(aspect?.taskId ? this.findTask(aspect.taskId) : undefined) ?? lead;
+    const doc = place && this.researchGet(place.id);
+    if (!doc) return;
+    const next = nextReviewer(doc, task.taskId, (id) => {
+      const candidate = this.findTask(id);
+      return !!candidate && candidate.status !== 'failed';
+    }, from?.taskId, forUser);
+    return next ? this.findTask(next) : undefined;
   }
 
   /** How long a hop has before what it was passed goes further up: an aspect's agent, then the lead. */
   private hopMs(holder: Task): number {
     const role = this.researchPlace(holder)?.role;
-    return role === 'aspect' ? (this.opts.aspectDelegateMs ?? 20 * 60_000) : (this.opts.delegateMs ?? 30 * 60_000);
+    return role === 'aspect' ? (this.opts.aspectDelegateMs ?? reviewTimeoutMs(false)) : (this.opts.delegateMs ?? reviewTimeoutMs(true));
   }
 
   /**
@@ -6238,10 +6397,9 @@ export class Workspace {
     if (!task) return false;
     if (a.kind === 'approval' && !a.providerRequestId) return false;
     if (a.kind === 'question' && a.providerRequestId) return false;
-    let to = this.aboveIn(task);
-    if (!to) return false;
     const forUser = !!a.highRisk || userDecides(`${a.headline}\n${a.details ?? ''}`);
-    if (forUser && this.researchPlace(to)?.role === 'aspect') to = this.aboveIn(task, to) ?? to;
+    const to = this.aboveIn(task, undefined, forUser);
+    if (!to) return false;
     this.delegateTo(a, task, to, forUser);
     return true;
   }
@@ -6259,7 +6417,7 @@ export class Workspace {
     if (!commands.length) return false;
     const programs = this.sessionPrograms(asker);
     if (!commands.every((command) => autoAllow({ kind: 'execute', command }, mode, programs))) return false;
-    const opt = a.options?.find((o) => o.kind === 'allow_once') ?? a.options?.find((o) => !declinedOption(o));
+    const opt = reviewOption(a.options ?? [], 'allow');
     if (!opt) return false;
     const place = this.researchPlace(asker);
     const node = place ? this.researchGet(place.id)?.nodes.find((n) => n.taskId === asker.taskId) : undefined;
@@ -6472,9 +6630,13 @@ export class Workspace {
   private delegateTo(a: AttentionItem, asker: Task, to: Task, forUser: boolean): void {
     if (this.tryAutoApproveTeam(a, asker, forUser)) return;
     a.delegatedTo = to.taskId;
+    a.delegatedUntil = Date.now() + this.hopMs(to);
+    this.scheduleWatchSync(asker.host);
     const zh = this.language() === 'zh';
     const place = this.researchPlace(asker);
-    const title = (place && this.researchGet(place.id)?.nodes.find((n) => n.taskId === asker.taskId)?.title) ?? '';
+    const node = place && this.researchGet(place.id)?.nodes.find((n) => n.taskId === asker.taskId);
+    const title = node?.title ?? '';
+    const target = node?.id ?? 'lead';
     const lead = this.researchPlace(to)?.role === 'lead';
     const up = lead ? (zh ? '交给用户' : 'pass it to the user') : zh ? '交给负责人' : 'pass it to the lead';
     const flag = forUser ? (zh ? '（看起来要用户来定：除非在用户已经允许的范围内，否则往上交）' : ' (this looks like the user’s to decide: pass it up unless it is within what the user already allowed)') : '';
@@ -6485,14 +6647,14 @@ export class Workspace {
           ? `【权限请求 ${a.id}】${asker.alias}${title ? `（${title}）` : ''}想要：\n${clip(what, 1500)}${flag}\n\n用 research_approve（request "${a.id}"）决定：allow 批准、deny 拒绝（说明理由，它会收到），不是你能定的就 ask_user ${up}。`
           : `[Permission request ${a.id}] ${asker.alias}${title ? ` (${title})` : ''} wants to:\n${clip(what, 1500)}${flag}\n\nDecide with research_approve (request "${a.id}"): allow, deny (say why; it is told), or ask_user to ${up} when it is not yours to decide.`
         : zh
-          ? `【提问 ${a.id}】${asker.alias}${title ? `（${title}）` : ''}在问：\n${clip(what, 1500)}${flag}\n\n能答就用 research_tell 回复 ${asker.alias}（算替用户答复了）；不是你能定的，用 research_approve（request "${a.id}"，decision ask_user）${up}；其实不是提问的，用 decision not_a_question 关掉。`
-          : `[Question ${a.id}] ${asker.alias}${title ? ` (${title})` : ''} asks:\n${clip(what, 1500)}${flag}\n\nAnswer it with research_tell to ${asker.alias} (that answers it in the user's place); if it is not yours to decide, research_approve (request "${a.id}", decision ask_user) to ${up}; if it is not really a question, decision not_a_question closes it.`;
+          ? `【提问 ${a.id}】${asker.alias}${title ? `（${title}）` : ''}在问：\n${clip(what, 1500)}${flag}\n\n能答就用 research_tell（to "${target}"，reply_to "${a.id}"）回复 ${asker.alias}（算替用户答复了）；不是你能定的，用 research_approve（request "${a.id}"，decision ask_user）${up}；其实不是提问的，用 decision not_a_question 关掉。`
+          : `[Question ${a.id}] ${asker.alias}${title ? ` (${title})` : ''} asks:\n${clip(what, 1500)}${flag}\n\nAnswer it with research_tell (to "${target}", reply_to "${a.id}") to ${asker.alias} (that answers it in the user's place); if it is not yours to decide, research_approve (request "${a.id}", decision ask_user) to ${up}; if it is not really a question, decision not_a_question closes it.`;
     const useSideChannel = a.kind === 'approval' && (to.provider !== 'mock' || !!this.opts.sideApproval);
     if (useSideChannel) {
       this.trySideApprove(a, asker, to, forUser, what);
     } else {
-      void this.send(to.taskId, text, 'agent', { keepAsks: true }).then((r) => {
-        if (!r.ok) this.passFurther(a.id, `${to.alias} could not be told: ${r.error ?? ''}`);
+      void this.send(to.taskId, text, 'agent', { keepAsks: true, reviewId: a.id }).then((r) => {
+        if (!r.ok && a.state === 'open' && a.delegatedTo === to.taskId) this.passFurther(a.id, `${to.alias} could not be told: ${r.error ?? ''}`);
       });
     }
     this.armDelegation(a.id);
@@ -6500,12 +6662,15 @@ export class Workspace {
   }
 
   /** What an agent was passed goes further up when its time is out. */
-  private armDelegation(attentionId: string): void {
+  private armDelegation(attentionId: string, restoring = false): void {
     clearTimeout(this.delegated.get(attentionId));
     const a = this.store.data.attention.find((x) => x.id === attentionId);
     const holder = a?.delegatedTo ? this.findTask(a.delegatedTo) : undefined;
     if (!a || !holder) return;
-    const timer = setTimeout(() => this.passFurther(attentionId, `${holder.alias} did not deal with it in time.`), this.hopMs(holder));
+    a.delegatedUntil ??= Date.now() + this.hopMs(holder);
+    // Give an offline receipt time to arrive on cold start without extending answer authority.
+    const grace = restoring && this.findTask(a.taskId)?.host ? 30_000 : 0;
+    const timer = setTimeout(() => this.passFurther(attentionId, `${holder.alias} did not deal with it in time.`), Math.max(grace, a.delegatedUntil - Date.now()));
     timer.unref?.();
     this.delegated.set(attentionId, timer);
   }
@@ -6521,6 +6686,8 @@ export class Workspace {
     const next = asker && holder ? this.aboveIn(asker, holder) : undefined;
     if (asker && next && next !== holder) return this.delegateTo(a, asker, next, userDecides(`${a.headline}\n${a.details ?? ''}`));
     a.delegatedTo = undefined;
+    a.delegatedUntil = undefined;
+    this.scheduleWatchSync(asker?.host);
     const zh = this.language() === 'zh';
     this.appendSystem(a.taskId, `${a.kind === 'question' ? (zh ? '提问交给你回答' : 'Question passed to you') : zh ? '权限请求交给你决定' : 'Permission request passed to you'}: ${why}`);
     this.changed();
@@ -6540,9 +6707,8 @@ export class Workspace {
       const lead = this.findTask(holderTaskId);
       const place = owner && this.researchPlace(owner);
       const doc = place && this.researchGet(place.id);
-      if (!m?.teamReview || !awaitingTeamLead(m) || !owner || !place || !doc || !lead || decision === 'not_a_question' ||
-          place.id !== m.teamReview.researchId || m.teamReview.lead !== holderTaskId || doc.leadTaskId !== holderTaskId ||
-          !leadMayReviewApproval(doc, owner.taskId) || !teamMonitorEligible(m, owner, doc) || this.permissionModeOf(owner) === 'ask')
+      if (!m || !owner || !place || !doc || !lead || decision === 'not_a_question' ||
+          !canReviewMonitor(m, owner, doc, place.id, holderTaskId, this.permissionModeOf(owner) === 'ask'))
         throw new Error('No monitor request waiting on you.');
       this.recordResearchApproval(place.id, {
         taskId: owner.taskId, alias: owner.alias, decidedBy: lead.alias, decidedByTaskId: holderTaskId,
@@ -6560,10 +6726,9 @@ export class Workspace {
     const place = asker ? this.researchPlace(asker) : undefined;
     const node = place && asker ? this.researchGet(place.id)?.nodes.find((n) => n.taskId === asker.taskId) : undefined;
     const doc = place ? this.researchGet(place.id) : undefined;
-    const reclaim = !opts?.sideChannel && !a.delegatedTo && a.kind === 'approval' &&
-      (decision === 'allow' || decision === 'deny') && !!note?.trim() &&
-      doc?.leadTaskId === holderTaskId && leadMayReviewApproval(doc, a.taskId);
-    if (a.delegatedTo !== holderTaskId && !reclaim) throw new Error(`No request ${attentionId} waiting on you. The team's lead can review an escalated team approval with an authorization note, unless it is user-only.`);
+    const authority = holder && doc && reviewAuthority(doc, a.taskId, a.delegatedTo, holderTaskId, decision, note, opts?.sideChannel);
+    const reclaim = authority === 'reclaim' && a.kind === 'approval';
+    if (authority !== 'assigned' && !reclaim) throw new Error(`No request ${attentionId} waiting on you. The team's lead can review an escalated team approval with an authorization note, unless it is user-only.`);
     const zh = this.language() === 'zh';
     const logDecision = (dec: ResearchApprovalDecision) => {
       if (!place || !asker) return;
@@ -6610,8 +6775,8 @@ export class Workspace {
       this.changed();
       return 'Closed: not a question.';
     }
-    if (a.kind === 'question') throw new Error(`Request ${attentionId} is a question: answer it with research_tell to ${this.findTask(a.taskId)?.alias ?? 'the agent'}, pass it on with ask_user, or close it with not_a_question.`);
-    const opt = decision === 'allow' ? (a.options?.find((o) => o.kind === 'allow_once') ?? a.options?.find((o) => !declinedOption(o))) : (a.options?.find((o) => o.kind === 'reject_once') ?? a.options?.find((o) => declinedOption(o)));
+    if (a.kind === 'question') throw new Error(`Request ${attentionId} is a question: answer it with research_tell (reply_to "${attentionId}") to ${this.findTask(a.taskId)?.alias ?? 'the agent'}, pass it on with ask_user, or close it with not_a_question.`);
+    const opt = reviewOption(a.options ?? [], decision);
     if (!opt) throw new Error(`Request ${attentionId} has no ${decision} option; use ask_user.`);
     if (reclaim) a.delegatedTo = holderTaskId;
     clearTimeout(this.delegated.get(attentionId));
@@ -6680,6 +6845,11 @@ export class Workspace {
   private closeAttention(a: AttentionItem, state: AttentionItem['state'], resolution: string, silent = false): void {
     const wasOpen = a.state === 'open';
     const wasDelegated = !!a.delegatedTo;
+    if (wasDelegated) {
+      clearTimeout(this.delegated.get(a.id));
+      this.delegated.delete(a.id);
+      this.scheduleWatchSync(this.findTask(a.taskId)?.host);
+    }
     a.state = state;
     a.resolvedAt = now();
     a.resolution = resolution;
