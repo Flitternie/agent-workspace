@@ -914,6 +914,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'ssh:hosts': () => workspace.sshHosts(),
   'ssh:setEnabled': (i: { host: string; enabled: boolean }) => workspace.setHostEnabled(i.host, i.enabled),
   'ssh:check': (i: { host: string; quiet?: boolean }) => workspace.checkHost(i.host, { quiet: i.quiet }),
+  'net:online': () => workspace.reconnectNow(),
   // Installing and signing in on a host, when the user asks (they see the command first).
   'ssh:install': async (i: { host: string; provider: 'claude' | 'codex' }) => {
     const r = await installOnHost(i.host, i.provider);

@@ -230,6 +230,10 @@ export interface WorkspaceOptions {
   reconnectMs?: number[];
   /** Stops trying (quietly) after this long without reaching the host; waking up or a message starts again. */
   reconnectGiveUpMs?: number;
+  /** Waits between background probes of an unreachable enabled SSH host (ms; the last repeats). */
+  hostRetryMs?: number[];
+  /** Maximum idle live sessions kept open per SSH host before LRU eviction (protects sshd MaxSessions). */
+  maxIdleRemotePerHost?: number;
   /** Restarts a host's Codex app-server daemon after an account switch (overridden in tests). */
   restartCodexDaemon?: (host: string) => Promise<void>;
 }
@@ -271,6 +275,16 @@ export class Workspace {
   private retries = new Map<string, { attempt: number; timer?: NodeJS.Timeout }>();
   /** Hosts whose connection went, with their agents to connect again (true: it was working, carry on). */
   private reconnects = new Map<string, { attempt: number; since: number; timer?: NodeJS.Timeout; tasks: Map<string, boolean> }>();
+  /** Hosts currently executing `runReconnect`, to avoid recursive re-arming from `checkHost`. */
+  private reconnectingHosts = new Set<string>();
+  /** Background re-probe timers for enabled SSH hosts currently marked `unreachable`. */
+  private hostRetries = new Map<string, { attempt: number; timer?: NodeJS.Timeout }>();
+  /** Debounced host re-probe timer after wake / screen unlock / network-online events. */
+  private wakeHostTimer?: NodeJS.Timeout;
+  /** Retry timers for `backFromDaemon` tasks waiting for their host to become reachable. */
+  private daemonTimers = new Map<string, NodeJS.Timeout>();
+  /** Most recently opened remote task per host, warmed automatically once that host becomes reachable. */
+  private pendingRemoteWarm = new Map<string, string>();
 
   /** The skill library loaded into every agent the app starts (see skills.ts). */
   readonly skills: SkillLibrary;
@@ -665,13 +679,90 @@ export class Workspace {
     const same = (a?: RemoteHostStatus) => !!a && JSON.stringify({ ...a, checkedAt: undefined }) === JSON.stringify({ ...status, checkedAt: undefined });
     if (this.enabledHosts().includes(host)) this.hostStatus.set(host, status);
     if (!quiet || !same(prev)) this.changed();
-    // A machine that just became reachable may hold user memory, remote runtime activity, or paused monitors.
-    if (status.ssh === 'ok' && prev?.ssh !== 'ok') {
-      void this.syncMemory();
-      this.monitors.retryHost(host);
-      if ((this.opts.health?.everyMs ?? this.healthConfig().intervalMin * 60_000) > 0) void this.checkHealth();
+    if (status.ssh === 'ok') {
+      this.clearHostRetry(host);
+      // A machine that just became reachable may hold user memory, remote runtime activity, or paused monitors.
+      if (prev?.ssh !== 'ok') {
+        void this.syncMemory();
+        this.monitors.retryHost(host);
+        if ((this.opts.health?.everyMs ?? this.healthConfig().intervalMin * 60_000) > 0) void this.checkHealth();
+      }
+      this.onHostReachable(host);
+    } else if (status.ssh === 'unreachable' && !this.shuttingDown && this.enabledHosts().includes(host)) {
+      this.scheduleHostRetry(host);
+    } else {
+      this.clearHostRetry(host);
     }
     return status;
+  }
+
+  private clearHostRetry(host: string): void {
+    const st = this.hostRetries.get(host);
+    if (st?.timer) clearTimeout(st.timer);
+    this.hostRetries.delete(host);
+  }
+
+  /** Bounded-backoff probe loop for an enabled host that came back `unreachable` (e.g. offline at launch or Wi-Fi/VPN drop). */
+  private scheduleHostRetry(host: string): void {
+    if (this.shuttingDown || !this.enabledHosts().includes(host)) {
+      this.clearHostRetry(host);
+      return;
+    }
+    const st = this.hostRetries.get(host) ?? { attempt: 0 };
+    if (st.timer) return;
+    const waits = this.opts.hostRetryMs ?? [10_000, 30_000, 60_000, 120_000, 300_000];
+    const delay = waits[Math.min(st.attempt, waits.length - 1)];
+    st.attempt++;
+    st.timer = setTimeout(() => {
+      st.timer = undefined;
+      if (this.shuttingDown || !this.enabledHosts().includes(host)) {
+        this.hostRetries.delete(host);
+        return;
+      }
+      void loadKeychainKeys()
+        .catch(() => {})
+        .then(() => this.checkHost(host, { quiet: true }))
+        .catch((error) => this.log('host retry check failed', host, error));
+    }, delay);
+    st.timer.unref?.();
+    this.hostRetries.set(host, st);
+  }
+
+  /** Wakes up any tasks, away runs, daemon sessions, or opened remote pages waiting on `host`. */
+  private onHostReachable(host: string): void {
+    if (this.shuttingDown) return;
+    const gaveUp = this.givenUp.get(host);
+    if (gaveUp) {
+      this.givenUp.delete(host);
+      for (const id of gaveUp) {
+        const task = this.findTask(id);
+        if (task && task.status === 'disconnected' && !this.live.has(id)) this.scheduleReconnect(task, false);
+      }
+    }
+    const rec = this.reconnects.get(host);
+    if (rec && !this.reconnectingHosts.has(host)) {
+      rec.attempt = 0;
+      this.armReconnect(host, 50);
+    }
+    for (const [taskId, timer] of [...this.daemonTimers]) {
+      const task = this.findTask(taskId);
+      if (task?.onDaemon?.host !== host) continue;
+      clearTimeout(timer);
+      this.daemonTimers.delete(taskId);
+      void this.backFromDaemon(taskId);
+    }
+    for (const [taskId, timer] of [...this.awayTimers]) {
+      const task = this.findTask(taskId);
+      if (task?.awayRun?.host !== host) continue;
+      clearTimeout(timer);
+      this.awayTimers.delete(taskId);
+      void this.watchAway(taskId);
+    }
+    const warmId = this.pendingRemoteWarm.get(host);
+    if (warmId) {
+      this.pendingRemoteWarm.delete(host);
+      this.warm(warmId);
+    }
   }
 
   setHostEnabled(host: string, enabled: boolean): void {
@@ -679,7 +770,11 @@ export class Workspace {
     const d = this.store.data.settings;
     d.remoteHosts = [...new Set([...(d.remoteHosts ?? []).filter((h) => h !== host), ...(enabled ? [host] : [])])];
     if (enabled) void loadKeychainKeys().then(() => this.checkHost(host)).catch((error) => this.log('host check failed', host, error));
-    else this.hostStatus.delete(host);
+    else {
+      this.clearHostRetry(host);
+      this.pendingRemoteWarm.delete(host);
+      this.hostStatus.delete(host);
+    }
     this.changed();
   }
 
@@ -725,12 +820,19 @@ export class Workspace {
     this.saveReadings();
     for (const r of this.reconnects.values()) clearTimeout(r.timer);
     this.reconnects.clear();
+    for (const r of this.hostRetries.values()) if (r.timer) clearTimeout(r.timer);
+    this.hostRetries.clear();
+    if (this.wakeHostTimer) clearTimeout(this.wakeHostTimer);
+    this.wakeHostTimer = undefined;
     for (const r of this.runtimeRetries.values()) if (r.timer) clearTimeout(r.timer);
     this.runtimeRetries.clear();
     if (this.wakeRuntimeTimer) clearTimeout(this.wakeRuntimeTimer);
     this.wakeRuntimeTimer = undefined;
     for (const t of this.awayTimers.values()) clearTimeout(t);
     this.awayTimers.clear();
+    for (const t of this.daemonTimers.values()) clearTimeout(t);
+    this.daemonTimers.clear();
+    this.pendingRemoteWarm.clear();
     if (this.healthTimer) clearInterval(this.healthTimer);
     for (const timer of this.watchTimers.values()) clearTimeout(timer);
     this.watchTimers.clear();
@@ -998,6 +1100,11 @@ export class Workspace {
    * goes on here (and what waits on an answer is asked again); finished meanwhile, it says so.
    */
   private async backFromDaemon(taskId: string): Promise<void> {
+    const prevTimer = this.daemonTimers.get(taskId);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+      this.daemonTimers.delete(taskId);
+    }
     const task = this.findTask(taskId);
     const left = task?.onDaemon;
     if (!task || !left) return;
@@ -1006,8 +1113,12 @@ export class Workspace {
     } catch (error) {
       task.summary = `Working on ${left.host}; not reachable now (${clip((error as Error).message, 80)}).`;
       this.changed();
-      // Tried again in a while (the host down, the network gone).
-      setTimeout(() => void this.backFromDaemon(taskId), 30_000).unref?.();
+      // Tried again in a while (the host down, the network gone), or immediately when checkHost recovers.
+      if (!this.shuttingDown && task.onDaemon === left) {
+        const timer = setTimeout(() => void this.backFromDaemon(taskId), 30_000);
+        timer.unref?.();
+        this.daemonTimers.set(taskId, timer);
+      }
       return;
     }
     task.onDaemon = undefined;
@@ -1177,7 +1288,12 @@ export class Workspace {
     this.changed();
     // Connected again in the background: its conversation, with what it did on the host, comes back into view
     // (the native history replaces what is shown, so the note follows it).
-    await this.connect(taskId, true).catch((error) => this.log('reconnect after away run failed', taskId, error));
+    await this.connect(taskId, true).catch((error) => {
+      this.log('reconnect after away run failed', taskId, error);
+      if (this.connectionLost(task, (error as Error)?.message)) {
+        this.scheduleReconnect(task, why === 'blocked' && !away.queued?.length);
+      }
+    });
     this.appendSystem(taskId, note[why]);
     this.changed();
     // Stopped only for the app's own tools: it goes on by itself (unless the user has said something meanwhile).
@@ -3959,19 +4075,52 @@ export class Workspace {
    * does not wait for the session to start. Opening is not using: the agent keeps its place, its
    * set-aside flag, unread mark, summary and status, and a failure stays quiet (sending surfaces it).
    * Only sessions there is something to resume; not the main agent (its chapters start their own
-   * sessions) nor agents on other hosts (a remote process is not cheap to start on a whim).
+   * sessions). Remote agents warm only once their SSH host is reachable, and stay within a per-host
+   * idle session cap (LRU eviction) so sshd's MaxSessions is never exhausted.
    */
   warm(taskId: string): void {
     const t = this.findTask(taskId);
-    if (!t || t === this.store.data.mainAgent || t.host || this.live.has(taskId) || this.connecting.has(taskId)) return;
+    if (!t || t === this.store.data.mainAgent || this.live.has(taskId) || this.connecting.has(taskId)) return;
+    if (t.awayRun || t.onDaemon) return;
     if (!this.opts.adapters[t.provider] || !this.currentSession(t)?.nativeSessionId) return;
+    if (t.host) {
+      this.pendingRemoteWarm.set(t.host, taskId);
+      if (this.hostStatus.get(t.host)?.ssh !== 'ok') return;
+      this.pendingRemoteWarm.delete(t.host);
+      this.trimIdleRemoteSessions(t.host, taskId);
+    }
     void this.connect(taskId, true).catch((error) => this.log('background connect failed', taskId, error));
+  }
+
+  /** Evicts least-recently-used idle remote sessions on `host` before opening a new one, staying safely under sshd MaxSessions. */
+  private trimIdleRemoteSessions(host: string, keepTaskId?: string): void {
+    const maxIdle = Math.max(1, this.opts.maxIdleRemotePerHost ?? 4);
+    const idle: Array<{ taskId: string; live: LiveSession; task: Task }> = [];
+    for (const [id, live] of this.live) {
+      if (id === keepTaskId) continue;
+      const t = this.findTask(id);
+      if (!t || t.host !== host || t === this.store.data.mainAgent) continue;
+      if (live.turnActive || this.connecting.has(id) || this.hasOpenNative(id)) continue;
+      if (['running', 'starting'].includes(t.status) || t.retry) continue;
+      idle.push({ taskId: id, live, task: t });
+    }
+    if (idle.length < maxIdle) return;
+    idle.sort((a, b) => (a.live.lastUsed ?? 0) - (b.live.lastUsed ?? 0));
+    const toEvict = idle.slice(0, idle.length - maxIdle + 1);
+    for (const { taskId, live, task } of toEvict) {
+      this.live.delete(taskId);
+      void live.session.close().catch(() => {});
+      if (task.status === 'idle') task.status = 'disconnected';
+      this.log('evicted idle remote session for SSH budget', taskId, host);
+    }
+    if (toEvict.length) this.changed();
   }
 
   private async doConnect(taskId: string, background = false): Promise<LiveSession> {
     const task = this.task(taskId);
     // Still working on its host from before the app was closed: connected again once that turn is over.
     if (task.awayRun) throw new Error(`${task.alias} is still working on ${task.awayRun.host}; it connects again when that turn is over.`);
+    if (task.host) this.trimIdleRemoteSessions(task.host, taskId);
     const adapter = this.opts.adapters[task.provider];
     if (!adapter) throw new Error(`Provider ${task.provider} is not available.`);
     const prev = this.currentSession(task);
@@ -4205,6 +4354,12 @@ export class Workspace {
 
   async stop(taskId: string): Promise<void> {
     if (this.findTask(taskId)?.awayRun) return this.finishAway(taskId, 'interrupted');
+    const daemonTimer = this.daemonTimers.get(taskId);
+    if (daemonTimer) {
+      clearTimeout(daemonTimer);
+      this.daemonTimers.delete(taskId);
+    }
+    for (const [host, warmId] of this.pendingRemoteWarm) if (warmId === taskId) this.pendingRemoteWarm.delete(host);
     this.cancelRetry(taskId);
     this.dropReconnect(taskId);
     const l = this.live.get(taskId);
@@ -5616,11 +5771,18 @@ export class Workspace {
     }
     let quiet = false;
     if (live.warm) {
-      // A background connect ending before it was used: back to "Not connected", nothing to report.
+      // A background connect ending before it was used: back to "Not connected", nothing to report —
+      // except when a remote host connection itself dropped, in which case schedule automatic reconnect.
       if (event.type === 'sessionFailed' || event.type === 'sessionDisconnected') {
+        const reason = event.type === 'sessionFailed' ? event.error : event.reason;
         this.live.delete(taskId);
         this.expireNative(taskId, sessionLocalId, 'Provider session ended.');
-        this.log('background session ended', taskId, event.type === 'sessionFailed' ? event.error : event.reason);
+        if (this.connectionLost(task, reason)) {
+          task.lastError = reason;
+          this.scheduleReconnect(task, false);
+          return this.changed();
+        }
+        this.log('background session ended', taskId, reason);
         if (task.status === 'idle') task.status = live.warm.status;
         return this.changed();
       }
@@ -5955,7 +6117,7 @@ export class Workspace {
   private connectionLost(task: Task, reason: string | undefined): boolean {
     if (!task.host || !reason) return false;
     if (/needs a login|unlocked key|host key|not signed in|not installed|no longer exists|refused another SSH session/i.test(reason)) return false;
-    return /ssh|ended unexpectedly|connection|could not resolve|unreachable|no route to host|timed out|cannot reach|is not connected|exited \(255\)|code 255/i.test(reason);
+    return /ssh|ended unexpectedly|connection|could not resolve|unreachable|no route to host|timed out|cannot reach|is not connected|exited \(255\)|code 255|broken pipe|client_loop|packet_write_wait|\beconnreset\b|\betimedout\b|\behostunreach\b|\benetunreach\b|\bepipe\b|\beof\b|stream closed|claude process ended/i.test(reason);
   }
 
   private scheduleReconnect(task: Task, working: boolean): void {
@@ -5999,6 +6161,23 @@ export class Workspace {
     // Proactively refresh SSH runtime links after sleep/unlock so stale pre-sleep `attach` sockets are replaced immediately
     // and offline state (launched agents, approvals, briefing) is taken over right away.
     if (!this.shuttingDown) {
+      // Re-probe enabled SSH hosts that aren't already in `this.reconnects` (e.g. hosts marked `unreachable` while offline)
+      // so host status, monitors, away runs, daemon sessions, and pending remote warms recover automatically.
+      const toProbe = this.enabledHosts().filter((h) => !this.reconnects.has(h));
+      for (const h of toProbe) this.clearHostRetry(h);
+      if (toProbe.length) {
+        if (this.wakeHostTimer) clearTimeout(this.wakeHostTimer);
+        this.wakeHostTimer = setTimeout(() => {
+          this.wakeHostTimer = undefined;
+          if (this.shuttingDown) return;
+          const hosts = this.enabledHosts().filter((h) => !this.reconnects.has(h));
+          if (!hosts.length) return;
+          void loadKeychainKeys()
+            .catch(() => {})
+            .then(() => Promise.all(hosts.map((h) => this.checkHost(h, { quiet: true }).catch((error) => this.log('wake host check failed', h, error)))));
+        }, 2_500);
+        this.wakeHostTimer.unref?.();
+      }
       if (this.wakeRuntimeTimer) clearTimeout(this.wakeRuntimeTimer);
       this.wakeRuntimeTimer = setTimeout(() => {
         this.wakeRuntimeTimer = undefined;
@@ -6021,7 +6200,13 @@ export class Workspace {
     if (!r) return;
     r.timer = undefined;
     r.attempt++;
-    const status = await this.checkHost(host, { quiet: true }).catch(() => undefined);
+    this.reconnectingHosts.add(host);
+    let status: RemoteHostStatus | undefined;
+    try {
+      status = await this.checkHost(host, { quiet: true }).catch(() => undefined);
+    } finally {
+      this.reconnectingHosts.delete(host);
+    }
     if (status && ['needs_key', 'needs_login', 'unknown_host_key'].includes(status.ssh)) {
       // Only the user can let it in: one note on the first agent, and the rest wait for them.
       this.reconnects.delete(host);
@@ -6048,6 +6233,7 @@ export class Workspace {
         }
         try {
           const live = await this.connect(taskId, true);
+          live.warm = undefined;
           r.tasks.delete(taskId);
           this.resolveConnectionErrors(taskId);
           this.appendSystem(taskId, `Reconnected to ${host}.`);

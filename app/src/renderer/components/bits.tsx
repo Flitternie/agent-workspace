@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useTick } from '../state';
 import { createPortal } from 'react-dom';
-import type { AgentProvider, AgentStatus, AttentionItem, AttentionKind, SubtaskInfo } from '../../shared/types';
+import type { AgentProvider, AgentStatus, AttentionItem, AttentionKind, RemoteHostStatus, SubtaskInfo } from '../../shared/types';
 import { digestSubtasks, orderSubtasks, type SubtaskDigest } from '../../shared/subtasks';
 import { t, t as tr } from '../i18n';
 import { ACP_AGENTS, acpAgent } from '../../shared/acp-agents';
@@ -17,14 +17,36 @@ export const STATUS_LABEL: Record<AgentStatus, string> = {
   disconnected: 'Not connected',
 };
 
+/** Whether `host` is a remote SSH machine currently known to be unreachable or needing sign-in. */
+export function isHostOffline(host: string | undefined, remoteHosts: RemoteHostStatus[] | undefined): boolean {
+  if (!host || !remoteHosts) return false;
+  const state = remoteHosts.find((h) => h.host === host)?.ssh;
+  return !!state && state !== 'ok' && state !== 'checking';
+}
+
 /**
  * Status is a dot plus text, never colour alone. Colour is reserved for what
  * needs attention (needs you, failed); routine states stay neutral.
  */
-export function StatusDot({ status, connected, label = true }: { status: AgentStatus; connected: boolean; label?: boolean }) {
-  const offline = !connected && status !== 'disconnected' && status !== 'idle';
+export function StatusDot({
+  status,
+  connected,
+  label = true,
+  hostOffline = false,
+}: {
+  status: AgentStatus;
+  connected: boolean;
+  label?: boolean;
+  hostOffline?: boolean;
+}) {
+  const offline = hostOffline && status !== 'disconnected';
+  const title = hostOffline
+    ? t('Remote machine is currently unreachable')
+    : connected
+      ? t('Provider session connected')
+      : t('No live provider process; resumes on demand');
   return (
-    <span className={`status status-${status}`} title={connected ? t('Provider session connected') : t('No live provider process; resumes on demand')}>
+    <span className={`status status-${status}`} title={title}>
       <span className="dot" aria-hidden />
       {label ? (
         <span className="status-text">

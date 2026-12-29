@@ -54,6 +54,7 @@ export interface Outputs {
   'ssh:hosts': Array<{ host: string; hostName?: string; user?: string }>;
   'ssh:setEnabled': void;
   'ssh:check': RemoteHostStatus;
+  'net:online': void;
   'ssh:install': { ok: boolean; error?: string };
   'ssh:login': { url?: string; code?: string };
   'ssh:loginCode': void;
