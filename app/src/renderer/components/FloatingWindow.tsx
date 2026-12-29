@@ -276,7 +276,11 @@ export function FloatingWindow() {
           <button
             type="button"
             className="floating-icon-btn"
-            onClick={() => updatePref({ compact: false })}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              updatePref({ compact: false });
+            }}
             title={t('Expand floating overview')}
             aria-label={t('Expand floating overview')}
             data-testid="floating-expand"
@@ -286,7 +290,11 @@ export function FloatingWindow() {
           <button
             type="button"
             className="floating-icon-btn floating-hover-action"
-            onClick={() => void call('floating:toggle', { open: false })}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              void call('floating:toggle', { open: false });
+            }}
             title={t('Hide floating window')}
             aria-label={t('Hide floating window')}
           >
@@ -318,7 +326,11 @@ export function FloatingWindow() {
           <button
             type="button"
             className={`floating-icon-btn${showPrefs ? ' on' : ' floating-hover-action'}`}
-            onClick={() => setShowPrefs((v) => !v)}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowPrefs((v) => !v);
+            }}
             title={t('Floating window settings')}
             aria-label={t('Floating window settings')}
             aria-expanded={showPrefs}
@@ -329,7 +341,12 @@ export function FloatingWindow() {
           <button
             type="button"
             className="floating-icon-btn"
-            onClick={() => (setShowPrefs(false), updatePref({ compact: true }))}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowPrefs(false);
+              updatePref({ compact: true });
+            }}
             title={t('Collapse to status bar')}
             aria-label={t('Collapse to status bar')}
             data-testid="floating-collapse"
@@ -339,7 +356,11 @@ export function FloatingWindow() {
           <button
             type="button"
             className="floating-icon-btn"
-            onClick={() => void call('floating:toggle', { open: false })}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              void call('floating:toggle', { open: false });
+            }}
             title={t('Hide floating window')}
             aria-label={t('Hide floating window')}
             data-testid="floating-close"

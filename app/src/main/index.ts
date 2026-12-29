@@ -303,6 +303,7 @@ function showSystemNotification(opts: {
     n.once('show', () => {
       notificationBlocked = false;
       notificationLastError = undefined;
+      if (!app.isPackaged) console.log('[notify] show:', opts.title);
       done({ ok: true });
     });
     n.once('close', release);
@@ -310,6 +311,7 @@ function showSystemNotification(opts: {
       release();
       notificationBlocked = true;
       notificationLastError = error || 'Notification blocked by system settings.';
+      console.warn('[notify] failed:', opts.title, notificationLastError);
       done({ ok: false, blocked: true, error: notificationLastError });
     });
     n.once('click', () => {
@@ -538,9 +540,13 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
     maxWidth: 420,
     maxHeight: 480,
     frame: false,
+    // Non-activating floating panel: clicking × / collapse / quick approvals never steals focus
+    // or pulls the main workspace window to the front (only explicit floating:focusMain does).
+    focusable: false,
     ...(isMac
       ? {
           type: 'panel',
+          acceptFirstMouse: true,
           transparent: false,
           vibrancy: 'popover' as const,
           visualEffectState: 'active' as const,
