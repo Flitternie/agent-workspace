@@ -1,3 +1,4 @@
+import { initializeRun } from '../../src/runtime/launch';
 // The research runtime on a research's machine: runs laid out as util/detached.ts lays them out (a named
 // pipe read by a live process, out, err, pid, alive), in temporary folders.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -59,6 +60,19 @@ const got = async (dir: string) => {
 const ids = { lead: '00000000-0000-4000-8000-000000000001', a: '00000000-0000-4000-8000-00000000000a', b: '00000000-0000-4000-8000-00000000000b', c: '00000000-0000-4000-8000-00000000000c' };
 
 describe('research runtime', () => {
+  it('sends initialization once when the pipe and its reader appear late', async () => {
+    const { paths } = setup();
+    const dir = join(paths.runs, ids.lead);
+    const init = initializeRun(dir, { id: 'init' });
+    mkdirSync(dir, { recursive: true });
+    execFileSync('mkfifo', [join(dir, 'in')]);
+    await new Promise(resolve => setTimeout(resolve, 350));
+    const reader = spawn('sh', ['-c', 'cat in > got'], { cwd: dir });
+    procs.push(reader);
+    await init;
+    await expect.poll(() => existsSync(join(dir, 'got')) && readFileSync(join(dir, 'got'), 'utf8')).toBe('{"id":"init"}\n');
+  });
+
   it('away from the app: a passing error is told to carry on; a stalled or ended agent is told to the lead, once', async () => {
     const { paths, research } = setup();
     const lead = await run(paths, ids.lead, [working, done(true, 'Planned.')]);

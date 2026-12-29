@@ -1,3 +1,6 @@
+import { canReview, goalReminder, monitoring } from '../shared/research-goal';
+import { activeResearchTaskIds } from '../shared/research';
+import type { RunLook } from './look';
 // The research tools on the research's own machine: the research runtime serves them (src/main/research-tools.ts,
 // the same tools the app serves) to the agents there while the app is away, through ResearchHost implemented
 // here over the research's files and the agents' runs.
@@ -22,7 +25,7 @@ import { z } from 'zod';
 import { AGENT_NAMES } from '../main/store';
 import { asksUser, userDecides } from '../main/attention';
 import { appendApproval, readApprovals, readNotes, readResearch, writeNote, writeResearch } from '../main/research';
-import { researchBrief, researchTools, roleInstructions, type ResearchHost } from '../main/research-tools';
+import { modeText, researchBrief, researchTools, roleInstructions, type ResearchHost } from '../main/research-tools';
 import { type TeamDelivery, type TeamQuestion, currentReviewer, teamMessage, leadCanReview, nextReviewer, reviewAuthority, reviewOption, reviewTimeoutMs } from '../shared/team-routing';
 import { canReviewMonitor, monitorRequest, pendingMonitor, planTeamMonitor } from '../main/team-monitors';
 import { monitorTools, type MonitorHost } from '../main/monitor-tools';
@@ -815,6 +818,10 @@ export class HostResearch implements ResearchHost, MonitorHost {
   tell(taskId: string, text: string, reviewKey?: string, reply?: TeamQuestion, questionNotice?: string): 'sent' | 'queued' | 'started' {
     if (!this.agent(taskId)) throw new Error('That agent is not on this machine.');
     const m: PendingDelivery = { id: randomUUID(), taskId, text, reviewKey, reply, questionNotice };
+    return this.enqueue(m);
+  }
+
+  private enqueue(m: PendingDelivery): 'sent' | 'queued' | 'started' {
     this.outbox.push(m);
     this.saveOutbox();
     return this.deliverQueued(m);
@@ -891,26 +898,38 @@ export class HostResearch implements ResearchHost, MonitorHost {
         }
         const a = this.agent(m.taskId);
         if (!a) continue;
+        let message = m.text;
+        if (m.roundTeam) {
+          const team = this.researchGet(m.roundTeam);
+          if (!team) continue;
+          if (!canReview(team) || (m.goalRevision && m.goalRevision !== team.plan?.revision) || team.leadTaskId !== m.taskId || !a.lead || a.research.id !== m.roundTeam ||
+              ['failed', 'disconnected'].includes(a.task.status)) {
+            this.finishDelivery(m, true);
+            continue;
+          }
+          if (a.task.status === 'waiting_for_user') continue;
+          message += '\n' + modeText(team.policy?.mode, this.lang());
+        }
         if (m.reply && !this.questionFor(m.taskId, m.reply.holder, m.reply.id)) {
           this.finishDelivery(m, true);
           continue;
         }
         if (this.onDaemon(a)) {
           const t = this.daemon.threads.get(a.sessionId!);
-          if (t?.idle) this.deliveringAsync(m, t.give(m.text));
+          if (t?.idle) this.deliveringAsync(m, t.give(message));
           else if (!t) void this.daemon.follow(a.sessionId!, this.codexResumeParams(a)).catch(() => {});
           continue;
         }
         const dir = a.runId && join(this.paths.runs, a.runId);
         if (!dir || !existsSync(dir) || existsSync(join(dir, 'exit'))) {
-          this.deliveringAsync(m, this.startAgain(a, m.text));
+          this.deliveringAsync(m, this.startAgain(a, message));
           if (m === newMessage) result = 'started';
           continue;
         }
         const f = this.follower(a.runId!, a.protocol);
         f.poll();
         if (!f.idle || this.appNear(a.runId!) || !a.sessionId) continue;
-        writeToRun(dir, turnLine(a.protocol, a.sessionId, m.text, 2_100_000_000 + Math.floor(Math.random() * 1e8)));
+        writeToRun(dir, turnLine(a.protocol, a.sessionId, message, 2_100_000_000 + Math.floor(Math.random() * 1e8)));
         f.phase = 'working';
         this.finishDelivery(m);
         if (m === newMessage) result = 'sent';
@@ -1003,11 +1022,39 @@ export class HostResearch implements ResearchHost, MonitorHost {
     return r ? readResearch(this.project(r)) : null;
   }
 
-  researchSave(id: string, doc: ResearchDoc): ResearchDoc {
+  checkGoal(id: string, now: number, looks: Map<string, RunLook>): void {
+    if (this.link?.linked) return;
+    const doc = this.researchGet(id);
+    if (!doc?.plan || !doc.leadTaskId || !canReview(doc)) return;
+    const lead = this.agent(doc.leadTaskId);
+    if (!lead?.lead || lead.research.id !== id || lead.research.questions?.length) return;
+    const ids = activeResearchTaskIds(doc);
+    const monitors = this.effectiveMonitors();
+    if (this.outbox.some(m => ids.includes(m.taskId)) ||
+        monitors.some(m => m.taskId && ids.includes(m.taskId) && awaitingTeamLead(m)) ||
+        monitoring(doc.plan, ids, monitors, this.monitorRunner.readings)) return;
+    let last = 0;
+    for (const taskId of ids) {
+      const look = looks.get(taskId);
+      if (!look || look.appNear || look.phase !== 'idle' || look.gone || look.exit || (taskId === doc.leadTaskId && !look.running)) return;
+      last = Math.max(last, look.lastOutputAt);
+    }
+    const reminder = goalReminder(doc, now, last, this.lang() === 'zh');
+    if (reminder) this.researchSave(id, { ...doc, plan: reminder.plan }, undefined, { round: reminder.round });
+  }
+
+  researchSave(id: string, doc: ResearchDoc, by?: string, opts?: { round?: string }): ResearchDoc {
     const r = this.research(id);
     if (!r) throw new Error('That research is not on this machine.');
     const next = { ...doc, updatedAt: new Date().toISOString() };
     writeResearch(this.project(r), next);
+    if (opts?.round && canReview(next) && next.leadTaskId && next.leadTaskId !== by) {
+      const lead = this.agent(next.leadTaskId);
+      if (lead?.lead && lead.research.id === id && !['failed', 'disconnected'].includes(lead.task.status)) {
+        this.enqueue({ id: randomUUID(), taskId: next.leadTaskId, text: opts.round, roundTeam: id, goalRevision: next.plan?.revision });
+        if (by && this.approverOf(next, id, by)?.task.taskId === next.leadTaskId) this.markReported(by);
+      }
+    }
     return next;
   }
 
@@ -1022,23 +1069,25 @@ export class HostResearch implements ResearchHost, MonitorHost {
         reviewAuthority(doc, taskId, q.holder, holder, 'answer') === 'assigned') return q;
   }
 
+  private markReported(fromTaskId: string): void {
+    const fromAgent = this.agent(fromTaskId);
+    const turns = fromAgent
+      ? this.onDaemon(fromAgent)
+        ? (this.daemon.threads.get(fromAgent.sessionId!)?.completedTurns ?? 0)
+        : fromAgent.runId
+          ? this.follower(fromAgent.runId, fromAgent.protocol).completedTurns
+          : 0
+      : 0;
+    this.toldAtTurn.set(fromTaskId, turns);
+  }
+
   async researchTell(fromTaskId: string | undefined, toTaskId: string, text: string, replyTo?: string): Promise<string> {
     const reply = replyTo && fromTaskId ? this.questionFor(toTaskId, fromTaskId, replyTo) : undefined;
     if (replyTo !== undefined && (!reply || !text.trim() || this.outbox.some(m => m.reply?.id === replyTo)))
       throw new Error('No open delegated question here. Check the connected workspace.');
     const to = this.agent(toTaskId);
     if (!to) throw new Error('That agent is not in a research on this machine.');
-    if (fromTaskId) {
-      const fromAgent = this.agent(fromTaskId);
-      const turns = fromAgent
-        ? this.onDaemon(fromAgent)
-          ? (this.daemon.threads.get(fromAgent.sessionId!)?.completedTurns ?? 0)
-          : fromAgent.runId
-            ? this.follower(fromAgent.runId, fromAgent.protocol).completedTurns
-            : 0
-        : 0;
-      this.toldAtTurn.set(fromTaskId, turns);
-    }
+    if (fromTaskId) this.markReported(fromTaskId);
     const from = fromTaskId ? this.agent(fromTaskId)?.task.alias : undefined;
     const zh = this.lang() === 'zh';
     const how = this.tell(toTaskId, teamMessage(from, text, zh, replyTo), undefined, reply);

@@ -136,6 +136,7 @@ export function check(paths: Paths, now = Date.now(), host?: HostResearch): Heal
         if (d) looks.set(a.taskId, { ...d, running: true, appNear: !!host.link?.linked });
       }
     }
+    host?.checkGoal(r.id, now, looks);
     const found: HealthFinding[] = [];
     for (const a of r.agents) {
       const look = looks.get(a.taskId);

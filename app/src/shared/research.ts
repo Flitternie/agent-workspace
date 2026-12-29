@@ -1,3 +1,4 @@
+import { goalSchema, type GoalPlan } from './research-goal';
 import type { AgentProvider } from './types';
 // A research: the tree of what is being tried in one project, kept in the project's repository
 // (.research/research.json) so it travels with the code. Levels answer different questions:
@@ -79,6 +80,8 @@ export interface ResearchNode {
   source?: string;
   /** Method: what it was combined from, mutated from, or borrows. */
   links?: ResearchLink[];
+  /** Variants started together by a single research_try call. Older experiments have no batch id. */
+  batchId?: string;
   /** Experiment: what this variant changes. */
   config?: string;
   /** Experiment: its result on the aspect's metric (the mean, when it was run several times). */
@@ -226,6 +229,7 @@ export interface ResearchDoc {
   version: 1;
   title: string;
   goal: string;
+  plan?: GoalPlan;
   /** The research's own lead: the agent the user talks to about the whole of it (lays out the tree, keeps the summary). */
   leadTaskId?: string;
   /** The lead's conversation, as any app can find it. */
@@ -566,11 +570,13 @@ export function leadMayReviewApproval(doc: ResearchDoc, taskId: string): boolean
 export function normalizeResearch(raw: unknown): ResearchDoc | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Partial<ResearchDoc>;
+  const plan = goalSchema.safeParse(r.plan);
   if (typeof r.title !== 'string') return null;
   const now = new Date().toISOString();
   return {
     version: 1,
     title: r.title,
+    ...(plan.success ? { plan: plan.data } : {}),
     goal: typeof r.goal === 'string' ? r.goal : '',
     ...(typeof r.leadTaskId === 'string' ? { leadTaskId: r.leadTaskId } : {}),
     ...(r.leadSession && typeof r.leadSession === 'object' && typeof r.leadSession.id === 'string' ? { leadSession: r.leadSession } : {}),
@@ -711,6 +717,11 @@ export function mergeResearch(base: ResearchDoc, mine: ResearchDoc, theirs: Rese
   const { nodes: _mn, evidence: _me, ...mTop } = mine;
   const { nodes: _tn, evidence: _te, ...tTop } = theirs;
   const top = mergeFields(bTop, mTop, tTop);
+  // A concurrent pause or newer lead decision wins over an idle timer's bookkeeping.
+  if (theirs.plan && !same(theirs.plan, base.plan) && mine.plan?.state === 'active' &&
+      (theirs.plan.state !== 'active' || mine.plan.revision === base.plan?.revision && theirs.plan.revision !== base.plan?.revision)) {
+    top.plan = theirs.plan;
+  }
   return {
     ...top,
     nodes: mergeById(base.nodes, mine.nodes, theirs.nodes),
