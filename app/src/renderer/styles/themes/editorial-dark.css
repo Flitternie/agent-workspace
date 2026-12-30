@@ -80,7 +80,6 @@
   --modal-radius: 16px;
 
   --floating-bg: color-mix(in srgb, #24221e 95%, transparent);
-  --floating-mac-bg: color-mix(in srgb, #1f1e1b 66%, transparent);
   --floating-row-radius: 8px;
   --floating-title-weight: 500;
 

@@ -6,9 +6,16 @@ import { MockAdapter } from '../../src/main/providers/mock';
 import { Workspace } from '../../src/main/workspace';
 import {
   anchorFloatingResize,
+  pointerInFloatingPanel,
   buildFloatingModel,
   FLOATING_MAX_WIDTH,
   FLOATING_MIN_WIDTH,
+  FLOATING_STAGE_H,
+  FLOATING_STAGE_PAD_TOP,
+  FLOATING_STAGE_PAD_X,
+  FLOATING_STAGE_W,
+  floatingCardToWinRect,
+  floatingWinToCardRect,
   isNotificationMutedFor,
   resizeFloatingWidthFromEdge,
   shouldFloatingBeVisible,
@@ -315,4 +322,46 @@ describe('buildFloatingModel', () => {
       await ws.shutdown();
     }
   });
+});
+
+it('distinguishes panel controls from activation outside the panel on a secondary display', () => {
+  const panel = { x: -420, y: 40, width: 300, height: 170 };
+  expect(pointerInFloatingPanel(panel, { x: -170, y: 54 })).toBe(true);
+  expect(pointerInFloatingPanel(panel, { x: -420, y: 40 })).toBe(true);
+  expect(pointerInFloatingPanel(panel, { x: -120, y: 54 })).toBe(false);
+  expect(pointerInFloatingPanel(panel, { x: -170, y: 210 })).toBe(false);
+  expect(pointerInFloatingPanel(panel, { x: 200, y: 990 })).toBe(false);
+});
+
+it('honors floatingWindow.maxItems (clamped 2..6) after activeOnly filtering while keeping full summary counts', () => {
+  const tasks: Task[] = [
+    makeTask({ taskId: 't-idle', alias: 'Idle', name: 'Idle pinned', status: 'idle' }),
+    makeTask({ taskId: 't-1', alias: 'A', name: 'Run 1', status: 'running' }),
+    makeTask({ taskId: 't-2', alias: 'B', name: 'Run 2', status: 'running' }),
+    makeTask({ taskId: 't-3', alias: 'C', name: 'Run 3', status: 'running' }),
+  ];
+  const snap = makeSnapshot({
+    tasks,
+    settings: {
+      alwaysConfirmVoice: false,
+      autoListen: false,
+      overviewPinned: ['t-idle', 't-1', 't-2', 't-3'],
+      floatingWindow: { autoShow: true, activeOnly: true, maxItems: 2 },
+    },
+  });
+  const model = buildFloatingModel(snap, Date.parse('2026-12-28T10:05:00.000Z'));
+  expect(model.rows.map((r) => r.taskId)).toEqual(['t-1', 't-2']);
+  expect(model.summary).toMatchObject({ running: 3, total: 3 });
+});
+
+it('round-trips floating card and stage window rects without drifting card size', () => {
+  const card = { x: 1160, y: 35, width: 268, height: 176 };
+  const win = floatingCardToWinRect(card);
+  expect(win).toEqual({
+    x: card.x - FLOATING_STAGE_PAD_X,
+    y: card.y - FLOATING_STAGE_PAD_TOP,
+    width: card.width + FLOATING_STAGE_W,
+    height: card.height + FLOATING_STAGE_H,
+  });
+  expect(floatingWinToCardRect(win)).toEqual(card);
 });

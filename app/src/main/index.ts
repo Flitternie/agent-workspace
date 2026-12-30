@@ -8,7 +8,7 @@ import { app, BrowserWindow, dialog, safeStorage, ipcMain, Menu, net, Notificati
 import { EVENT_APP_ACTION, EVENT_THEME, EVENT_TRANSCRIPT, EVENT_WORKSPACE, ipcSchemas, type AppActionEvent, type IpcChannel } from '../shared/ipc';
 import { parseThemeSwatch, type BuiltinThemeId, type ThemePayload, type ThemeShellId } from '../shared/themes';
 import { openableKind } from '../shared/preview';
-import type { AgentProvider, CodingProvider, ImageRef, PermissionMode, Settings, TranscriptItem } from '../shared/types';
+import type { AgentProvider, CodingProvider, ImageRef, PermissionMode, Settings, TranscriptItem, WorkspaceSnapshot } from '../shared/types';
 import { KeyStore } from './keystore';
 import { checkOpenAiKey, envOpenAiKey, loadOpenAiKey, OpenAiClient } from './openai';
 import { ClaudeAdapter } from './providers/claude';
@@ -18,7 +18,26 @@ import { AcpLogins } from './providers/acp-login';
 import { ACP_AGENTS } from '../shared/acp-agents';
 import { MockAdapter } from './providers/mock';
 import { LocalStt } from './stt/local';
-import { anchorFloatingResize, buildFloatingModel, FLOATING_DEFAULT_WIDTH, FLOATING_MAX_WIDTH, FLOATING_MIN_WIDTH, resizeFloatingWidthFromEdge, shouldFloatingBeVisible, shouldHideFloatingWhenMainFocused, shouldSendSystemNotification, snapFloatingBounds, type FloatingRect } from '../shared/floating';
+import {
+  pointerInFloatingPanel,
+  anchorFloatingResize,
+  buildFloatingModel,
+  FLOATING_DEFAULT_WIDTH,
+  FLOATING_MAX_WIDTH,
+  FLOATING_MIN_WIDTH,
+  FLOATING_STAGE_H,
+  FLOATING_STAGE_PAD_TOP,
+  FLOATING_STAGE_PAD_X,
+  FLOATING_STAGE_W,
+  floatingCardToWinRect,
+  floatingWinToCardRect,
+  resizeFloatingWidthFromEdge,
+  shouldFloatingBeVisible,
+  shouldHideFloatingWhenMainFocused,
+  shouldSendSystemNotification,
+  snapFloatingBounds,
+  type FloatingRect,
+} from '../shared/floating';
 import { Workspace } from './workspace';
 import { ThemeService } from './themes';
 import { buildVibeSkinPrompt } from './vibe-skin';
@@ -246,6 +265,9 @@ let floatingWidthDragStart: { bounds: FloatingRect; cursor: { x: number; y: numb
 let floatingMoveDragStart: { bounds: FloatingRect; cursor: { x: number; y: number } } | null = null;
 let floatingBoundsTimer: NodeJS.Timeout | undefined;
 let floatingSnapTimer: NodeJS.Timeout | undefined;
+let floatingSnapshotTimer: NodeJS.Timeout | undefined;
+let floatingLastSig = '';
+let floatingPendingSnap: WorkspaceSnapshot | null = null;
 let floatingOpacityTimer: NodeJS.Timeout | undefined;
 let floatingBlurTimer: NodeJS.Timeout | undefined;
 
@@ -394,12 +416,10 @@ async function openSystemNotificationSettings(): Promise<{ ok: boolean }> {
 }
 const sendToWin = (channel: string, payload: unknown) => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
-  if (floatingWin && !floatingWin.isDestroyed()) {
-    // Skip pushing heavy workspace snapshots while the floating panel is hidden (main window in foreground);
-    // showFloatingWindow pushes a fresh snapshot immediately when it becomes visible again.
-    if (channel === EVENT_THEME || (channel === EVENT_WORKSPACE && floatingWin.isVisible())) {
-      floatingWin.webContents.send(channel, payload);
-    }
+  // Workspace snapshots for floatingWin are deduplicated & throttled in syncFloatingForSnapshot/pushFloatingSnapshot
+  // so rapid streaming updates never stall the floating panel even while visible.
+  if (channel === EVENT_THEME && floatingWin && !floatingWin.isDestroyed()) {
+    floatingWin.webContents.send(channel, payload);
   }
 };
 const sendAppAction = (action: AppActionEvent) => sendToWin(EVENT_APP_ACTION, action);
@@ -421,7 +441,21 @@ function clampFloatingBounds(x: number | undefined, y: number | undefined, width
     }
   }
   const a = screen.getPrimaryDisplay().workArea;
-  return { x: Math.round(a.x + a.width - width - 12), y: Math.round(a.y + 10) };
+  // Stage inset already gives 12px right margin and 10px top margin for the visible card.
+  return { x: Math.round(a.x + a.width - width), y: Math.round(a.y) };
+}
+
+function snapFloatingWinBounds(winRect: FloatingRect, display: FloatingRect): { x: number; y: number } {
+  const card = floatingWinToCardRect(winRect);
+  const snappedCard = snapFloatingBounds(card, display);
+  const minX = display.x;
+  const maxX = display.x + Math.max(0, display.width - winRect.width);
+  const minY = display.y;
+  const maxY = display.y + Math.max(0, display.height - winRect.height);
+  return {
+    x: Math.max(minX, Math.min(maxX, snappedCard.x - FLOATING_STAGE_PAD_X)),
+    y: Math.max(minY, Math.min(maxY, snappedCard.y - FLOATING_STAGE_PAD_TOP)),
+  };
 }
 
 function snapFloatingWindowToEdge(): void {
@@ -432,14 +466,15 @@ function snapFloatingWindowToEdge(): void {
   }
   const cur = floatingWin.getBounds();
   const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-  const snapped = snapFloatingBounds(cur, display);
+  const snapped = snapFloatingWinBounds(cur, display);
   if (snapped.x !== cur.x || snapped.y !== cur.y) {
     markFloatingProgrammatic(160);
     floatingWin.setBounds({ x: snapped.x, y: snapped.y, width: cur.width, height: cur.height }, false);
   }
+  const card = floatingWinToCardRect(cur);
   const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
   workspace.updateSettings({
-    floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: cur.width, height: cur.height },
+    floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: card.width, height: card.height },
   });
 }
 
@@ -456,11 +491,12 @@ function saveFloatingBounds(): void {
     return;
   }
   const b = floatingWin.getBounds();
+  const card = floatingWinToCardRect(b);
   const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
   floatingBoundsTimer = setTimeout(() => {
     floatingBoundsTimer = undefined;
     workspace.updateSettings({
-      floatingWindow: compact ? { x: b.x, y: b.y } : { x: b.x, y: b.y, width: b.width, height: b.height },
+      floatingWindow: compact ? { x: b.x, y: b.y } : { x: b.x, y: b.y, width: card.width, height: card.height },
     });
   }, 350);
 }
@@ -491,27 +527,99 @@ function syncFloatingOpacity(opacity?: number, opts?: { immediate?: boolean }): 
   animateFloatingOpacity(target, !!opts?.immediate);
 }
 
-function hideFloatingWindow(): void {
+function hideFloatingWindow(opts?: { keepBackground?: boolean }): void {
   floatingHovered = false;
   floatingMoveDragStart = null;
   floatingWidthDragStart = null;
+  floatingLastSig = '';
+  floatingPendingSnap = null;
+  if (floatingSnapshotTimer) {
+    clearTimeout(floatingSnapshotTimer);
+    floatingSnapshotTimer = undefined;
+  }
   clearFloatingProgrammatic();
   if (floatingOpacityTimer) {
     clearInterval(floatingOpacityTimer);
     floatingOpacityTimer = undefined;
   }
   if (floatingWin && !floatingWin.isDestroyed()) {
-    // Hide unconditionally (do not gate on isVisible(), which can desync on macOS non-activating panels).
+    // On macOS, temporarily dropping focusable before hiding prevents AppKit from transferring key-window
+    // focus from the panel onto the background main window when clicking ×.
+    const dropFocusFirst = process.platform === 'darwin' && opts?.keepBackground && floatingWin.isFocused() && !isMainFocused();
+    if (dropFocusFirst) {
+      try {
+        floatingWin.setFocusable(false);
+      } catch {
+        /* ignore */
+      }
+    }
+    // Hide unconditionally (do not gate on isVisible(), which can desync on macOS panels).
     floatingWin.hide();
+    if (dropFocusFirst) {
+      const target = floatingWin;
+      setTimeout(() => {
+        if (target && !target.isDestroyed()) {
+          try {
+            target.setFocusable(true);
+          } catch {
+            /* ignore */
+          }
+        }
+      }, 60).unref?.();
+    }
   }
 }
 
-function hasFloatingItems(snap = workspace.snapshot()): boolean {
+function floatingModelOf(snap: WorkspaceSnapshot) {
   const activeOnly = snap.settings.floatingWindow?.activeOnly !== false;
-  return buildFloatingModel(snap, Date.now(), { activeOnly, limit: 12 }).rows.length > 0;
+  return buildFloatingModel(snap, Date.now(), { activeOnly });
 }
 
-function syncFloatingForSnapshot(snap = workspace.snapshot()): void {
+function floatingSignature(snap: WorkspaceSnapshot, model = floatingModelOf(snap)): string {
+  const pref = snap.settings.floatingWindow;
+  const rows = model.rows
+    .map((r) => `${r.id}:${r.dotStatus}:${r.name}:${r.subtitle}:${r.pendingCount ?? 0}:${r.runningSubtasks ?? 0}:${r.approval?.attentionId ?? ''}`)
+    .join('|');
+  return `${snap.settings.language ?? ''}|${pref?.compact ? 1 : 0}|${pref?.activeOnly === false ? 0 : 1}|${pref?.maxItems ?? ''}|${pref?.opacity ?? ''}|${pref?.width ?? ''}|${model.summary.waiting},${model.summary.running},${model.summary.failed},${model.summary.doneUnread}|${rows}`;
+}
+
+function pushFloatingSnapshot(
+  snap: WorkspaceSnapshot,
+  opts?: { immediate?: boolean; force?: boolean; model?: ReturnType<typeof buildFloatingModel> },
+): void {
+  if (!floatingWin || floatingWin.isDestroyed() || !floatingWin.isVisible()) return;
+  const sig = floatingSignature(snap, opts?.model);
+  if (!opts?.force && sig === floatingLastSig) return;
+  if (opts?.immediate || opts?.force) {
+    if (floatingSnapshotTimer) {
+      clearTimeout(floatingSnapshotTimer);
+      floatingSnapshotTimer = undefined;
+    }
+    floatingPendingSnap = null;
+    floatingLastSig = sig;
+    floatingWin.webContents.send(EVENT_WORKSPACE, snap);
+    return;
+  }
+  floatingPendingSnap = snap;
+  if (floatingSnapshotTimer) return;
+  floatingSnapshotTimer = setTimeout(() => {
+    floatingSnapshotTimer = undefined;
+    const next = floatingPendingSnap;
+    floatingPendingSnap = null;
+    if (!next || !floatingWin || floatingWin.isDestroyed() || !floatingWin.isVisible()) return;
+    const nextSig = floatingSignature(next);
+    if (nextSig === floatingLastSig) return;
+    floatingLastSig = nextSig;
+    floatingWin.webContents.send(EVENT_WORKSPACE, next);
+  }, 250);
+  floatingSnapshotTimer.unref?.();
+}
+
+function hasFloatingItems(snap = workspace.snapshot()): boolean {
+  return floatingModelOf(snap).rows.length > 0;
+}
+
+function syncFloatingForSnapshot(snap = workspace.snapshot(), opts?: { immediate?: boolean }): void {
   // Fast-path before running buildFloatingModel on every 30ms workspace update.
   if (!snap.settings.floatingWindow?.autoShow) {
     hideFloatingWindow();
@@ -522,64 +630,72 @@ function syncFloatingForSnapshot(snap = workspace.snapshot()): void {
     hideFloatingWindow();
     return;
   }
+  const model = floatingModelOf(snap);
   const wantVisible = shouldFloatingBeVisible(snap.settings, {
     mainFocused,
     dismissedWhileAway: floatingDismissedWhileAway,
-    hasItems: hasFloatingItems(snap),
+    hasItems: model.rows.length > 0,
   });
   if (!wantVisible) {
     hideFloatingWindow();
   } else if (!isFloatingVisible()) {
     showFloatingWindow({ inactive: true });
+  } else {
+    pushFloatingSnapshot(snap, { immediate: opts?.immediate, model });
   }
 }
 
 function showFloatingWindow(opts?: { inactive?: boolean }): void {
   if (background) return;
   const snap = workspace.snapshot();
-  if (!shouldFloatingBeVisible(snap.settings, { mainFocused: isMainFocused(), dismissedWhileAway: false, hasItems: hasFloatingItems(snap) })) return;
+  const model = floatingModelOf(snap);
+  if (!shouldFloatingBeVisible(snap.settings, { mainFocused: isMainFocused(), dismissedWhileAway: false, hasItems: model.rows.length > 0 })) return;
   if (floatingWin && !floatingWin.isDestroyed()) {
     syncFloatingOpacity();
-    floatingWin.webContents.send(EVENT_WORKSPACE, snap);
     if (!floatingWin.isVisible()) {
       if (opts?.inactive) floatingWin.showInactive();
       else floatingWin.show();
     }
+    pushFloatingSnapshot(snap, { immediate: true, force: true, model });
     return;
   }
   const pref = snap.settings.floatingWindow ?? {};
   const compact = !!pref.compact;
   const isMac = process.platform === 'darwin';
-  const width = compact ? 168 : Math.min(FLOATING_MAX_WIDTH, Math.max(FLOATING_MIN_WIDTH, pref.width ?? FLOATING_DEFAULT_WIDTH));
-  const height = compact ? 28 : Math.min(320, Math.max(80, pref.height ?? 176));
+  const cardW = compact ? 168 : Math.min(FLOATING_MAX_WIDTH, Math.max(FLOATING_MIN_WIDTH, pref.width ?? FLOATING_DEFAULT_WIDTH));
+  const cardH = compact ? 28 : Math.min(320, Math.max(80, pref.height ?? 176));
+  const width = cardW + FLOATING_STAGE_W;
+  const height = cardH + FLOATING_STAGE_H;
   const pos = clampFloatingBounds(pref.x, pref.y, width, height);
   floatingWin = new BrowserWindow({
     width,
     height,
     x: pos.x,
     y: pos.y,
-    minWidth: 120,
-    minHeight: 28,
-    maxWidth: FLOATING_MAX_WIDTH,
-    maxHeight: 480,
+    minWidth: 120 + FLOATING_STAGE_W,
+    minHeight: 28 + FLOATING_STAGE_H,
+    maxWidth: FLOATING_MAX_WIDTH + FLOATING_STAGE_W,
+    maxHeight: 480 + FLOATING_STAGE_H,
     frame: false,
-    // Non-activating floating panel: clicking × / collapse / quick approvals never steals focus
-    // or pulls the main workspace window to the front (only explicit floating:focusMain does).
-    focusable: false,
+    // On macOS, `type: 'panel'` creates a NonactivatingPanel that stays independent of the main window
+    // ONLY when focusable is true (with focusable: false, AppKit promotes the main window on click).
+    // On Windows/Linux, focusable: false uses WS_EX_NOACTIVATE cleanly.
     ...(isMac
       ? {
+          focusable: true,
           type: 'panel',
           acceptFirstMouse: true,
-          transparent: false,
-          vibrancy: 'popover' as const,
-          visualEffectState: 'active' as const,
-          roundedCorners: true,
+          transparent: true,
+          roundedCorners: false,
         }
       : {
+          focusable: false,
           transparent: true,
         }),
     backgroundColor: '#00000000',
-    hasShadow: true,
+    // CSS draws the drop shadow inside the transparent stage so macOS never caches stale shadows
+    // or mismatches card/pill contours.
+    hasShadow: false,
     alwaysOnTop: true,
     movable: true,
     resizable: false,
@@ -639,12 +755,12 @@ function toggleFloatingWindow(open?: boolean): boolean {
   if (open === false && isFloatingVisible()) {
     if (hidesFloatingWhenMainFocused()) {
       floatingDismissedWhileAway = !isMainFocused();
-      hideFloatingWindow();
+      hideFloatingWindow({ keepBackground: true });
       return isFloatingEnabled();
     }
     floatingDismissedWhileAway = false;
     workspace.updateSettings({ floatingWindow: { autoShow: false } });
-    hideFloatingWindow();
+    hideFloatingWindow({ keepBackground: true });
     notifyFloatingState();
     return false;
   }
@@ -664,8 +780,8 @@ function resizeFloatingWindow(width: number, height: number): void {
   }
   const cur = floatingWin.getBounds();
   const display = screen.getDisplayMatching(cur).workArea;
-  const w = Math.min(FLOATING_MAX_WIDTH, Math.max(120, Math.round(width)));
-  const h = Math.min(520, Math.max(28, Math.round(height)));
+  const w = Math.min(FLOATING_MAX_WIDTH, Math.max(120, Math.round(width))) + FLOATING_STAGE_W;
+  const h = Math.min(520, Math.max(28, Math.round(height))) + FLOATING_STAGE_H;
   const next = anchorFloatingResize(cur, w, h, display);
   if (next.x === cur.x && next.y === cur.y && next.width === cur.width && next.height === cur.height) return;
   markFloatingProgrammatic(120);
@@ -684,29 +800,58 @@ function dragFloatingWidth(phase: 'start' | 'move' | 'end' | 'cancel', edge: 'le
   if (phase === 'start') {
     floatingWidthDragStart = { bounds: floatingWin.getBounds(), cursor: screen.getCursorScreenPoint() };
     markFloatingProgrammatic(30_000);
-    return { width: floatingWidthDragStart.bounds.width };
+    return { width: floatingWinToCardRect(floatingWidthDragStart.bounds).width };
   }
   const drag = floatingWidthDragStart ?? { bounds: floatingWin.getBounds(), cursor: screen.getCursorScreenPoint() };
   const curCursor = screen.getCursorScreenPoint();
   const deltaX = typeof dx === 'number' ? dx : curCursor.x - drag.cursor.x;
   const display = screen.getDisplayMatching(drag.bounds).workArea;
-  const next = resizeFloatingWidthFromEdge(drag.bounds, edge, deltaX, display);
+  const cardWorkArea: FloatingRect = {
+    x: display.x + FLOATING_STAGE_PAD_X,
+    y: display.y + FLOATING_STAGE_PAD_TOP,
+    width: Math.max(FLOATING_MIN_WIDTH, display.width - FLOATING_STAGE_W),
+    height: Math.max(28, display.height - FLOATING_STAGE_H),
+  };
+  const nextCard = resizeFloatingWidthFromEdge(floatingWinToCardRect(drag.bounds), edge, deltaX, cardWorkArea);
+  const next = floatingCardToWinRect(nextCard);
   markFloatingProgrammatic(phase === 'end' ? 160 : 30_000);
   floatingWin.setResizable(true);
   floatingWin.setBounds(next, false);
   floatingWin.setResizable(false);
   if (phase === 'end') {
     floatingWidthDragStart = null;
-    workspace.updateSettings({ floatingWindow: { x: next.x, y: next.y, width: next.width } });
+    workspace.updateSettings({ floatingWindow: { x: next.x, y: next.y, width: nextCard.width } });
   }
-  return { width: next.width };
+  return { width: nextCard.width };
 }
 
-function dragFloatingMove(phase: 'start' | 'move' | 'end' | 'cancel', dx?: number, dy?: number): void {
+function dragFloatingMove(phase: 'start' | 'move' | 'end' | 'settle' | 'cancel', dx?: number, dy?: number): void {
   if (!floatingWin || floatingWin.isDestroyed()) return;
   if (phase === 'cancel') {
     floatingMoveDragStart = null;
     clearFloatingProgrammatic();
+    return;
+  }
+  if (phase === 'settle') {
+    // Settle in place without jumping to the current cursor (used when a pointerup was missed outside the panel).
+    const hadDrag = !!floatingMoveDragStart;
+    floatingMoveDragStart = null;
+    if (!hadDrag) {
+      clearFloatingProgrammatic();
+      return;
+    }
+    const cur = floatingWin.getBounds();
+    const display = screen.getDisplayMatching(cur).workArea;
+    const snapped = snapFloatingWinBounds(cur, display);
+    markFloatingProgrammatic(160);
+    if (snapped.x !== cur.x || snapped.y !== cur.y) {
+      floatingWin.setBounds({ x: snapped.x, y: snapped.y, width: cur.width, height: cur.height }, false);
+    }
+    const card = floatingWinToCardRect(cur);
+    const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
+    workspace.updateSettings({
+      floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: card.width, height: card.height },
+    });
     return;
   }
   if (phase === 'start') {
@@ -730,12 +875,13 @@ function dragFloatingMove(phase: 'start' | 'move' | 'end' | 'cancel', dx?: numbe
   floatingMoveDragStart = null;
   const candidate: FloatingRect = { x: rawX, y: rawY, width: drag.bounds.width, height: drag.bounds.height };
   const display = (useCursor ? screen.getDisplayNearestPoint(curCursor) : screen.getDisplayMatching(candidate)).workArea;
-  const snapped = snapFloatingBounds(candidate, display);
+  const snapped = snapFloatingWinBounds(candidate, display);
   markFloatingProgrammatic(160);
   floatingWin.setBounds({ x: snapped.x, y: snapped.y, width: drag.bounds.width, height: drag.bounds.height }, false);
+  const card = floatingWinToCardRect(drag.bounds);
   const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
   workspace.updateSettings({
-    floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: drag.bounds.width, height: drag.bounds.height },
+    floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: card.width, height: card.height },
   });
 }
 
@@ -1131,8 +1277,8 @@ const handlers: { [C in IpcChannel]: Handler } = {
     if (i.floatingWindow?.autoShow === true || i.floatingWindow?.hideWhenMainFocused === false) {
       floatingDismissedWhileAway = false;
     }
-    if (i.floatingWindow && ('autoShow' in i.floatingWindow || 'hideWhenMainFocused' in i.floatingWindow || 'activeOnly' in i.floatingWindow)) {
-      syncFloatingForSnapshot();
+    if (i.floatingWindow && ('autoShow' in i.floatingWindow || 'hideWhenMainFocused' in i.floatingWindow || 'activeOnly' in i.floatingWindow || 'maxItems' in i.floatingWindow || 'compact' in i.floatingWindow || 'opacity' in i.floatingWindow || 'width' in i.floatingWindow)) {
+      syncFloatingForSnapshot(workspace.snapshot(), { immediate: true });
       if ('autoShow' in i.floatingWindow) notifyFloatingState();
     }
     // When the user turns system notifications on in Settings, proactively trigger OS permission / registration.
@@ -1144,7 +1290,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'floating:state': () => ({ open: isFloatingEnabled() }),
   'floating:resize': (i: { width: number; height: number }) => resizeFloatingWindow(i.width, i.height),
   'floating:widthDrag': (i: { phase: 'start' | 'move' | 'end' | 'cancel'; edge: 'left' | 'right'; dx?: number }) => dragFloatingWidth(i.phase, i.edge, i.dx),
-  'floating:moveDrag': (i: { phase: 'start' | 'move' | 'end' | 'cancel'; dx?: number; dy?: number }) => dragFloatingMove(i.phase, i.dx, i.dy),
+  'floating:moveDrag': (i: { phase: 'start' | 'move' | 'end' | 'settle' | 'cancel'; dx?: number; dy?: number }) => dragFloatingMove(i.phase, i.dx, i.dy),
   'floating:hover': (i: { hovered: boolean }) => {
     floatingHovered = i.hovered;
     syncFloatingOpacity();
@@ -1452,19 +1598,12 @@ function createWindow(): void {
 }
 
 app.on('activate', () => {
+  // macOS may activate the app before a click reaches a panel control. Only the
+  // renderer's explicit focusMain action should promote the workspace in that case.
+  if (process.platform === 'darwin' && floatingWin && !floatingWin.isDestroyed() && floatingWin.isVisible() &&
+      pointerInFloatingPanel(floatingWin.getBounds(), screen.getCursorScreenPoint())) return;
   if (win && !win.isDestroyed()) {
     bringMainToFront();
-  }
-});
-
-app.on('browser-window-focus', (_e, focusedWin) => {
-  if (win && !win.isDestroyed() && focusedWin === win) {
-    if (floatingBlurTimer) {
-      clearTimeout(floatingBlurTimer);
-      floatingBlurTimer = undefined;
-    }
-    floatingDismissedWhileAway = false;
-    hideFloatingWindow();
   }
 });
 

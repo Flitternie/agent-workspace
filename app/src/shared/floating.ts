@@ -1,6 +1,11 @@
 import { archivedProjectIds, fillSlots, overviewCandidates, researchMemberIds, slotsFor } from './agent-order';
 import type { AgentStatus, AttentionItem, Task, WorkspaceSnapshot } from './types';
 
+// Electron supplies both positions in screen DIPs, including negative coordinates on secondary displays.
+export function pointerInFloatingPanel(rect: { x: number; y: number; width: number; height: number }, point: { x: number; y: number }): boolean {
+  return point.x >= rect.x && point.x < rect.x + rect.width && point.y >= rect.y && point.y < rect.y + rect.height;
+}
+
 export interface FloatingApproval {
   attentionId: string;
   headline: string;
@@ -45,6 +50,41 @@ export interface FloatingRect {
 export const FLOATING_MIN_WIDTH = 228;
 export const FLOATING_DEFAULT_WIDTH = 268;
 export const FLOATING_MAX_WIDTH = 440;
+export const FLOATING_MIN_ITEMS = 2;
+export const FLOATING_DEFAULT_ITEMS = 6;
+export const FLOATING_MAX_ITEMS = 6;
+
+// Transparent stage inset around `.floating-shell` inside the BrowserWindow.
+// Keeps all 4 rounded card/pill corners well inside macOS 26 (Tahoe) NSPanel's
+// outer corner clip mask and gives the CSS drop shadow room without clipping.
+export const FLOATING_STAGE_PAD_X = 12;
+export const FLOATING_STAGE_PAD_TOP = 10;
+export const FLOATING_STAGE_PAD_BOTTOM = 16;
+export const FLOATING_STAGE_W = FLOATING_STAGE_PAD_X * 2;
+export const FLOATING_STAGE_H = FLOATING_STAGE_PAD_TOP + FLOATING_STAGE_PAD_BOTTOM;
+
+export function floatingWinToCardRect(winRect: FloatingRect): FloatingRect {
+  return {
+    x: winRect.x + FLOATING_STAGE_PAD_X,
+    y: winRect.y + FLOATING_STAGE_PAD_TOP,
+    width: Math.max(1, winRect.width - FLOATING_STAGE_W),
+    height: Math.max(1, winRect.height - FLOATING_STAGE_H),
+  };
+}
+
+export function floatingCardToWinRect(cardRect: FloatingRect): FloatingRect {
+  return {
+    x: cardRect.x - FLOATING_STAGE_PAD_X,
+    y: cardRect.y - FLOATING_STAGE_PAD_TOP,
+    width: cardRect.width + FLOATING_STAGE_W,
+    height: cardRect.height + FLOATING_STAGE_H,
+  };
+}
+
+export function clampFloatingMaxItems(value?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return FLOATING_DEFAULT_ITEMS;
+  return Math.max(FLOATING_MIN_ITEMS, Math.min(FLOATING_MAX_ITEMS, Math.round(value)));
+}
 
 const EDGE_MARGIN = 12;
 const TOP_MARGIN = 10;
@@ -215,8 +255,8 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
     hiddenIds,
   });
   const pinnedCandidateCount = candidates.filter((t) => pinnedIds.has(t.taskId)).length;
-  const limit = opts?.limit ?? 12;
-  const slots = Math.min(limit, slotsFor(layout, candidates.length, pinnedCandidateCount));
+  const limit = opts?.limit ?? clampFloatingMaxItems(snapshot.settings.floatingWindow?.maxItems);
+  const slots = slotsFor(layout, candidates.length, pinnedCandidateCount);
   const orderedIds = fillSlots([], candidates, openAll, slots, null, {
     pinnedIds,
     customOrder,

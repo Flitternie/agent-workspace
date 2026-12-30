@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { buildFloatingModel, FLOATING_DEFAULT_WIDTH, FLOATING_MAX_WIDTH, FLOATING_MIN_WIDTH, type FloatingRow } from '../../shared/floating';
+import { buildFloatingModel, clampFloatingMaxItems, FLOATING_DEFAULT_WIDTH, FLOATING_MAX_ITEMS, FLOATING_MAX_WIDTH, FLOATING_MIN_ITEMS, FLOATING_MIN_WIDTH, type FloatingRow } from '../../shared/floating';
 import { call } from '../api';
 import { setLanguage, t } from '../i18n';
 import { timeAgo, useTick, useWorkspace } from '../state';
@@ -11,8 +11,9 @@ const PILL_HEIGHT = 28;
 const HEADER_HEIGHT = 28;
 const ROW_HEIGHT = 40;
 const EMPTY_HEIGHT = 44;
-const PREFS_HEIGHT = 76;
+const PREFS_HEIGHT = 138;
 const MAX_EXPANDED_HEIGHT = 312;
+const MAX_ITEM_OPTIONS = Array.from({ length: FLOATING_MAX_ITEMS - FLOATING_MIN_ITEMS + 1 }, (_, i) => FLOATING_MIN_ITEMS + i);
 
 /**
  * Compact always-on-top mini overview card (`?window=floating`).
@@ -23,8 +24,10 @@ export function FloatingWindow() {
   const now = useTick(15_000);
   const [busyApproval, setBusyApproval] = useState<string | null>(null);
   const [showPrefs, setShowPrefs] = useState(false);
+  const [adjustingOpacity, setAdjustingOpacity] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [resizingEdge, setResizingEdge] = useState<'left' | 'right' | null>(null);
+  const [draggingMove, setDraggingMove] = useState(false);
   const isMac = useMemo(() => new URLSearchParams(window.location.search).get('mac') === '1', []);
 
   const { resolved, skinKey, onSkinCrash } = useThemeHost(false, !!snapshot);
@@ -40,19 +43,35 @@ export function FloatingWindow() {
     };
   }, [isMac]);
 
-  // Hover Clarity: brighten while hovering so semi-transparent cards stay effortlessly readable;
-  // pause while the inline settings drawer is open or during an active edge resize.
+  // Hover Clarity: stay bright/readable while hovered OR while Settings is open;
+  // only show real translucency while actively dragging the opacity slider.
   useEffect(() => {
-    if (resizingEdge) return;
-    void call('floating:hover', { hovered: hovered && !showPrefs }).catch(() => {});
-  }, [hovered, showPrefs, resizingEdge]);
+    if (draggingMove || resizingEdge) return;
+    const bright = (hovered || showPrefs) && !adjustingOpacity;
+    void call('floating:hover', { hovered: bright }).catch(() => {});
+  }, [hovered, showPrefs, adjustingOpacity, draggingMove, resizingEdge]);
   useEffect(() => {
-    const clear = () => setHovered(false);
-    document.addEventListener('mouseleave', clear);
-    window.addEventListener('blur', clear);
+    if (!adjustingOpacity) return;
+    const end = () => setAdjustingOpacity(false);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
     return () => {
-      document.removeEventListener('mouseleave', clear);
-      window.removeEventListener('blur', clear);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+    };
+  }, [adjustingOpacity]);
+  useEffect(() => {
+    const onLeave = () => setHovered(false);
+    const onBlur = () => {
+      setHovered(false);
+      setAdjustingOpacity(false);
+      setShowPrefs(false);
+    };
+    document.addEventListener('mouseleave', onLeave);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      document.removeEventListener('mouseleave', onLeave);
+      window.removeEventListener('blur', onBlur);
     };
   }, []);
 
@@ -69,34 +88,32 @@ export function FloatingWindow() {
   const compact = !!pref?.compact;
   // Default true: floating HUD is the dynamic subset of Overview (running / waiting / unread done / unread failed).
   const activeOnly = pref?.activeOnly !== false;
+  const maxItems = clampFloatingMaxItems(pref?.maxItems);
   const opacityPct = Math.round((pref?.opacity ?? 0.95) * 100);
   const opacityFillPct = Math.round(((opacityPct - 40) / 60) * 100);
   const savedWidth = Math.min(FLOATING_MAX_WIDTH, Math.max(FLOATING_MIN_WIDTH, pref?.width ?? FLOATING_DEFAULT_WIDTH));
 
   const model = useMemo(
-    () => (snapshot ? buildFloatingModel(snapshot, now, { activeOnly, limit: 12 }) : { summary: { waiting: 0, running: 0, failed: 0, doneUnread: 0, total: 0 }, rows: [] }),
-    [snapshot, now, activeOnly],
+    () => (snapshot ? buildFloatingModel(snapshot, now, { activeOnly, limit: maxItems }) : { summary: { waiting: 0, running: 0, failed: 0, doneUnread: 0, total: 0 }, rows: [] }),
+    [snapshot, now, activeOnly, maxItems],
   );
 
-  // Auto-fit height tightly to pill, inline prefs, or exact row count (capped so it stays unobtrusive);
-  // width follows the user's saved horizontal resize and is never overridden during an active edge resize.
+  // Auto-fit height tightly to pill or row count (capped so it stays unobtrusive);
+  // opening Settings replaces the body in place at the same card size (clamped only to a minimum height if tiny).
   const lastSize = useRef('');
   useEffect(() => {
-    if (!snapshot || resizingEdge) return;
+    if (!snapshot || resizingEdge || draggingMove) return;
     const { waiting, running, failed, doneUnread } = model.summary;
     const activeChips = [waiting, failed, running, doneUnread].filter((n) => n > 0).length;
     const targetW = compact ? Math.max(128, Math.min(220, 62 + Math.max(1, activeChips) * 34)) : savedWidth;
     const listH = model.rows.length ? model.rows.length * ROW_HEIGHT : EMPTY_HEIGHT;
-    const targetH = compact
-      ? PILL_HEIGHT
-      : showPrefs
-        ? Math.min(MAX_EXPANDED_HEIGHT, HEADER_HEIGHT + PREFS_HEIGHT + Math.min(listH, 160) + 12)
-        : Math.min(MAX_EXPANDED_HEIGHT, HEADER_HEIGHT + listH + 10);
-    const sig = `${compact ? 'p' : showPrefs ? 's' : 'l'}:${targetW}x${targetH}`;
+    const cardH = Math.min(MAX_EXPANDED_HEIGHT, HEADER_HEIGHT + listH + 10);
+    const targetH = compact ? PILL_HEIGHT : showPrefs ? Math.max(cardH, HEADER_HEIGHT + PREFS_HEIGHT + 10) : cardH;
+    const sig = `${compact ? 'p' : 'l'}:${targetW}x${targetH}`;
     if (sig === lastSize.current) return;
     lastSize.current = sig;
     void call('floating:resize', { width: targetW, height: targetH }).catch(() => {});
-  }, [snapshot, compact, showPrefs, savedWidth, resizingEdge, model.rows.length, model.summary]);
+  }, [snapshot, compact, showPrefs, savedWidth, resizingEdge, draggingMove, model.rows.length, model.summary]);
 
   const startEdgeResize = (edge: 'left' | 'right') => (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -174,6 +191,88 @@ export function FloatingWindow() {
     target.addEventListener('lostpointercapture', onCancel);
   };
 
+  // Titlebar / pill pointer drag driven by main-process `screen.getCursorScreenPoint()` so double-clicking
+  // the titlebar opens the main window reliably on macOS, while missed pointerups settle in place (never hover-drag).
+  const startWindowDrag = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as Element | null)?.closest('button, input, label, .floating-resize-edge')) return;
+    e.preventDefault();
+    const target = e.currentTarget;
+    const pointerId = e.pointerId;
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    let moved = false;
+    let ended = false;
+    let inFlight = false;
+    let pendingMove = false;
+    let raf = 0;
+    void call('floating:moveDrag', { phase: 'start' }).catch(() => {});
+    const pumpMove = () => {
+      if (ended || inFlight || !pendingMove) return;
+      pendingMove = false;
+      inFlight = true;
+      void call('floating:moveDrag', { phase: 'move' })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+          if (!ended && pendingMove && !raf) raf = window.requestAnimationFrame(flushMove);
+        });
+    };
+    const flushMove = () => {
+      raf = 0;
+      pumpMove();
+    };
+    const finish = (mode: 'end' | 'settle') => {
+      if (ended) return;
+      ended = true;
+      pendingMove = false;
+      if (raf) window.cancelAnimationFrame(raf);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onSettle);
+      window.removeEventListener('blur', onSettle);
+      target.removeEventListener('lostpointercapture', onSettle);
+      if (moved) {
+        try {
+          target.releasePointerCapture(pointerId);
+        } catch {
+          /* ignore */
+        }
+        setDraggingMove(false);
+        void call('floating:moveDrag', { phase: mode }).catch(() => {});
+      } else {
+        void call('floating:moveDrag', { phase: 'cancel' }).catch(() => {});
+      }
+    };
+    const onUp = () => finish('end');
+    const onSettle = () => finish('settle');
+    const onMove = (ev: PointerEvent) => {
+      if (ended) return;
+      if ((ev.buttons & 1) === 0) {
+        // Button already released outside the panel: settle in place without moving toward the cursor.
+        finish('settle');
+        return;
+      }
+      if (!moved) {
+        if (Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY) < 4) return;
+        moved = true;
+        setDraggingMove(true);
+        try {
+          target.setPointerCapture(pointerId);
+        } catch {
+          /* ignore */
+        }
+      }
+      pendingMove = true;
+      if (!raf && !inFlight) raf = window.requestAnimationFrame(flushMove);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onSettle);
+    window.addEventListener('blur', onSettle);
+    target.addEventListener('lostpointercapture', onSettle);
+  };
+
   const openMainFromBar = (e: React.MouseEvent<HTMLElement>) => {
     if ((e.target as Element | null)?.closest('button, input, label, .floating-resize-edge')) return;
     void call('floating:focusMain', {}).catch(() => {});
@@ -244,11 +343,12 @@ export function FloatingWindow() {
 
   const defaultBody = compact ? (
       <div
-        className="floating-shell floating-pill"
+        className={`floating-shell floating-pill${draggingMove ? ' dragging' : ''}`}
         data-testid="floating-pill"
         data-skin="floating"
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
+        onPointerDown={startWindowDrag}
         onDoubleClick={openMainFromBar}
       >
         <div className="floating-pill-main">{summaryDots}</div>
@@ -284,7 +384,7 @@ export function FloatingWindow() {
       </div>
   ) : (
     <div
-      className={`floating-shell floating-card${resizingEdge ? ' resizing' : ''}`}
+      className={`floating-shell floating-card${resizingEdge ? ' resizing' : ''}${draggingMove ? ' dragging' : ''}`}
       data-testid="floating-window"
       data-skin="floating"
       onMouseEnter={() => setHovered(true)}
@@ -300,8 +400,10 @@ export function FloatingWindow() {
         onPointerDown={startEdgeResize('right')}
         aria-hidden
       />
-      <header className="floating-head" data-skin="floating-head" onDoubleClick={openMainFromBar}>
-        <div className="floating-summary">{summaryDots}</div>
+      <header className="floating-head" data-skin="floating-head" onPointerDown={startWindowDrag} onDoubleClick={openMainFromBar}>
+        <div className="floating-summary">
+          {showPrefs ? <span className="floating-prefs-heading">{t('Settings')}</span> : summaryDots}
+        </div>
         <div className="floating-actions">
           <button
             type="button"
@@ -352,10 +454,13 @@ export function FloatingWindow() {
 
       {showPrefs ? (
         <div className="floating-prefs" data-testid="floating-prefs" data-skin="floating-prefs">
-          <div className="floating-pref-row">
-            <label htmlFor="floating-opacity-slider" className="floating-pref-label">
-              {t('Opacity')}
-            </label>
+          <div className="floating-pref-section floating-pref-slider-section">
+            <div className="floating-pref-top">
+              <label htmlFor="floating-opacity-slider" className="floating-pref-label">
+                {t('Opacity')}
+              </label>
+              <span className="floating-opacity-val mono">{opacityPct}%</span>
+            </div>
             <input
               id="floating-opacity-slider"
               type="range"
@@ -365,13 +470,34 @@ export function FloatingWindow() {
               step={5}
               value={opacityPct}
               style={{ ['--pct' as string]: `${opacityFillPct}%` } as CSSProperties}
+              onPointerDown={() => setAdjustingOpacity(true)}
+              onPointerUp={() => setAdjustingOpacity(false)}
+              onPointerCancel={() => setAdjustingOpacity(false)}
+              onBlur={() => setAdjustingOpacity(false)}
               onChange={(e) => updatePref({ opacity: Number(e.target.value) / 100 })}
               data-testid="floating-opacity"
             />
-            <span className="floating-opacity-val mono">{opacityPct}%</span>
           </div>
-          <label className="floating-pref-toggle">
-            <span>{t('Show idle & read items')}</span>
+          <div className="floating-pref-section floating-pref-row">
+            <span className="floating-pref-label">{t('Max items')}</span>
+            <div className="floating-seg" role="radiogroup" aria-label={t('Max items')} data-testid="floating-max-items">
+              {MAX_ITEM_OPTIONS.map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  role="radio"
+                  aria-checked={maxItems === n}
+                  className={`floating-seg-btn${maxItems === n ? ' on' : ''}`}
+                  onClick={() => updatePref({ maxItems: n })}
+                  data-testid={`floating-max-items-${n}`}
+                >
+                  {n}
+                </button>
+              ))}
+            </div>
+          </div>
+          <label className="floating-pref-section floating-pref-toggle">
+            <span className="floating-pref-label">{t('Show idle & read items')}</span>
             <input
               type="checkbox"
               role="switch"
@@ -382,9 +508,8 @@ export function FloatingWindow() {
             />
           </label>
         </div>
-      ) : null}
-
-      <div className="floating-list" role="list">
+      ) : (
+        <div className="floating-list" role="list">
         {model.rows.length === 0 ? (
           <div className="floating-empty">
             <span>{activeOnly ? t('No active agents right now.') : t('No agents in overview.')}</span>
@@ -458,7 +583,8 @@ export function FloatingWindow() {
             </div>
           ))
         )}
-      </div>
+        </div>
+      )}
     </div>
   );
 
@@ -466,7 +592,7 @@ export function FloatingWindow() {
     return (
       <SkinErrorBoundary resetKey={skinKey} fallback={defaultBody} onCrash={onSkinCrash}>
         <div
-          className={`floating-shell${compact ? ' floating-pill' : ' floating-card'}${resizingEdge ? ' resizing' : ''}`}
+          className={`floating-shell${compact ? ' floating-pill' : ' floating-card'}${resizingEdge ? ' resizing' : ''}${draggingMove ? ' dragging' : ''}`}
           data-testid={compact ? 'floating-pill' : 'floating-window'}
           data-skin="floating"
           onMouseEnter={() => setHovered(true)}
@@ -496,7 +622,7 @@ export function FloatingWindow() {
             onApprove={(attentionId, decision) => {
               void call('attention:respond', { attentionId, decision }).catch(() => {});
             }}
-            onDragStart={() => {}}
+            onDragStart={startWindowDrag}
             onHeaderDoubleClick={openMainFromBar}
           />
         </div>
