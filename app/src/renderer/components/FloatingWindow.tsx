@@ -23,6 +23,7 @@ export function FloatingWindow() {
   const now = useTick(15_000);
   const [busyApproval, setBusyApproval] = useState<string | null>(null);
   const [showPrefs, setShowPrefs] = useState(false);
+  const [adjustingOpacity, setAdjustingOpacity] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [resizingEdge, setResizingEdge] = useState<'left' | 'right' | null>(null);
   const [draggingMove, setDraggingMove] = useState(false);
@@ -41,19 +42,35 @@ export function FloatingWindow() {
     };
   }, [isMac]);
 
-  // Hover Clarity: brighten while hovering so semi-transparent cards stay effortlessly readable;
-  // pause while the inline settings drawer is open or during an active drag/resize.
+  // Hover Clarity: stay bright/readable while hovered OR while Settings is open;
+  // only show real translucency while actively dragging the opacity slider.
   useEffect(() => {
     if (draggingMove || resizingEdge) return;
-    void call('floating:hover', { hovered: hovered && !showPrefs }).catch(() => {});
-  }, [hovered, showPrefs, draggingMove, resizingEdge]);
+    const bright = (hovered || showPrefs) && !adjustingOpacity;
+    void call('floating:hover', { hovered: bright }).catch(() => {});
+  }, [hovered, showPrefs, adjustingOpacity, draggingMove, resizingEdge]);
   useEffect(() => {
-    const clear = () => setHovered(false);
-    document.addEventListener('mouseleave', clear);
-    window.addEventListener('blur', clear);
+    if (!adjustingOpacity) return;
+    const end = () => setAdjustingOpacity(false);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
     return () => {
-      document.removeEventListener('mouseleave', clear);
-      window.removeEventListener('blur', clear);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+    };
+  }, [adjustingOpacity]);
+  useEffect(() => {
+    const onLeave = () => setHovered(false);
+    const onBlur = () => {
+      setHovered(false);
+      setAdjustingOpacity(false);
+      setShowPrefs(false);
+    };
+    document.addEventListener('mouseleave', onLeave);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      document.removeEventListener('mouseleave', onLeave);
+      window.removeEventListener('blur', onBlur);
     };
   }, []);
 
@@ -79,8 +96,8 @@ export function FloatingWindow() {
     [snapshot, now, activeOnly],
   );
 
-  // Auto-fit height tightly to pill, inline prefs, or exact row count (capped so it stays unobtrusive);
-  // width follows the user's saved horizontal resize and is never overridden during an active drag or edge resize.
+  // Auto-fit height tightly to pill or row count (capped so it stays unobtrusive);
+  // opening Settings replaces the body in place at the same card size (clamped only to a minimum height if tiny).
   const lastSize = useRef('');
   useEffect(() => {
     if (!snapshot || resizingEdge || draggingMove) return;
@@ -88,12 +105,9 @@ export function FloatingWindow() {
     const activeChips = [waiting, failed, running, doneUnread].filter((n) => n > 0).length;
     const targetW = compact ? Math.max(128, Math.min(220, 62 + Math.max(1, activeChips) * 34)) : savedWidth;
     const listH = model.rows.length ? model.rows.length * ROW_HEIGHT : EMPTY_HEIGHT;
-    const targetH = compact
-      ? PILL_HEIGHT
-      : showPrefs
-        ? Math.min(MAX_EXPANDED_HEIGHT, HEADER_HEIGHT + PREFS_HEIGHT + Math.min(listH, 160) + 12)
-        : Math.min(MAX_EXPANDED_HEIGHT, HEADER_HEIGHT + listH + 10);
-    const sig = `${compact ? 'p' : showPrefs ? 's' : 'l'}:${targetW}x${targetH}`;
+    const cardH = Math.min(MAX_EXPANDED_HEIGHT, HEADER_HEIGHT + listH + 10);
+    const targetH = compact ? PILL_HEIGHT : showPrefs ? Math.max(cardH, HEADER_HEIGHT + PREFS_HEIGHT + 10) : cardH;
+    const sig = `${compact ? 'p' : 'l'}:${targetW}x${targetH}`;
     if (sig === lastSize.current) return;
     lastSize.current = sig;
     void call('floating:resize', { width: targetW, height: targetH }).catch(() => {});
@@ -449,6 +463,10 @@ export function FloatingWindow() {
               step={5}
               value={opacityPct}
               style={{ ['--pct' as string]: `${opacityFillPct}%` } as CSSProperties}
+              onPointerDown={() => setAdjustingOpacity(true)}
+              onPointerUp={() => setAdjustingOpacity(false)}
+              onPointerCancel={() => setAdjustingOpacity(false)}
+              onBlur={() => setAdjustingOpacity(false)}
               onChange={(e) => updatePref({ opacity: Number(e.target.value) / 100 })}
               data-testid="floating-opacity"
             />
@@ -466,9 +484,8 @@ export function FloatingWindow() {
             />
           </label>
         </div>
-      ) : null}
-
-      <div className="floating-list" role="list">
+      ) : (
+        <div className="floating-list" role="list">
         {model.rows.length === 0 ? (
           <div className="floating-empty">
             <span>{activeOnly ? t('No active agents right now.') : t('No agents in overview.')}</span>
@@ -542,7 +559,8 @@ export function FloatingWindow() {
             </div>
           ))
         )}
-      </div>
+        </div>
+      )}
     </div>
   );
 
