@@ -157,7 +157,7 @@ describe('research page (demo)', () => {
     expect(first).toMatch(/You own the "Data" aspect[\s\S]*research_try[\s\S]*Which method would you try first\?/);
     const alias = (await snap()).tasks.find((x) => x.taskId === dataAgent)!.alias;
     expect(await page.locator(`[data-testid="rail-item"][data-alias="${alias}"]`).count()).toBe(0);
-    await expect.poll(() => row.innerText()).toMatch(/1 agent\b/);
+    await expect.poll(async () => (await row.getAttribute('aria-label')) ?? '').toMatch(/1 agent\b/);
     // A double-click opens a node's agent (a method's: its aspect's); Esc comes back.
     await node('aspect', 'Data').dblclick();
     await expect.poll(() => page.getByTestId('research').count()).toBe(0);
@@ -173,10 +173,15 @@ describe('research page (demo)', () => {
     await expect.poll(() => panel.innerText()).toContain('Which methods are there for "Training"?');
     expect(await page.getByTestId('research').isVisible()).toBe(true);
     await node('aspect', 'Data').click();
-    // Its context when wanted: open its conversation; Esc comes back to the research.
+    // Its context when wanted: open its conversation; team crumb sits to the left of the title and jumps back to the team.
     await page.getByTestId('research-open-agent').click();
     await expect.poll(() => page.getByTestId('research').count()).toBe(0);
-    await page.keyboard.press('Escape');
+    const teamCrumb = page.getByTestId('focus-team-crumb');
+    await expect.poll(() => teamCrumb.isVisible()).toBe(true);
+    expect(await teamCrumb.innerText()).toContain((await doc()).title);
+    const [crumbBox, titleBox] = await Promise.all([teamCrumb.boundingBox(), page.getByTestId('focus-title').boundingBox()]);
+    expect(crumbBox && titleBox && crumbBox.x + crumbBox.width <= titleBox.x).toBe(true);
+    await teamCrumb.click();
     await expect.poll(() => page.getByTestId('research').isVisible()).toBe(true);
 
     // When an agent changes the tree (its tool writes the file), the page follows.

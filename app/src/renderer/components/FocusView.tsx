@@ -57,6 +57,7 @@ export function FocusView({
   transcript: transcriptProp,
   now,
   onOpen,
+  onOpenResearch,
   onOpenResearchApprovals,
 }: {
   snapshot: WorkspaceSnapshot;
@@ -64,6 +65,7 @@ export function FocusView({
   transcript?: TranscriptItem[];
   now: number;
   onOpen?: (taskId: string) => void;
+  onOpenResearch?: (researchId: string) => void;
   onOpenResearchApprovals?: (researchId: string) => void;
 }) {
   const liveTranscript = useTaskTranscript(transcriptProp ? null : task.taskId);
@@ -101,7 +103,7 @@ export function FocusView({
   const connecting = snapshot.connectingTaskIds?.includes(task.taskId);
   const session = snapshot.sessions.find((s) => s.localId === task.sessionLocalId);
   const project = snapshot.projects.find((p) => p.projectId === task.projectId);
-  const researchTeam = snapshot.research.find((r) => r.taskIds.includes(task.taskId));
+  const researchTeam = snapshot.research.find((r) => r.taskIds.includes(task.taskId) || r.leadTaskId === task.taskId || (task.researchId && r.id === task.researchId));
   // The side column: the tabs the user opened (tools and files), one shown, or closed (its tabs kept). Per agent.
   const [tabs, setTabsState] = useState<TabKey[]>(() => readTabs(task.taskId));
   const [active, setActiveState] = useState<TabKey | null>(() => readActive(task.taskId));
@@ -595,7 +597,34 @@ export function FocusView({
           )}
           <div className="focus-ident">
             <div className="focus-name">
-              <TaskName task={task} tasks={snapshot.tasks} snapshot={snapshot} /> <SessionTag provider={task.provider} id={session?.nativeSessionId} mode={connected ? session?.integrationMode : undefined} /> {!hideHeaderControls ? modelControl : null} {connecting ? <span role="status" className="muted small">{t('Connecting…')}</span> : <StatusDot status={task.status} connected={connected} hostOffline={isHostOffline(task.host, snapshot.remoteHosts)} />}
+              <span className="focus-title-group">
+                {researchTeam ? (
+                  <>
+                    {onOpenResearch ? (
+                      <button
+                        type="button"
+                        className="focus-team-crumb"
+                        onClick={() => onOpenResearch(researchTeam.id)}
+                        title={`${t('Team: {title}', { title: researchTeam.title })} · ${t('Open team')}`}
+                        data-testid="focus-team-crumb"
+                      >
+                        {researchTeam.title}
+                      </button>
+                    ) : (
+                      <span
+                        className="focus-team-crumb"
+                        title={t('Team: {title}', { title: researchTeam.title })}
+                        data-testid="focus-team-crumb"
+                      >
+                        {researchTeam.title}
+                      </span>
+                    )}
+                    <span className="focus-team-sep" aria-hidden>/</span>
+                  </>
+                ) : null}
+                <TaskName task={task} tasks={snapshot.tasks} snapshot={snapshot} />
+              </span>{' '}
+              <SessionTag provider={task.provider} id={session?.nativeSessionId} mode={connected ? session?.integrationMode : undefined} /> {!hideHeaderControls ? modelControl : null} {connecting ? <span role="status" className="muted small">{t('Connecting…')}</span> : <StatusDot status={task.status} connected={connected} hostOffline={isHostOffline(task.host, snapshot.remoteHosts)} />}
             </div>
             <div className="focus-meta mono" data-skin-slot="header-meta">
               <MemoryChip

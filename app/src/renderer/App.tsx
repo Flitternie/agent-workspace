@@ -748,6 +748,7 @@ export function App() {
             now={now}
             // An agent just made (a fork) may not be in the snapshot yet: opened once it is, not dropped.
             onOpen={(id) => (snapshot.tasks.some((x) => x.taskId === id) || snapshot.main?.taskId === id ? setFocusId(id) : setPendingFocus(id))}
+            onOpenResearch={onOpenResearchNav}
             onOpenResearchApprovals={(rid) => {
               setFocusId(null);
               setResearchOf(rid);
