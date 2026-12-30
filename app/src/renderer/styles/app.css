@@ -13737,10 +13737,11 @@ body.floating-mode #root {
 .floating-resize-edge.active::after {
   opacity: 0.45;
 }
-/* macOS uses native vibrancy ('popover') + native roundedCorners & shadow: avoid any double border or corner clip. */
+/* macOS uses native vibrancy ('popover') + native roundedCorners (~10px): trace the exact 1px border so the HUD
+ * stays clearly separated from light/dark apps underneath and fades smoothly with window opacity. */
 html.floating-mac .floating-shell {
-  border: 0;
-  border-radius: 0;
+  border: 1px solid var(--floating-border);
+  border-radius: var(--floating-radius);
   background: var(--floating-mac-bg);
 }
 .floating-shell .dot {
@@ -13777,7 +13778,7 @@ html.floating-mac .floating-shell {
   gap: 4px;
 }
 html.floating-mac .floating-pill {
-  border-radius: 0;
+  border-radius: var(--floating-radius);
 }
 .floating-pill-main {
   display: inline-flex;

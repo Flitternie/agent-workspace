@@ -185,7 +185,7 @@
   /* 9. Floating status window (background HUD — overridable by any CSS skin or Skin Pack) */
   --floating-bg: color-mix(in srgb, var(--panel) 94%, transparent);
   --floating-mac-bg: var(--floating-bg);
-  --floating-border: color-mix(in srgb, var(--border-strong) 80%, transparent);
+  --floating-border: color-mix(in srgb, var(--text) 16%, var(--border-strong));
   --floating-radius: 10px;
   --floating-pill-radius: 999px;
   --floating-head-bg: transparent;
