@@ -9690,8 +9690,12 @@ button.subtask-row:hover {
 .provider-icon-claude {
   color: #d97757;
 }
+.provider-icon-dsh {
+  color: #4d6bfe;
+}
 .provider-icon-codex,
-.provider-icon-opencode {
+.provider-icon-opencode,
+.provider-icon-pi {
   color: var(--text);
 }
 .provider-icon-mock {

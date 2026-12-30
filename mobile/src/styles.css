@@ -1780,8 +1780,12 @@ h2 {
 .cli-icon-claude {
   color: #d97757;
 }
+.cli-icon-dsh {
+  color: #4d6bfe;
+}
 .cli-icon-codex,
-.cli-icon-opencode {
+.cli-icon-opencode,
+.cli-icon-pi {
   color: var(--text);
 }
 .cli-scrim {
