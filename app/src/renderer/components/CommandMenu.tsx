@@ -17,7 +17,9 @@ export function useCommandMenu(
   const [dismissed, setDismissed] = useState<string | null>(null);
   const items = useMemo(() => matchCommands(commands, draft), [commands, draft]);
   const open = shouldShowCommandMenu(draft, items, hint) && dismissed !== draft;
-  useEffect(() => setActive(0), [draft]);
+  useEffect(() => {
+    if (open) setActive(0);
+  }, [draft, open]);
   const choose = (command: SlashCommand) => {
     setDraft('/' + command.name + ' ');
     setDismissed(null);

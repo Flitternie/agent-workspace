@@ -10,12 +10,16 @@ import type { FileCard } from '../shared/chat-uploads';
 const KEY = 'amw.drafts';
 /** Unsent messages kept at most; the oldest go first (agents removed long ago, mostly). */
 const MAX = 50;
+/** Debounce localStorage writes so rapid typing & IME composition never block the renderer thread. */
+const PERSIST_MS = 300;
 
 type Listener = () => void;
-const listeners = new Set<Listener>();
+const listenersByTask = new Map<string, Set<Listener>>();
 let texts: Record<string, string> = load();
 const images = new Map<string, ImageRef[]>();
 const files = new Map<string, FileCard[]>();
+let persistTimer: ReturnType<typeof setTimeout> | undefined;
+let dirty = false;
 
 function load(): Record<string, string> {
   try {
@@ -27,14 +31,48 @@ function load(): Record<string, string> {
   }
 }
 
-function save(): void {
+export function flushDrafts(): void {
+  if (persistTimer !== undefined) {
+    clearTimeout(persistTimer);
+    persistTimer = undefined;
+  }
+  if (!dirty) return;
+  dirty = false;
   try {
     if (Object.keys(texts).length) localStorage.setItem(KEY, JSON.stringify(texts));
     else localStorage.removeItem(KEY);
   } catch {
     // Storage full or unavailable: the draft still lives for this session.
   }
-  for (const l of listeners) l();
+}
+
+function schedulePersist(immediate = false): void {
+  dirty = true;
+  if (immediate) {
+    flushDrafts();
+    return;
+  }
+  if (persistTimer !== undefined) clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    persistTimer = undefined;
+    flushDrafts();
+  }, PERSIST_MS);
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', flushDrafts);
+  window.addEventListener('beforeunload', flushDrafts);
+}
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushDrafts();
+  });
+}
+
+function notifyTask(taskId: string): void {
+  const set = listenersByTask.get(taskId);
+  if (!set) return;
+  for (const l of set) l();
 }
 
 export function draftText(taskId: string): string {
@@ -47,8 +85,17 @@ export function setDraftText(taskId: string, text: string): void {
   const { [taskId]: _old, ...rest } = texts;
   texts = text ? { ...rest, [taskId]: text } : rest;
   const ids = Object.keys(texts);
-  if (ids.length > MAX) for (const id of ids.slice(0, ids.length - MAX)) delete texts[id];
-  save();
+  const dropped: string[] = [];
+  if (ids.length > MAX) {
+    for (const id of ids.slice(0, ids.length - MAX)) {
+      delete texts[id];
+      dropped.push(id);
+    }
+  }
+  // Flush immediately when clearing (e.g. after sending), debounce while typing.
+  schedulePersist(!text);
+  notifyTask(taskId);
+  for (const id of dropped) notifyTask(id);
 }
 
 /** Forget drafts of agents that are gone (removed, or from another data folder). */
@@ -59,7 +106,8 @@ export function pruneDrafts(liveTaskIds: Iterable<string>): void {
   const gone = Object.keys(texts).filter((id) => !live.has(id));
   if (!gone.length) return;
   texts = Object.fromEntries(Object.entries(texts).filter(([id]) => live.has(id)));
-  save();
+  schedulePersist(true);
+  for (const id of gone) notifyTask(id);
 }
 
 /** Images waiting to go with an agent's next message (kept while the app runs). */
@@ -82,10 +130,16 @@ export function setDraftFiles(taskId: string, cards: FileCard[]): void {
   else files.delete(taskId);
 }
 
-function subscribe(l: Listener): () => void {
-  listeners.add(l);
+function subscribeTask(taskId: string, l: Listener): () => void {
+  let set = listenersByTask.get(taskId);
+  if (!set) {
+    set = new Set();
+    listenersByTask.set(taskId, set);
+  }
+  set.add(l);
   return () => {
-    listeners.delete(l);
+    set.delete(l);
+    if (set.size === 0) listenersByTask.delete(taskId);
   };
 }
 
@@ -94,7 +148,9 @@ function subscribe(l: Listener): () => void {
  * The setter takes a value or an update, like useState's.
  */
 export function useDraft(taskId: string): [string, (next: string | ((cur: string) => string)) => void] {
-  const text = useSyncExternalStore(subscribe, () => draftText(taskId));
+  const subscribe = useCallback((l: Listener) => subscribeTask(taskId, l), [taskId]);
+  const getSnapshot = useCallback(() => draftText(taskId), [taskId]);
+  const text = useSyncExternalStore(subscribe, getSnapshot);
   const set = useCallback(
     (next: string | ((cur: string) => string)) => setDraftText(taskId, typeof next === 'function' ? next(draftText(taskId)) : next),
     [taskId],

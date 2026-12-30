@@ -186,7 +186,7 @@ export interface WorkspaceOptions {
   /** A monitor's alert showed (the app tells the user: a system notification). */
   onMonitorAlert?: (m: Monitor, alert: MonitorAlert, reading: MonitorReading) => void;
   /** An agent or team finished a turn (automatic desktop notification, aligned with phone push). */
-  onFinishNotify?: (info: { kind: 'task' | 'research'; id: string; title: string; subtitle?: string; body: string; failed: boolean }) => void;
+  onFinishNotify?: (info: { kind: 'task' | 'research'; id: string; taskId: string; title: string; subtitle?: string; body: string; failed: boolean }) => void;
   /** An agent opened a user-facing attention item (approval, question, sign-in, or error). */
   onAttentionNotify?: (info: { taskId: string; title: string; subtitle?: string; kind: 'approval' | 'question' | 'signin' | 'error'; headline: string; body: string; highRisk?: boolean }) => void;
   /** Monitors are not run (tests that do not need them). */
@@ -1394,6 +1394,7 @@ export class Workspace {
       this.opts.onFinishNotify({
         kind: team ? 'research' : 'task',
         id: team ? team.id : t.taskId,
+        taskId: t.taskId,
         title: useDraft ? drafted.title : label,
         subtitle,
         body: plainText(rawBody).slice(0, 200),

@@ -175,9 +175,11 @@ const workspace = new Workspace({
       silent: false,
       onClick: () =>
         bringMainToFront(
-          info.kind === 'research'
-            ? { action: 'focus-research', researchId: info.id }
-            : { action: 'focus-task', taskId: info.id },
+          info.taskId
+            ? { action: 'focus-task', taskId: info.taskId }
+            : info.kind === 'research'
+              ? { action: 'focus-research', researchId: info.id }
+              : { action: 'focus-task', taskId: info.id },
         ),
     });
   },
@@ -1296,8 +1298,12 @@ const handlers: { [C in IpcChannel]: Handler } = {
     syncFloatingOpacity();
   },
   'floating:focusMain': (i: { taskId?: string; researchId?: string; approvals?: boolean }) => {
-    const action: AppActionEvent = i.taskId
-      ? { action: 'focus-task', taskId: i.taskId }
+    const resolvedLeadTaskId = !i.taskId && i.researchId && !i.approvals
+      ? workspace.snapshot().research.find((r) => r.id === i.researchId)?.leadTaskId
+      : undefined;
+    const focusTaskId = i.taskId ?? resolvedLeadTaskId;
+    const action: AppActionEvent = focusTaskId
+      ? { action: 'focus-task', taskId: focusTaskId }
       : i.researchId
         ? { action: 'focus-research', researchId: i.researchId, ...(i.approvals ? { approvals: true } : {}) }
         : { action: 'focus-overview' };

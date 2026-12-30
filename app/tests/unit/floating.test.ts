@@ -236,7 +236,7 @@ describe('buildFloatingModel', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'amw-flt-data-'));
     const repoDir = mkdtempSync(join(tmpdir(), 'amw-flt-repo-'));
     temps.push(dataDir, repoDir);
-    const fired: Array<{ kind: 'task' | 'research'; id: string; title: string; body: string; failed: boolean }> = [];
+    const fired: Array<{ kind: 'task' | 'research'; id: string; taskId: string; title: string; body: string; failed: boolean }> = [];
     const ws = new Workspace({
       dataDir,
       adapters: { mock: new MockAdapter(join(dataDir, 'mock-sessions'), 15) },
@@ -253,13 +253,20 @@ describe('buildFloatingModel', () => {
       while (fired.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
 
       expect(fired).toHaveLength(1);
-      expect(fired[0]).toMatchObject({ kind: 'task', id: task.taskId, failed: false });
+      expect(fired[0]).toMatchObject({ kind: 'task', id: task.taskId, taskId: task.taskId, failed: false });
+
+      // A team lead's finish notification carries the lead's taskId so clicking opens the lead's conversation directly.
+      await ws.researchCreate(proj.projectId, 'Alpha Team', 'Ship feature', false);
+      const lead = await ws.researchStartLead(proj.projectId, 'Start round.');
+      const leadDeadline = Date.now() + 4000;
+      while (fired.length < 2 && Date.now() < leadDeadline) await new Promise((r) => setTimeout(r, 20));
+      expect(fired[1]).toMatchObject({ kind: 'research', id: proj.projectId, taskId: lead.taskId, failed: false });
 
       // Muting this conversation suppresses subsequent turn-finish banners.
       ws.updateSettings({ notifications: { mutedTasks: [task.taskId] } });
       await ws.send(task.taskId, 'Run muted task', 'text');
       await new Promise((r) => setTimeout(r, 150));
-      expect(fired).toHaveLength(1);
+      expect(fired).toHaveLength(2);
     } finally {
       await ws.shutdown();
     }
