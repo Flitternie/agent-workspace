@@ -981,6 +981,7 @@ export const zh: Record<string, string> = {
   'Memory and skills': '记忆与技能',
   'General': '通用',
   'Remote machines': '远程机器',
+  'Remote & phone': '远程与手机',
   'No matching settings.': '没有匹配的设置项。',
   'Update available': '有可用更新',
   'Voice and OpenAI': '语音与 OpenAI',

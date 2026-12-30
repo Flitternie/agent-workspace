@@ -1481,16 +1481,16 @@ function ShortcutField({ value, onChange }: { value: string; onChange: (shortcut
   );
 }
 
-export type SettingsTabId = 'general' | 'appearance' | 'agents' | 'remote' | 'memory' | 'skills' | 'voice' | 'advanced';
+export type SettingsTabId = 'general' | 'agents' | 'remote' | 'memory' | 'skills' | 'voice' | 'appearance' | 'advanced';
 
 export const SETTINGS_TABS: Array<{ id: SettingsTabId; title: string; icon: import('./bits').IconName }> = [
   { id: 'general', title: 'General', icon: 'gear' },
-  { id: 'appearance', title: 'Appearance', icon: 'spark' },
   { id: 'agents', title: 'Agents', icon: 'terminal' },
-  { id: 'remote', title: 'Remote machines', icon: 'globe' },
+  { id: 'remote', title: 'Remote & phone', icon: 'globe' },
   { id: 'memory', title: 'Memory', icon: 'bulb' },
   { id: 'skills', title: 'Skills', icon: 'zap' },
   { id: 'voice', title: 'Voice', icon: 'mic' },
+  { id: 'appearance', title: 'Appearance', icon: 'spark' },
   { id: 'advanced', title: 'Advanced', icon: 'sliders' },
 ];
 
@@ -1498,22 +1498,22 @@ export const SETTINGS_TABS: Array<{ id: SettingsTabId; title: string; icon: impo
 const SECTIONS: Array<{ id: string; tab: SettingsTabId; title: string; keywords: string[] }> = [
   { id: 'language', tab: 'general', title: 'Language', keywords: ['English', '中文', 'locale'] },
   { id: 'sleep', tab: 'general', title: 'Sleep', keywords: ['Keep the computer awake while agents work', 'sleep', 'awake', 'caffeinate', 'lid'] },
-  { id: 'notifications', tab: 'general', title: 'Notifications & floating window', keywords: ['notifications', 'banner', 'popup', 'alert', 'toast', 'floating', 'mini', 'overview', 'always on top', 'HUD', '通知', '横幅', '提醒', '悬浮窗', '后台'] },
   { id: 'update', tab: 'general', title: 'Updates', keywords: ['update', 'version', 'Check for updates', 'Restart to update', 'release', 'upgrade'] },
+  { id: 'notifications', tab: 'general', title: 'Notifications & floating window', keywords: ['notifications', 'banner', 'popup', 'alert', 'toast', 'floating', 'mini', 'overview', 'always on top', 'HUD', '通知', '横幅', '提醒', '悬浮窗', '后台'] },
   { id: 'guide', tab: 'general', title: 'Setup guide', keywords: ['guide', 'onboarding', 'first run', 'setup', 'Open the guide'] },
-  { id: 'data', tab: 'general', title: 'Data', keywords: ['Workspace data is stored in', 'demo', 'folder'] },
-  { id: 'appearance', tab: 'appearance', title: 'Appearance', keywords: ['theme', 'skin', 'style', 'vibe', 'CSS', 'custom', 'hot reload'] },
   { id: 'agents', tab: 'agents', title: 'Coding agents', keywords: ['Claude Code', 'Codex', 'Signed in', 'login', 'Recheck', 'CLI'] },
-  { id: 'main', tab: 'agents', title: 'Coordinator', keywords: ['Claude Code', 'Codex', 'Off', 'coordinator', 'dispatch', 'routing'] },
   { id: 'newcli', tab: 'agents', title: 'Default agent', keywords: ['Claude Code', 'Codex', 'CLI', 'default', 'Last used', 'team'] },
   { id: 'permissions', tab: 'agents', title: 'Permissions', keywords: ['Decide automatically', 'Allow file edits', 'Ask every time', 'auto', 'approval'] },
+  { id: 'main', tab: 'agents', title: 'Coordinator', keywords: ['Claude Code', 'Codex', 'Off', 'coordinator', 'dispatch', 'routing'] },
   { id: 'remote', tab: 'remote', title: 'Remote machines (SSH)', keywords: ['SSH', 'server', 'remote', 'host', '~/.ssh/config', 'password', 'key', 'Claude Code', 'Codex'] },
   { id: 'phone', tab: 'remote', title: 'Phone access (beta)', keywords: ['phone', 'mobile', 'iPhone', 'Android', 'QR', 'invite', 'remote control', 'notifications'] },
   { id: 'memory', tab: 'memory', title: 'Memory', keywords: ['User memory', 'Project memory', 'Keep user memory in sync', 'Import…', 'CLAUDE.md', 'AGENTS.md', 'notes'] },
   { id: 'skills', tab: 'skills', title: 'Skills', keywords: ['skill', 'SKILL.md', 'library', 'import', 'Claude Code', 'Codex', '~/.claude/skills', '~/.codex/skills'] },
   { id: 'voice', tab: 'voice', title: 'Voice', keywords: ['Microphone', 'Always on', 'Press to toggle', 'Hold to talk', 'Tap or hold', 'push to talk', 'Shortcut', 'hotkey', 'Speech recognition', 'Speech recognition model', 'Routing model', 'microphone', 'Send after a pause of', 'Confirm every voice send', 'OpenAI', 'On this computer', 'SenseVoice', 'Whisper', 'local', 'offline'] },
   { id: 'openai', tab: 'voice', title: 'OpenAI', keywords: ['API key', 'OPENAI_API_KEY', 'key', 'Save key', 'cloud'] },
+  { id: 'appearance', tab: 'appearance', title: 'Appearance', keywords: ['theme', 'skin', 'style', 'vibe', 'CSS', 'custom', 'hot reload'] },
   { id: 'advanced', tab: 'advanced', title: 'Advanced', keywords: ['Latest turns shown in full', 'Tool call details', 'Move an agent to idle after', 'Coordinator', 'Tool calls per message', 'Forks per message', 'Timeout for commands run with !', 'Restore defaults', 'fold', 'idle', 'timeout'] },
+  { id: 'data', tab: 'advanced', title: 'Data', keywords: ['Workspace data is stored in', 'demo', 'folder'] },
 ];
 
 /** Maps any tab id or legacy section id (e.g. `openSettings('memory')` or `'permissions'`) to its owning tab. */
@@ -1854,6 +1854,11 @@ export function SettingsPage({
             <Section id="sleep" {...secProps}>
               <SettingSwitch checked={s.keepAwake !== false} onChange={(on) => update({ keepAwake: on })} label={t('Keep the computer awake while agents work')} hint={t('closing the lid still sleeps')} testId="keep-awake" />
             </Section>
+            {snapshot.update ? (
+              <Section id="update" {...secProps}>
+                <UpdateSettings snapshot={snapshot} />
+              </Section>
+            ) : null}
             <Section id="notifications" {...secProps}>
               <SettingSwitch
                 checked={!!s.floatingWindow?.autoShow}
@@ -1909,11 +1914,6 @@ export function SettingsPage({
                 </div>
               ) : null}
             </Section>
-            {snapshot.update ? (
-              <Section id="update" {...secProps}>
-                <UpdateSettings snapshot={snapshot} />
-              </Section>
-            ) : null}
             {snapshot.demo ? null : (
               <Section id="guide" {...secProps}>
                 <div className="settings-row-inline">
@@ -1932,15 +1932,6 @@ export function SettingsPage({
                 </div>
               </Section>
             )}
-            <Section id="data" {...secProps}>
-              <div className="small">
-                {t('Workspace data is stored in')} <code>{snapshot.dataDir}</code>
-              </div>
-              <div className="muted small">{snapshot.demo ? t('This is the demo entry; its data is separate from your real workspace.') : t('To try mock agents without touching this workspace, run npm run demo.')}</div>
-            </Section>
-            <Section id="appearance" {...secProps}>
-              <AppearanceSettings theme={theme} snapshot={snapshot} onOpenTask={onOpenTask} />
-            </Section>
             <Section
               id="agents"
               {...secProps}
@@ -1997,6 +1988,28 @@ export function SettingsPage({
                 );
               })()}
             </Section>
+            <Section id="newcli" {...secProps}>
+              <p className="muted small">{t('New agents, a team’s agents and the agents the coordinator starts run on this one unless another is chosen.')}</p>
+              {(() => {
+                const clis = visibleCodingProviders(s, snapshot.capabilities);
+                const ready = (p: (typeof clis)[number]) => readiness(snapshot.capabilities.find((x) => x.provider === p)) === 'ready';
+                const value = s.defaultProvider ?? 'auto';
+                return (
+                  <Select
+                    className="main-agent-select new-cli-select"
+                    ariaLabel={t('Default agent')}
+                    value={value}
+                    onChange={(v) => update({ defaultProvider: v as typeof value })}
+                    testId="new-cli-select"
+                    options={[{ value: 'auto', label: t('Last used') }, ...clis.map((p) => ({ value: p, label: PROVIDER_LABEL[p], disabled: !ready(p), ...(ready(p) ? {} : { hint: t('Not installed or not signed in') }) }))]}
+                  />
+                );
+              })()}
+            </Section>
+            <Section id="permissions" {...secProps}>
+              <p className="muted small">{t('Default for new agents; each agent can change its own.')}</p>
+              <PermissionChoice value={s.permissionMode ?? 'auto'} onChange={(m) => update({ permissionMode: m })} />
+            </Section>
             <Section id="main" {...secProps}>
               <p className="muted small">
                 {t('Who you talk to when no agent is selected: it passes instructions on, starts agents and answers status questions.')}
@@ -2036,28 +2049,6 @@ export function SettingsPage({
               {snapshot.main ? (
                 <SettingSwitch checked={s.mainChapters !== 'off'} onChange={(on) => update({ mainChapters: on ? 'auto' : 'off' })} label={t('Start a new conversation by itself')} hint={t('after a long break or a long conversation, with a summary of where things stand')} testId="setting-main-chapters" />
               ) : null}
-            </Section>
-            <Section id="newcli" {...secProps}>
-              <p className="muted small">{t('New agents, a team’s agents and the agents the coordinator starts run on this one unless another is chosen.')}</p>
-              {(() => {
-                const clis = visibleCodingProviders(s, snapshot.capabilities);
-                const ready = (p: (typeof clis)[number]) => readiness(snapshot.capabilities.find((x) => x.provider === p)) === 'ready';
-                const value = s.defaultProvider ?? 'auto';
-                return (
-                  <Select
-                    className="main-agent-select new-cli-select"
-                    ariaLabel={t('Default agent')}
-                    value={value}
-                    onChange={(v) => update({ defaultProvider: v as typeof value })}
-                    testId="new-cli-select"
-                    options={[{ value: 'auto', label: t('Last used') }, ...clis.map((p) => ({ value: p, label: PROVIDER_LABEL[p], disabled: !ready(p), ...(ready(p) ? {} : { hint: t('Not installed or not signed in') }) }))]}
-                  />
-                );
-              })()}
-            </Section>
-            <Section id="permissions" {...secProps}>
-              <p className="muted small">{t('Default for new agents; each agent can change its own.')}</p>
-              <PermissionChoice value={s.permissionMode ?? 'auto'} onChange={(m) => update({ permissionMode: m })} />
             </Section>
             <Section id="remote" {...secProps}>
               <p className="muted small">
@@ -2129,6 +2120,9 @@ export function SettingsPage({
             <Section id="openai" {...secProps}>
               <OpenAiKey snapshot={snapshot} />
             </Section>
+            <Section id="appearance" {...secProps}>
+              <AppearanceSettings theme={theme} snapshot={snapshot} onOpenTask={onOpenTask} />
+            </Section>
             <Section
               id="advanced"
               {...secProps}
@@ -2150,6 +2144,12 @@ export function SettingsPage({
                   />
                 </div>
               ))}
+            </Section>
+            <Section id="data" {...secProps}>
+              <div className="small">
+                {t('Workspace data is stored in')} <code>{snapshot.dataDir}</code>
+              </div>
+              <div className="muted small">{snapshot.demo ? t('This is the demo entry; its data is separate from your real workspace.') : t('To try mock agents without touching this workspace, run npm run demo.')}</div>
             </Section>
             {searching && visibleSectionIds.length === 0 ? <div className="settings-empty muted small">{t('No matching settings.')}</div> : null}
             {error ? <div className="error-text">{error}</div> : null}
