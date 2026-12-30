@@ -648,10 +648,8 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
           focusable: true,
           type: 'panel',
           acceptFirstMouse: true,
-          transparent: false,
-          vibrancy: 'popover' as const,
-          visualEffectState: 'active' as const,
-          roundedCorners: true,
+          transparent: true,
+          roundedCorners: false,
         }
       : {
           focusable: false,

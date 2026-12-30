@@ -13695,6 +13695,7 @@ body.floating-mode #root {
   background: var(--floating-bg);
   border: 1px solid var(--floating-border);
   border-radius: var(--floating-radius);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 40%, transparent);
   color: var(--text);
   overflow: hidden;
   user-select: none;
@@ -13737,11 +13738,9 @@ body.floating-mode #root {
 .floating-resize-edge.active::after {
   opacity: 0.45;
 }
-/* macOS uses native vibrancy ('popover') + native roundedCorners (~10px): trace the exact 1px border so the HUD
- * stays clearly separated from light/dark apps underneath and fades smoothly with window opacity. */
+/* macOS floating HUD renders on a transparent BrowserWindow with native shadow, so CSS border & radius
+ * stay razor-sharp with zero native squircle clipping and fade smoothly with window opacity. */
 html.floating-mac .floating-shell {
-  border: 1px solid var(--floating-border);
-  border-radius: var(--floating-radius);
   background: var(--floating-mac-bg);
 }
 .floating-shell .dot {
@@ -13776,9 +13775,6 @@ html.floating-mac .floating-shell {
   cursor: grab;
   touch-action: none;
   gap: 4px;
-}
-html.floating-mac .floating-pill {
-  border-radius: var(--floating-radius);
 }
 .floating-pill-main {
   display: inline-flex;
