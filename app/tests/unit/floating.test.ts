@@ -10,6 +10,12 @@ import {
   buildFloatingModel,
   FLOATING_MAX_WIDTH,
   FLOATING_MIN_WIDTH,
+  FLOATING_STAGE_H,
+  FLOATING_STAGE_PAD_TOP,
+  FLOATING_STAGE_PAD_X,
+  FLOATING_STAGE_W,
+  floatingCardToWinRect,
+  floatingWinToCardRect,
   isNotificationMutedFor,
   resizeFloatingWidthFromEdge,
   shouldFloatingBeVisible,
@@ -346,4 +352,16 @@ it('honors floatingWindow.maxItems (clamped 2..6) after activeOnly filtering whi
   const model = buildFloatingModel(snap, Date.parse('2026-12-28T10:05:00.000Z'));
   expect(model.rows.map((r) => r.taskId)).toEqual(['t-1', 't-2']);
   expect(model.summary).toMatchObject({ running: 3, total: 3 });
+});
+
+it('round-trips floating card and stage window rects without drifting card size', () => {
+  const card = { x: 1160, y: 35, width: 268, height: 176 };
+  const win = floatingCardToWinRect(card);
+  expect(win).toEqual({
+    x: card.x - FLOATING_STAGE_PAD_X,
+    y: card.y - FLOATING_STAGE_PAD_TOP,
+    width: card.width + FLOATING_STAGE_W,
+    height: card.height + FLOATING_STAGE_H,
+  });
+  expect(floatingWinToCardRect(win)).toEqual(card);
 });

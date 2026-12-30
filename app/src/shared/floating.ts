@@ -54,6 +54,33 @@ export const FLOATING_MIN_ITEMS = 2;
 export const FLOATING_DEFAULT_ITEMS = 6;
 export const FLOATING_MAX_ITEMS = 6;
 
+// Transparent stage inset around `.floating-shell` inside the BrowserWindow.
+// Keeps all 4 rounded card/pill corners well inside macOS 26 (Tahoe) NSPanel's
+// outer corner clip mask and gives the CSS drop shadow room without clipping.
+export const FLOATING_STAGE_PAD_X = 12;
+export const FLOATING_STAGE_PAD_TOP = 10;
+export const FLOATING_STAGE_PAD_BOTTOM = 16;
+export const FLOATING_STAGE_W = FLOATING_STAGE_PAD_X * 2;
+export const FLOATING_STAGE_H = FLOATING_STAGE_PAD_TOP + FLOATING_STAGE_PAD_BOTTOM;
+
+export function floatingWinToCardRect(winRect: FloatingRect): FloatingRect {
+  return {
+    x: winRect.x + FLOATING_STAGE_PAD_X,
+    y: winRect.y + FLOATING_STAGE_PAD_TOP,
+    width: Math.max(1, winRect.width - FLOATING_STAGE_W),
+    height: Math.max(1, winRect.height - FLOATING_STAGE_H),
+  };
+}
+
+export function floatingCardToWinRect(cardRect: FloatingRect): FloatingRect {
+  return {
+    x: cardRect.x - FLOATING_STAGE_PAD_X,
+    y: cardRect.y - FLOATING_STAGE_PAD_TOP,
+    width: cardRect.width + FLOATING_STAGE_W,
+    height: cardRect.height + FLOATING_STAGE_H,
+  };
+}
+
 export function clampFloatingMaxItems(value?: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return FLOATING_DEFAULT_ITEMS;
   return Math.max(FLOATING_MIN_ITEMS, Math.min(FLOATING_MAX_ITEMS, Math.round(value)));

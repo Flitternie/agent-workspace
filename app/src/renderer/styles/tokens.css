@@ -183,11 +183,13 @@
   --checkbox-check: var(--switch-thumb-on);
 
   /* 9. Floating status window (background HUD — overridable by any CSS skin or Skin Pack) */
-  --floating-bg: color-mix(in srgb, var(--panel) 96%, transparent);
+  --floating-bg: color-mix(in srgb, var(--panel) 97%, transparent);
   --floating-mac-bg: var(--floating-bg);
-  --floating-border: var(--border-strong);
+  --floating-border: color-mix(in srgb, var(--border-strong) 84%, var(--text) 16%);
   --floating-radius: 12px;
   --floating-pill-radius: 999px;
+  --floating-shadow: 0 5px 14px -3px rgba(0, 0, 0, 0.18), 0 1px 3px rgba(0, 0, 0, 0.09);
+  --floating-inset-highlight: inset 0 1px 0 color-mix(in srgb, #fff 42%, transparent);
   --floating-head-bg: transparent;
   --floating-head-border: color-mix(in srgb, var(--border) 65%, transparent);
   --floating-prefs-bg: color-mix(in srgb, var(--text) 3%, transparent);

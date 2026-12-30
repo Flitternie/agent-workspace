@@ -18,7 +18,26 @@ import { AcpLogins } from './providers/acp-login';
 import { ACP_AGENTS } from '../shared/acp-agents';
 import { MockAdapter } from './providers/mock';
 import { LocalStt } from './stt/local';
-import { pointerInFloatingPanel, anchorFloatingResize, buildFloatingModel, FLOATING_DEFAULT_WIDTH, FLOATING_MAX_WIDTH, FLOATING_MIN_WIDTH, resizeFloatingWidthFromEdge, shouldFloatingBeVisible, shouldHideFloatingWhenMainFocused, shouldSendSystemNotification, snapFloatingBounds, type FloatingRect } from '../shared/floating';
+import {
+  pointerInFloatingPanel,
+  anchorFloatingResize,
+  buildFloatingModel,
+  FLOATING_DEFAULT_WIDTH,
+  FLOATING_MAX_WIDTH,
+  FLOATING_MIN_WIDTH,
+  FLOATING_STAGE_H,
+  FLOATING_STAGE_PAD_TOP,
+  FLOATING_STAGE_PAD_X,
+  FLOATING_STAGE_W,
+  floatingCardToWinRect,
+  floatingWinToCardRect,
+  resizeFloatingWidthFromEdge,
+  shouldFloatingBeVisible,
+  shouldHideFloatingWhenMainFocused,
+  shouldSendSystemNotification,
+  snapFloatingBounds,
+  type FloatingRect,
+} from '../shared/floating';
 import { Workspace } from './workspace';
 import { ThemeService } from './themes';
 import { buildVibeSkinPrompt } from './vibe-skin';
@@ -422,7 +441,21 @@ function clampFloatingBounds(x: number | undefined, y: number | undefined, width
     }
   }
   const a = screen.getPrimaryDisplay().workArea;
-  return { x: Math.round(a.x + a.width - width - 12), y: Math.round(a.y + 10) };
+  // Stage inset already gives 12px right margin and 10px top margin for the visible card.
+  return { x: Math.round(a.x + a.width - width), y: Math.round(a.y) };
+}
+
+function snapFloatingWinBounds(winRect: FloatingRect, display: FloatingRect): { x: number; y: number } {
+  const card = floatingWinToCardRect(winRect);
+  const snappedCard = snapFloatingBounds(card, display);
+  const minX = display.x;
+  const maxX = display.x + Math.max(0, display.width - winRect.width);
+  const minY = display.y;
+  const maxY = display.y + Math.max(0, display.height - winRect.height);
+  return {
+    x: Math.max(minX, Math.min(maxX, snappedCard.x - FLOATING_STAGE_PAD_X)),
+    y: Math.max(minY, Math.min(maxY, snappedCard.y - FLOATING_STAGE_PAD_TOP)),
+  };
 }
 
 function snapFloatingWindowToEdge(): void {
@@ -433,14 +466,15 @@ function snapFloatingWindowToEdge(): void {
   }
   const cur = floatingWin.getBounds();
   const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-  const snapped = snapFloatingBounds(cur, display);
+  const snapped = snapFloatingWinBounds(cur, display);
   if (snapped.x !== cur.x || snapped.y !== cur.y) {
     markFloatingProgrammatic(160);
     floatingWin.setBounds({ x: snapped.x, y: snapped.y, width: cur.width, height: cur.height }, false);
   }
+  const card = floatingWinToCardRect(cur);
   const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
   workspace.updateSettings({
-    floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: cur.width, height: cur.height },
+    floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: card.width, height: card.height },
   });
 }
 
@@ -457,11 +491,12 @@ function saveFloatingBounds(): void {
     return;
   }
   const b = floatingWin.getBounds();
+  const card = floatingWinToCardRect(b);
   const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
   floatingBoundsTimer = setTimeout(() => {
     floatingBoundsTimer = undefined;
     workspace.updateSettings({
-      floatingWindow: compact ? { x: b.x, y: b.y } : { x: b.x, y: b.y, width: b.width, height: b.height },
+      floatingWindow: compact ? { x: b.x, y: b.y } : { x: b.x, y: b.y, width: card.width, height: card.height },
     });
   }, 350);
 }
@@ -627,18 +662,20 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
   const pref = snap.settings.floatingWindow ?? {};
   const compact = !!pref.compact;
   const isMac = process.platform === 'darwin';
-  const width = compact ? 168 : Math.min(FLOATING_MAX_WIDTH, Math.max(FLOATING_MIN_WIDTH, pref.width ?? FLOATING_DEFAULT_WIDTH));
-  const height = compact ? 28 : Math.min(320, Math.max(80, pref.height ?? 176));
+  const cardW = compact ? 168 : Math.min(FLOATING_MAX_WIDTH, Math.max(FLOATING_MIN_WIDTH, pref.width ?? FLOATING_DEFAULT_WIDTH));
+  const cardH = compact ? 28 : Math.min(320, Math.max(80, pref.height ?? 176));
+  const width = cardW + FLOATING_STAGE_W;
+  const height = cardH + FLOATING_STAGE_H;
   const pos = clampFloatingBounds(pref.x, pref.y, width, height);
   floatingWin = new BrowserWindow({
     width,
     height,
     x: pos.x,
     y: pos.y,
-    minWidth: 120,
-    minHeight: 28,
-    maxWidth: FLOATING_MAX_WIDTH,
-    maxHeight: 480,
+    minWidth: 120 + FLOATING_STAGE_W,
+    minHeight: 28 + FLOATING_STAGE_H,
+    maxWidth: FLOATING_MAX_WIDTH + FLOATING_STAGE_W,
+    maxHeight: 480 + FLOATING_STAGE_H,
     frame: false,
     // On macOS, `type: 'panel'` creates a NonactivatingPanel that stays independent of the main window
     // ONLY when focusable is true (with focusable: false, AppKit promotes the main window on click).
@@ -656,7 +693,9 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
           transparent: true,
         }),
     backgroundColor: '#00000000',
-    hasShadow: true,
+    // CSS draws the drop shadow inside the transparent stage so macOS never caches stale shadows
+    // or mismatches card/pill contours.
+    hasShadow: false,
     alwaysOnTop: true,
     movable: true,
     resizable: false,
@@ -741,8 +780,8 @@ function resizeFloatingWindow(width: number, height: number): void {
   }
   const cur = floatingWin.getBounds();
   const display = screen.getDisplayMatching(cur).workArea;
-  const w = Math.min(FLOATING_MAX_WIDTH, Math.max(120, Math.round(width)));
-  const h = Math.min(520, Math.max(28, Math.round(height)));
+  const w = Math.min(FLOATING_MAX_WIDTH, Math.max(120, Math.round(width))) + FLOATING_STAGE_W;
+  const h = Math.min(520, Math.max(28, Math.round(height))) + FLOATING_STAGE_H;
   const next = anchorFloatingResize(cur, w, h, display);
   if (next.x === cur.x && next.y === cur.y && next.width === cur.width && next.height === cur.height) return;
   markFloatingProgrammatic(120);
@@ -761,22 +800,29 @@ function dragFloatingWidth(phase: 'start' | 'move' | 'end' | 'cancel', edge: 'le
   if (phase === 'start') {
     floatingWidthDragStart = { bounds: floatingWin.getBounds(), cursor: screen.getCursorScreenPoint() };
     markFloatingProgrammatic(30_000);
-    return { width: floatingWidthDragStart.bounds.width };
+    return { width: floatingWinToCardRect(floatingWidthDragStart.bounds).width };
   }
   const drag = floatingWidthDragStart ?? { bounds: floatingWin.getBounds(), cursor: screen.getCursorScreenPoint() };
   const curCursor = screen.getCursorScreenPoint();
   const deltaX = typeof dx === 'number' ? dx : curCursor.x - drag.cursor.x;
   const display = screen.getDisplayMatching(drag.bounds).workArea;
-  const next = resizeFloatingWidthFromEdge(drag.bounds, edge, deltaX, display);
+  const cardWorkArea: FloatingRect = {
+    x: display.x + FLOATING_STAGE_PAD_X,
+    y: display.y + FLOATING_STAGE_PAD_TOP,
+    width: Math.max(FLOATING_MIN_WIDTH, display.width - FLOATING_STAGE_W),
+    height: Math.max(28, display.height - FLOATING_STAGE_H),
+  };
+  const nextCard = resizeFloatingWidthFromEdge(floatingWinToCardRect(drag.bounds), edge, deltaX, cardWorkArea);
+  const next = floatingCardToWinRect(nextCard);
   markFloatingProgrammatic(phase === 'end' ? 160 : 30_000);
   floatingWin.setResizable(true);
   floatingWin.setBounds(next, false);
   floatingWin.setResizable(false);
   if (phase === 'end') {
     floatingWidthDragStart = null;
-    workspace.updateSettings({ floatingWindow: { x: next.x, y: next.y, width: next.width } });
+    workspace.updateSettings({ floatingWindow: { x: next.x, y: next.y, width: nextCard.width } });
   }
-  return { width: next.width };
+  return { width: nextCard.width };
 }
 
 function dragFloatingMove(phase: 'start' | 'move' | 'end' | 'settle' | 'cancel', dx?: number, dy?: number): void {
@@ -796,14 +842,15 @@ function dragFloatingMove(phase: 'start' | 'move' | 'end' | 'settle' | 'cancel',
     }
     const cur = floatingWin.getBounds();
     const display = screen.getDisplayMatching(cur).workArea;
-    const snapped = snapFloatingBounds(cur, display);
+    const snapped = snapFloatingWinBounds(cur, display);
     markFloatingProgrammatic(160);
     if (snapped.x !== cur.x || snapped.y !== cur.y) {
       floatingWin.setBounds({ x: snapped.x, y: snapped.y, width: cur.width, height: cur.height }, false);
     }
+    const card = floatingWinToCardRect(cur);
     const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
     workspace.updateSettings({
-      floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: cur.width, height: cur.height },
+      floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: card.width, height: card.height },
     });
     return;
   }
@@ -828,12 +875,13 @@ function dragFloatingMove(phase: 'start' | 'move' | 'end' | 'settle' | 'cancel',
   floatingMoveDragStart = null;
   const candidate: FloatingRect = { x: rawX, y: rawY, width: drag.bounds.width, height: drag.bounds.height };
   const display = (useCursor ? screen.getDisplayNearestPoint(curCursor) : screen.getDisplayMatching(candidate)).workArea;
-  const snapped = snapFloatingBounds(candidate, display);
+  const snapped = snapFloatingWinBounds(candidate, display);
   markFloatingProgrammatic(160);
   floatingWin.setBounds({ x: snapped.x, y: snapped.y, width: drag.bounds.width, height: drag.bounds.height }, false);
+  const card = floatingWinToCardRect(drag.bounds);
   const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
   workspace.updateSettings({
-    floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: drag.bounds.width, height: drag.bounds.height },
+    floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: card.width, height: card.height },
   });
 }
 
