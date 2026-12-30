@@ -2,6 +2,20 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.26.1](https://github.com/Flitternie/agent-workspace/compare/v0.26.0...v0.26.1) (2026-12-30)
+
+### Features
+
+- **Long-term team goal tracking and lead follow-ups.** Research teams now track long-term goals and automatically prompt the team lead after completed worker batches or periods of inactivity so multi-stage runs keep moving. ([#220](https://github.com/Flitternie/agent-workspace/pull/220))
+- **In-place floating HUD settings & configurable item cap (2–6).** Opening settings inside the floating status window now swaps the card body in place at the same size, auto-closes when clicking outside, previews live translucency only while sliding opacity, and lets you configure the maximum visible agent count (`2–6`). ([#223](https://github.com/Flitternie/agent-workspace/pull/223))
+
+### Bug Fixes
+
+- **Floating status HUD dragging, click behavior, performance, and macOS 26 rounded borders.** Fixed unintended hover-dragging, restored single-click agent rows and double-click titlebar/pill jump without macOS panel focus bleed, ensured reliable foreground auto-hide, throttled and deduplicated live snapshot updates to eliminate stutter, and inset the floating card inside a transparent shadow stage so macOS 26 (Tahoe) never clips the rounded corners or border. ([#222](https://github.com/Flitternie/agent-workspace/pull/222), [#223](https://github.com/Flitternie/agent-workspace/pull/223))
+- **Automatic recovery for unreachable SSH hosts and remote agents.** Remote SSH hosts that drop after updates, restarts, or network interruptions now reconnect automatically with backoff, warm-reconnect remote agents cleanly, and replace misleading `offline` badges with accurate connection states. ([#221](https://github.com/Flitternie/agent-workspace/pull/221))
+- **Immediate mobile Web Push for finished turns.** Desktop and offline host runtimes now send finished-turn phone notifications with `urgency: 'high'` so iOS/Android push services deliver replies promptly instead of holding them until unlock. ([#218](https://github.com/Flitternie/agent-workspace/pull/218))
+- **Delegated team questions and approvals sync.** Synchronized delegated questions and approval states cleanly across desktop and offline team runs. ([#219](https://github.com/Flitternie/agent-workspace/pull/219))
+
 ## [0.26.0](https://github.com/Flitternie/agent-workspace/compare/v0.25.11...v0.26.0) (2026-12-29)
 
 ### Features
