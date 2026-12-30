@@ -514,7 +514,8 @@ export class RemoteAccess {
       for (const n of out) {
         try {
           const body = encryptPush(phone.push, JSON.stringify(n));
-          this.ws.send(JSON.stringify({ t: 'push', device: id, endpoint: phone.push.endpoint, body: body.toString('base64url'), ttl: 3600, urgency: n.tag.startsWith('done-') ? 'normal' : 'high' }));
+          // High for every notice: at normal urgency the phone's push service may hold a finished-turn notice until the phone is next used.
+          this.ws.send(JSON.stringify({ t: 'push', device: id, endpoint: phone.push.endpoint, body: body.toString('base64url'), ttl: 3600, urgency: 'high' }));
         } catch (e) {
           this.opts.log?.('remote access: push', e);
         }
