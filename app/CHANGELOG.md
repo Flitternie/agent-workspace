@@ -2,6 +2,17 @@
 
 Entries from v0.16.2 on are written by release-please from the Conventional Commit titles of merged pull requests (see CONTRIBUTING.md). Earlier releases: [GitHub releases](https://github.com/Flitternie/agent-workspace/releases).
 
+## [0.26.2](https://github.com/Flitternie/agent-workspace/compare/v0.26.1...v0.26.2) (2026-12-30)
+
+### Bug Fixes
+
+- **Team escalations, long-term goal check-ins, and lead HUD visibility.** Escalated team approvals and questions (via `ask_user`, reviewer timeout, or unassigned offline handoff) now trigger desktop notification banners, main-agent notes, and archived-project restoration; desktop and offline long-term goal check-ins no longer stall when an earlier completed experiment CLI has exited or disconnected; and unpinned team members' user-facing escalations now bubble onto the team lead's row in the floating status HUD. ([#225](https://github.com/Flitternie/agent-workspace/pull/225))
+- **Open team lead conversation directly from notifications and floating HUD.** Clicking a team's finished-turn notification banner or floating status row now opens the team lead's conversation page (or the specific escalated member's chat) directly instead of the team tree page. ([#225](https://github.com/Flitternie/agent-workspace/pull/225))
+
+### Performance
+
+- **Eliminated main-window typing input lag.** Switched unsent draft subscriptions to per-task listeners with `300ms` debounced `localStorage` persistence (flushing immediately on send/hide/unload), fixed `MentionHighlight` triggering synchronous `getComputedStyle` reflows on every keystroke, added an O(1) `@`-mention fast path, and isolated Overview tile inputs into `memo(TileComposer)` so typing never re-renders the entire `AgentCard`. ([#225](https://github.com/Flitternie/agent-workspace/pull/225))
+
 ## [0.26.1](https://github.com/Flitternie/agent-workspace/compare/v0.26.0...v0.26.1) (2026-12-30)
 
 ### Features
