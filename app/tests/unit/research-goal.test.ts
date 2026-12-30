@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { emptyResearch, mergeResearch, normalizeResearch } from '../../src/shared/research';
-import { goalReminder, monitoring, type GoalPlan } from '../../src/shared/research-goal';
+import { addNode, emptyResearch, mergeResearch, normalizeResearch } from '../../src/shared/research';
+import { goalReminder, isFinishedExperimentTask, monitoring, type GoalPlan } from '../../src/shared/research-goal';
 import type { Monitor } from '../../src/shared/monitors';
 
 const plan: GoalPlan = {
@@ -36,5 +36,22 @@ describe('persistent team goal', () => {
     expect(waits({})).toBe(true);
     for (const patch of [{ title: 'disk' }, { taskId: 'other' }, { paused: true }, { wake: false }, { approved: false }])
       expect(waits(patch)).toBe(false);
+  });
+
+  it('identifies exclusively finished experiment tasks without matching the lead, aspects, or running experiments', () => {
+    let doc = emptyResearch('Data', 'Raise accuracy');
+    doc = { ...doc, leadTaskId: 't-lead' };
+    const aspect = addNode(doc, { type: 'aspect', parent: null, title: 'Data', status: 'running', taskId: 't-aspect' });
+    doc = aspect.doc;
+    const method = addNode(doc, { type: 'method', parent: aspect.node.id, title: 'Augment', status: 'running' });
+    doc = method.doc;
+    const doneExp = addNode(doc, { type: 'experiment', parent: method.node.id, title: 'v1', status: 'pass', taskId: 't-done' });
+    doc = doneExp.doc;
+    const runExp = addNode(doc, { type: 'experiment', parent: method.node.id, title: 'v2', status: 'running', taskId: 't-run' });
+    doc = runExp.doc;
+    expect(isFinishedExperimentTask(doc, 't-done')).toBe(true);
+    expect(isFinishedExperimentTask(doc, 't-run')).toBe(false);
+    expect(isFinishedExperimentTask(doc, 't-aspect')).toBe(false);
+    expect(isFinishedExperimentTask(doc, 't-lead')).toBe(false);
   });
 });

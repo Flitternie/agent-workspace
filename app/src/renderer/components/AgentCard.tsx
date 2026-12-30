@@ -79,44 +79,16 @@ export const AgentCard = memo(function AgentCard({
   const liveActivity = useTaskActivity(activityProp ? null : task.taskId, 5);
   const activity = activityProp ?? liveActivity;
   const articleRef = useRef<HTMLElement>(null);
-  // The same unsent message as on the agent's page: started here, finished there, or the other way round.
-  const [draft, setDraft] = useDraft(task.taskId);
+  const input = useRef<HTMLTextAreaElement>(null);
   // Sub-agents unfold inside the card, above its activity; folded by default.
   const [subOpen, setSubOpen] = useState(false);
-  const [error, setError] = useState('');
   const menu = useContextMenu();
   const [renaming, setRenaming] = useState<AgentField | null>(null);
   const [removing, setRemoving] = useState(false);
-  const [sending, setSending] = useState(false);
-  const input = useRef<HTMLTextAreaElement>(null);
   const urgent = items.filter((i) => i.kind !== 'completion');
   const report = items.find((i) => i.kind === 'completion');
   const needs = urgent.some((i) => i.kind === 'approval' || i.kind === 'question' || i.kind === 'signin');
   const highRisk = items.some((i) => i.highRisk);
-
-  // Images pasted or dropped on the tile's box go with the message, as on the agent's page.
-  // Other files, as cards (copied to the agent's host first when it runs on one).
-  const attach = useAttachments((files, add) => fileCards(task.taskId, task.host, files, add), task.taskId, async (other) => {
-    const text = await agentMention(task.taskId, other);
-    setDraft((d) => (d && !/\s$/.test(d) ? `${d} ` : d) + text);
-  }, (path, dir) => {
-    // A file or folder dragged from a file tree: its @path.
-    const text = mentionText({ path: mentionPath(path, task.cwd, dir), dir });
-    setDraft((d) => (d && !/\s$/.test(d) ? `${d} ` : d) + text);
-  });
-  const send = async (interrupt = false) => {
-    const text = withFiles(draft.trim(), attach.files);
-    const images = attach.refs;
-    if ((!text && !images.length) || sending || attach.busy) return;
-    setError('');
-    setSending(true);
-    const r = await call('task:send', { taskId: task.taskId, text, via: 'card', interrupt, ...(images.length ? { images } : {}) }).catch((e) => ({ ok: false, error: errorText(e) }));
-    setSending(false);
-    if (r.ok) {
-      setDraft('');
-      attach.clear();
-    } else setError(r.error ?? t('Not delivered'));
-  };
 
   return (
     <article
@@ -314,10 +286,49 @@ export const AgentCard = memo(function AgentCard({
         ) : null}
       </div>
 
+      <TileComposer task={task} inputRef={input} />
+    </article>
+  );
+});
+
+/** Isolated composer for Overview tiles so typing never re-renders the whole AgentCard body. */
+const TileComposer = memo(function TileComposer({ task, inputRef }: { task: Task; inputRef: React.RefObject<HTMLTextAreaElement | null> }) {
+  const [draft, setDraft] = useDraft(task.taskId);
+  const [error, setError] = useState('');
+  const [sending, setSending] = useState(false);
+
+  const attach = useAttachments(
+    (files, add) => fileCards(task.taskId, task.host, files, add),
+    task.taskId,
+    async (other) => {
+      const text = await agentMention(task.taskId, other);
+      setDraft((d) => (d && !/\s$/.test(d) ? `${d} ` : d) + text);
+    },
+    (path, dir) => {
+      const text = mentionText({ path: mentionPath(path, task.cwd, dir), dir });
+      setDraft((d) => (d && !/\s$/.test(d) ? `${d} ` : d) + text);
+    },
+  );
+  const send = async (interrupt = false) => {
+    const text = withFiles(draft.trim(), attach.files);
+    const images = attach.refs;
+    if ((!text && !images.length) || sending || attach.busy) return;
+    setError('');
+    setSending(true);
+    const r = await call('task:send', { taskId: task.taskId, text, via: 'card', interrupt, ...(images.length ? { images } : {}) }).catch((e) => ({ ok: false, error: errorText(e) }));
+    setSending(false);
+    if (r.ok) {
+      setDraft('');
+      attach.clear();
+    } else setError(r.error ?? t('Not delivered'));
+  };
+
+  return (
+    <>
       <footer className={`tile-composer${attach.dragging ? ' dropping' : ''}${attach.items.length || attach.files.length || attach.busy ? ' has-images' : ''}`} {...attach.dropProps}>
         <AttachmentStrip items={attach.items} files={attach.files} busy={attach.busy} onRemove={attach.remove} onRemoveFile={(path) => removeFileCard(task.taskId, attach.removeFile(path))} />
         <textarea
-          ref={input}
+          ref={inputRef}
           className="composer-input"
           rows={1}
           value={draft}
@@ -338,7 +349,7 @@ export const AgentCard = memo(function AgentCard({
         </button>
       </footer>
       {error || attach.error ? <div className="error-text tile-error">{error || attach.error}</div> : null}
-    </article>
+    </>
   );
 });
 

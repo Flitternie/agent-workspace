@@ -295,9 +295,20 @@ describe.runIf(process.platform !== 'win32')('the research tools on the research
       h.link.linked = false;
       h.checkGoal('p1', now, new Map([['t-lead', idle]]));
       expect(h.researchGet('p1')!.plan?.reminders).toBe(0);
+      // A completed experiment from an earlier round whose CLI already exited (or has no live run)
+      // must NOT block offline goal check-ins while the lead and active aspect are idle.
+      const withDoneExp = h.researchGet('p1')!;
+      const createdAt = new Date().toISOString();
+      const methodNode = withDoneExp.nodes.find((n) => n.type === 'method') ?? { id: 'm-done', type: 'method' as const, parent: withDoneExp.nodes[0]?.id ?? null, title: 'M', status: 'running' as const, createdAt };
+      const expNode = { id: 'e-done', type: 'experiment' as const, parent: methodNode.id, title: 'Done v1', status: 'pass' as const, taskId: 't-done-exp', createdAt };
+      const doneNodes = withDoneExp.nodes.some((n) => n.id === methodNode.id)
+        ? [...withDoneExp.nodes, expNode]
+        : [...withDoneExp.nodes, methodNode, expNode];
+      h.researchSave('p1', { ...withDoneExp, nodes: doneNodes });
       h.checkGoal('p1', now, looks);
       const resumed = make();
-      resumed.checkGoal('p1', now + 60 * 60_000, looks);
+      const looksWithExited = new Map<string, typeof idle & { exit?: number }>([...looks, ['t-done-exp', { ...idle, running: false, exit: 0 }]]);
+      resumed.checkGoal('p1', now + 60 * 60_000, looksWithExited);
       expect(resumed.researchGet('p1')!.plan?.reminders).toBe(1);
       expect(JSON.parse(readFileSync(join(base, 'outbox.json'), 'utf8'))).toHaveLength(1);
       await resumed.call('t-lead', 'research_goal', { ...plan, state: 'paused' });

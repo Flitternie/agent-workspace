@@ -21,7 +21,15 @@ export function useMentions(taskId: string | undefined, box: RefObject<HTMLTextA
   /** Where the caret is decides whether a mention is being typed (also after moving it with the mouse or arrows). */
   const update = () => {
     const el = box.current;
-    if (!el || !taskId) return setAt(null);
+    if (!el || !taskId) {
+      if (atRef.current !== null) setAt(null);
+      return;
+    }
+    if (!el.value.includes('@')) {
+      closedAt.current = null;
+      if (atRef.current !== null) setAt(null);
+      return;
+    }
     const found = mentionAt(el.value, el.selectionStart ?? el.value.length);
     // Without a folder of its own (the main agent), @ lists nothing until a full path is typed (~/ or /).
     const m = found && opts.browseOnly && !/^(~|\/)/.test(found.query) ? undefined : found;
@@ -44,7 +52,7 @@ export function useMentions(taskId: string | undefined, box: RefObject<HTMLTextA
       el.setSelectionRange(caretAfter.current, caretAfter.current);
       caretAfter.current = null;
     }
-    update();
+    if (draft.includes('@') || atRef.current !== null) update();
   }, [draft]);
 
   useEffect(() => {
@@ -203,20 +211,34 @@ export function MentionHighlight({
   command?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const cmdMatch = command ? /^(\s*)(\/[^\s]+)(.*)$/s.exec(text) : null;
+  const hasCmd = !!cmdMatch && cmdMatch[2] === `/${command}`;
+  const visible = text.includes('@') || hasCmd;
+  // Only copy computed typography metrics when the mirror mounts or the textarea resizes —
+  // never call getComputedStyle() on every keystroke (which forced a synchronous reflow).
   useLayoutEffect(() => {
+    if (!visible) return;
     const el = box.current;
     const mirror = ref.current;
     if (!el || !mirror) return;
-    const cs = getComputedStyle(el);
-    for (const k of ['font', 'letterSpacing', 'lineHeight', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'tabSize', 'wordSpacing'] as const) mirror.style[k] = cs[k];
-    mirror.scrollTop = el.scrollTop;
-    const follow = () => (mirror.scrollTop = el.scrollTop);
-    el.addEventListener('scroll', follow);
-    return () => el.removeEventListener('scroll', follow);
-  });
-  const cmdMatch = command ? /^(\s*)(\/[^\s]+)(.*)$/s.exec(text) : null;
-  const hasCmd = !!cmdMatch && cmdMatch[2] === `/${command}`;
-  if (!text.includes('@') && !hasCmd) return null;
+    const syncMetrics = () => {
+      const cs = getComputedStyle(el);
+      for (const k of ['font', 'letterSpacing', 'lineHeight', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'tabSize', 'wordSpacing'] as const) mirror.style[k] = cs[k];
+      mirror.scrollTop = el.scrollTop;
+    };
+    syncMetrics();
+    const follow = () => {
+      mirror.scrollTop = el.scrollTop;
+    };
+    el.addEventListener('scroll', follow, { passive: true });
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncMetrics) : null;
+    ro?.observe(el);
+    return () => {
+      el.removeEventListener('scroll', follow);
+      ro?.disconnect();
+    };
+  }, [box, visible]);
+  if (!visible) return null;
   const rest = hasCmd ? cmdMatch![3] : text;
   return (
     <div className="composer-mirror" ref={ref} aria-hidden>

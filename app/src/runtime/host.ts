@@ -1,4 +1,4 @@
-import { canReview, goalReminder, monitoring } from '../shared/research-goal';
+import { canReview, goalReminder, isFinishedExperimentTask, monitoring } from '../shared/research-goal';
 import { activeResearchTaskIds } from '../shared/research';
 import type { RunLook } from './look';
 // The research tools on the research's own machine: the research runtime serves them (src/main/research-tools.ts,
@@ -1036,7 +1036,19 @@ export class HostResearch implements ResearchHost, MonitorHost {
     let last = 0;
     for (const taskId of ids) {
       const look = looks.get(taskId);
-      if (!look || look.appNear || look.phase !== 'idle' || look.gone || look.exit || (taskId === doc.leadTaskId && !look.running)) return;
+      if (!look) {
+        if (isFinishedExperimentTask(doc, taskId)) continue;
+        return;
+      }
+      if (look.appNear || look.phase !== 'idle' || look.gone) return;
+      if (look.exit) {
+        if (isFinishedExperimentTask(doc, taskId)) {
+          last = Math.max(last, look.lastOutputAt);
+          continue;
+        }
+        return;
+      }
+      if (taskId === doc.leadTaskId && !look.running) return;
       last = Math.max(last, look.lastOutputAt);
     }
     const reminder = goalReminder(doc, now, last, this.lang() === 'zh');

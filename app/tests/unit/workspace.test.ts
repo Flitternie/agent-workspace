@@ -550,6 +550,33 @@ describe('long-running team goals', () => {
     expect(doc().plan?.dispatch).toBeUndefined();
   });
 
+  it('still checks long-running goals when an earlier finished experiment is disconnected', async () => {
+    const ws = open();
+    const { projectId: id } = await ws.addProject(repo());
+    await ws.researchCreate(id, 'Tuning', 'Raise accuracy', false);
+    const { researchTools } = await import('../../src/main/research-tools');
+    const lead = await ws.researchStartLead(id, 'Plan the work.');
+    const tools = (taskId: string) => Object.fromEntries(researchTools(ws, { kind: 'agent', taskId }).map(t => [t.name, t]));
+    const asLead = tools(lead.taskId);
+    const doc = () => ws.researchGet(id)!;
+    const check = (now: number) => (ws as unknown as { checkGoal(id: string, now: number): Promise<void> }).checkGoal(id, now);
+    await until(() => ['idle', 'done'].includes(ws.findTaskById(lead.taskId)!.status));
+    await asLead.research_add.run({ type: 'aspect', title: 'Data' });
+    const aspectId = doc().nodes[0].id;
+    await asLead.research_add.run({ type: 'method', parent_id: aspectId, title: 'M1' });
+    const methodId = doc().nodes.find(n => n.type === 'method')!.id;
+    await asLead.research_try.run({ method_id: methodId, variants: [{ title: 'v1' }] });
+    const expNode = doc().nodes.find(n => n.type === 'experiment')!;
+    const expTask = ws.findTaskById(expNode.taskId!)!;
+    await until(() => ['idle', 'done'].includes(expTask.status));
+    await asLead.research_record.run({ experiment_id: expNode.id, works: true });
+    await asLead.research_goal.run({ state: 'active', acceptance: '90%', stage: 'round2', milestones: [], next: 'compare', limits: 'one GPU hour' });
+    // Simulate the completed experiment's CLI having exited / disconnected while the lead stays idle.
+    expTask.status = 'disconnected';
+    await check(Date.now() + 11 * 60_000);
+    expect(doc().plan?.reminders).toBe(1);
+  });
+
   it('merges simultaneous results and gives the lead one next-step decision per batch', async () => {
     const ws = open();
     const p = await ws.addProject(repo(), 'shop');

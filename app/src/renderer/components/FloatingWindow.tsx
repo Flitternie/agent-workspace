@@ -283,10 +283,10 @@ export function FloatingWindow() {
   };
 
   const focusRow = (row: FloatingRow) => {
-    if (row.kind === 'team' && row.researchId) {
-      void call('floating:focusMain', { researchId: row.researchId, approvals: true }).catch(() => {});
-    } else if (row.taskId) {
+    if (row.taskId) {
       void call('floating:focusMain', { taskId: row.taskId }).catch(() => {});
+    } else if (row.researchId) {
+      void call('floating:focusMain', { researchId: row.researchId, approvals: row.kind === 'team' }).catch(() => {});
     }
   };
 

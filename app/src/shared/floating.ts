@@ -234,7 +234,7 @@ function quickApprovalFor(items: AttentionItem[]): FloatingApproval | undefined 
  */
 export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opts?: { activeOnly?: boolean; limit?: number }): FloatingModel {
   const activeOnly = opts?.activeOnly ?? (snapshot.settings.floatingWindow?.activeOnly !== false);
-  const openAll = snapshot.attention.filter((a) => a.state === 'open');
+  const openAll = snapshot.attention.filter((a) => a.state === 'open' && !a.delegatedTo);
   const open = openAll.filter((a) => a.kind !== 'completion');
   const archivedProjects = archivedProjectIds(snapshot.projects);
   const pinnedIds = new Set(snapshot.settings.overviewPinned ?? []);
@@ -243,13 +243,28 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
   const layout = snapshot.settings.overviewSlots ?? 0;
   const hiddenMemberIds = researchMemberIds(snapshot.research ?? [], snapshot.tasks);
   const projectById = new Map(snapshot.projects.map((p) => [p.projectId, p.name]));
+  const taskById = new Map(snapshot.tasks.map((t) => [t.taskId, t]));
   const leadToResearch = new Map(
     (snapshot.research ?? [])
       .filter((r): r is typeof r & { leadTaskId: string } => !!r.leadTaskId)
       .map((r) => [r.leadTaskId, r]),
   );
+  const memberToLead = new Map<string, string>();
+  for (const [leadId, r] of leadToResearch) {
+    for (const id of r.taskIds) {
+      if (id !== leadId && !pinnedIds.has(id)) memberToLead.set(id, leadId);
+    }
+  }
+  // Project unpinned team members' user-facing escalations onto their lead so even an idle,
+  // unpinned lead (> RECENT_MS) surfaces in Overview/Floating HUD as waiting on the user.
+  const rankingOpen: AttentionItem[] = [...openAll];
+  for (const a of open) {
+    if (a.kind === 'error') continue;
+    const leadId = memberToLead.get(a.taskId);
+    if (leadId) rankingOpen.push({ ...a, taskId: leadId });
+  }
 
-  const candidates = overviewCandidates(snapshot.tasks, openAll, now, archivedProjects, {
+  const candidates = overviewCandidates(snapshot.tasks, rankingOpen, now, archivedProjects, {
     pinnedIds,
     hiddenMemberIds,
     hiddenIds,
@@ -257,13 +272,13 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
   const pinnedCandidateCount = candidates.filter((t) => pinnedIds.has(t.taskId)).length;
   const limit = opts?.limit ?? clampFloatingMaxItems(snapshot.settings.floatingWindow?.maxItems);
   const slots = slotsFor(layout, candidates.length, pinnedCandidateCount);
-  const orderedIds = fillSlots([], candidates, openAll, slots, null, {
+  const orderedIds = fillSlots([], candidates, rankingOpen, slots, null, {
     pinnedIds,
     customOrder,
   });
 
   const orderedTasks = orderedIds
-    .map((id) => snapshot.tasks.find((x) => x.taskId === id))
+    .map((id) => taskById.get(id))
     .filter((t): t is Task => !!t);
 
   const rows: FloatingRow[] = [];
@@ -273,8 +288,16 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
   let doneUnread = 0;
   for (const t of orderedTasks) {
     const team = leadToResearch.get(t.taskId);
+    // Unpinned team members stay hidden from the floating HUD, but any approval/question
+    // escalated to the user from those members surfaces on the team lead's row so it is never missed.
+    const hiddenTeamMembers = team
+      ? new Set(team.taskIds.filter((id) => id !== t.taskId && !pinnedIds.has(id)))
+      : undefined;
     const taskOpen = open.filter((a) => a.taskId === t.taskId);
-    const decisionPending = taskOpen.filter((a) => a.kind !== 'error');
+    const memberEscalations = hiddenTeamMembers?.size
+      ? open.filter((a) => hiddenTeamMembers.has(a.taskId) && a.kind !== 'error')
+      : [];
+    const decisionPending = [...taskOpen.filter((a) => a.kind !== 'error'), ...memberEscalations];
     const runningSubtasks = (t.subtasks ?? []).filter((s) => s.status === 'running').length;
     const activeSubStep = (t.subtasks ?? []).find((s) => s.status === 'running' && s.step)?.step;
     const dotStatus = dotStatusOf(t, decisionPending);
@@ -292,8 +315,12 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
 
     const rawTitle = taskTitleOf(t, snapshot.workTitles?.[t.taskId]);
     const rowTitle = team && (!rawTitle || rawTitle === (t.alias ?? '').trim()) ? team.title : rawTitle;
+    const primaryDecision = decisionPending[0];
+    const memberDecisionHeadline = primaryDecision && primaryDecision.taskId !== t.taskId
+      ? `${taskById.get(primaryDecision.taskId)?.alias || 'member'}: ${primaryDecision.headline}`
+      : primaryDecision?.headline;
     const rawSubCandidates = [
-      decisionPending[0]?.headline,
+      memberDecisionHeadline,
       isFailed ? (t.lastError ?? taskOpen[0]?.headline ?? '') : '',
       activeSubStep,
       snapshot.workTitles?.[t.taskId],
@@ -303,11 +330,11 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
       .map((s) => (s ?? '').replace(/\s+/g, ' ').trim())
       .find((s) => s.length > 0 && s !== rowTitle) ?? '';
 
-    const timeIso = decisionPending[0]?.createdAt ?? t.statusSince ?? t.lastUserActivityAt ?? t.createdAt;
+    const timeIso = primaryDecision?.createdAt ?? t.statusSince ?? t.lastUserActivityAt ?? t.createdAt;
     rows.push({
       kind: 'task',
       id: t.taskId,
-      taskId: t.taskId,
+      taskId: primaryDecision?.taskId ?? t.taskId,
       researchId: team?.id,
       isTeamLead: !!team || undefined,
       name: rowTitle,
