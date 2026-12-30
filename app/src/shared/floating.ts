@@ -50,6 +50,14 @@ export interface FloatingRect {
 export const FLOATING_MIN_WIDTH = 228;
 export const FLOATING_DEFAULT_WIDTH = 268;
 export const FLOATING_MAX_WIDTH = 440;
+export const FLOATING_MIN_ITEMS = 2;
+export const FLOATING_DEFAULT_ITEMS = 6;
+export const FLOATING_MAX_ITEMS = 6;
+
+export function clampFloatingMaxItems(value?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return FLOATING_DEFAULT_ITEMS;
+  return Math.max(FLOATING_MIN_ITEMS, Math.min(FLOATING_MAX_ITEMS, Math.round(value)));
+}
 
 const EDGE_MARGIN = 12;
 const TOP_MARGIN = 10;
@@ -220,8 +228,8 @@ export function buildFloatingModel(snapshot: WorkspaceSnapshot, now: number, opt
     hiddenIds,
   });
   const pinnedCandidateCount = candidates.filter((t) => pinnedIds.has(t.taskId)).length;
-  const limit = opts?.limit ?? 12;
-  const slots = Math.min(limit, slotsFor(layout, candidates.length, pinnedCandidateCount));
+  const limit = opts?.limit ?? clampFloatingMaxItems(snapshot.settings.floatingWindow?.maxItems);
+  const slots = slotsFor(layout, candidates.length, pinnedCandidateCount);
   const orderedIds = fillSlots([], candidates, openAll, slots, null, {
     pinnedIds,
     customOrder,

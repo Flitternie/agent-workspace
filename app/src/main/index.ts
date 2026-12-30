@@ -537,7 +537,7 @@ function hideFloatingWindow(opts?: { keepBackground?: boolean }): void {
 
 function floatingModelOf(snap: WorkspaceSnapshot) {
   const activeOnly = snap.settings.floatingWindow?.activeOnly !== false;
-  return buildFloatingModel(snap, Date.now(), { activeOnly, limit: 12 });
+  return buildFloatingModel(snap, Date.now(), { activeOnly });
 }
 
 function floatingSignature(snap: WorkspaceSnapshot, model = floatingModelOf(snap)): string {
@@ -545,7 +545,7 @@ function floatingSignature(snap: WorkspaceSnapshot, model = floatingModelOf(snap
   const rows = model.rows
     .map((r) => `${r.id}:${r.dotStatus}:${r.name}:${r.subtitle}:${r.pendingCount ?? 0}:${r.runningSubtasks ?? 0}:${r.approval?.attentionId ?? ''}`)
     .join('|');
-  return `${snap.settings.language ?? ''}|${pref?.compact ? 1 : 0}|${pref?.activeOnly === false ? 0 : 1}|${pref?.opacity ?? ''}|${pref?.width ?? ''}|${model.summary.waiting},${model.summary.running},${model.summary.failed},${model.summary.doneUnread}|${rows}`;
+  return `${snap.settings.language ?? ''}|${pref?.compact ? 1 : 0}|${pref?.activeOnly === false ? 0 : 1}|${pref?.maxItems ?? ''}|${pref?.opacity ?? ''}|${pref?.width ?? ''}|${model.summary.waiting},${model.summary.running},${model.summary.failed},${model.summary.doneUnread}|${rows}`;
 }
 
 function pushFloatingSnapshot(
@@ -1231,7 +1231,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
     if (i.floatingWindow?.autoShow === true || i.floatingWindow?.hideWhenMainFocused === false) {
       floatingDismissedWhileAway = false;
     }
-    if (i.floatingWindow && ('autoShow' in i.floatingWindow || 'hideWhenMainFocused' in i.floatingWindow || 'activeOnly' in i.floatingWindow || 'compact' in i.floatingWindow || 'opacity' in i.floatingWindow || 'width' in i.floatingWindow)) {
+    if (i.floatingWindow && ('autoShow' in i.floatingWindow || 'hideWhenMainFocused' in i.floatingWindow || 'activeOnly' in i.floatingWindow || 'maxItems' in i.floatingWindow || 'compact' in i.floatingWindow || 'opacity' in i.floatingWindow || 'width' in i.floatingWindow)) {
       syncFloatingForSnapshot(workspace.snapshot(), { immediate: true });
       if ('autoShow' in i.floatingWindow) notifyFloatingState();
     }

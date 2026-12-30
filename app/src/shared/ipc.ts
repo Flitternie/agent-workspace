@@ -9,6 +9,7 @@ const floatingWindowSchema = z.object({
   hideWhenMainFocused: z.boolean().optional(),
   compact: z.boolean().optional(),
   activeOnly: z.boolean().optional(),
+  maxItems: z.number().int().min(2).max(6).optional(),
   opacity: z.number().min(0.4).max(1).optional(),
   x: z.number().int().min(-20000).max(20000).optional(),
   y: z.number().int().min(-20000).max(20000).optional(),

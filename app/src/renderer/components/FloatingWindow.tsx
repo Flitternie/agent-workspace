@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { buildFloatingModel, FLOATING_DEFAULT_WIDTH, FLOATING_MAX_WIDTH, FLOATING_MIN_WIDTH, type FloatingRow } from '../../shared/floating';
+import { buildFloatingModel, clampFloatingMaxItems, FLOATING_DEFAULT_WIDTH, FLOATING_MAX_ITEMS, FLOATING_MAX_WIDTH, FLOATING_MIN_ITEMS, FLOATING_MIN_WIDTH, type FloatingRow } from '../../shared/floating';
 import { call } from '../api';
 import { setLanguage, t } from '../i18n';
 import { timeAgo, useTick, useWorkspace } from '../state';
@@ -11,8 +11,9 @@ const PILL_HEIGHT = 28;
 const HEADER_HEIGHT = 28;
 const ROW_HEIGHT = 40;
 const EMPTY_HEIGHT = 44;
-const PREFS_HEIGHT = 76;
+const PREFS_HEIGHT = 138;
 const MAX_EXPANDED_HEIGHT = 312;
+const MAX_ITEM_OPTIONS = Array.from({ length: FLOATING_MAX_ITEMS - FLOATING_MIN_ITEMS + 1 }, (_, i) => FLOATING_MIN_ITEMS + i);
 
 /**
  * Compact always-on-top mini overview card (`?window=floating`).
@@ -87,13 +88,14 @@ export function FloatingWindow() {
   const compact = !!pref?.compact;
   // Default true: floating HUD is the dynamic subset of Overview (running / waiting / unread done / unread failed).
   const activeOnly = pref?.activeOnly !== false;
+  const maxItems = clampFloatingMaxItems(pref?.maxItems);
   const opacityPct = Math.round((pref?.opacity ?? 0.95) * 100);
   const opacityFillPct = Math.round(((opacityPct - 40) / 60) * 100);
   const savedWidth = Math.min(FLOATING_MAX_WIDTH, Math.max(FLOATING_MIN_WIDTH, pref?.width ?? FLOATING_DEFAULT_WIDTH));
 
   const model = useMemo(
-    () => (snapshot ? buildFloatingModel(snapshot, now, { activeOnly, limit: 12 }) : { summary: { waiting: 0, running: 0, failed: 0, doneUnread: 0, total: 0 }, rows: [] }),
-    [snapshot, now, activeOnly],
+    () => (snapshot ? buildFloatingModel(snapshot, now, { activeOnly, limit: maxItems }) : { summary: { waiting: 0, running: 0, failed: 0, doneUnread: 0, total: 0 }, rows: [] }),
+    [snapshot, now, activeOnly, maxItems],
   );
 
   // Auto-fit height tightly to pill or row count (capped so it stays unobtrusive);
@@ -399,7 +401,9 @@ export function FloatingWindow() {
         aria-hidden
       />
       <header className="floating-head" data-skin="floating-head" onPointerDown={startWindowDrag} onDoubleClick={openMainFromBar}>
-        <div className="floating-summary">{summaryDots}</div>
+        <div className="floating-summary">
+          {showPrefs ? <span className="floating-prefs-heading">{t('Settings')}</span> : summaryDots}
+        </div>
         <div className="floating-actions">
           <button
             type="button"
@@ -450,10 +454,13 @@ export function FloatingWindow() {
 
       {showPrefs ? (
         <div className="floating-prefs" data-testid="floating-prefs" data-skin="floating-prefs">
-          <div className="floating-pref-row">
-            <label htmlFor="floating-opacity-slider" className="floating-pref-label">
-              {t('Opacity')}
-            </label>
+          <div className="floating-pref-section floating-pref-slider-section">
+            <div className="floating-pref-top">
+              <label htmlFor="floating-opacity-slider" className="floating-pref-label">
+                {t('Opacity')}
+              </label>
+              <span className="floating-opacity-val mono">{opacityPct}%</span>
+            </div>
             <input
               id="floating-opacity-slider"
               type="range"
@@ -470,10 +477,27 @@ export function FloatingWindow() {
               onChange={(e) => updatePref({ opacity: Number(e.target.value) / 100 })}
               data-testid="floating-opacity"
             />
-            <span className="floating-opacity-val mono">{opacityPct}%</span>
           </div>
-          <label className="floating-pref-toggle">
-            <span>{t('Show idle & read items')}</span>
+          <div className="floating-pref-section floating-pref-row">
+            <span className="floating-pref-label">{t('Max items')}</span>
+            <div className="floating-seg" role="radiogroup" aria-label={t('Max items')} data-testid="floating-max-items">
+              {MAX_ITEM_OPTIONS.map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  role="radio"
+                  aria-checked={maxItems === n}
+                  className={`floating-seg-btn${maxItems === n ? ' on' : ''}`}
+                  onClick={() => updatePref({ maxItems: n })}
+                  data-testid={`floating-max-items-${n}`}
+                >
+                  {n}
+                </button>
+              ))}
+            </div>
+          </div>
+          <label className="floating-pref-section floating-pref-toggle">
+            <span className="floating-pref-label">{t('Show idle & read items')}</span>
             <input
               type="checkbox"
               role="switch"

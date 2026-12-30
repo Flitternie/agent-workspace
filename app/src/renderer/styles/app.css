@@ -13858,6 +13858,12 @@ html.floating-mac .floating-pill {
   background: color-mix(in srgb, var(--text) 8%, transparent);
   color: var(--text);
 }
+.floating-prefs-heading {
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--text-2);
+  letter-spacing: 0.01em;
+}
 .floating-prefs {
   flex: 1 1 auto;
   min-height: 0;
@@ -13865,27 +13871,80 @@ html.floating-mac .floating-pill {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 10px;
-  padding: 10px 12px;
+  padding: 8px 14px 10px;
   background: var(--floating-prefs-bg);
   font-size: 11.5px;
   color: var(--text-2);
 }
+.floating-pref-section {
+  padding: 9px 0;
+  border-top: 1px solid color-mix(in srgb, var(--floating-head-border) 75%, transparent);
+}
+.floating-pref-section:first-child {
+  border-top: 0;
+  padding-top: 4px;
+}
+.floating-pref-section:last-child {
+  padding-bottom: 4px;
+}
+.floating-pref-slider-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.floating-pref-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .floating-pref-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 10px;
 }
 .floating-pref-label {
   flex: none;
-  color: var(--text-2);
+  color: var(--text);
+  font-weight: 500;
 }
 .floating-pref-toggle {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   cursor: pointer;
+}
+.floating-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+.floating-seg-btn {
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, box-shadow 0.12s;
+}
+.floating-seg-btn:hover {
+  color: var(--text);
+}
+.floating-seg-btn.on {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 .floating-list {
   flex: 1 1 auto;

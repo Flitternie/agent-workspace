@@ -1952,6 +1952,7 @@ export const zh: Record<string, string> = {
   'Auto-show when switching apps (on)': '切到其他应用时自动浮出（已开启）',
   'Show active & waiting only': '只看进行中与待处理',
   'Show idle & read items': '也显示空闲与已读项',
+  'Max items': '最多显示',
   'Showing active & waiting only': '当前仅显示进行中与待处理',
   'All quiet': '暂无忙碌',
   'No active agents right now.': '当前没有进行中的 Agent。',

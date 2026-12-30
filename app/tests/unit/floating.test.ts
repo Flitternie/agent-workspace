@@ -326,3 +326,24 @@ it('distinguishes panel controls from activation outside the panel on a secondar
   expect(pointerInFloatingPanel(panel, { x: -170, y: 210 })).toBe(false);
   expect(pointerInFloatingPanel(panel, { x: 200, y: 990 })).toBe(false);
 });
+
+it('honors floatingWindow.maxItems (clamped 2..6) after activeOnly filtering while keeping full summary counts', () => {
+  const tasks: Task[] = [
+    makeTask({ taskId: 't-idle', alias: 'Idle', name: 'Idle pinned', status: 'idle' }),
+    makeTask({ taskId: 't-1', alias: 'A', name: 'Run 1', status: 'running' }),
+    makeTask({ taskId: 't-2', alias: 'B', name: 'Run 2', status: 'running' }),
+    makeTask({ taskId: 't-3', alias: 'C', name: 'Run 3', status: 'running' }),
+  ];
+  const snap = makeSnapshot({
+    tasks,
+    settings: {
+      alwaysConfirmVoice: false,
+      autoListen: false,
+      overviewPinned: ['t-idle', 't-1', 't-2', 't-3'],
+      floatingWindow: { autoShow: true, activeOnly: true, maxItems: 2 },
+    },
+  });
+  const model = buildFloatingModel(snap, Date.parse('2026-12-28T10:05:00.000Z'));
+  expect(model.rows.map((r) => r.taskId)).toEqual(['t-1', 't-2']);
+  expect(model.summary).toMatchObject({ running: 3, total: 3 });
+});

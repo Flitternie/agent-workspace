@@ -650,6 +650,8 @@ export interface Settings {
     compact?: boolean;
     /** Show only running, failed, waiting, or unread-done agents. */
     activeOnly?: boolean;
+    /** Maximum number of agent rows shown in the floating card (2–6, default 6). */
+    maxItems?: number;
     /** Window opacity from 0.4 (40%) to 1.0 (100%). */
     opacity?: number;
     x?: number;
