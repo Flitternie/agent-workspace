@@ -106,6 +106,6 @@ it.skipIf(!existsSync(wrangler))('a phone pairs with the computer through the re
 
   // The settings section shows it.
   await page.keyboard.press('Meta+,');
-  await page.getByText('Remote machines').first().click();
+  await page.getByTestId('settings-tab-remote').click();
   await expect.poll(() => page.getByTestId('phone-access').isVisible(), { timeout: 10_000 }).toBe(true);
 }, 180_000);

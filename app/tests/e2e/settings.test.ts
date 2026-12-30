@@ -140,7 +140,7 @@ describe('real entry: first run, settings, language', () => {
     let page = await launch();
     await page.getByTestId('open-settings').click();
     // Paged view with overscroll resistance: a gentle wheel nudge stays on General,
-    // while sustained overscroll past the bottom edge steps smoothly into Appearance.
+    // while sustained overscroll past the bottom edge steps smoothly into Agents.
     await expect.poll(() => page.getByTestId('settings-tab-general').getAttribute('aria-selected')).toBe('true');
     const contentBox = await page.getByTestId('settings-content').boundingBox();
     expect(contentBox).toBeTruthy();
@@ -150,7 +150,7 @@ describe('real entry: first run, settings, language', () => {
     expect(await page.getByTestId('settings-tab-general').getAttribute('aria-selected')).toBe('true');
     await page.mouse.wheel(0, 90);
     await page.mouse.wheel(0, 90);
-    await expect.poll(() => page.getByTestId('settings-tab-appearance').getAttribute('aria-selected'), { timeout: 3000 }).toBe('true');
+    await expect.poll(() => page.getByTestId('settings-tab-agents').getAttribute('aria-selected'), { timeout: 3000 }).toBe('true');
     await page.getByTestId('settings-tab-advanced').click();
     const value = (key: string) => page.getByTestId(`adv-${key}`).getAttribute('data-value');
     expect(await value('openTurns')).toBe('1');
