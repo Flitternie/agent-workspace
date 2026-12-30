@@ -25,6 +25,7 @@ export function FloatingWindow() {
   const [showPrefs, setShowPrefs] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [resizingEdge, setResizingEdge] = useState<'left' | 'right' | null>(null);
+  const [draggingMove, setDraggingMove] = useState(false);
   const isMac = useMemo(() => new URLSearchParams(window.location.search).get('mac') === '1', []);
 
   const { resolved, skinKey, onSkinCrash } = useThemeHost(false, !!snapshot);
@@ -41,11 +42,11 @@ export function FloatingWindow() {
   }, [isMac]);
 
   // Hover Clarity: brighten while hovering so semi-transparent cards stay effortlessly readable;
-  // pause while the inline settings drawer is open or during an active edge resize.
+  // pause while the inline settings drawer is open or during an active drag/resize.
   useEffect(() => {
-    if (resizingEdge) return;
+    if (draggingMove || resizingEdge) return;
     void call('floating:hover', { hovered: hovered && !showPrefs }).catch(() => {});
-  }, [hovered, showPrefs, resizingEdge]);
+  }, [hovered, showPrefs, draggingMove, resizingEdge]);
   useEffect(() => {
     const clear = () => setHovered(false);
     document.addEventListener('mouseleave', clear);
@@ -79,10 +80,10 @@ export function FloatingWindow() {
   );
 
   // Auto-fit height tightly to pill, inline prefs, or exact row count (capped so it stays unobtrusive);
-  // width follows the user's saved horizontal resize and is never overridden during an active edge resize.
+  // width follows the user's saved horizontal resize and is never overridden during an active drag or edge resize.
   const lastSize = useRef('');
   useEffect(() => {
-    if (!snapshot || resizingEdge) return;
+    if (!snapshot || resizingEdge || draggingMove) return;
     const { waiting, running, failed, doneUnread } = model.summary;
     const activeChips = [waiting, failed, running, doneUnread].filter((n) => n > 0).length;
     const targetW = compact ? Math.max(128, Math.min(220, 62 + Math.max(1, activeChips) * 34)) : savedWidth;
@@ -96,7 +97,7 @@ export function FloatingWindow() {
     if (sig === lastSize.current) return;
     lastSize.current = sig;
     void call('floating:resize', { width: targetW, height: targetH }).catch(() => {});
-  }, [snapshot, compact, showPrefs, savedWidth, resizingEdge, model.rows.length, model.summary]);
+  }, [snapshot, compact, showPrefs, savedWidth, resizingEdge, draggingMove, model.rows.length, model.summary]);
 
   const startEdgeResize = (edge: 'left' | 'right') => (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -174,6 +175,88 @@ export function FloatingWindow() {
     target.addEventListener('lostpointercapture', onCancel);
   };
 
+  // Titlebar / pill pointer drag driven by main-process `screen.getCursorScreenPoint()` so double-clicking
+  // the titlebar opens the main window reliably on macOS, while missed pointerups settle in place (never hover-drag).
+  const startWindowDrag = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as Element | null)?.closest('button, input, label, .floating-resize-edge')) return;
+    e.preventDefault();
+    const target = e.currentTarget;
+    const pointerId = e.pointerId;
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    let moved = false;
+    let ended = false;
+    let inFlight = false;
+    let pendingMove = false;
+    let raf = 0;
+    void call('floating:moveDrag', { phase: 'start' }).catch(() => {});
+    const pumpMove = () => {
+      if (ended || inFlight || !pendingMove) return;
+      pendingMove = false;
+      inFlight = true;
+      void call('floating:moveDrag', { phase: 'move' })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+          if (!ended && pendingMove && !raf) raf = window.requestAnimationFrame(flushMove);
+        });
+    };
+    const flushMove = () => {
+      raf = 0;
+      pumpMove();
+    };
+    const finish = (mode: 'end' | 'settle') => {
+      if (ended) return;
+      ended = true;
+      pendingMove = false;
+      if (raf) window.cancelAnimationFrame(raf);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onSettle);
+      window.removeEventListener('blur', onSettle);
+      target.removeEventListener('lostpointercapture', onSettle);
+      if (moved) {
+        try {
+          target.releasePointerCapture(pointerId);
+        } catch {
+          /* ignore */
+        }
+        setDraggingMove(false);
+        void call('floating:moveDrag', { phase: mode }).catch(() => {});
+      } else {
+        void call('floating:moveDrag', { phase: 'cancel' }).catch(() => {});
+      }
+    };
+    const onUp = () => finish('end');
+    const onSettle = () => finish('settle');
+    const onMove = (ev: PointerEvent) => {
+      if (ended) return;
+      if ((ev.buttons & 1) === 0) {
+        // Button already released outside the panel: settle in place without moving toward the cursor.
+        finish('settle');
+        return;
+      }
+      if (!moved) {
+        if (Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY) < 4) return;
+        moved = true;
+        setDraggingMove(true);
+        try {
+          target.setPointerCapture(pointerId);
+        } catch {
+          /* ignore */
+        }
+      }
+      pendingMove = true;
+      if (!raf && !inFlight) raf = window.requestAnimationFrame(flushMove);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onSettle);
+    window.addEventListener('blur', onSettle);
+    target.addEventListener('lostpointercapture', onSettle);
+  };
+
   const openMainFromBar = (e: React.MouseEvent<HTMLElement>) => {
     if ((e.target as Element | null)?.closest('button, input, label, .floating-resize-edge')) return;
     void call('floating:focusMain', {}).catch(() => {});
@@ -244,11 +327,12 @@ export function FloatingWindow() {
 
   const defaultBody = compact ? (
       <div
-        className="floating-shell floating-pill"
+        className={`floating-shell floating-pill${draggingMove ? ' dragging' : ''}`}
         data-testid="floating-pill"
         data-skin="floating"
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
+        onPointerDown={startWindowDrag}
         onDoubleClick={openMainFromBar}
       >
         <div className="floating-pill-main">{summaryDots}</div>
@@ -284,7 +368,7 @@ export function FloatingWindow() {
       </div>
   ) : (
     <div
-      className={`floating-shell floating-card${resizingEdge ? ' resizing' : ''}`}
+      className={`floating-shell floating-card${resizingEdge ? ' resizing' : ''}${draggingMove ? ' dragging' : ''}`}
       data-testid="floating-window"
       data-skin="floating"
       onMouseEnter={() => setHovered(true)}
@@ -300,7 +384,7 @@ export function FloatingWindow() {
         onPointerDown={startEdgeResize('right')}
         aria-hidden
       />
-      <header className="floating-head" data-skin="floating-head" onDoubleClick={openMainFromBar}>
+      <header className="floating-head" data-skin="floating-head" onPointerDown={startWindowDrag} onDoubleClick={openMainFromBar}>
         <div className="floating-summary">{summaryDots}</div>
         <div className="floating-actions">
           <button
@@ -466,7 +550,7 @@ export function FloatingWindow() {
     return (
       <SkinErrorBoundary resetKey={skinKey} fallback={defaultBody} onCrash={onSkinCrash}>
         <div
-          className={`floating-shell${compact ? ' floating-pill' : ' floating-card'}${resizingEdge ? ' resizing' : ''}`}
+          className={`floating-shell${compact ? ' floating-pill' : ' floating-card'}${resizingEdge ? ' resizing' : ''}${draggingMove ? ' dragging' : ''}`}
           data-testid={compact ? 'floating-pill' : 'floating-window'}
           data-skin="floating"
           onMouseEnter={() => setHovered(true)}
@@ -496,7 +580,7 @@ export function FloatingWindow() {
             onApprove={(attentionId, decision) => {
               void call('attention:respond', { attentionId, decision }).catch(() => {});
             }}
-            onDragStart={() => {}}
+            onDragStart={startWindowDrag}
             onHeaderDoubleClick={openMainFromBar}
           />
         </div>

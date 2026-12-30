@@ -6,6 +6,7 @@ import { MockAdapter } from '../../src/main/providers/mock';
 import { Workspace } from '../../src/main/workspace';
 import {
   anchorFloatingResize,
+  pointerInFloatingPanel,
   buildFloatingModel,
   FLOATING_MAX_WIDTH,
   FLOATING_MIN_WIDTH,
@@ -315,4 +316,13 @@ describe('buildFloatingModel', () => {
       await ws.shutdown();
     }
   });
+});
+
+it('distinguishes panel controls from activation outside the panel on a secondary display', () => {
+  const panel = { x: -420, y: 40, width: 300, height: 170 };
+  expect(pointerInFloatingPanel(panel, { x: -170, y: 54 })).toBe(true);
+  expect(pointerInFloatingPanel(panel, { x: -420, y: 40 })).toBe(true);
+  expect(pointerInFloatingPanel(panel, { x: -120, y: 54 })).toBe(false);
+  expect(pointerInFloatingPanel(panel, { x: -170, y: 210 })).toBe(false);
+  expect(pointerInFloatingPanel(panel, { x: 200, y: 990 })).toBe(false);
 });

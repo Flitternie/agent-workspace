@@ -1,6 +1,11 @@
 import { archivedProjectIds, fillSlots, overviewCandidates, researchMemberIds, slotsFor } from './agent-order';
 import type { AgentStatus, AttentionItem, Task, WorkspaceSnapshot } from './types';
 
+// Electron supplies both positions in screen DIPs, including negative coordinates on secondary displays.
+export function pointerInFloatingPanel(rect: { x: number; y: number; width: number; height: number }, point: { x: number; y: number }): boolean {
+  return point.x >= rect.x && point.x < rect.x + rect.width && point.y >= rect.y && point.y < rect.y + rect.height;
+}
+
 export interface FloatingApproval {
   attentionId: string;
   headline: string;

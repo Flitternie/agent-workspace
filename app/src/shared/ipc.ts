@@ -352,7 +352,7 @@ export const ipcSchemas = {
   'floating:state': z.object({}),
   'floating:resize': z.object({ width: z.number().int().min(120).max(520), height: z.number().int().min(28).max(600) }),
   'floating:widthDrag': z.object({ phase: z.enum(['start', 'move', 'end', 'cancel']), edge: z.enum(['left', 'right']), dx: z.number().min(-2000).max(2000).optional() }),
-  'floating:moveDrag': z.object({ phase: z.enum(['start', 'move', 'end', 'cancel']), dx: z.number().min(-10000).max(10000).optional(), dy: z.number().min(-10000).max(10000).optional() }),
+  'floating:moveDrag': z.object({ phase: z.enum(['start', 'move', 'end', 'settle', 'cancel']), dx: z.number().min(-10000).max(10000).optional(), dy: z.number().min(-10000).max(10000).optional() }),
   'floating:hover': z.object({ hovered: z.boolean() }),
   'floating:focusMain': z.object({ taskId: id.optional(), researchId: id.optional(), approvals: z.boolean().optional() }),
   'notifications:test': z.object({ silent: z.boolean().optional() }),

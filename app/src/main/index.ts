@@ -8,7 +8,7 @@ import { app, BrowserWindow, dialog, safeStorage, ipcMain, Menu, net, Notificati
 import { EVENT_APP_ACTION, EVENT_THEME, EVENT_TRANSCRIPT, EVENT_WORKSPACE, ipcSchemas, type AppActionEvent, type IpcChannel } from '../shared/ipc';
 import { parseThemeSwatch, type BuiltinThemeId, type ThemePayload, type ThemeShellId } from '../shared/themes';
 import { openableKind } from '../shared/preview';
-import type { AgentProvider, CodingProvider, ImageRef, PermissionMode, Settings, TranscriptItem } from '../shared/types';
+import type { AgentProvider, CodingProvider, ImageRef, PermissionMode, Settings, TranscriptItem, WorkspaceSnapshot } from '../shared/types';
 import { KeyStore } from './keystore';
 import { checkOpenAiKey, envOpenAiKey, loadOpenAiKey, OpenAiClient } from './openai';
 import { ClaudeAdapter } from './providers/claude';
@@ -18,7 +18,7 @@ import { AcpLogins } from './providers/acp-login';
 import { ACP_AGENTS } from '../shared/acp-agents';
 import { MockAdapter } from './providers/mock';
 import { LocalStt } from './stt/local';
-import { anchorFloatingResize, buildFloatingModel, FLOATING_DEFAULT_WIDTH, FLOATING_MAX_WIDTH, FLOATING_MIN_WIDTH, resizeFloatingWidthFromEdge, shouldFloatingBeVisible, shouldHideFloatingWhenMainFocused, shouldSendSystemNotification, snapFloatingBounds, type FloatingRect } from '../shared/floating';
+import { pointerInFloatingPanel, anchorFloatingResize, buildFloatingModel, FLOATING_DEFAULT_WIDTH, FLOATING_MAX_WIDTH, FLOATING_MIN_WIDTH, resizeFloatingWidthFromEdge, shouldFloatingBeVisible, shouldHideFloatingWhenMainFocused, shouldSendSystemNotification, snapFloatingBounds, type FloatingRect } from '../shared/floating';
 import { Workspace } from './workspace';
 import { ThemeService } from './themes';
 import { buildVibeSkinPrompt } from './vibe-skin';
@@ -246,6 +246,9 @@ let floatingWidthDragStart: { bounds: FloatingRect; cursor: { x: number; y: numb
 let floatingMoveDragStart: { bounds: FloatingRect; cursor: { x: number; y: number } } | null = null;
 let floatingBoundsTimer: NodeJS.Timeout | undefined;
 let floatingSnapTimer: NodeJS.Timeout | undefined;
+let floatingSnapshotTimer: NodeJS.Timeout | undefined;
+let floatingLastSig = '';
+let floatingPendingSnap: WorkspaceSnapshot | null = null;
 let floatingOpacityTimer: NodeJS.Timeout | undefined;
 let floatingBlurTimer: NodeJS.Timeout | undefined;
 
@@ -394,12 +397,10 @@ async function openSystemNotificationSettings(): Promise<{ ok: boolean }> {
 }
 const sendToWin = (channel: string, payload: unknown) => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
-  if (floatingWin && !floatingWin.isDestroyed()) {
-    // Skip pushing heavy workspace snapshots while the floating panel is hidden (main window in foreground);
-    // showFloatingWindow pushes a fresh snapshot immediately when it becomes visible again.
-    if (channel === EVENT_THEME || (channel === EVENT_WORKSPACE && floatingWin.isVisible())) {
-      floatingWin.webContents.send(channel, payload);
-    }
+  // Workspace snapshots for floatingWin are deduplicated & throttled in syncFloatingForSnapshot/pushFloatingSnapshot
+  // so rapid streaming updates never stall the floating panel even while visible.
+  if (channel === EVENT_THEME && floatingWin && !floatingWin.isDestroyed()) {
+    floatingWin.webContents.send(channel, payload);
   }
 };
 const sendAppAction = (action: AppActionEvent) => sendToWin(EVENT_APP_ACTION, action);
@@ -491,27 +492,99 @@ function syncFloatingOpacity(opacity?: number, opts?: { immediate?: boolean }): 
   animateFloatingOpacity(target, !!opts?.immediate);
 }
 
-function hideFloatingWindow(): void {
+function hideFloatingWindow(opts?: { keepBackground?: boolean }): void {
   floatingHovered = false;
   floatingMoveDragStart = null;
   floatingWidthDragStart = null;
+  floatingLastSig = '';
+  floatingPendingSnap = null;
+  if (floatingSnapshotTimer) {
+    clearTimeout(floatingSnapshotTimer);
+    floatingSnapshotTimer = undefined;
+  }
   clearFloatingProgrammatic();
   if (floatingOpacityTimer) {
     clearInterval(floatingOpacityTimer);
     floatingOpacityTimer = undefined;
   }
   if (floatingWin && !floatingWin.isDestroyed()) {
-    // Hide unconditionally (do not gate on isVisible(), which can desync on macOS non-activating panels).
+    // On macOS, temporarily dropping focusable before hiding prevents AppKit from transferring key-window
+    // focus from the panel onto the background main window when clicking ×.
+    const dropFocusFirst = process.platform === 'darwin' && opts?.keepBackground && floatingWin.isFocused() && !isMainFocused();
+    if (dropFocusFirst) {
+      try {
+        floatingWin.setFocusable(false);
+      } catch {
+        /* ignore */
+      }
+    }
+    // Hide unconditionally (do not gate on isVisible(), which can desync on macOS panels).
     floatingWin.hide();
+    if (dropFocusFirst) {
+      const target = floatingWin;
+      setTimeout(() => {
+        if (target && !target.isDestroyed()) {
+          try {
+            target.setFocusable(true);
+          } catch {
+            /* ignore */
+          }
+        }
+      }, 60).unref?.();
+    }
   }
 }
 
-function hasFloatingItems(snap = workspace.snapshot()): boolean {
+function floatingModelOf(snap: WorkspaceSnapshot) {
   const activeOnly = snap.settings.floatingWindow?.activeOnly !== false;
-  return buildFloatingModel(snap, Date.now(), { activeOnly, limit: 12 }).rows.length > 0;
+  return buildFloatingModel(snap, Date.now(), { activeOnly, limit: 12 });
 }
 
-function syncFloatingForSnapshot(snap = workspace.snapshot()): void {
+function floatingSignature(snap: WorkspaceSnapshot, model = floatingModelOf(snap)): string {
+  const pref = snap.settings.floatingWindow;
+  const rows = model.rows
+    .map((r) => `${r.id}:${r.dotStatus}:${r.name}:${r.subtitle}:${r.pendingCount ?? 0}:${r.runningSubtasks ?? 0}:${r.approval?.attentionId ?? ''}`)
+    .join('|');
+  return `${snap.settings.language ?? ''}|${pref?.compact ? 1 : 0}|${pref?.activeOnly === false ? 0 : 1}|${pref?.opacity ?? ''}|${pref?.width ?? ''}|${model.summary.waiting},${model.summary.running},${model.summary.failed},${model.summary.doneUnread}|${rows}`;
+}
+
+function pushFloatingSnapshot(
+  snap: WorkspaceSnapshot,
+  opts?: { immediate?: boolean; force?: boolean; model?: ReturnType<typeof buildFloatingModel> },
+): void {
+  if (!floatingWin || floatingWin.isDestroyed() || !floatingWin.isVisible()) return;
+  const sig = floatingSignature(snap, opts?.model);
+  if (!opts?.force && sig === floatingLastSig) return;
+  if (opts?.immediate || opts?.force) {
+    if (floatingSnapshotTimer) {
+      clearTimeout(floatingSnapshotTimer);
+      floatingSnapshotTimer = undefined;
+    }
+    floatingPendingSnap = null;
+    floatingLastSig = sig;
+    floatingWin.webContents.send(EVENT_WORKSPACE, snap);
+    return;
+  }
+  floatingPendingSnap = snap;
+  if (floatingSnapshotTimer) return;
+  floatingSnapshotTimer = setTimeout(() => {
+    floatingSnapshotTimer = undefined;
+    const next = floatingPendingSnap;
+    floatingPendingSnap = null;
+    if (!next || !floatingWin || floatingWin.isDestroyed() || !floatingWin.isVisible()) return;
+    const nextSig = floatingSignature(next);
+    if (nextSig === floatingLastSig) return;
+    floatingLastSig = nextSig;
+    floatingWin.webContents.send(EVENT_WORKSPACE, next);
+  }, 250);
+  floatingSnapshotTimer.unref?.();
+}
+
+function hasFloatingItems(snap = workspace.snapshot()): boolean {
+  return floatingModelOf(snap).rows.length > 0;
+}
+
+function syncFloatingForSnapshot(snap = workspace.snapshot(), opts?: { immediate?: boolean }): void {
   // Fast-path before running buildFloatingModel on every 30ms workspace update.
   if (!snap.settings.floatingWindow?.autoShow) {
     hideFloatingWindow();
@@ -522,29 +595,33 @@ function syncFloatingForSnapshot(snap = workspace.snapshot()): void {
     hideFloatingWindow();
     return;
   }
+  const model = floatingModelOf(snap);
   const wantVisible = shouldFloatingBeVisible(snap.settings, {
     mainFocused,
     dismissedWhileAway: floatingDismissedWhileAway,
-    hasItems: hasFloatingItems(snap),
+    hasItems: model.rows.length > 0,
   });
   if (!wantVisible) {
     hideFloatingWindow();
   } else if (!isFloatingVisible()) {
     showFloatingWindow({ inactive: true });
+  } else {
+    pushFloatingSnapshot(snap, { immediate: opts?.immediate, model });
   }
 }
 
 function showFloatingWindow(opts?: { inactive?: boolean }): void {
   if (background) return;
   const snap = workspace.snapshot();
-  if (!shouldFloatingBeVisible(snap.settings, { mainFocused: isMainFocused(), dismissedWhileAway: false, hasItems: hasFloatingItems(snap) })) return;
+  const model = floatingModelOf(snap);
+  if (!shouldFloatingBeVisible(snap.settings, { mainFocused: isMainFocused(), dismissedWhileAway: false, hasItems: model.rows.length > 0 })) return;
   if (floatingWin && !floatingWin.isDestroyed()) {
     syncFloatingOpacity();
-    floatingWin.webContents.send(EVENT_WORKSPACE, snap);
     if (!floatingWin.isVisible()) {
       if (opts?.inactive) floatingWin.showInactive();
       else floatingWin.show();
     }
+    pushFloatingSnapshot(snap, { immediate: true, force: true, model });
     return;
   }
   const pref = snap.settings.floatingWindow ?? {};
@@ -563,11 +640,12 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
     maxWidth: FLOATING_MAX_WIDTH,
     maxHeight: 480,
     frame: false,
-    // Non-activating floating panel: clicking × / collapse / quick approvals never steals focus
-    // or pulls the main workspace window to the front (only explicit floating:focusMain does).
-    focusable: false,
+    // On macOS, `type: 'panel'` creates a NonactivatingPanel that stays independent of the main window
+    // ONLY when focusable is true (with focusable: false, AppKit promotes the main window on click).
+    // On Windows/Linux, focusable: false uses WS_EX_NOACTIVATE cleanly.
     ...(isMac
       ? {
+          focusable: true,
           type: 'panel',
           acceptFirstMouse: true,
           transparent: false,
@@ -576,6 +654,7 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
           roundedCorners: true,
         }
       : {
+          focusable: false,
           transparent: true,
         }),
     backgroundColor: '#00000000',
@@ -639,12 +718,12 @@ function toggleFloatingWindow(open?: boolean): boolean {
   if (open === false && isFloatingVisible()) {
     if (hidesFloatingWhenMainFocused()) {
       floatingDismissedWhileAway = !isMainFocused();
-      hideFloatingWindow();
+      hideFloatingWindow({ keepBackground: true });
       return isFloatingEnabled();
     }
     floatingDismissedWhileAway = false;
     workspace.updateSettings({ floatingWindow: { autoShow: false } });
-    hideFloatingWindow();
+    hideFloatingWindow({ keepBackground: true });
     notifyFloatingState();
     return false;
   }
@@ -702,11 +781,32 @@ function dragFloatingWidth(phase: 'start' | 'move' | 'end' | 'cancel', edge: 'le
   return { width: next.width };
 }
 
-function dragFloatingMove(phase: 'start' | 'move' | 'end' | 'cancel', dx?: number, dy?: number): void {
+function dragFloatingMove(phase: 'start' | 'move' | 'end' | 'settle' | 'cancel', dx?: number, dy?: number): void {
   if (!floatingWin || floatingWin.isDestroyed()) return;
   if (phase === 'cancel') {
     floatingMoveDragStart = null;
     clearFloatingProgrammatic();
+    return;
+  }
+  if (phase === 'settle') {
+    // Settle in place without jumping to the current cursor (used when a pointerup was missed outside the panel).
+    const hadDrag = !!floatingMoveDragStart;
+    floatingMoveDragStart = null;
+    if (!hadDrag) {
+      clearFloatingProgrammatic();
+      return;
+    }
+    const cur = floatingWin.getBounds();
+    const display = screen.getDisplayMatching(cur).workArea;
+    const snapped = snapFloatingBounds(cur, display);
+    markFloatingProgrammatic(160);
+    if (snapped.x !== cur.x || snapped.y !== cur.y) {
+      floatingWin.setBounds({ x: snapped.x, y: snapped.y, width: cur.width, height: cur.height }, false);
+    }
+    const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
+    workspace.updateSettings({
+      floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: cur.width, height: cur.height },
+    });
     return;
   }
   if (phase === 'start') {
@@ -1131,8 +1231,8 @@ const handlers: { [C in IpcChannel]: Handler } = {
     if (i.floatingWindow?.autoShow === true || i.floatingWindow?.hideWhenMainFocused === false) {
       floatingDismissedWhileAway = false;
     }
-    if (i.floatingWindow && ('autoShow' in i.floatingWindow || 'hideWhenMainFocused' in i.floatingWindow || 'activeOnly' in i.floatingWindow)) {
-      syncFloatingForSnapshot();
+    if (i.floatingWindow && ('autoShow' in i.floatingWindow || 'hideWhenMainFocused' in i.floatingWindow || 'activeOnly' in i.floatingWindow || 'compact' in i.floatingWindow || 'opacity' in i.floatingWindow || 'width' in i.floatingWindow)) {
+      syncFloatingForSnapshot(workspace.snapshot(), { immediate: true });
       if ('autoShow' in i.floatingWindow) notifyFloatingState();
     }
     // When the user turns system notifications on in Settings, proactively trigger OS permission / registration.
@@ -1144,7 +1244,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'floating:state': () => ({ open: isFloatingEnabled() }),
   'floating:resize': (i: { width: number; height: number }) => resizeFloatingWindow(i.width, i.height),
   'floating:widthDrag': (i: { phase: 'start' | 'move' | 'end' | 'cancel'; edge: 'left' | 'right'; dx?: number }) => dragFloatingWidth(i.phase, i.edge, i.dx),
-  'floating:moveDrag': (i: { phase: 'start' | 'move' | 'end' | 'cancel'; dx?: number; dy?: number }) => dragFloatingMove(i.phase, i.dx, i.dy),
+  'floating:moveDrag': (i: { phase: 'start' | 'move' | 'end' | 'settle' | 'cancel'; dx?: number; dy?: number }) => dragFloatingMove(i.phase, i.dx, i.dy),
   'floating:hover': (i: { hovered: boolean }) => {
     floatingHovered = i.hovered;
     syncFloatingOpacity();
@@ -1452,19 +1552,12 @@ function createWindow(): void {
 }
 
 app.on('activate', () => {
+  // macOS may activate the app before a click reaches a panel control. Only the
+  // renderer's explicit focusMain action should promote the workspace in that case.
+  if (process.platform === 'darwin' && floatingWin && !floatingWin.isDestroyed() && floatingWin.isVisible() &&
+      pointerInFloatingPanel(floatingWin.getBounds(), screen.getCursorScreenPoint())) return;
   if (win && !win.isDestroyed()) {
     bringMainToFront();
-  }
-});
-
-app.on('browser-window-focus', (_e, focusedWin) => {
-  if (win && !win.isDestroyed() && focusedWin === win) {
-    if (floatingBlurTimer) {
-      clearTimeout(floatingBlurTimer);
-      floatingBlurTimer = undefined;
-    }
-    floatingDismissedWhileAway = false;
-    hideFloatingWindow();
   }
 });
 
