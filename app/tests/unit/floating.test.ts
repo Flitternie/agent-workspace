@@ -160,11 +160,44 @@ describe('buildFloatingModel', () => {
       settings: { alwaysConfirmVoice: false, autoListen: false, overviewPinned: ['t-solo'], overviewOrder: ['t-solo', 't-lead'] },
     });
 
-    // Unpinned team members (t-w1, t-w2) stay out; team lead & Overview-pinned solo appear in exact Overview order.
+    // Unpinned team members (t-w1, t-w2) stay out of rows, while t-w1's user-facing escalated approval
+    // bubbles onto the team lead row so it is never missed in the floating HUD.
     const model = buildFloatingModel(snap, now, { activeOnly: false });
     expect(model.rows.map((r) => r.id)).toEqual(['t-solo', 't-lead']);
     expect(model.rows[1].isTeamLead).toBe(true);
-    expect(model.summary).toEqual({ waiting: 0, running: 1, failed: 0, doneUnread: 0, total: 2 });
+    expect(model.rows[1].dotStatus).toBe('waiting_for_user');
+    expect(model.rows[1].taskId).toBe('t-w1');
+    expect(model.rows[1].subtitle).toBe('成员1: Run training script');
+    expect(model.rows[1].approval?.attentionId).toBe('a-team');
+    expect(model.summary).toEqual({ waiting: 1, running: 0, failed: 0, doneUnread: 0, total: 2 });
+
+    // Even when a team lead has been idle for hours (> RECENT_MS) and is unpinned, an unpinned member's
+    // escalated approval still surfaces the lead row in activeOnly mode (while delegated requests stay hidden).
+    const staleLead = makeTask({
+      taskId: 't-lead',
+      alias: '队长',
+      name: 'Pretraining Lead',
+      title: 'Pretraining Lead',
+      status: 'idle',
+      updatedAt: '2026-12-28T01:00:00.000Z',
+      lastUserActivityAt: '2026-12-28T01:00:00.000Z',
+    });
+    const staleEscalated = makeSnapshot({
+      tasks: [staleLead, worker],
+      attention: [req],
+      research: [{ id: 'p-1', projectId: 'p-1', title: 'Pretraining', taskIds: ['t-lead', 't-w1'], leadTaskId: 't-lead', color: 0, updatedAt: '2026-12-28T07:59:00.000Z' }],
+    });
+    const escalatedModel = buildFloatingModel(staleEscalated, now, { activeOnly: true });
+    expect(escalatedModel.rows).toHaveLength(1);
+    expect(escalatedModel.rows[0].id).toBe('t-lead');
+    expect(escalatedModel.rows[0].taskId).toBe('t-w1');
+    expect(escalatedModel.summary.waiting).toBe(1);
+
+    const stillDelegated = makeSnapshot({
+      ...staleEscalated,
+      attention: [{ ...req, delegatedTo: 't-lead' }],
+    });
+    expect(buildFloatingModel(stillDelegated, now, { activeOnly: true }).rows).toHaveLength(0);
 
     // If user explicitly pins a team member in Overview, it follows Overview pin & order into the floating window.
     const pinnedMemberSnap = makeSnapshot({
@@ -318,6 +351,60 @@ describe('buildFloatingModel', () => {
       await ws.send(task2.taskId, 'Run second risky step', 'text');
       await new Promise((r) => setTimeout(r, 150));
       expect(notices).toHaveLength(1);
+    } finally {
+      await ws.shutdown();
+    }
+  });
+
+  it('fires onAttentionNotify when a team lead escalates a delegated approval to the user via ask_user', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'amw-escalate-data-'));
+    const repoDir = mkdtempSync(join(tmpdir(), 'amw-escalate-repo-'));
+    temps.push(dataDir, repoDir);
+    const notices: Array<{ taskId: string; kind: string; headline: string }> = [];
+    const ws = new Workspace({
+      dataDir,
+      adapters: { mock: new MockAdapter(join(dataDir, 'mock-sessions'), 15) },
+      onAttentionNotify: (info) => notices.push({ taskId: info.taskId, kind: info.kind, headline: info.headline }),
+    });
+    try {
+      const proj = await ws.addProject(repoDir, 'shop');
+      await ws.researchCreate(proj.projectId, 'Team', 'Ship safely', false);
+      const lead = await ws.researchStartLead(proj.projectId, 'Lead the team.');
+      const doc = ws.researchGet(proj.projectId)!;
+      const withAspect = {
+        ...doc,
+        nodes: [...doc.nodes, { id: 'a1', type: 'aspect' as const, parent: null, title: 'Infra', status: 'running' as const, createdAt: new Date().toISOString() }],
+      };
+      ws.researchSave(proj.projectId, withAspect);
+      const worker = await ws.researchStartAgent(proj.projectId, 'a1', { isolate: false, message: 'Prepare deploy.' });
+      // Wait for initial lead/worker turns to settle before triggering approval.
+      const waitIdle = async (id: string) => {
+        const end = Date.now() + 4000;
+        while (!['idle', 'done'].includes(ws.findTaskById(id)!.status) && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+      };
+      await waitIdle(lead.taskId);
+      await waitIdle(worker.taskId);
+
+      // Give worker a question-triggering mock script and send a turn so it delegates to the team lead.
+      ws.findTaskById(worker.taskId)!.mockScript = 'ask:Should I use the larger dataset?';
+      await ws.send(worker.taskId, 'Check dataset choice', 'text');
+      const allAttention = () => (ws as unknown as { store: { data: { attention: Array<{ id: string; taskId: string; kind: string; state: string; delegatedTo?: string }> } } }).store.data.attention;
+      const delegatedEnd = Date.now() + 4000;
+      let delegatedId: string | undefined;
+      while (!delegatedId && Date.now() < delegatedEnd) {
+        const pending = allAttention().find((a) => a.taskId === worker.taskId && a.state === 'open' && a.delegatedTo === lead.taskId);
+        if (pending) delegatedId = pending.id;
+        else await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(delegatedId).toBeTruthy();
+      // While delegated to the lead, the user must NOT get a desktop notification banner.
+      expect(notices).toHaveLength(0);
+
+      // Once the lead escalates to the user via ask_user, the desktop banner MUST fire.
+      await ws.researchApprove(lead.taskId, delegatedId!, 'ask_user', 'Needs user sign-off');
+      expect(notices).toHaveLength(1);
+      expect(notices[0].taskId).toBe(worker.taskId);
+      expect(notices[0].kind).toBe('question');
     } finally {
       await ws.shutdown();
     }

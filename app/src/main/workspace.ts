@@ -1,4 +1,4 @@
-import { canReview, goalReminder, monitoring } from '../shared/research-goal';
+import { canReview, goalReminder, isFinishedExperimentTask, monitoring } from '../shared/research-goal';
 import { randomUUID } from 'node:crypto';
 import { ALLOW_FOLDER, allowedProgram, autoAllow, isDestructiveCommand, programOf } from './providers/acp-approvals';
 import { AUTO_CLASSIFIER_SCHEMA, AUTO_CLASSIFIER_SYSTEM, buildAutoClassifyPrompt, parseAutoClassifyJson, type AutoClassifyInput } from './providers/acp-classifier';
@@ -364,10 +364,7 @@ export class Workspace {
       this.live.delete(taskId);
       await live.session.close().catch(() => {});
       // Releasing an idle process must not make a planned team look manually stopped.
-      if (t.status === 'idle') {
-        const place = this.researchPlace(t);
-        if (!place || this.researchGet(place.id)?.plan?.state !== 'active') t.status = 'disconnected';
-      }
+      if (t.status === 'idle' && !this.isPlannedActiveTeam(t)) t.status = 'disconnected';
       this.log('closed idle research agent', taskId);
       this.changed();
     }
@@ -2854,6 +2851,11 @@ export class Workspace {
     });
   }
 
+  private isPlannedActiveTeam(t: Task): boolean {
+    const place = this.researchPlace(t);
+    return !!place && this.researchGet(place.id)?.plan?.state === 'active';
+  }
+
   private async checkGoal(id: string, now: number): Promise<void> {
     const initial = this.researchGet(id);
     if (!initial?.plan || !canReview(initial)) return;
@@ -2872,7 +2874,9 @@ export class Workspace {
     let last = 0;
     for (const taskId of ids) {
       const t = this.findTask(taskId);
-      if (!t || !['idle', 'done'].includes(t.status) || t.retry || t.awayRun || this.live.get(taskId)?.turnActive) return;
+      if (!t || t.retry || t.awayRun || this.live.get(taskId)?.turnActive) return;
+      const ready = ['idle', 'done'].includes(t.status) || (t.status === 'disconnected' && isFinishedExperimentTask(doc, taskId));
+      if (!ready) return;
       last = Math.max(last, Date.parse(t.updatedAt));
     }
     const reminder = goalReminder(doc, now, last, this.language() === 'zh');
@@ -4428,7 +4432,7 @@ export class Workspace {
       live.retired = true;
       this.live.delete(t.taskId);
       await live.session.close().catch(() => {});
-      if (t.status === 'idle') t.status = 'disconnected';
+      if (t.status === 'idle' && !this.isPlannedActiveTeam(t)) t.status = 'disconnected';
       recycled++;
     }
     if (provider === 'codex' && host) {
@@ -6083,7 +6087,7 @@ export class Workspace {
         if (!working && !this.hasOpenNative(taskId)) {
           this.cancelRetry(taskId);
           task.lastError = reason;
-          if (task.status === 'idle') task.status = 'disconnected';
+          if (task.status === 'idle' && !this.isPlannedActiveTeam(task)) task.status = 'disconnected';
           this.log('idle session ended', taskId, reason);
           break;
         }
@@ -6500,15 +6504,27 @@ export class Workspace {
           const doc = place && this.researchGet(place.id);
           const assigned = holder && doc && this.findTask(holder)?.host === host &&
             reviewAuthority(doc, task.taskId, holder, holder, 'answer') === 'assigned';
-          d.attention.push({ id, kind: 'question', taskId: task.taskId, state: 'open', createdAt: now(),
-            headline: headlineFor(q.text), details: q.text, ...(assigned ? { delegatedTo: holder, delegatedUntil: expiresAt } : {}) });
+          const item: AttentionItem = {
+            id,
+            kind: 'question',
+            taskId: task.taskId,
+            state: 'open',
+            createdAt: now(),
+            headline: headlineFor(q.text),
+            details: q.text,
+            ...(assigned ? { delegatedTo: holder, delegatedUntil: expiresAt } : {}),
+          };
+          d.attention.push(item);
           if (assigned) {
             this.armDelegation(id);
             if (q.notice && expiresAt > Date.now()) {
               (d.teamQueue ??= []).push({ id: randomUUID(), taskId: holder, text: q.notice, reviewId: id });
               this.retryTeamQueue(holder, 0);
             }
-          } else if (task.status === 'idle' || task.status === 'done') task.status = 'waiting_for_user';
+          } else {
+            if (task.status === 'idle' || task.status === 'done') task.status = 'waiting_for_user';
+            this.notifyUserAttention(item);
+          }
           this.scheduleWatchSync(host);
         }
       } else if (q.reply) {
@@ -6962,6 +6978,7 @@ export class Workspace {
     this.scheduleWatchSync(asker?.host);
     const zh = this.language() === 'zh';
     this.appendSystem(a.taskId, `${a.kind === 'question' ? (zh ? '提问交给你回答' : 'Question passed to you') : zh ? '权限请求交给你决定' : 'Permission request passed to you'}: ${why}`);
+    this.notifyUserAttention(a);
     this.changed();
   }
 
@@ -7077,22 +7094,28 @@ export class Workspace {
     const item: AttentionItem = { ...a, id: `a-${randomUUID().slice(0, 8)}`, state: 'open', createdAt: now() };
     this.store.data.attention.push(item);
     if ((item.kind === 'approval' || item.kind === 'question') && this.passUp(item)) return item;
+    this.notifyUserAttention(item);
+    return item;
+  }
+
+  /** Surfaces an open user-facing attention item (direct or escalated from a team reviewer) to the UI, main agent, and OS notifications. */
+  private notifyUserAttention(item: AttentionItem): void {
     // Anything but a finished report needs the user: an agent (or project) they archived comes back.
-    const target = this.findTask(a.taskId);
-    if (target && a.kind !== 'completion') {
+    const target = this.findTask(item.taskId);
+    if (target && item.kind !== 'completion') {
       target.setAside = undefined;
       const p = this.store.data.projects.find((x) => x.projectId === target.projectId);
       if (p?.archived) this.restoreArchivedProject(p);
     }
     // The main agent's conversation lists what workers need from the user (a note, not a model turn).
     const main = this.store.data.mainAgent;
-    const worker = this.store.data.tasks.find((t) => t.taskId === a.taskId);
-    if (main && worker && (a.kind === 'question' || a.kind === 'approval' || a.kind === 'signin'))
-      this.appendSystem(main.taskId, `${worker.alias} is waiting on you (${a.kind === 'approval' ? 'permission' : a.kind === 'signin' ? 'browser sign-in' : 'question'}): ${clip(a.headline, 200)}`);
+    const worker = this.store.data.tasks.find((t) => t.taskId === item.taskId);
+    if (main && worker && (item.kind === 'question' || item.kind === 'approval' || item.kind === 'signin'))
+      this.appendSystem(main.taskId, `${worker.alias} is waiting on you (${item.kind === 'approval' ? 'permission' : item.kind === 'signin' ? 'browser sign-in' : 'question'}): ${clip(item.headline, 200)}`);
     if (
       target &&
-      !a.transient &&
-      (a.kind === 'approval' || a.kind === 'question' || a.kind === 'signin' || a.kind === 'error') &&
+      !item.transient &&
+      (item.kind === 'approval' || item.kind === 'question' || item.kind === 'signin' || item.kind === 'error') &&
       this.store.data.settings.notifications?.notifyOnAttention !== false
     ) {
       const researchId = this.researchPlace(target)?.id;
@@ -7104,14 +7127,13 @@ export class Workspace {
           taskId: target.taskId,
           title: label,
           subtitle,
-          kind: a.kind,
-          headline: a.headline,
-          body: a.details || a.headline,
-          highRisk: a.highRisk,
+          kind: item.kind,
+          headline: item.headline,
+          body: item.details || item.headline,
+          highRisk: item.highRisk,
         });
       }
     }
-    return item;
   }
 
   private closeAttention(a: AttentionItem, state: AttentionItem['state'], resolution: string, silent = false): void {

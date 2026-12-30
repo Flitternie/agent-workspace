@@ -30,6 +30,20 @@ export function canReview(doc: ResearchDoc): boolean {
   return !doc.plan || doc.plan.state === 'active';
 }
 
+const FINISHED_EXPERIMENT_STATUS = new Set(['pass', 'fail', 'unclear', 'error']);
+
+/**
+ * Whether `taskId` belongs exclusively to already-finished experiment node(s).
+ * Completed experiment CLIs naturally exit or get closed while idle, so they must not
+ * mask a genuinely idle team during long-term goal check-ins (while the lead, aspects,
+ * and running experiments still require confirmed idle state).
+ */
+export function isFinishedExperimentTask(doc: ResearchDoc, taskId: string): boolean {
+  if (taskId === doc.leadTaskId) return false;
+  const owned = doc.nodes.filter((n) => n.taskId === taskId && !n.retiredAt);
+  return owned.length > 0 && owned.every((n) => n.type === 'experiment' && FINISHED_EXPERIMENT_STATUS.has(n.status));
+}
+
 // A named monitor must actually exist and be capable of waking the team.
 // An unrelated permanent monitor (disk usage, GPU etc.) must not mask a stall.
 export function monitoring(plan: GoalPlan, ids: string[], monitors: Monitor[], readings: Map<string, MonitorReading>): boolean {
