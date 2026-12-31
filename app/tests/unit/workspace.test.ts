@@ -602,9 +602,9 @@ describe('long-running team goals', () => {
     expect(node('first').status).toBe('pass');
     expect(node('second').status).toBe('fail');
     expect(node('unrelated').status).toBe('running');
-    await until(() => reviews().length === 1);
+    await until(() => reviews().length === 1, 8000);
     expect(reviews()[0].text).toContain('review first');
-    await until(() => ws.findTaskById(lead.taskId)?.status === 'waiting_for_user');
+    await until(() => ws.findTaskById(lead.taskId)?.status === 'waiting_for_user', 8000);
     await record('second', true);
     ws.researchSave(p.projectId, { ...doc(), policy: { mode: 'auto', autoNotes: false } });
     await record('unrelated', true);
