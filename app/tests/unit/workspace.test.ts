@@ -584,6 +584,7 @@ describe('long-running team goals', () => {
     const { researchTools } = await import('../../src/main/research-tools');
     const tools = (taskId: string) => Object.fromEntries(researchTools(ws, { kind: 'agent', taskId }).map(t => [t.name, t]));
     const lead = await ws.researchStartLead(p.projectId, 'Plan the work.');
+    await until(() => ws.findTaskById(lead.taskId)?.status !== 'running' && ws.findTaskById(lead.taskId)?.status !== 'starting', 8000);
     const doc = () => ws.researchGet(p.projectId)!;
     const node = (name: string) => doc().nodes.find(n => n.title === name)!;
     const asLead = tools(lead.taskId);
