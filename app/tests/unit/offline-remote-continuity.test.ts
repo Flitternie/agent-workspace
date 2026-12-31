@@ -342,21 +342,19 @@ describe.runIf(process.platform !== 'win32')('offline remote continuity (P0 + P1
     await until(() => outOf(expRun).includes('Monitor \\"Training steps\\"') || outOf(expRun).includes('Training steps'), 'exp woken by monitor done alert');
     expect(existsSync(join(paths.base, 'monitor-readings.json'))).toBe(true);
 
-    // Offline monitor_watch by Exp routes to Lead for approval; Lead approves and monitor becomes active.
+    // Offline monitor_watch by Exp and Lead auto-approve normal commands immediately without waiting for approval.
     const res = await host.call('t-exp', 'monitor_watch', { title: 'Eval progress', command: 'echo 42/100', interval_seconds: 10 });
     expect(res.isError).toBeFalsy();
-    await until(() => outOf(leadRun).includes('mon:mon_'), 'lead asked to approve offline monitor');
     const created = host.effectiveMonitors().find((m) => m.title === 'Eval progress')!;
-    expect(created.approved).toBe(false);
-    const request = created.teamReview!.request;
-    expect(host.researchPendingApprovals('p1').some((a) => a.id === request)).toBe(true);
-    await expect(host.researchApprove('t-exp', request, 'allow')).rejects.toThrow();
-    await host.researchApprove('t-lead', request, 'allow');
-    await expect(host.researchApprove('t-lead', request, 'allow')).rejects.toThrow();
+    expect(created.approved).toBe(true);
+    expect(created.teamReview).toBeUndefined();
     const progress = await host.call('t-lead', 'monitor_watch', { title: 'Lead progress', command: 'wc -l < results.jsonl' });
     expect(progress.isError).toBeFalsy();
     expect(host.effectiveMonitors().find((m) => m.title === 'Lead progress')?.approved).toBe(true);
-    expect(host.effectiveMonitors().find((m) => m.id === created.id)?.approved).toBe(true);
+    // Destructive commands still stay unapproved.
+    const risky = await host.call('t-exp', 'monitor_watch', { title: 'Bad', command: 'rm -rf ~' });
+    expect(risky.isError).toBeFalsy();
+    expect(host.effectiveMonitors().find((m) => m.title === 'Bad')?.approved).toBe(false);
   }, 30_000);
 
   it('streams live awayRun transcript before turn finishes, merges offline monitors/activity, and builds & dismisses AwayBriefing', async () => {
