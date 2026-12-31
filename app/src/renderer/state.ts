@@ -13,15 +13,37 @@ export function useWorkspace(): WorkspaceSnapshot | null {
   useEffect(() => {
     let live = true;
     let pushed = false;
+    let raf = 0;
+    let latest: WorkspaceSnapshot | null = null;
     const off = window.amw.onWorkspace((s) => {
+      const first = !pushed;
       pushed = true;
-      setSnapshot(s);
+      latest = s;
+      // Coalesce bursts of snapshots (e.g. wakeup after Chromium background throttling) into one render per frame.
+      if (first || typeof requestAnimationFrame !== 'function' || document.hidden) {
+        if (raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+        latest = null;
+        setSnapshot(s);
+        return;
+      }
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (!live || !latest) return;
+        const next = latest;
+        latest = null;
+        setSnapshot(next);
+      });
     });
     void call('workspace:snapshot', {}).then((s) => {
       if (live && !pushed) setSnapshot(s);
     });
     return () => {
       live = false;
+      if (raf) cancelAnimationFrame(raf);
       off();
     };
   }, []);
@@ -58,9 +80,12 @@ function sameItems(a: TranscriptItem[], b: TranscriptItem[]): boolean {
   return true;
 }
 
+const DEFAULT_MAX_CACHED_TASKS = 12;
+
 /**
  * Per-task external transcript store: streaming deltas notify ONLY the subscribers of the
  * affected taskId, using an O(1) tail fast-path so root <App /> and unrelated tiles stay idle.
+ * Inactive (unsubscribed) transcripts are LRU-evicted past `maxCachedTasks` to keep renderer heap bounded.
  */
 export class TranscriptStore {
   private byTask = new Map<string, TranscriptItem[]>();
@@ -68,13 +93,38 @@ export class TranscriptStore {
   private loaded = new Set<string>();
   private listeners = new Map<string, Set<() => void>>();
   private offEvent: (() => void) | null = null;
+  private readonly maxCachedTasks: number;
 
   constructor(
     private readonly deps: {
       fetch: (taskId: string) => Promise<TranscriptItem[]>;
       subscribe: (cb: (event: TranscriptPushEvent) => void) => () => void;
+      maxCachedTasks?: number;
     },
-  ) {}
+  ) {
+    this.maxCachedTasks = Math.max(1, deps.maxCachedTasks ?? DEFAULT_MAX_CACHED_TASKS);
+  }
+
+  private touch(taskId: string): void {
+    const existing = this.byTask.get(taskId);
+    if (existing !== undefined) {
+      this.byTask.delete(taskId);
+      this.byTask.set(taskId, existing);
+    }
+  }
+
+  private evictUnused(): void {
+    if (this.byTask.size <= this.maxCachedTasks) return;
+    for (const key of this.byTask.keys()) {
+      if (this.byTask.size <= this.maxCachedTasks) break;
+      if (this.listeners.has(key)) continue;
+      this.byTask.delete(key);
+      this.loaded.delete(key);
+      for (const ck of [...this.activityCache.keys()]) {
+        if (ck.startsWith(`${key}:`)) this.activityCache.delete(ck);
+      }
+    }
+  }
 
   private ensureSubscribed(): void {
     if (this.offEvent) return;
@@ -93,7 +143,9 @@ export class TranscriptStore {
   }
 
   private setList(taskId: string, list: TranscriptItem[]): void {
+    this.byTask.delete(taskId);
     this.byTask.set(taskId, list);
+    this.evictUnused();
     this.emit(taskId);
   }
 
@@ -101,6 +153,7 @@ export class TranscriptStore {
   load(taskId: string | null | undefined): void {
     if (!taskId) return;
     this.ensureSubscribed();
+    this.touch(taskId);
     if (this.loaded.has(taskId)) return;
     this.loaded.add(taskId);
     void this.deps
@@ -153,6 +206,7 @@ export class TranscriptStore {
   subscribeTask(taskId: string | null | undefined, listener: () => void): () => void {
     if (!taskId) return () => {};
     this.ensureSubscribed();
+    this.touch(taskId);
     let set = this.listeners.get(taskId);
     if (!set) {
       set = new Set();
@@ -161,7 +215,10 @@ export class TranscriptStore {
     set.add(listener);
     return () => {
       set!.delete(listener);
-      if (set!.size === 0) this.listeners.delete(taskId);
+      if (set!.size === 0) {
+        this.listeners.delete(taskId);
+        this.evictUnused();
+      }
     };
   }
 

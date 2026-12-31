@@ -84,7 +84,7 @@ describe('end-to-end demo script (mock agents)', () => {
     // The sidebar shows the whole first line of a stopgap label (cut by the column's width, not in the text).
     expect(await page.locator('[data-testid="rail-item"][data-alias="Bob"] .agent-row-name .truncate').innerText()).toBe('Frontend dashboard components');
     // A change is folded to its row (what file, how many lines); opened, its diff.
-    const edit = page.getByTestId('tool-call').filter({ hasText: 'src/orders.ts' }).filter({ has: page.getByTestId('diff') }).first();
+    const edit = page.locator('[data-testid="tool-call"][data-kind="edit"]').filter({ hasText: 'src/orders.ts' }).first();
     await expect.poll(() => edit.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
     expect(await edit.locator('summary').innerText()).toMatch(/\+5[\s\S]*−2/);
     await edit.locator('summary').click();

@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type MouseEvent } from 'react';
+import { createContext, useContext, useEffect, useState, type ComponentPropsWithoutRef, type MouseEvent, type ReactNode } from 'react';
 import { openableKind, previewKind } from '../../shared/preview';
 import { diffStat, type FileDiff, type PlanEntry, type PlanInfo, type ToolContent, type ToolKind } from '../../shared/content';
 import type { ToolsOpen, TranscriptItem } from '../../shared/types';
@@ -96,14 +96,35 @@ export function DiffView({ diff, maxLines }: { diff: FileDiff; maxLines?: number
   );
 }
 
+const TERMINAL_MAX_CHARS = 24_000;
+const TERMINAL_MAX_LINES = 300;
+
+export function clipTerminalOutput(output: string): { text: string; truncated: boolean; totalLines: number } {
+  const totalLines = output.split('\n').length;
+  if (output.length <= TERMINAL_MAX_CHARS && totalLines <= TERMINAL_MAX_LINES) {
+    return { text: output, truncated: false, totalLines };
+  }
+  const tailLines = totalLines > TERMINAL_MAX_LINES ? output.split('\n').slice(-TERMINAL_MAX_LINES).join('\n') : output;
+  const clipped = tailLines.length > TERMINAL_MAX_CHARS ? tailLines.slice(-TERMINAL_MAX_CHARS) : tailLines;
+  return { text: clipped, truncated: true, totalLines };
+}
+
 export function TerminalView({ t, compact }: { t: Extract<ToolContent, { type: 'terminal' }>; compact?: boolean }) {
+  const [showAll, setShowAll] = useState(false);
   const failed = t.exitCode !== undefined && t.exitCode !== 0;
+  const clipped = t.output && !compact && !showAll ? clipTerminalOutput(t.output) : null;
+  const shownOutput = clipped ? clipped.text : t.output;
   return (
     <div className={`terminal${failed ? ' failed' : ''}`} data-testid="terminal">
       <div className="terminal-cmd mono">
         <span className="prompt">$</span> {t.command}
       </div>
-      {t.output && !compact ? <pre className="terminal-out">{t.output}</pre> : null}
+      {clipped?.truncated ? (
+        <button type="button" className="diff-more" onClick={() => setShowAll(true)}>
+          {tr('Show full output ({n} lines)', { n: clipped.totalLines })}
+        </button>
+      ) : null}
+      {shownOutput && !compact ? <pre className="terminal-out">{shownOutput}</pre> : null}
       {t.exitCode !== undefined || t.interrupted || t.background || t.cwd ? (
         <div className="terminal-foot">
           {t.cwd ? <span className="truncate">{tr('in {cwd}', { cwd: t.cwd })}</span> : null}
@@ -247,6 +268,48 @@ function FileActions({ paths }: { paths: string[] }) {
 /** Which tool calls start open (Settings › Advanced): folded, the failed ones, or all. */
 export const ToolsOpenContext = createContext<ToolsOpen>('folded');
 
+/** When true (e.g. during ⌘F in-page find), collapsed <details> mount their body so text search reaches them. */
+export const ForceMountDetailsContext = createContext(false);
+
+/**
+ * Lazy-mounting <details>: while closed, heavy body DOM (DiffView tables, code blocks, nested
+ * ToolCallRows, Markdown) is not mounted at all. Opening mounts it immediately; closing unmounts
+ * it again so long conversations stay at a few thousand DOM nodes instead of 100k+.
+ */
+export function LazyDetails({
+  defaultOpen = false,
+  eager = false,
+  summary,
+  children,
+  onToggle,
+  ...rest
+}: Omit<ComponentPropsWithoutRef<'details'>, 'open' | 'children'> & {
+  defaultOpen?: boolean;
+  eager?: boolean;
+  summary: ReactNode;
+  children: () => ReactNode;
+}) {
+  const forceMount = useContext(ForceMountDetailsContext);
+  const [open, setOpen] = useState(defaultOpen);
+  useEffect(() => {
+    setOpen(defaultOpen);
+  }, [defaultOpen]);
+  const showBody = open || eager || forceMount;
+  return (
+    <details
+      {...rest}
+      open={open}
+      onToggle={(e) => {
+        setOpen(e.currentTarget.open);
+        onToggle?.(e);
+      }}
+    >
+      {summary}
+      {showBody ? children() : null}
+    </details>
+  );
+}
+
 /** One tool call in the transcript: a title row that expands into its content. */
 export function ToolCallRow({ item }: { item: TranscriptItem }) {
   const tool = item.tool;
@@ -259,25 +322,31 @@ export function ToolCallRow({ item }: { item: TranscriptItem }) {
   // is yours (a command you ran with `!`) or waits on you, or when Settings › Advanced opens it.
   const policy = useContext(ToolsOpenContext);
   const openByDefault = !!tool?.byUser || status === 'awaiting_approval' || policy === 'all' || (policy === 'failed' && status === 'failed');
-  const body = content.length ? <ToolContentView content={content} /> : item.text ? <pre>{item.text}</pre> : null;
   return (
-    <details className={`msg tool tool-${status} kind-${tool?.kind ?? 'other'}`} open={openByDefault} data-testid="tool-call" data-kind={tool?.kind ?? 'other'}>
-      <summary>
-        <span className="tool-status">
-          <StatusIcon status={status} />
-        </span>
-        <Icon name={KIND_ICON[tool?.kind ?? 'other']} size={13} />
-        <span className={`tool-label truncate${/^(\$ |! |Read |Edit |Write |Search |Find |Fetch )/.test(tool?.title ?? '') ? '' : ' prose'}`}>
-          {tool?.byUser ? <span className="tool-by-user">{t('You ran')}</span> : null}
-          {tool?.title || item.toolLabel || t('Tool')}
-        </span>
-        {stat ? <DiffStat added={stat.added} removed={stat.removed} /> : null}
-        {STATUS_TEXT[status] ? <span className={`tool-state state-${status}`}>{t(STATUS_TEXT[status]!)}</span> : null}
-        {!openByDefault && (hasOutput || item.text) ? <span className="tool-more">{t('details')}</span> : null}
-        {status === 'completed' ? <FileActions paths={touchedPaths(item)} /> : null}
-      </summary>
-      {body}
-    </details>
+    <LazyDetails
+      className={`msg tool tool-${status} kind-${tool?.kind ?? 'other'}`}
+      defaultOpen={openByDefault}
+      data-testid="tool-call"
+      data-kind={tool?.kind ?? 'other'}
+      summary={
+        <summary>
+          <span className="tool-status">
+            <StatusIcon status={status} />
+          </span>
+          <Icon name={KIND_ICON[tool?.kind ?? 'other']} size={13} />
+          <span className={`tool-label truncate${/^(\$ |! |Read |Edit |Write |Search |Find |Fetch )/.test(tool?.title ?? '') ? '' : ' prose'}`}>
+            {tool?.byUser ? <span className="tool-by-user">{t('You ran')}</span> : null}
+            {tool?.title || item.toolLabel || t('Tool')}
+          </span>
+          {stat ? <DiffStat added={stat.added} removed={stat.removed} /> : null}
+          {STATUS_TEXT[status] ? <span className={`tool-state state-${status}`}>{t(STATUS_TEXT[status]!)}</span> : null}
+          {!openByDefault && (hasOutput || item.text) ? <span className="tool-more">{t('details')}</span> : null}
+          {status === 'completed' ? <FileActions paths={touchedPaths(item)} /> : null}
+        </summary>
+      }
+    >
+      {() => (content.length ? <ToolContentView content={content} /> : item.text ? <pre>{item.text}</pre> : null)}
+    </LazyDetails>
   );
 }
 
@@ -407,20 +476,28 @@ export function ToolGroup({ items, main }: { items: TranscriptItem[]; main?: boo
   const label = (parts.filter(Boolean) as string[]).join(' · ');
   const policy = useContext(ToolsOpenContext);
   return (
-    <details className="msg tool tool-group" data-testid="tool-group" open={policy === 'all' || (policy === 'failed' && failed)}>
-      <summary>
-        <span className="tool-status">
-          <StatusIcon status={items.some((i) => i.toolStatus === 'running') ? 'running' : failed ? 'failed' : 'completed'} />
-        </span>
-        <Icon name="list" size={13} />
-        <span className="tool-label">{label.charAt(0).toUpperCase() + label.slice(1)}</span>
-      </summary>
-      <div className="tool-group-items">
-        {items.map((i) => (
-          <ToolCallRow key={i.id} item={i} />
-        ))}
-      </div>
-    </details>
+    <LazyDetails
+      className="msg tool tool-group"
+      data-testid="tool-group"
+      defaultOpen={policy === 'all' || (policy === 'failed' && failed)}
+      summary={
+        <summary>
+          <span className="tool-status">
+            <StatusIcon status={items.some((i) => i.toolStatus === 'running') ? 'running' : failed ? 'failed' : 'completed'} />
+          </span>
+          <Icon name="list" size={13} />
+          <span className="tool-label">{label.charAt(0).toUpperCase() + label.slice(1)}</span>
+        </summary>
+      }
+    >
+      {() => (
+        <div className="tool-group-items">
+          {items.map((i) => (
+            <ToolCallRow key={i.id} item={i} />
+          ))}
+        </div>
+      )}
+    </LazyDetails>
   );
 }
 

@@ -2299,10 +2299,16 @@ export class Workspace {
   /** A folder research's agents that still work at the project root (started before its agents ran in its folder). */
   researchAgentsAtRoot(id: string): Task[] {
     const { projectId, dir } = parseResearchId(id);
+    if (!dir) return [];
     const doc = this.researchGet(id);
-    if (!dir || !doc) return [];
+    if (!doc) return [];
+    return this.researchAgentsAtRootFromIds(projectId, dir, taskIdsOf(doc));
+  }
+
+  private researchAgentsAtRootFromIds(projectId: string, dir: string | undefined, taskIds: string[]): Task[] {
+    if (!dir || taskIds.length === 0) return [];
     const root = this.project(projectId).rootPath.replace(/\/+$/, '');
-    return taskIdsOf(doc)
+    return taskIds
       .map((t) => this.findTask(t))
       .filter((t): t is Task => !!t && !t.worktree && t.cwd.replace(/\/+$/, '') === root);
   }
@@ -2404,6 +2410,11 @@ export class Workspace {
     return doc;
   }
 
+  /** Current persisted settings (O(1) read without rebuilding a full WorkspaceSnapshot). */
+  settings(): Settings {
+    return this.store.data.settings;
+  }
+
   snapshot(): WorkspaceSnapshot {
     this.stampStatus();
     const d = this.store.data;
@@ -2443,7 +2454,7 @@ export class Workspace {
     const awayBriefing = this.buildBriefing(research);
     return {
       research: [...research, ...cached.map((entry) => ({ ...entry.summary, cached: true }))].map((r) => {
-        const atRoot = this.researchAgentsAtRoot(r.id).length;
+        const atRoot = this.researchAgentsAtRootFromIds(r.projectId, r.dir, r.taskIds).length;
         return atRoot ? { ...r, atRoot } : r;
       }),
       researchPending,

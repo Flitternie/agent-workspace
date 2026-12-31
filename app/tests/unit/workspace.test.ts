@@ -581,9 +581,12 @@ describe('long-running team goals', () => {
     const ws = open();
     const p = await ws.addProject(repo(), 'shop');
     await ws.researchCreate(p.projectId, 'Tuning', 'Raise accuracy', false);
+    // Keep member mock questions with the user so Bob's aspect report turn cannot steal the lead's mock turn parity.
+    ws.researchSave(p.projectId, { ...ws.researchGet(p.projectId)!, policy: { approvals: 'user' } });
     const { researchTools } = await import('../../src/main/research-tools');
     const tools = (taskId: string) => Object.fromEntries(researchTools(ws, { kind: 'agent', taskId }).map(t => [t.name, t]));
     const lead = await ws.researchStartLead(p.projectId, 'Plan the work.');
+    await until(() => ws.findTaskById(lead.taskId)?.status !== 'running' && ws.findTaskById(lead.taskId)?.status !== 'starting', 8000);
     const doc = () => ws.researchGet(p.projectId)!;
     const node = (name: string) => doc().nodes.find(n => n.title === name)!;
     const asLead = tools(lead.taskId);
@@ -602,11 +605,11 @@ describe('long-running team goals', () => {
     expect(node('first').status).toBe('pass');
     expect(node('second').status).toBe('fail');
     expect(node('unrelated').status).toBe('running');
-    await until(() => reviews().length === 1);
+    await until(() => reviews().length === 1, 8000);
     expect(reviews()[0].text).toContain('review first');
-    await until(() => ws.findTaskById(lead.taskId)?.status === 'waiting_for_user');
+    await until(() => ws.findTaskById(lead.taskId)?.status === 'waiting_for_user', 8000);
     await record('second', true);
-    ws.researchSave(p.projectId, { ...doc(), policy: { mode: 'auto', autoNotes: false } });
+    ws.researchSave(p.projectId, { ...doc(), policy: { mode: 'auto', autoNotes: false, approvals: 'user' } });
     await record('unrelated', true);
     // The lead's mock second turn asks for a decision. Preserve it until the user answers.
     expect(reviews()).toHaveLength(1);

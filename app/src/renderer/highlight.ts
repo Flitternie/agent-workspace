@@ -101,10 +101,27 @@ function highlighter(): Promise<HighlighterCore> {
 
 export type Token = Pick<ThemedToken, 'content' | 'color' | 'fontStyle'>;
 
-/** Coloured tokens per line, or null when the language does not ship or colouring fails. */
+export const MAX_HIGHLIGHT_CHARS = 200_000;
+export const MAX_HIGHLIGHT_LINE_CHARS = 2_000;
+
+/** Detects single-line minified bundles / huge JSON lines that would stall Shiki's JS regex engine. */
+export function isHighlightSafe(code: string): boolean {
+  if (code.length > MAX_HIGHLIGHT_CHARS) return false;
+  let start = 0;
+  while (start < code.length) {
+    const nl = code.indexOf('\n', start);
+    const end = nl === -1 ? code.length : nl;
+    if (end - start > MAX_HIGHLIGHT_LINE_CHARS) return false;
+    if (nl === -1) break;
+    start = nl + 1;
+  }
+  return true;
+}
+
+/** Coloured tokens per line, or null when the language does not ship, input is oversized/minified, or colouring fails. */
 export async function highlightLines(code: string, lang: string, scheme: 'light' | 'dark' = 'light'): Promise<Token[][] | null> {
   const load = LANGS[lang];
-  if (!load) return null;
+  if (!load || !isHighlightSafe(code)) return null;
   try {
     const h = await highlighter();
     if (!loaded.has(lang)) loaded.set(lang, load().then((m) => h.loadLanguage((m as { default: Parameters<HighlighterCore['loadLanguage']>[0] }).default)));
