@@ -7,7 +7,7 @@ import type { AttentionItem, MemoryRecord, PermissionMode, SlashCommand, Task, T
 import { PERMISSION_MODES } from './Settings';
 import { call, errorText } from '../api';
 import { AttentionView } from './AttentionView';
-import { foldsTurn, OPEN_TURNS, groupTranscript, PlanChecklist, PreviewContext, splitTurns, ToolCallRow, ToolGroup, turnSummary } from './Content';
+import { foldsTurn, ForceMountDetailsContext, LazyDetails, OPEN_TURNS, groupTranscript, PlanChecklist, PreviewContext, splitTurns, ToolCallRow, ToolGroup, turnSummary } from './Content';
 import { FilePreviewPanel } from './FilePreview';
 import { ErrorBoundary } from './ErrorBoundary';
 import { AgentName, Alias, attentionHeadline, displayName, Icon, isHostOffline, isMainAgent, Kbd, PROVIDER_LABEL, ProviderTag, StatusDot, systemText, warningText } from './bits';
@@ -273,9 +273,17 @@ export function FocusView({
     // The task jumped to is the one being read, whether or not the conversation can scroll to it.
     jumpedAt.current = Date.now();
     setCurrentTask(mapTasks.find((x) => x.turnIds.includes(turnId))?.startItemId ?? null);
-    const el = threadRef.current?.querySelector<HTMLElement>(`.msg.user[data-item-id="${CSS.escape(turnId)}"]`);
     window.dispatchEvent(new Event('amw:transcript-leave-end'));
-    el?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    const selector = `.msg.user[data-item-id="${CSS.escape(turnId)}"]`;
+    const el = threadRef.current?.querySelector<HTMLElement>(selector);
+    if (el) {
+      el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      return;
+    }
+    window.dispatchEvent(new CustomEvent('amw:transcript-reveal', { detail: { turnId } }));
+    window.requestAnimationFrame(() => {
+      threadRef.current?.querySelector<HTMLElement>(selector)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    });
   };
   /**
    * Beside the conversation when the pane can give the map its room and still keep a readable column
@@ -402,6 +410,16 @@ export function FocusView({
   };
   // "Open in default app" only for files on this computer.
   const openExternal = task.host ? undefined : (path: string) => run(() => call('file:open', { taskId: task.taskId, path }));
+  const openToolRef = useRef(openTool);
+  openToolRef.current = openTool;
+  const onPinnedStable = useCallback(() => openToolRef.current('pins'), []);
+  const researchApprovalsRef = useRef(onOpenResearchApprovals);
+  researchApprovalsRef.current = onOpenResearchApprovals;
+  const researchTeamId = researchTeam?.id;
+  const onOpenApprovalsStable = useMemo(
+    () => (researchTeamId && onOpenResearchApprovals ? () => researchApprovalsRef.current?.(researchTeamId) : undefined),
+    [researchTeamId, Boolean(onOpenResearchApprovals)],
+  );
   // Keep PreviewContext referentially stable so memo(Transcript) is not defeated on every tick/render.
   const previewFns = useRef({ preview: setPreview, openExternal, agentFor, agentNamed, openAgent });
   previewFns.current = { preview: setPreview, openExternal, agentFor, agentNamed, openAgent };
@@ -777,8 +795,8 @@ export function FocusView({
                   task={task}
                   snapshot={snapshot}
                   onForkFrom={forkable ? forkFrom : undefined}
-                  onPinned={() => openTool('pins')}
-                  onOpenApprovals={researchTeam && onOpenResearchApprovals ? () => onOpenResearchApprovals(researchTeam.id) : undefined}
+                  onPinned={onPinnedStable}
+                  onOpenApprovals={onOpenApprovalsStable}
                 />
               </ErrorBoundary>
             </PreviewContext.Provider>
@@ -1242,8 +1260,9 @@ function TaskName({ task, tasks, snapshot }: { task: Task; tasks: Task[]; snapsh
   );
 }
 
-// Memoized: resizing the window (or the side column) re-renders the view on every frame; the
-// conversation itself only when what it shows changes.
+const TURN_WINDOW = 40;
+
+// Memoized: resizing the window (or unrelated workspace snapshots) never re-renders the conversation.
 const Transcript = memo(function Transcript({
   items,
   main,
@@ -1261,7 +1280,13 @@ const Transcript = memo(function Transcript({
   onPinned?: () => void;
   onOpenApprovals?: () => void;
 }) {
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
   const commands = useMemo(() => commandsFor(snapshot.commands, task), [snapshot.commands, task]);
+  const [visibleParts, setVisibleParts] = useState(TURN_WINDOW);
+  useEffect(() => {
+    setVisibleParts(TURN_WINDOW);
+  }, [task.taskId]);
   // A fork starts before one of the user's prompts after the first (the first is a new agent).
   const firstPrompt = items.find((x) => x.role === 'user')?.id;
   const ref = useRef<HTMLDivElement>(null);
@@ -1453,8 +1478,13 @@ const Transcript = memo(function Transcript({
   // A jump elsewhere (the session map) is the reader's too.
   useEffect(() => {
     const leave = () => (stick.current = false);
+    const reveal = () => setVisibleParts(Infinity);
     window.addEventListener('amw:transcript-leave-end', leave);
-    return () => window.removeEventListener('amw:transcript-leave-end', leave);
+    window.addEventListener('amw:transcript-reveal', reveal);
+    return () => {
+      window.removeEventListener('amw:transcript-leave-end', leave);
+      window.removeEventListener('amw:transcript-reveal', reveal);
+    };
   }, []);
   // Also when the size changes (the preview opens or is resized, the window, images loading):
   // a conversation that was at its end stays at its end.
@@ -1480,9 +1510,14 @@ const Transcript = memo(function Transcript({
       ro.disconnect();
     };
   }, []);
-  const shown = items.filter((i) => i.tool?.name !== 'ToolSearch');
-  const order = new Map(shown.map((x, n) => [x.id, n]));
-  const turns = splitTurns(shown);
+  const { order, turns, parts } = useMemo(() => {
+    const shown = items.filter((i) => i.tool?.name !== 'ToolSearch');
+    const ord = new Map(shown.map((x, n) => [x.id, n]));
+    const trn = splitTurns(shown);
+    return { order: ord, turns: trn, parts: partitionApprovalTurns(trn) };
+  }, [items]);
+  const hiddenParts = finding ? 0 : Math.max(0, parts.length - visibleParts);
+  const shownParts = hiddenParts > 0 ? parts.slice(hiddenParts) : parts;
   const renderEntry = (entry: TranscriptItem | TranscriptItem[] | { notices: TranscriptItem[] }) => {
           if (Array.isArray(entry)) return <ToolGroup key={entry[0].id} items={entry} main={main} />;
           if ('notices' in entry) return <NoticeGroup key={entry.notices[0].id} notices={entry.notices} />;
@@ -1490,12 +1525,17 @@ const Transcript = memo(function Transcript({
           if (item.role === 'tool') return <ToolCallRow key={item.id} item={item} />;
           if (item.role === 'thought')
             return (
-              <details key={item.id} className="msg thought">
-                <summary>
-                  <Icon name="bulb" size={13} /> {t('Thinking')}{item.streaming ? '…' : ''}
-                </summary>
-                <Markdown text={item.text} />
-              </details>
+              <LazyDetails
+                key={item.id}
+                className="msg thought"
+                summary={
+                  <summary>
+                    <Icon name="bulb" size={13} /> {t('Thinking')}{item.streaming ? '…' : ''}
+                  </summary>
+                }
+              >
+                {() => <Markdown text={item.text} />}
+              </LazyDetails>
             );
           if (item.role === 'system' && item.chapter)
             return (
@@ -1643,8 +1683,8 @@ const Transcript = memo(function Transcript({
           );
           };
   return (
-    <>
-    {finding ? <FindBar scope={inner} version={items} onClose={() => setFinding(false)} onJump={() => (stick.current = false)} /> : null}
+    <ForceMountDetailsContext.Provider value={finding}>
+    {finding ? <FindBar scope={inner} version={`${items.length}:${hiddenParts}`} onClose={() => setFinding(false)} onJump={() => (stick.current = false)} /> : null}
     <div
       className={`transcript${pickPinIds ? ' pin-picking' : ''}`}
       ref={ref}
@@ -1666,60 +1706,87 @@ const Transcript = memo(function Transcript({
     >
       <div className="transcript-inner" ref={inner}>
         {items.length === 0 ? <div className="muted pad">{t('No messages yet.')}</div> : null}
-        {partitionApprovalTurns(turns).map((part) => {
+        {hiddenParts > 0 ? (
+          <div className="transcript-earlier" data-testid="transcript-earlier">
+            <button type="button" className="btn btn-sm" onClick={() => setVisibleParts((n) => n + TURN_WINDOW)}>
+              {t('Show {n} earlier turns', { n: Math.min(TURN_WINDOW, hiddenParts) })}
+            </button>
+            {hiddenParts > TURN_WINDOW ? (
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setVisibleParts(Infinity)}>
+                {t('Show all ({n} hidden)', { n: hiddenParts })}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {shownParts.map((part) => {
           const entries = (list: TranscriptItem[]) => groupNotices(groupTranscript(list, main), main).map(renderEntry);
           if (part.kind === 'approvals') {
             return (
-              <details key={`ap-${part.turns[0]?.user?.id ?? part.startIndex}`} className="turn-fold approval-turns-fold" data-testid="approval-turns-fold">
-                <summary>
-                  <Icon name="chevron" size={11} />
-                  <Icon name="approve" size={12} />
-                  <span>{t(part.turns.length === 1 ? '{n} team approval hidden from chat' : '{n} team approvals hidden from chat', { n: part.turns.length })}</span>
-                  {onOpenApprovals ? (
-                    <button
-                      type="button"
-                      className="link small approval-turns-link"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        onOpenApprovals();
-                      }}
-                    >
-                      {t('Approvals')}
-                    </button>
-                  ) : null}
-                </summary>
-                <div className="turn-steps">
-                  {part.turns.map((turn, j) => (
-                    <Fragment key={turn.user?.id ?? `ap-${part.startIndex}-${j}`}>
-                      {entries([...(turn.user ? [turn.user] : []), ...turn.steps, ...(turn.final ? [turn.final] : [])].sort((x, y) => order.get(x.id)! - order.get(y.id)!))}
-                    </Fragment>
-                  ))}
-                </div>
-              </details>
+              <LazyDetails
+                key={`ap-${part.turns[0]?.user?.id ?? part.startIndex}`}
+                className="turn-fold approval-turns-fold"
+                data-testid="approval-turns-fold"
+                summary={
+                  <summary>
+                    <Icon name="chevron" size={11} />
+                    <Icon name="approve" size={12} />
+                    <span>{t(part.turns.length === 1 ? '{n} team approval hidden from chat' : '{n} team approvals hidden from chat', { n: part.turns.length })}</span>
+                    {onOpenApprovals ? (
+                      <button
+                        type="button"
+                        className="link small approval-turns-link"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onOpenApprovals();
+                        }}
+                      >
+                        {t('Approvals')}
+                      </button>
+                    ) : null}
+                  </summary>
+                }
+              >
+                {() => (
+                  <div className="turn-steps">
+                    {part.turns.map((turn, j) => (
+                      <Fragment key={turn.user?.id ?? `ap-${part.startIndex}-${j}`}>
+                        {entries([...(turn.user ? [turn.user] : []), ...turn.steps, ...(turn.final ? [turn.final] : [])].sort((x, y) => order.get(x.id)! - order.get(y.id)!))}
+                      </Fragment>
+                    ))}
+                  </div>
+                )}
+              </LazyDetails>
             );
           }
           const { turn, index: i } = part;
           if (!foldsTurn(turn, i, turns.length, snapshot.settings.openTurns ?? OPEN_TURNS)) return <Fragment key={turn.user?.id ?? `t${i}`}>{entries([...(turn.user ? [turn.user] : []), ...turn.steps, ...(turn.final ? [turn.final] : [])].sort((x, y) => order.get(x.id)! - order.get(y.id)!))}</Fragment>;
           // An earlier turn: the message, what the agent did folded into one line, and its answer.
+          const hasMemorySent = turn.steps.some((x) => !!x.memoryUpdate?.length);
           return (
             <Fragment key={turn.user?.id ?? `t${i}`}>
               {turn.user ? renderEntry(turn.user) : null}
-              <details className="turn-fold" data-testid="turn-fold">
-                <summary>
-                  <Icon name="chevron" size={11} />
-                  <span>{turnSummary(turn)}</span>
-                  {turn.steps.some((x) => x.toolStatus === 'failed') ? <span className="turn-fold-failed" aria-hidden /> : null}
-                </summary>
-                <div className="turn-steps">{entries(turn.steps)}</div>
-              </details>
+              <LazyDetails
+                className="turn-fold"
+                data-testid="turn-fold"
+                eager={hasMemorySent}
+                summary={
+                  <summary>
+                    <Icon name="chevron" size={11} />
+                    <span>{turnSummary(turn)}</span>
+                    {turn.steps.some((x) => x.toolStatus === 'failed') ? <span className="turn-fold-failed" aria-hidden /> : null}
+                  </summary>
+                }
+              >
+                {() => <div className="turn-steps">{entries(turn.steps)}</div>}
+              </LazyDetails>
               {turn.final ? renderEntry(turn.final) : null}
             </Fragment>
           );
         })}
       </div>
       {menu.element}
-      {remember ? <RememberDialog task={task} itemId={remember} snapshot={snapshot} onClose={() => setRemember(null)} /> : null}
+      {remember ? <RememberDialog task={task} itemId={remember} snapshot={snapshotRef.current} onClose={() => setRemember(null)} /> : null}
       {pinDraft ? (
         <PinDialog
           taskId={task.taskId}
@@ -1828,9 +1895,23 @@ const Transcript = memo(function Transcript({
           )
         : null}
     </div>
-    </>
+    </ForceMountDetailsContext.Provider>
   );
-});
+}, (prev, next) =>
+  prev.items === next.items &&
+  prev.main === next.main &&
+  prev.task.taskId === next.task.taskId &&
+  prev.task.pins === next.task.pins &&
+  prev.task.provider === next.task.provider &&
+  prev.task.host === next.task.host &&
+  prev.snapshot.settings.openTurns === next.snapshot.settings.openTurns &&
+  prev.snapshot.settings.toolsOpen === next.snapshot.settings.toolsOpen &&
+  prev.snapshot.settings.language === next.snapshot.settings.language &&
+  prev.snapshot.commands === next.snapshot.commands &&
+  prev.onForkFrom === next.onForkFrom &&
+  prev.onPinned === next.onPinned &&
+  prev.onOpenApprovals === next.onOpenApprovals,
+);
 
 /** A worker's "waiting on you" / "request is settled" note in the main agent's conversation. */
 const NOTICE_RE = /^(.+?)(?: is waiting on you \((?:permission|question)\): |'s request is settled: )/;
@@ -1865,18 +1946,25 @@ function NoticeGroup({ notices }: { notices: TranscriptItem[] }) {
   const names = [...new Set(notices.map((n) => NOTICE_RE.exec(n.text)?.[1] ?? ''))].filter(Boolean);
   const parts = [waiting ? t('{n} requests from agents', { n: waiting }) : '', settled ? t('{n} settled', { n: settled }) : ''].filter(Boolean).join(' · ');
   return (
-    <details className="msg notices" data-testid="notice-group">
-      <summary className="msg-system">
-        <Icon name="chevron" size={10} />
-        {parts} — {names.slice(0, 4).join(', ')}
-        {names.length > 4 ? ` +${names.length - 4}` : ''}
-      </summary>
-      {notices.map((n) => (
-        <div key={n.id} className="msg-system">
-          {systemText(n.text)}
-        </div>
-      ))}
-    </details>
+    <LazyDetails
+      className="msg notices"
+      data-testid="notice-group"
+      summary={
+        <summary className="msg-system">
+          <Icon name="chevron" size={10} />
+          {parts} — {names.slice(0, 4).join(', ')}
+          {names.length > 4 ? ` +${names.length - 4}` : ''}
+        </summary>
+      }
+    >
+      {() =>
+        notices.map((n) => (
+          <div key={n.id} className="msg-system">
+            {systemText(n.text)}
+          </div>
+        ))
+      }
+    </LazyDetails>
   );
 }
 

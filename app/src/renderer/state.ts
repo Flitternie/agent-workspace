@@ -13,15 +13,37 @@ export function useWorkspace(): WorkspaceSnapshot | null {
   useEffect(() => {
     let live = true;
     let pushed = false;
+    let raf = 0;
+    let latest: WorkspaceSnapshot | null = null;
     const off = window.amw.onWorkspace((s) => {
+      const first = !pushed;
       pushed = true;
-      setSnapshot(s);
+      latest = s;
+      // Coalesce bursts of snapshots (e.g. wakeup after Chromium background throttling) into one render per frame.
+      if (first || typeof requestAnimationFrame !== 'function' || document.hidden) {
+        if (raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+        latest = null;
+        setSnapshot(s);
+        return;
+      }
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (!live || !latest) return;
+        const next = latest;
+        latest = null;
+        setSnapshot(next);
+      });
     });
     void call('workspace:snapshot', {}).then((s) => {
       if (live && !pushed) setSnapshot(s);
     });
     return () => {
       live = false;
+      if (raf) cancelAnimationFrame(raf);
       off();
     };
   }, []);

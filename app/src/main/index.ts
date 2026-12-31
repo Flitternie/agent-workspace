@@ -134,7 +134,7 @@ const workspace = new Workspace({
   demo: demoMode,
   // A monitor's alert, as a system notification (clicking it brings the app forward).
   onMonitorAlert: (m, alert, reading) => {
-    const zh = workspace.snapshot().settings.language === 'zh';
+    const zh = workspace.settings().language === 'zh';
     const said: Record<string, [string, string]> = {
       done: ['finished', '已完成'],
       stalled: [`no change for ${m.stallMin} min`, `${m.stallMin} 分钟没有变化`],
@@ -151,7 +151,7 @@ const workspace = new Workspace({
   },
   // Automatic turn-finish notification banner (aligned with phone push; respects per-conversation & team mutes).
   onFinishNotify: (info) => {
-    const zh = workspace.snapshot().settings.language === 'zh';
+    const zh = workspace.settings().language === 'zh';
     const suffix =
       info.kind === 'research'
         ? info.failed
@@ -185,7 +185,7 @@ const workspace = new Workspace({
   },
   // An agent needs approval, asks a question, needs browser sign-in, or failed.
   onAttentionNotify: (info) => {
-    const zh = workspace.snapshot().settings.language === 'zh';
+    const zh = workspace.settings().language === 'zh';
     const suffix =
       info.kind === 'approval'
         ? info.highRisk
@@ -259,7 +259,10 @@ async function useBestKey(): Promise<void> {
 
 let win: BrowserWindow | null = null;
 let floatingWin: BrowserWindow | null = null;
+let floatingShown = false;
 let floatingDismissedWhileAway = false;
+let mainSnapshotPending = false;
+let flushDeferredMainSnapshot = (): void => {};
 let floatingHovered = false;
 let floatingProgrammaticResize = false;
 let floatingProgrammaticTimer: NodeJS.Timeout | undefined;
@@ -293,9 +296,9 @@ function clearFloatingProgrammatic(): void {
 
 const isMainFocused = (): boolean =>
   !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() && (win.isFocused() || BrowserWindow.getFocusedWindow() === win);
-const isFloatingVisible = (): boolean => !!floatingWin && !floatingWin.isDestroyed() && floatingWin.isVisible();
-const isFloatingEnabled = (): boolean => !!workspace.snapshot().settings.floatingWindow?.autoShow;
-const hidesFloatingWhenMainFocused = (): boolean => shouldHideFloatingWhenMainFocused(workspace.snapshot().settings);
+const isFloatingVisible = (): boolean => !!floatingWin && !floatingWin.isDestroyed() && (floatingShown || floatingWin.isVisible());
+const isFloatingEnabled = (): boolean => !!workspace.settings().floatingWindow?.autoShow;
+const hidesFloatingWhenMainFocused = (): boolean => shouldHideFloatingWhenMainFocused(workspace.settings());
 const activeNotifications = new Set<Notification>();
 let notificationBlocked = false;
 let notificationLastError: string | undefined;
@@ -309,9 +312,11 @@ function bringMainToFront(action?: AppActionEvent): void {
   if (hidesFloatingWhenMainFocused()) hideFloatingWindow();
   if (win && !win.isDestroyed()) {
     if (win.isMinimized()) win.restore();
-    win.show();
-    if (process.platform === 'darwin') app.focus({ steal: true });
-    win.focus();
+    if (!win.isVisible()) win.show();
+    if (!win.isFocused()) {
+      if (process.platform === 'darwin') app.focus({ steal: true });
+      win.focus();
+    }
     if (action) sendAppAction(action);
   }
 }
@@ -327,7 +332,7 @@ function showSystemNotification(opts: {
   if (background || !Notification.isSupported()) {
     return Promise.resolve({ ok: false, error: 'Notifications are not supported on this system.' });
   }
-  const settings = workspace.snapshot().settings;
+  const settings = workspace.settings();
   if (!opts.force && !shouldSendSystemNotification(settings, isMainFocused())) {
     return Promise.resolve({ ok: false });
   }
@@ -374,7 +379,7 @@ function showSystemNotification(opts: {
 }
 
 async function sendTestNotification(opts?: { silent?: boolean; initialPrompt?: boolean }): Promise<{ ok: boolean; blocked?: boolean; error?: string }> {
-  const settings = workspace.snapshot().settings;
+  const settings = workspace.settings();
   const zh = settings.language === 'zh';
   if (!settings.notifications?.permissionPrompted) {
     workspace.updateSettings({ notifications: { permissionPrompted: true } });
@@ -474,7 +479,7 @@ function snapFloatingWindowToEdge(): void {
     floatingWin.setBounds({ x: snapped.x, y: snapped.y, width: cur.width, height: cur.height }, false);
   }
   const card = floatingWinToCardRect(cur);
-  const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
+  const compact = !!workspace.settings().floatingWindow?.compact;
   workspace.updateSettings({
     floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: card.width, height: card.height },
   });
@@ -494,7 +499,7 @@ function saveFloatingBounds(): void {
   }
   const b = floatingWin.getBounds();
   const card = floatingWinToCardRect(b);
-  const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
+  const compact = !!workspace.settings().floatingWindow?.compact;
   floatingBoundsTimer = setTimeout(() => {
     floatingBoundsTimer = undefined;
     workspace.updateSettings({
@@ -504,7 +509,7 @@ function saveFloatingBounds(): void {
 }
 
 function floatingBaseOpacity(opacity?: number): number {
-  return Math.min(1, Math.max(0.4, opacity ?? workspace.snapshot().settings.floatingWindow?.opacity ?? 0.95));
+  return Math.min(1, Math.max(0.4, opacity ?? workspace.settings().floatingWindow?.opacity ?? 0.95));
 }
 
 function animateFloatingOpacity(target: number, _immediate = false): void {
@@ -529,7 +534,7 @@ function syncFloatingOpacity(opacity?: number, opts?: { immediate?: boolean }): 
   animateFloatingOpacity(target, !!opts?.immediate);
 }
 
-function hideFloatingWindow(opts?: { keepBackground?: boolean }): void {
+function hideFloatingWindow(opts?: { keepBackground?: boolean; force?: boolean }): void {
   floatingHovered = false;
   floatingMoveDragStart = null;
   floatingWidthDragStart = null;
@@ -544,31 +549,35 @@ function hideFloatingWindow(opts?: { keepBackground?: boolean }): void {
     clearInterval(floatingOpacityTimer);
     floatingOpacityTimer = undefined;
   }
-  if (floatingWin && !floatingWin.isDestroyed()) {
-    // On macOS, temporarily dropping focusable before hiding prevents AppKit from transferring key-window
-    // focus from the panel onto the background main window when clicking ×.
-    const dropFocusFirst = process.platform === 'darwin' && opts?.keepBackground && floatingWin.isFocused() && !isMainFocused();
-    if (dropFocusFirst) {
-      try {
-        floatingWin.setFocusable(false);
-      } catch {
-        /* ignore */
-      }
+  if (!floatingWin || floatingWin.isDestroyed()) {
+    floatingShown = false;
+    return;
+  }
+  // Skip redundant native orderOut: calls (otherwise syncFloatingForSnapshot hits AppKit every 30ms while hidden).
+  if (!opts?.force && !floatingShown && !floatingWin.isVisible()) return;
+  floatingShown = false;
+  // On macOS, temporarily dropping focusable before hiding prevents AppKit from transferring key-window
+  // focus from the panel onto the background main window when clicking ×.
+  const dropFocusFirst = process.platform === 'darwin' && opts?.keepBackground && floatingWin.isFocused() && !isMainFocused();
+  if (dropFocusFirst) {
+    try {
+      floatingWin.setFocusable(false);
+    } catch {
+      /* ignore */
     }
-    // Hide unconditionally (do not gate on isVisible(), which can desync on macOS panels).
-    floatingWin.hide();
-    if (dropFocusFirst) {
-      const target = floatingWin;
-      setTimeout(() => {
-        if (target && !target.isDestroyed()) {
-          try {
-            target.setFocusable(true);
-          } catch {
-            /* ignore */
-          }
+  }
+  floatingWin.hide();
+  if (dropFocusFirst) {
+    const target = floatingWin;
+    setTimeout(() => {
+      if (target && !target.isDestroyed()) {
+        try {
+          target.setFocusable(true);
+        } catch {
+          /* ignore */
         }
-      }, 60).unref?.();
-    }
+      }
+    }, 60).unref?.();
   }
 }
 
@@ -654,7 +663,8 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
   if (!shouldFloatingBeVisible(snap.settings, { mainFocused: isMainFocused(), dismissedWhileAway: false, hasItems: model.rows.length > 0 })) return;
   if (floatingWin && !floatingWin.isDestroyed()) {
     syncFloatingOpacity();
-    if (!floatingWin.isVisible()) {
+    if (!floatingShown || !floatingWin.isVisible()) {
+      floatingShown = true;
       if (opts?.inactive) floatingWin.showInactive();
       else floatingWin.show();
     }
@@ -728,16 +738,22 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
     if (!floatingWin || floatingWin.isDestroyed()) return;
     const snap = workspace.snapshot();
     if (!shouldFloatingBeVisible(snap.settings, { mainFocused: isMainFocused(), dismissedWhileAway: floatingDismissedWhileAway, hasItems: hasFloatingItems(snap) })) return;
+    floatingShown = true;
     if (opts?.inactive) floatingWin.showInactive();
     else floatingWin.show();
   });
   floatingWin.on('show', () => {
-    if (hidesFloatingWhenMainFocused() && isMainFocused()) hideFloatingWindow();
+    floatingShown = true;
+    if (hidesFloatingWhenMainFocused() && isMainFocused()) hideFloatingWindow({ force: true });
+  });
+  floatingWin.on('hide', () => {
+    floatingShown = false;
   });
   floatingWin.on('move', saveFloatingBounds);
   floatingWin.on('moved', snapFloatingWindowToEdge);
   floatingWin.on('resize', saveFloatingBounds);
   floatingWin.on('closed', () => {
+    floatingShown = false;
     floatingWin = null;
   });
   const devUrl = process.env.VITE_DEV_SERVER_URL;
@@ -850,7 +866,7 @@ function dragFloatingMove(phase: 'start' | 'move' | 'end' | 'settle' | 'cancel',
       floatingWin.setBounds({ x: snapped.x, y: snapped.y, width: cur.width, height: cur.height }, false);
     }
     const card = floatingWinToCardRect(cur);
-    const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
+    const compact = !!workspace.settings().floatingWindow?.compact;
     workspace.updateSettings({
       floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: card.width, height: card.height },
     });
@@ -881,7 +897,7 @@ function dragFloatingMove(phase: 'start' | 'move' | 'end' | 'settle' | 'cancel',
   markFloatingProgrammatic(160);
   floatingWin.setBounds({ x: snapped.x, y: snapped.y, width: drag.bounds.width, height: drag.bounds.height }, false);
   const card = floatingWinToCardRect(drag.bounds);
-  const compact = !!workspace.snapshot().settings.floatingWindow?.compact;
+  const compact = !!workspace.settings().floatingWindow?.compact;
   workspace.updateSettings({
     floatingWindow: compact ? { x: snapped.x, y: snapped.y } : { x: snapped.x, y: snapped.y, width: card.width, height: card.height },
   });
@@ -917,7 +933,7 @@ function syncWindowTheme(payload: ThemePayload): void {
 // Lightweight single-file themes + live hot-reload (custom skins live on disk, never in workspace.json).
 const themeService = new ThemeService(
   dataDir,
-  () => workspace.snapshot().settings.appearance,
+  () => workspace.settings().appearance,
   (appearance) => workspace.updateSettings({ appearance }),
   (payload) => {
     syncWindowTheme(payload);
@@ -1270,7 +1286,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
   'memory:import': (i: { items: Parameters<Workspace['importMemory']>[0] }) => workspace.importMemory(i.items),
   'memory:syncNow': () => workspace.syncMemory(true),
   'settings:update': (i: Partial<Settings>) => {
-    const prevNotifEnabled = workspace.snapshot().settings.notifications?.enabled !== false;
+    const prevNotifEnabled = workspace.settings().notifications?.enabled !== false;
     workspace.updateSettings(i);
     if (i.floatingWindow && typeof i.floatingWindow.opacity === 'number') {
       // Immediate preview while the user drags the opacity slider.
@@ -1328,7 +1344,7 @@ const handlers: { [C in IpcChannel]: Handler } = {
     existingFile?: string;
     images?: ImageRef[];
   }) => {
-    const lang = workspace.snapshot().settings.language ?? 'en';
+    const lang = workspace.settings().language ?? 'en';
     const scaffold = themeService.scaffoldVibeSkin({
       name: i.name,
       kind: i.kind,
@@ -1463,12 +1479,45 @@ function wireEvents(): void {
   powerMonitor.on('resume', () => workspace.reconnectNow());
   powerMonitor.on('unlock-screen', () => workspace.reconnectNow());
   let snapshotTimer: NodeJS.Timeout | undefined;
+  let mainPushTimer: NodeJS.Timeout | undefined;
+  const pushMainSnapshotNow = () => {
+    if (mainPushTimer) {
+      clearTimeout(mainPushTimer);
+      mainPushTimer = undefined;
+    }
+    if (!mainSnapshotPending) return;
+    mainSnapshotPending = false;
+    if (win && !win.isDestroyed()) win.webContents.send(EVENT_WORKSPACE, workspace.snapshot());
+  };
+  flushDeferredMainSnapshot = () => {
+    if (!mainSnapshotPending) return;
+    // Defer one tick so macOS completes focus activation before the renderer processes the fresh snapshot.
+    setImmediate(pushMainSnapshotNow);
+  };
   workspace.onChange(() => {
     if (snapshotTimer) return;
     snapshotTimer = setTimeout(() => {
       snapshotTimer = undefined;
       const snap = workspace.snapshot();
-      sendToWin(EVENT_WORKSPACE, snap);
+      if (background || isMainFocused()) {
+        mainSnapshotPending = false;
+        if (mainPushTimer) {
+          clearTimeout(mainPushTimer);
+          mainPushTimer = undefined;
+        }
+        sendToWin(EVENT_WORKSPACE, snap);
+      } else if (win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()) {
+        // Visible on another display or behind another app: relax full-snapshot pushes to 300ms so a
+        // background-throttled renderer never builds up a huge IPC backlog before returning to focus.
+        mainSnapshotPending = true;
+        if (!mainPushTimer) {
+          mainPushTimer = setTimeout(pushMainSnapshotNow, 300);
+          mainPushTimer.unref?.();
+        }
+      } else {
+        // Minimized or hidden: hold until the window returns.
+        mainSnapshotPending = true;
+      }
       syncFloatingForSnapshot(snap);
       keepAwake(snap.settings.keepAwake !== false && snap.tasks.some((t) => t.status === 'running' || t.status === 'starting'));
     }, 30);
@@ -1495,9 +1544,13 @@ function wireEvents(): void {
   });
   stopEvents = () => {
     if (snapshotTimer) clearTimeout(snapshotTimer);
+    if (mainPushTimer) clearTimeout(mainPushTimer);
     if (transcriptTimer) clearTimeout(transcriptTimer);
     snapshotTimer = undefined;
+    mainPushTimer = undefined;
     transcriptTimer = undefined;
+    mainSnapshotPending = false;
+    flushDeferredMainSnapshot = () => {};
   };
 }
 
@@ -1577,6 +1630,7 @@ function createWindow(): void {
     }
     floatingDismissedWhileAway = false;
     if (hidesFloatingWhenMainFocused()) hideFloatingWindow();
+    flushDeferredMainSnapshot();
   };
   win.on('focus', onMainReturned);
   win.on('restore', onMainReturned);
@@ -1597,6 +1651,7 @@ function createWindow(): void {
     app.removeListener('browser-window-focus', onBrowserWindowFocus);
     win = null;
     if (floatingWin && !floatingWin.isDestroyed()) {
+      floatingShown = false;
       floatingWin.destroy();
       floatingWin = null;
     }
@@ -1606,10 +1661,22 @@ function createWindow(): void {
 app.on('activate', () => {
   // macOS may activate the app before a click reaches a panel control. Only the
   // renderer's explicit focusMain action should promote the workspace in that case.
-  if (process.platform === 'darwin' && floatingWin && !floatingWin.isDestroyed() && floatingWin.isVisible() &&
+  if (process.platform === 'darwin' && floatingWin && !floatingWin.isDestroyed() && (floatingShown || floatingWin.isVisible()) &&
       pointerInFloatingPanel(floatingWin.getBounds(), screen.getCursorScreenPoint())) return;
   if (win && !win.isDestroyed()) {
-    bringMainToFront();
+    // When the main window is already visible, macOS itself is activating it — avoid redundant
+    // show() + app.focus({ steal: true }) + focus() calls that trigger extra WindowServer passes.
+    if (win.isMinimized() || !win.isVisible()) {
+      bringMainToFront();
+    } else {
+      if (floatingBlurTimer) {
+        clearTimeout(floatingBlurTimer);
+        floatingBlurTimer = undefined;
+      }
+      floatingDismissedWhileAway = false;
+      if (hidesFloatingWhenMainFocused()) hideFloatingWindow();
+      flushDeferredMainSnapshot();
+    }
   }
 });
 
@@ -1738,7 +1805,7 @@ app.whenReady().then(() => {
     const media = details as { mediaType?: string } | undefined;
     return permission === 'media' && (!media?.mediaType || media.mediaType === 'audio');
   });
-  if (!workspace.snapshot().settings.language) workspace.updateSettings({ language: app.getLocale().startsWith('zh') ? 'zh' : 'en' });
+  if (!workspace.settings().language) workspace.updateSettings({ language: app.getLocale().startsWith('zh') ? 'zh' : 'en' });
   installMenu();
   registerIpc();
   servePreviews();
@@ -1760,7 +1827,7 @@ app.whenReady().then(() => {
     const onboardingShowing = !ob?.dismissed && (!!ob?.started || snap.tasks.length === 0);
     if (!onboardingShowing && nPref?.enabled !== false && !nPref?.permissionPrompted) {
       const promptTimer = setTimeout(() => {
-        const latest = workspace.snapshot().settings.notifications;
+        const latest = workspace.settings().notifications;
         if (latest?.enabled !== false && !latest?.permissionPrompted) {
           void sendTestNotification({ silent: true, initialPrompt: true });
         }

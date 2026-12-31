@@ -7223,6 +7223,13 @@ button.subtask-row:hover {
 }
 
 /* ------------------------------------------------------------------ earlier turns, folded */
+.transcript-earlier {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 4px 0 10px;
+}
 /* Earlier turns show your message, this line and the answer; the steps open on click. */
 .turn-fold {
   margin: -2px 0 2px;

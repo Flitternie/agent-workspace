@@ -1461,6 +1461,8 @@ export const zh: Record<string, string> = {
   'Team: {title}': '团队：{title}',
   'Team': '团队',
   'Open team': '打开团队',
+  'Show {n} earlier turns': '展开更早的 {n} 轮对话',
+  'Show all ({n} hidden)': '全部展开（已折叠 {n} 轮）',
   'New team': '新建团队',
   'Running': '在跑',
   'Aspects': '方面',
