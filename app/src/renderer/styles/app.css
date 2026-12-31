@@ -1452,12 +1452,48 @@ body.resizing .sidebar-resizer {
 .focus-name > * {
   flex: none;
 }
-.focus-name > .task-name {
+.focus-name > .focus-title-group {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-right: 2px;
+}
+.focus-title-group > .task-name {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.focus-title-group > .focus-team-crumb {
+  flex: 0 2 auto;
+  min-width: 0;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  font: inherit;
+  font-weight: 500;
+  transition: color 120ms ease;
+}
+button.focus-team-crumb {
+  cursor: pointer;
+}
+button.focus-team-crumb:hover {
+  color: var(--text);
+}
+.focus-team-sep {
+  flex: none;
+  color: var(--text-3);
+  opacity: 0.45;
+  font-weight: 400;
+  user-select: none;
 }
 .focus-meta {
   display: flex;
@@ -5707,6 +5743,9 @@ button.subtask-row:hover {
   }
   .focus-ident {
     flex-basis: calc(100% - 52px);
+  }
+  .focus-title-group > .focus-team-crumb {
+    max-width: 110px;
   }
   .focus-actions {
     flex-basis: 100%;

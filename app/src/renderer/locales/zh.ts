@@ -1460,6 +1460,7 @@ export const zh: Record<string, string> = {
   'Create': '创建',
   'Team: {title}': '团队：{title}',
   'Team': '团队',
+  'Open team': '打开团队',
   'New team': '新建团队',
   'Running': '在跑',
   'Aspects': '方面',
