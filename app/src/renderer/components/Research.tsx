@@ -50,7 +50,7 @@ import { SideSlot } from '../side-slot';
 import { Alias, attentionHeadline, Icon, iconPath, PROVIDER_LABEL, ProviderIcon, ProviderTag, STATUS_LABEL as AGENT_STATUS } from './bits';
 import { AttentionView } from './AttentionView';
 import { Markdown } from './Markdown';
-import { timeAgo, useTick } from '../state';
+import { timeAgo, useTaskTranscript, useTick } from '../state';
 import { Modal } from './Dialogs';
 import { Composer, PanelResizer, WaitingOnYou, type ComposerTarget } from './FocusView';
 import { SidePanel } from './SidePanel';
@@ -1963,32 +1963,24 @@ const NOTE = /^(【来自 [^】]+】|\[From [^\]]+\]|【权限请求|\[Permissio
  * replied (no tool calls, no thinking); messages from other agents and the app's notes as short lines;
  * delegated team approval exchanges collapsed into a single quiet link; the first, long brief folded.
  */
+const RESEARCH_CHAT_WINDOW = 40;
+
 function AgentChat({ ctx, task, none, onOpenApprovals }: { ctx: Ctx; task?: Task; none: string; onOpenApprovals?: () => void }) {
-  const [items, setItems] = useState<TranscriptItem[]>([]);
+  const items = useTaskTranscript(task?.taskId);
   const [briefOpen, setBriefOpen] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(RESEARCH_CHAT_WINDOW);
   const end = useRef<HTMLDivElement>(null);
-  const stamp = task?.updatedAt;
   useEffect(() => {
-    if (!task) {
-      setItems([]);
-      return;
-    }
-    let live = true;
-    void call('transcript:get', { taskId: task.taskId })
-      .then((list) => live && setItems(list))
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [task?.taskId, stamp]);
+    setVisibleCount(RESEARCH_CHAT_WINDOW);
+  }, [task?.taskId]);
   // Opened, its reply is seen: as when its conversation is opened.
   useEffect(() => {
     if (task?.unread) void call('task:viewed', { taskId: task.taskId }).catch(() => {});
   }, [task?.taskId, task?.unread]);
-  const shown = items.filter((i) => (i.role === 'user' || i.role === 'assistant') && i.text?.trim());
   // Group consecutive delegated approval turns (injected approval prompt + lead's assistant reply)
   // into a single quiet link to Approvals so approval decisions never clutter the chat column.
   const entries = useMemo(() => {
+    const shown = items.filter((i) => (i.role === 'user' || i.role === 'assistant') && i.text?.trim());
     const out: Array<{ kind: 'item'; item: TranscriptItem; index: number } | { kind: 'approvals'; key: string; count: number }> = [];
     let approvalCount = 0;
     let approvalKey = '';
@@ -2017,7 +2009,9 @@ function AgentChat({ ctx, task, none, onOpenApprovals }: { ctx: Ctx; task?: Task
     });
     flushApprovals();
     return out;
-  }, [shown]);
+  }, [items]);
+  const hiddenEntries = Math.max(0, entries.length - visibleCount);
+  const shownEntries = hiddenEntries > 0 ? entries.slice(hiddenEntries) : entries;
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' });
   }, [entries.length, task?.taskId]);
@@ -2035,7 +2029,14 @@ function AgentChat({ ctx, task, none, onOpenApprovals }: { ctx: Ctx; task?: Task
           {t('Open the whole conversation')}
         </button>
       </div>
-      {entries.map((entry) => {
+      {hiddenEntries > 0 ? (
+        <div className="transcript-earlier">
+          <button type="button" className="btn btn-sm" onClick={() => setVisibleCount((n) => n + RESEARCH_CHAT_WINDOW)}>
+            {t('Show {n} earlier messages', { n: Math.min(RESEARCH_CHAT_WINDOW, hiddenEntries) })}
+          </button>
+        </div>
+      ) : null}
+      {shownEntries.map((entry) => {
         if (entry.kind === 'approvals')
           return (
             <div key={entry.key} className="rs-chat-note" data-testid="research-chat-approval-fold">

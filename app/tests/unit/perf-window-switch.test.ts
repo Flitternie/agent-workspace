@@ -5,9 +5,13 @@ import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { ForceMountDetailsContext, LazyDetails } from '../../src/renderer/components/Content';
+import { clipTerminalOutput, ForceMountDetailsContext, LazyDetails } from '../../src/renderer/components/Content';
+import { isHighlightSafe } from '../../src/renderer/highlight';
+import { TranscriptStore } from '../../src/renderer/state';
+import { JsonStore } from '../../src/main/store';
 import { Workspace } from '../../src/main/workspace';
 import { MockAdapter } from '../../src/main/providers/mock';
+import type { TranscriptItem } from '../../src/shared/types';
 
 function makeRepo(name: string): string {
   const dir = join(mkdtempSync(join(tmpdir(), 'amw-perf-')), name);
@@ -98,5 +102,73 @@ describe('window-switch & transcript DOM performance guards', () => {
     } finally {
       await ws.shutdown();
     }
+  });
+
+  it('TranscriptStore LRU-evicts inactive transcripts while retaining actively subscribed ones', async () => {
+    const fetches: string[] = [];
+    const makeItem = (taskId: string): TranscriptItem => ({
+      id: `m-${taskId}`,
+      taskId,
+      role: 'assistant',
+      text: `reply for ${taskId}`,
+      createdAt: new Date().toISOString(),
+    });
+    const store = new TranscriptStore({
+      maxCachedTasks: 2,
+      fetch: async (taskId) => {
+        fetches.push(taskId);
+        return [makeItem(taskId)];
+      },
+      subscribe: () => () => {},
+    });
+    const unsubA = store.subscribeTask('a', () => {});
+    store.load('a');
+    store.load('b');
+    store.load('c');
+    await new Promise((r) => setTimeout(r, 15));
+    // 'a' is actively subscribed so 'b' (oldest unsubscribed) is evicted instead of 'a'.
+    expect(store.getSnapshot('a')).toHaveLength(1);
+    expect(store.getSnapshot('c')).toHaveLength(1);
+    expect(store.getSnapshot('b')).toHaveLength(0);
+
+    // Re-opening 'b' fetches it cleanly again.
+    store.load('b');
+    await new Promise((r) => setTimeout(r, 15));
+    expect(fetches.filter((id) => id === 'b')).toHaveLength(2);
+    unsubA();
+    store.dispose();
+  });
+
+  it('main JsonStore LRU-evicts flushed transcripts from RAM and reloads them seamlessly from disk', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'amw-store-lru-'));
+    const store = new JsonStore(dir, 10, 10, 2);
+    const mk = (taskId: string): TranscriptItem[] => [
+      { id: `i-${taskId}`, taskId, role: 'user', text: `hello ${taskId}`, createdAt: new Date().toISOString() },
+    ];
+    store.setTranscript('t1', mk('t1'));
+    store.setTranscript('t2', mk('t2'));
+    await new Promise((r) => setTimeout(r, 30));
+    await store.whenIdle();
+    store.setTranscript('t3', mk('t3'));
+    await new Promise((r) => setTimeout(r, 30));
+    await store.whenIdle();
+    expect(store.cachedTranscriptCount()).toBe(2);
+    // Reading evicted t1 reloads intact data from disk while keeping RAM capped at 2.
+    expect(store.transcript('t1')[0]?.text).toBe('hello t1');
+    expect(store.cachedTranscriptCount()).toBe(2);
+  });
+
+  it('clipTerminalOutput and isHighlightSafe guard against massive logs and minified single-line files', () => {
+    expect(clipTerminalOutput('short ok\nline 2').truncated).toBe(false);
+    const bigLog = Array.from({ length: 500 }, (_, i) => `epoch ${i}: loss=0.${i}`).join('\n');
+    const clipped = clipTerminalOutput(bigLog);
+    expect(clipped.truncated).toBe(true);
+    expect(clipped.totalLines).toBe(500);
+    expect(clipped.text).toContain('epoch 499');
+    expect(clipped.text).not.toContain('epoch 0:');
+
+    expect(isHighlightSafe('const x = 1;\nconst y = 2;\n')).toBe(true);
+    expect(isHighlightSafe('a'.repeat(2500))).toBe(false);
+    expect(isHighlightSafe('x\n'.repeat(110_000))).toBe(false);
   });
 });

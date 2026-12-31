@@ -1463,6 +1463,8 @@ export const zh: Record<string, string> = {
   'Open team': '打开团队',
   'Show {n} earlier turns': '展开更早的 {n} 轮对话',
   'Show all ({n} hidden)': '全部展开（已折叠 {n} 轮）',
+  'Show {n} earlier messages': '展开更早的 {n} 条消息',
+  'Show full output ({n} lines)': '显示完整输出（共 {n} 行）',
   'New team': '新建团队',
   'Running': '在跑',
   'Aspects': '方面',

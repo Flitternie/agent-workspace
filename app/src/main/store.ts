@@ -164,35 +164,53 @@ export class JsonStore {
   private writingTranscripts = new Set<string>();
   private pendingWrites = new Set<Promise<unknown>>();
   private readonly transcriptDebounceMs: number;
+  private readonly maxMemTranscripts: number;
 
   constructor(
     readonly dir: string,
     private debounceMs = 150,
     transcriptDebounceMs?: number,
+    maxMemTranscripts = 24,
   ) {
     // Transcripts are display caches written on every streaming delta: coalesce them longer than
     // workspace state in production, while keeping small test debounce values snappy.
     this.transcriptDebounceMs = transcriptDebounceMs ?? (debounceMs >= 100 ? Math.max(debounceMs, 800) : debounceMs);
+    this.maxMemTranscripts = Math.max(1, maxMemTranscripts);
     mkdirSync(join(dir, 'transcripts'), { recursive: true });
     const file = join(dir, 'workspace.json');
     const parsed = readJsonSafe<Partial<WorkspaceData>>(file, () => ({}));
     this.data = { ...empty(), ...parsed, settings: { ...empty().settings, ...parsed.settings } };
   }
 
+  private evictTranscripts(): void {
+    if (this.transcripts.size <= this.maxMemTranscripts) return;
+    for (const id of this.transcripts.keys()) {
+      if (this.transcripts.size <= this.maxMemTranscripts) break;
+      if (this.dirtyTranscripts.has(id) || this.writingTranscripts.has(id)) continue;
+      this.transcripts.delete(id);
+    }
+  }
+
   transcript(taskId: string): TranscriptItem[] {
     let items = this.transcripts.get(taskId);
-    if (!items) {
-      const file = this.transcriptFile(taskId);
-      const loaded = readJsonSafe<TranscriptItem[]>(file, () => []);
-      items = Array.isArray(loaded) ? loaded : [];
+    if (items) {
+      this.transcripts.delete(taskId);
       this.transcripts.set(taskId, items);
+      return items;
     }
+    const file = this.transcriptFile(taskId);
+    const loaded = readJsonSafe<TranscriptItem[]>(file, () => []);
+    items = Array.isArray(loaded) ? loaded : [];
+    this.transcripts.set(taskId, items);
+    this.evictTranscripts();
     return items;
   }
 
   setTranscript(taskId: string, items: TranscriptItem[]): void {
+    this.transcripts.delete(taskId);
     this.transcripts.set(taskId, items);
     this.touchTranscript(taskId);
+    this.evictTranscripts();
   }
 
   /** Forgets a task's transcript cache, on disk too. */
@@ -248,6 +266,12 @@ export class JsonStore {
         console.error('[store] failed to save transcript:', id, (error as Error).message);
       }
     }
+    this.evictTranscripts();
+  }
+
+  /** Number of transcripts currently resident in RAM (for diagnostics and tests). */
+  cachedTranscriptCount(): number {
+    return this.transcripts.size;
   }
 
   /** Resolves once all currently queued async background writes have settled (useful in tests). */
@@ -352,6 +376,7 @@ export class JsonStore {
         .finally(() => {
           this.writingTranscripts.delete(id);
           if (this.dirtyTranscripts.has(id)) this.scheduleTranscripts();
+          else this.evictTranscripts();
         });
       this.trackWrite(job);
     }

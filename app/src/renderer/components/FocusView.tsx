@@ -130,8 +130,27 @@ export function FocusView({
   const sideTab = tabTool(active) ?? (tabFile(active) ? 'file' : null);
   // The files the agent changed: in its latest turn, the whole conversation, or not committed yet. Their
   // list shares the side column; closing a file opened from it brings the list back.
-  const changes = useMemo(() => turnChanges(transcript), [transcript]);
-  const allChanges = useMemo(() => sessionChanges(transcript), [transcript]);
+  // Only recompute when user turns or diff-carrying tool calls change (not on every streaming text token).
+  const diffSig = useMemo(() => {
+    let users = 0;
+    let tools = '';
+    for (let i = 0; i < transcript.length; i++) {
+      const it = transcript[i];
+      if (it.role === 'user') users++;
+      else if (it.role === 'tool' && it.tool) {
+        let diffPart = '';
+        for (const c of it.tool.content) {
+          if (c.type === 'diff') diffPart += `${c.diff.path}:${c.diff.phase ?? ''}:${c.diff.added}:${c.diff.removed},`;
+        }
+        if (diffPart) tools += `${it.id}:${it.toolStatus ?? ''}:${diffPart};`;
+      }
+    }
+    return `${task.taskId}|${users}|${tools}`;
+  }, [task.taskId, transcript]);
+  const transcriptForDiffs = useRef(transcript);
+  transcriptForDiffs.current = transcript;
+  const changes = useMemo(() => turnChanges(transcriptForDiffs.current), [diffSig]);
+  const allChanges = useMemo(() => sessionChanges(transcriptForDiffs.current), [diffSig]);
   // The Files tab: the whole tree, or filtered to the files changed (this turn, this conversation, uncommitted).
   const [filesFilter, setFilesFilterState] = useState<FilesFilter>(() => (localStorage.getItem('amw.filesFilter') as FilesFilter | null) ?? 'all');
   const setFilesFilter = (f: FilesFilter) => {

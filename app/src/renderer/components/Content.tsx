@@ -96,14 +96,35 @@ export function DiffView({ diff, maxLines }: { diff: FileDiff; maxLines?: number
   );
 }
 
+const TERMINAL_MAX_CHARS = 24_000;
+const TERMINAL_MAX_LINES = 300;
+
+export function clipTerminalOutput(output: string): { text: string; truncated: boolean; totalLines: number } {
+  const totalLines = output.split('\n').length;
+  if (output.length <= TERMINAL_MAX_CHARS && totalLines <= TERMINAL_MAX_LINES) {
+    return { text: output, truncated: false, totalLines };
+  }
+  const tailLines = totalLines > TERMINAL_MAX_LINES ? output.split('\n').slice(-TERMINAL_MAX_LINES).join('\n') : output;
+  const clipped = tailLines.length > TERMINAL_MAX_CHARS ? tailLines.slice(-TERMINAL_MAX_CHARS) : tailLines;
+  return { text: clipped, truncated: true, totalLines };
+}
+
 export function TerminalView({ t, compact }: { t: Extract<ToolContent, { type: 'terminal' }>; compact?: boolean }) {
+  const [showAll, setShowAll] = useState(false);
   const failed = t.exitCode !== undefined && t.exitCode !== 0;
+  const clipped = t.output && !compact && !showAll ? clipTerminalOutput(t.output) : null;
+  const shownOutput = clipped ? clipped.text : t.output;
   return (
     <div className={`terminal${failed ? ' failed' : ''}`} data-testid="terminal">
       <div className="terminal-cmd mono">
         <span className="prompt">$</span> {t.command}
       </div>
-      {t.output && !compact ? <pre className="terminal-out">{t.output}</pre> : null}
+      {clipped?.truncated ? (
+        <button type="button" className="diff-more" onClick={() => setShowAll(true)}>
+          {tr('Show full output ({n} lines)', { n: clipped.totalLines })}
+        </button>
+      ) : null}
+      {shownOutput && !compact ? <pre className="terminal-out">{shownOutput}</pre> : null}
       {t.exitCode !== undefined || t.interrupted || t.background || t.cwd ? (
         <div className="terminal-foot">
           {t.cwd ? <span className="truncate">{tr('in {cwd}', { cwd: t.cwd })}</span> : null}

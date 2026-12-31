@@ -734,6 +734,13 @@ function showFloatingWindow(opts?: { inactive?: boolean }): void {
   });
   floatingWin.webContents.on('will-navigate', (e) => e.preventDefault());
   floatingWin.webContents.on('will-attach-webview', (e) => e.preventDefault());
+  floatingWin.webContents.on('render-process-gone', (_e, details) => {
+    log('floating render-process-gone:', details.reason, details.exitCode);
+    noteStall({ where: 'floating-gone', reason: details.reason, exitCode: details.exitCode });
+    floatingShown = false;
+    if (floatingWin && !floatingWin.isDestroyed()) floatingWin.destroy();
+    floatingWin = null;
+  });
   floatingWin.once('ready-to-show', () => {
     if (!floatingWin || floatingWin.isDestroyed()) return;
     const snap = workspace.snapshot();
@@ -1606,6 +1613,23 @@ function createWindow(): void {
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.webContents.on('will-attach-webview', (e) => e.preventDefault());
+  let reloadBurst: number[] = [];
+  win.webContents.on('render-process-gone', (_e, details) => {
+    log('main render-process-gone:', details.reason, details.exitCode);
+    noteStall({ where: 'render-gone', reason: details.reason, exitCode: details.exitCode });
+    if (quitting || details.reason === 'clean-exit' || !win || win.isDestroyed()) return;
+    const now = Date.now();
+    reloadBurst = reloadBurst.filter((t) => now - t < 30_000);
+    if (reloadBurst.length >= 3) return;
+    reloadBurst.push(now);
+    const dev = process.env.VITE_DEV_SERVER_URL;
+    if (!app.isPackaged && dev && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(dev)) void win.loadURL(dev);
+    else void win.loadFile(join(appRoot, 'out/renderer/index.html'));
+  });
+  win.on('unresponsive', () => {
+    log('main window unresponsive');
+    noteStall({ where: 'unresponsive' });
+  });
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (!app.isPackaged && devUrl && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(devUrl)) void win.loadURL(devUrl);
   else void win.loadFile(join(appRoot, 'out/renderer/index.html'));
@@ -1678,6 +1702,12 @@ app.on('activate', () => {
       flushDeferredMainSnapshot();
     }
   }
+});
+
+app.on('child-process-gone', (_e, details) => {
+  if (details.reason === 'clean-exit') return;
+  log('child-process-gone:', details.type, details.reason, details.exitCode);
+  noteStall({ where: 'child-gone', type: details.type, reason: details.reason, exitCode: details.exitCode });
 });
 
 app.on('second-instance', () => {
