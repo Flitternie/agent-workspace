@@ -78,13 +78,24 @@ export function MonitorReadingView({ reading, host }: { reading?: MonitorReading
   const p = pace(view, reading.history);
   return (
     <div className="mon-reading">
-      {view?.rows.map((r, i) => (
-        <div key={i} className={`mon-row${r.status ? ` st-${r.status}` : ''}`}>
-          <span className="mon-label truncate">{r.label ?? (view.rows.length === 1 ? '' : `#${i + 1}`)}</span>
-          {typeof r.value === 'number' && r.max ? <Bar row={r as MonitorRow & { value: number; max: number }} /> : null}
-          <span className="mon-value">{value(r)}</span>
-        </div>
-      ))}
+      {view?.rows.map((r, i) => {
+        const hasBar = typeof r.value === 'number' && !!r.max;
+        const label = r.label ?? (view.rows.length === 1 ? '' : `#${i + 1}`);
+        const val = value(r);
+        return (
+          <div key={i} className={`mon-row${hasBar ? ' has-bar' : ''}${r.status ? ` st-${r.status}` : ''}`}>
+            {label ? (
+              <span className="mon-label truncate" title={label}>
+                {label}
+              </span>
+            ) : null}
+            {hasBar ? <Bar row={r as MonitorRow & { value: number; max: number }} /> : null}
+            <span className="mon-value" title={val}>
+              {val}
+            </span>
+          </div>
+        );
+      })}
       {main && !main.max && view?.rows.length === 1 ? <Sparkline history={reading.history} /> : null}
       {p ? <div className="mon-pace muted small">{p}</div> : null}
       {view?.text ? <pre className="mon-text">{view.text}</pre> : null}

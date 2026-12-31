@@ -100,7 +100,7 @@ import { loadKeychainKeys, openInTerminal, shq, sshConnect, sshError, sshHostEnt
 import { settleStops } from './util/detached';
 import { monitorTools } from './monitor-tools';
 import { currentReviewer, teamMessage, leadCanReview, nextReviewer, reviewAuthority, reviewOption, reviewTimeoutMs } from '../shared/team-routing';
-import { canReviewMonitor, monitorRequest, pendingMonitor, planTeamMonitor, teamMonitorEligible } from './team-monitors';
+import { canReviewMonitor, pendingMonitor } from './team-monitors';
 import { PHONE_NOTICE_NOTE, phoneNoticeTool, plainText, type PhoneNotice } from './phone-notice';
 import { isNotificationMutedFor, shouldNotifyFinishForTask } from '../shared/floating';
 import { MIN_INTERVAL_SEC, MonitorRunner, newMonitorId, runMonitorBatch, runMonitorCommand } from './monitors';
@@ -2567,14 +2567,6 @@ export class Workspace {
     return t ? { ...(t.host ? { host: t.host } : {}), cwd: t.cwd } : {};
   }
 
-  /** Who was asked by the user to set a monitor up, and when ('main': the main agent, for the workspace's own). */
-  private monitorAsks = new Map<string, number>();
-  /** What the user asked an agent for runs without asking back (for a while after they asked). */
-  private askedFor(caller?: string): boolean {
-    const at = caller ? this.monitorAsks.get(caller) : undefined;
-    return !!at && Date.now() - at < 30 * 60_000;
-  }
-
   /**
    * "Watch how many queries are done": said to the agent the monitor is for (it knows its job, its files and
    * its machine). It sets the monitor up with its tools.
@@ -2582,8 +2574,6 @@ export class Workspace {
   async monitorAsk(i: { taskId: string; text: string }): Promise<{ to: string; queued: boolean }> {
     const target = this.findTask(i.taskId);
     if (!target) throw new Error('No such agent.');
-    const toMain = target === this.store.data.mainAgent;
-    this.monitorAsks.set(toMain ? 'main' : target.taskId, Date.now());
     const zh = this.language() === 'zh';
     const what = i.text.trim();
     const text = zh ? `添加一个监控（monitor_watch）：${what}` : `Add a monitor (monitor_watch): ${what}`;
@@ -2592,58 +2582,34 @@ export class Workspace {
     return { to: target.alias, queued };
   }
 
-  private routeTeamMonitor(m: Monitor, caller?: string): void {
-    if (!m.taskId || caller !== m.taskId) return;
-    const owner = this.findTask(m.taskId);
-    const place = owner && this.researchPlace(owner);
-    if (!owner || !place) return;
-    const doc = this.researchGet(place.id);
-    // A recent request to add a monitor cannot authorize arbitrary recurring team commands.
-    if (m.approved) m.approved = !!doc && teamMonitorEligible(m, owner, doc) && this.permissionModeOf(owner) !== 'ask';
-    if (m.approved || this.permissionModeOf(owner) === 'ask') return;
-    if (!doc?.leadTaskId) return;
-    const lead = this.findTask(doc.leadTaskId);
-    if (!lead || lead.projectId !== owner.projectId) return;
-    planTeamMonitor(m, owner, doc, place.id, lead);
-    const review = m.teamReview;
-    if (!review) return;
-    void this.send(lead.taskId, monitorRequest(m, owner.alias, this.language() === 'zh'), 'agent', { keepAsks: true }).catch((error) => {
-      if (m.teamReview !== review) return;
-      delete m.teamReview;
-      this.log('monitor delegation failed', m.id, error);
-      this.changed();
-      if (m.host) this.scheduleWatchSync(m.host);
-    });
-  }
-
   monitorCreate(i: { title: string; command: string; host?: string; cwd?: string; intervalSec?: number; taskId?: string; stallMin?: number; wake?: boolean; by?: 'user' | 'agent'; caller?: string }): Monitor {
     const place = this.monitorPlace(i.taskId);
     const by = i.by ?? 'user';
+    const command = i.command.trim();
+    if (!command) throw new Error('A monitor needs a command.');
     const m: Monitor = {
       id: newMonitorId(),
       title: i.title.trim().slice(0, 80) || 'Monitor',
-      command: i.command.trim(),
+      command,
       ...(i.host ?? place.host ? { host: i.host ?? place.host } : {}),
       ...(i.cwd ?? place.cwd ? { cwd: i.cwd ?? place.cwd } : {}),
       intervalSec: Math.max(MIN_INTERVAL_SEC, Math.round(i.intervalSec ?? 30)),
       ...(i.taskId ? { taskId: i.taskId } : {}),
       createdBy: by,
-      // What an agent asks to run on a schedule waits for the user's yes, unless the user asked it for one.
-      approved: by === 'user' || this.askedFor(i.caller),
+      // Monitors run automatically without user approval unless an agent proposes a destructive command.
+      approved: by === 'user' || !isDestructiveCommand(command),
       ...(i.stallMin !== undefined ? { stallMin: i.stallMin } : {}),
       ...(i.wake ? { wake: true } : {}),
       createdAt: new Date().toISOString(),
     };
-    if (!m.command) throw new Error('A monitor needs a command.');
     this.store.data.monitors = [...(this.store.data.monitors ?? []), m];
-    if (by === 'agent') this.routeTeamMonitor(m, i.caller);
     this.changed();
     if (m.approved) void this.monitors.runOne(m);
     if (m.host) this.scheduleWatchSync(m.host);
     return m;
   }
 
-  monitorUpdate(id: string, patch: Partial<Pick<Monitor, 'title' | 'command' | 'host' | 'cwd' | 'intervalSec' | 'paused' | 'approved' | 'stallMin' | 'wake' | 'pinned' | 'onCard'>>, by: 'user' | 'agent' = 'user', caller?: string): Monitor {
+  monitorUpdate(id: string, patch: Partial<Pick<Monitor, 'title' | 'command' | 'host' | 'cwd' | 'intervalSec' | 'paused' | 'approved' | 'stallMin' | 'wake' | 'pinned' | 'onCard'>>, by: 'user' | 'agent' = 'user', _caller?: string): Monitor {
     const m = (this.store.data.monitors ?? []).find((x) => x.id === id);
     if (!m) throw new Error('No such monitor.');
     const commandChanged = (patch.command !== undefined && patch.command.trim() !== m.command) || ('host' in patch && patch.host !== m.host) || ('cwd' in patch && patch.cwd !== m.cwd);
@@ -2656,10 +2622,7 @@ export class Workspace {
     if (commandChanged) this.monitors.forget(m.id);
     if (commandChanged || interval !== m.intervalSec || patch.approved !== undefined) {
       delete m.teamReview;
-      if (by === 'agent') {
-        m.approved = this.askedFor(caller);
-        this.routeTeamMonitor(m, caller);
-      }
+      if (by === 'agent') m.approved = !isDestructiveCommand(m.command);
     }
     this.changed();
     if (m.approved && !m.paused && (commandChanged || patch.approved)) void this.monitors.runOne(m);

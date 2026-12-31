@@ -12721,6 +12721,7 @@ code.nowrap {
   gap: 6px;
   width: 100%;
   min-width: 0;
+  overflow: hidden;
   padding: 3px 6px;
   border: 0;
   border-radius: 6px;
@@ -12744,14 +12745,22 @@ code.nowrap {
   min-width: 3em;
 }
 .mon-line .mon-value {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--mono);
   font-size: 11px;
   color: var(--text-2);
 }
 .mon-line .mon-side {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 11px;
   color: var(--text-3);
@@ -12794,7 +12803,10 @@ code.nowrap {
   transform: rotate(90deg);
 }
 .mon-pop {
+  container: mon-card / inline-size;
   margin: 2px 0 4px;
+  min-width: 0;
+  max-width: 100%;
 }
 .mon-pop .mon-card {
   background: var(--panel);
@@ -12803,6 +12815,7 @@ code.nowrap {
 .pinned-monitors {
   flex: none;
   width: 100%;
+  min-width: 0;
   max-width: var(--chat-w);
   margin: 0 auto;
   padding: 8px 24px 0;
@@ -12811,6 +12824,9 @@ code.nowrap {
   display: flex;
   flex-direction: column;
   gap: 1px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 4px 6px;
@@ -12825,14 +12841,21 @@ code.nowrap {
 .mon-panel {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
   gap: 10px;
-  padding: 10px 12px;
-  overflow: auto;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  overflow-x: hidden;
 }
 .mon-card {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -12846,8 +12869,9 @@ code.nowrap {
 }
 .mon-card-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
   min-width: 0;
   font-size: 12.5px;
   font-weight: 600;
@@ -12858,12 +12882,13 @@ code.nowrap {
   color: var(--text-3);
 }
 .mon-card-title {
-  flex: 1;
+  flex: 1 1 88px;
   min-width: 0;
 }
 .mon-card-actions {
   display: flex;
   flex: none;
+  margin-left: auto;
   gap: 1px;
 }
 .mon-card-actions .icon-btn {
@@ -12871,7 +12896,11 @@ code.nowrap {
   height: 24px;
 }
 .mon-badge {
-  flex: none;
+  flex: 0 1 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: 1px 6px;
   border-radius: 999px;
   font-size: 10.5px;
@@ -12894,32 +12923,51 @@ code.nowrap {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
+  max-width: 100%;
 }
 .mon-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 3px 8px;
   min-width: 0;
+  max-width: 100%;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+.mon-row.has-bar {
+  flex-wrap: nowrap;
 }
 .mon-row .mon-label {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 40%;
+  max-width: 45%;
   color: var(--text-2);
 }
 .mon-row .mon-bar {
-  flex: 1 1 auto;
+  flex: 1 1 48px;
+  min-width: 24px;
   height: 6px;
   border-radius: 3px;
 }
 .mon-row .mon-value {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   margin-left: auto;
+  text-align: right;
   font-family: var(--mono);
   font-size: 12px;
   color: var(--text);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.mon-row.has-bar .mon-value {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 60%;
 }
 .mon-row.st-warn .mon-value {
   color: var(--needs);
@@ -12931,8 +12979,14 @@ code.nowrap {
 .mon-row.st-ok .mon-value {
   color: var(--ok);
 }
+.mon-pace {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .mon-spark {
+  display: block;
   width: 100%;
+  max-width: 100%;
   height: 28px;
 }
 .mon-spark path {
@@ -12944,6 +12998,9 @@ code.nowrap {
 .mon-text,
 .mon-command {
   margin: 0;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   max-height: 160px;
   overflow: auto;
   padding: 6px 8px;
@@ -12954,29 +13011,46 @@ code.nowrap {
   line-height: 1.45;
   color: var(--text-2);
   white-space: pre-wrap;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .mon-error {
+  min-width: 0;
+  max-width: 100%;
   color: var(--risk);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 .mon-foot {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 8px;
+  gap: 2px 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.mon-foot > span:first-child {
+  flex: 1 1 110px;
   min-width: 0;
 }
 .mon-foot > span:last-child {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .mon-ask {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 .mon-ask-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 .mon-templates {
@@ -13006,11 +13080,15 @@ code.nowrap {
 }
 /* The sidebar's monitors as small cards, dragged into order. */
 .mon-tiles {
+  width: 100%;
+  min-width: 0;
   gap: 4px;
   padding: 2px 0 4px;
 }
 .mon-tile-wrap {
   position: relative;
+  min-width: 0;
+  max-width: 100%;
   border-radius: 8px;
 }
 .mon-tile {
@@ -13018,6 +13096,9 @@ code.nowrap {
   flex-direction: column;
   gap: 4px;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   padding: 7px 9px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -13056,7 +13137,12 @@ code.nowrap {
   color: var(--text);
 }
 .mon-tile-head .mon-side {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 10.5px;
   color: var(--text-3);
 }
@@ -13085,7 +13171,12 @@ code.nowrap {
   flex: 1 1 auto;
 }
 .mon-tile-row .mon-value {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 65%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   margin-left: auto;
   font-family: var(--mono);
   font-size: 11px;
@@ -13119,18 +13210,22 @@ code.nowrap {
   color: var(--ok);
 }
 /* One component in the sidebar and the side column, laid out by the room it gets (both can be dragged wider):
-   as many cards across as fit at 200px or more (one in the sidebar), an opened one across the row; wider cards
-   show more (row labels, pace); a very narrow sidebar shows bars alone. */
+   auto-fit stretches a lone card to fill the panel and splits into multiple columns once wide enough, while
+   min(..., 100%) guarantees narrow panels never overflow horizontally. */
 .mon-tiles {
   container: mon-tiles / inline-size;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
 }
 .mon-tile-wrap.opened {
   grid-column: 1 / -1;
 }
 .mon-tile-pace {
   display: none;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 11px;
   color: var(--text-3);
 }
@@ -13156,6 +13251,28 @@ code.nowrap {
     display: block;
   }
 }
+@container mon-card (max-width: 260px) {
+  .mon-card {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+  .mon-card-actions .icon-btn {
+    width: 22px;
+    height: 22px;
+  }
+}
+@container mon-card (max-width: 220px) {
+  .mon-row.has-bar {
+    flex-wrap: wrap;
+  }
+  .mon-row.has-bar .mon-bar {
+    flex: 1 0 100%;
+    order: 3;
+  }
+  .mon-row.has-bar .mon-value {
+    max-width: 100%;
+  }
+}
 .mon-panel .mon-tiles {
   gap: 8px;
   padding: 0;
@@ -13165,10 +13282,14 @@ code.nowrap {
 }
 .mon-source-link {
   align-self: flex-start;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-/* In full (the side column): wider cards, as many across as fit. */
+/* In full (the side column): wider cards, stretching cleanly to fill the panel and splitting into columns when dragged wide. */
 .mon-tiles.open {
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
 }
 .mon-tiles.open .mon-pop,
 .mon-tiles.open .mon-card {

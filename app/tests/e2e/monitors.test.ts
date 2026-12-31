@@ -158,6 +158,42 @@ describe('monitors', () => {
     await expect.poll(() => card.getByTestId('monitor-ask').count()).toBe(0);
     await expect.poll(() => card.locator('.mon-value').first().innerText(), { timeout: 15_000 }).toBe('7');
 
+    // Long output / narrow & wide panel widths: cards stay strictly within the right panel and expand when widened.
+    const longMon = await invoke<Monitor>(page, 'monitor:create', {
+      taskId: a.taskId,
+      title: 'Very long training progress monitor title for overflow check',
+      command: `printf '{"label":"CheckpointEpoch","value":"running_epoch_128_loss_0.00421_very_long_unbroken_token_1234567890"}\\n'`,
+      intervalSec: 30,
+    });
+    const longCard = panel.locator(`[data-testid="monitor-card"][data-id="${longMon.id}"]`);
+    await expect.poll(() => longCard.locator('.mon-value').innerText(), { timeout: 15_000 }).toContain('running_epoch_128');
+    // Narrow the side panel via drag and assert zero horizontal overflow past the panel box.
+    const resizer = page.locator('.panel-resizer').first();
+    const rz = (await resizer.boundingBox())!;
+    await page.mouse.move(rz.x + rz.width / 2, rz.y + 40);
+    await page.mouse.down();
+    await page.mouse.move(rz.x + 180, rz.y + 40, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(100);
+    const narrowPanelBox = (await panel.boundingBox())!;
+    const narrowCardBox = (await longCard.boundingBox())!;
+    expect(narrowCardBox.x + narrowCardBox.width).toBeLessThanOrEqual(narrowPanelBox.x + narrowPanelBox.width + 1);
+    const hasHorizOverflow = await panel.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+    expect(hasHorizOverflow).toBe(false);
+    // Widen the side panel and assert the card adapts and stays within bounds.
+    const rz2 = (await resizer.boundingBox())!;
+    await page.mouse.move(rz2.x + rz2.width / 2, rz2.y + 40);
+    await page.mouse.down();
+    await page.mouse.move(rz2.x - 260, rz2.y + 40, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(100);
+    const widePanelBox = (await panel.boundingBox())!;
+    const wideCardBox = (await longCard.boundingBox())!;
+    expect(widePanelBox.width).toBeGreaterThan(narrowPanelBox.width + 100);
+    expect(wideCardBox.x + wideCardBox.width).toBeLessThanOrEqual(widePanelBox.x + widePanelBox.width + 1);
+    await longCard.getByTestId('monitor-delete').click();
+    await expect.poll(() => page.locator(`[data-testid="monitor-card"][data-id="${longMon.id}"]`).count()).toBe(0);
+
     // Paused: shown as such; removed: gone.
     const strip = page.getByTestId('agent-monitors');
     await card.getByTestId('monitor-pause').click();

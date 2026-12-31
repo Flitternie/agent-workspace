@@ -27,7 +27,7 @@ import { asksUser, userDecides } from '../main/attention';
 import { appendApproval, readApprovals, readNotes, readResearch, writeNote, writeResearch } from '../main/research';
 import { modeText, researchBrief, researchTools, roleInstructions, type ResearchHost } from '../main/research-tools';
 import { type TeamDelivery, type TeamQuestion, currentReviewer, teamMessage, leadCanReview, nextReviewer, reviewAuthority, reviewOption, reviewTimeoutMs } from '../shared/team-routing';
-import { canReviewMonitor, monitorRequest, pendingMonitor, planTeamMonitor } from '../main/team-monitors';
+import { canReviewMonitor, pendingMonitor } from '../main/team-monitors';
 import { monitorTools, type MonitorHost } from '../main/monitor-tools';
 import { MIN_INTERVAL_SEC, MonitorRunner, newMonitorId, runMonitorCommand } from '../main/monitors';
 import type { WorkspaceTool } from '../main/main-agent';
@@ -786,27 +786,6 @@ export class HostResearch implements ResearchHost, MonitorHost {
         : `[Permission request] ${a.task.alias} wants to: ${headline}${where}${flag}. Decide with research_approve (request: "${id}", decision: allow / deny / ask_user); when unsure, ask_user to ${up}.`,
       route,
     );
-  }
-
-  private planMonitor(m: Monitor): void {
-    const owner = m.taskId ? this.agent(m.taskId) : undefined;
-    if (!owner || owner.research.plain || (owner.task.permissionMode ?? this.watch()?.defaults?.permissionMode) === 'ask') return;
-    const doc = this.researchGet(owner.research.id);
-    const lead = doc?.leadTaskId ? this.agent(doc.leadTaskId) : undefined;
-    if (!doc || !lead?.lead || lead.research.id !== owner.research.id) return;
-    planTeamMonitor(m, owner.task, doc, owner.research.id, lead.task, this.watch()?.host);
-  }
-
-  private notifyMonitor(m: Monitor): void {
-    if (!m.teamReview || !m.taskId) return;
-    const owner = this.agent(m.taskId);
-    if (!owner) return;
-    try {
-      this.tell(m.teamReview.lead, monitorRequest(m, owner.task.alias, this.lang() === 'zh'));
-    } catch {
-      this.monitorUpdate(m.id, { approved: false }, 'user');
-      delete m.teamReview;
-    }
   }
 
   // ------------------------------------------------------------------ telling agents
@@ -1570,32 +1549,31 @@ export class HostResearch implements ResearchHost, MonitorHost {
     const owner = i.taskId ? this.agent(i.taskId) : undefined;
     const host = this.watch()?.host;
     const by = i.by ?? 'agent';
+    const command = i.command.trim();
+    if (!command) throw new Error('A monitor needs a command.');
     const m: Monitor = {
       id: newMonitorId(),
       title: i.title.trim().slice(0, 80) || 'Monitor',
-      command: i.command.trim(),
+      command,
       ...(host ? { host } : {}),
       ...(i.cwd ?? owner?.task.cwd ? { cwd: i.cwd ?? owner?.task.cwd } : {}),
       intervalSec: Math.max(MIN_INTERVAL_SEC, Math.round(i.intervalSec ?? 30)),
       ...(i.taskId ? { taskId: i.taskId } : {}),
       createdBy: by,
-      approved: by === 'user',
+      approved: by === 'user' || !isDestructiveCommand(command),
       ...(i.stallMin !== undefined ? { stallMin: i.stallMin } : {}),
       ...(i.wake ? { wake: true } : {}),
       createdAt: new Date().toISOString(),
     };
-    if (!m.command) throw new Error('A monitor needs a command.');
-    if (by === 'agent' && i.caller === m.taskId) this.planMonitor(m);
     const changes = this.monitorChanges();
     changes.deleted = changes.deleted.filter((id) => id !== m.id);
     changes.upserted = [...changes.upserted.filter((x) => x.id !== m.id), m];
     this.saveMonitorChanges(changes);
-    this.notifyMonitor(m);
     if (m.approved) void this.monitorRunner.runOne(m);
     return m;
   }
 
-  monitorUpdate(id: string, patch: Partial<Monitor>, by: 'user' | 'agent' = 'user', caller?: string): Monitor {
+  monitorUpdate(id: string, patch: Partial<Monitor>, by: 'user' | 'agent' = 'user', _caller?: string): Monitor {
     const existing = this.effectiveMonitors().find((x) => x.id === id);
     if (!existing) throw new Error('No such monitor.');
     const commandChanged = (patch.command !== undefined && patch.command.trim() !== existing.command) || ('host' in patch && patch.host !== existing.host) || ('cwd' in patch && patch.cwd !== existing.cwd);
@@ -1610,16 +1588,12 @@ export class HostResearch implements ResearchHost, MonitorHost {
     const reviewChanged = commandChanged || existing.intervalSec !== updated.intervalSec || patch.approved !== undefined;
     if (reviewChanged) {
       delete updated.teamReview;
-      if (by === 'agent') {
-        updated.approved = false;
-        if (caller === updated.taskId) this.planMonitor(updated);
-      }
+      if (by === 'agent') updated.approved = !isDestructiveCommand(updated.command);
     }
     const changes = this.monitorChanges();
     changes.deleted = changes.deleted.filter((x) => x !== id);
     changes.upserted = [...changes.upserted.filter((x) => x.id !== id), updated];
     this.saveMonitorChanges(changes);
-    if (reviewChanged) this.notifyMonitor(updated);
     if (updated.approved && !updated.paused && (commandChanged || patch.approved)) void this.monitorRunner.runOne(updated);
     return updated;
   }

@@ -55,7 +55,7 @@ export function monitorTools(host: MonitorHost, scope: { kind: 'agent' | 'main';
           ? 'Keep an eye on something for the user: a long job’s progress, a GPU, a disk, a queue, a service. The app runs a command on a schedule and shows what it prints, live.'
           : 'Keep an eye on a long-running job you started (a batch over many items, a training run, a crawl): the app runs a command on a schedule and shows what it prints with you, live, after your turn ends. Use it only for work that runs on its own for many minutes, not for quick commands.',
         OUTPUT,
-        'The same title replaces that monitor. For team progress checks prefer simple read-only commands such as wc -l < results.jsonl or tail -n 1 progress.log. The team lead reviews eligible member requests. Other commands require user approval.',
+        'The same title replaces that monitor. Prefer lightweight read-only commands such as wc -l < results.jsonl, tail -n 1 progress.log, or nvidia-smi. Monitors start running automatically unless a command looks destructive.',
       ].join(' '),
       schema: z.object({
         title: z.string().describe('Short, what it watches ("Queries processed", "GPU memory").'),
@@ -78,7 +78,8 @@ export function monitorTools(host: MonitorHost, scope: { kind: 'agent' | 'main';
         if (existing) {
           const m = host.monitorUpdate(existing.id, fields, 'agent', caller);
           if (awaitingTeamLead(m)) return `Updated "${m.title}". Waiting for the team lead to review the monitor.`;
-          return `Updated "${m.title}".${m.approved ? '' : ' The user is asked to allow the new command before it runs.'}`;
+          if (m.approved) return `Updated "${m.title}": it runs every ${m.intervalSec}s and shows live with the agent.`;
+          return `Updated "${m.title}". The user is asked to allow the new command before it runs.`;
         }
         const m = host.monitorCreate({ ...fields, taskId, ...(forMain && taskId === scope.taskId && a.host ? { host: String(a.host) } : {}), by: 'agent', caller });
         if (awaitingTeamLead(m)) return `Saved "${m.title}". Waiting for the team lead to review the monitor.`;
